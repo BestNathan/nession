@@ -44,7 +44,19 @@ async function native(kubectl, args) {
   fail('bounded native Kubernetes request failed');
 }
 
+// One release advance observes the cleanup and credential Job in the same
+// process, seconds apart, through the same pinned observer channel. The RBAC
+// matrix is a property of that channel, not of the release state, so an exact
+// duplicate probe adds no evidence and is answered once. The cache is scoped to
+// the channel and keyed by the full probe tuple: a different verb, resource,
+// flag set or expectation still executes, and a failed probe is never stored.
+const authorityCache = new WeakMap();
+
 async function authorize(kubectl, verb, resource, flags, allowed) {
+  let answered = authorityCache.get(kubectl);
+  if (!answered) authorityCache.set(kubectl, answered = new Set());
+  const probe = JSON.stringify([verb, resource, flags, allowed]);
+  if (answered.has(probe)) return;
   const result = await native(kubectl, ['auth', 'can-i', verb, resource, ...flags]);
   const answer = result.stdout.trim();
   if (!(result.status === 0 && answer === 'yes') && !(result.status === 1 && answer === 'no')) {
@@ -53,6 +65,7 @@ async function authorize(kubectl, verb, resource, flags, allowed) {
   if ((answer === 'yes') !== allowed) {
     fail((allowed ? 'observer lacks required permission for ' : 'observer is overprivileged for ') + verb + ' ' + resource);
   }
+  answered.add(probe);
 }
 
 async function verifyAuthority(kubectl, topology, deploymentNames, credentialName, jobName) {
