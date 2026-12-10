@@ -1195,3 +1195,27 @@ test('committed owner-reviewed stages recover read-only after the original write
     ? [{user:{id:approval.actor},state:'CHANGES_REQUESTED',submitted_at:'2026-12-08T20:35:12Z'}] : read(route)),
     /superseded by an owner decision/);
 });
+
+test('protected-maintenance stages are recorded without owner approval',async t=>{
+  const {appendAutomaticRecord,bootstrapRegistry,loadRegistry}=await import('./quality-policy-registry.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-maintenance-registry-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--depth=1','--no-tags',pathToFileURL(root).href,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const control=git(repository,'commit-tree','HEAD^{tree}','-m','Fixture control');
+  const candidate=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Candidate');
+  const policy=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
+  const health={source:control,run:123,attempt:1,job:4,artifact:5,
+    artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
+  const bootstrap=bootstrapRegistry(repository,policy(control),health);
+  const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
+    policy:policy(control),run:'123',qualificationDigest:health.planDigest});
+  const staged=appendAutomaticRecord(repository,bootstrap,enrolled.commit,{operation:'stage-automatic',
+    classification:'protected-maintenance',pr:1,policy:policy(candidate),expectedActive:policy(control),
+    control,run:100,attempt:1,artifact:2,qualifiedAt:'2026-12-08T00:00:00Z',
+    artifactDigest:health.artifactDigest,qualificationDigest:health.planDigest});
+  const state=loadRegistry(repository,bootstrap,staged.commit);
+  assert.equal(state.stages[0].classification,'protected-maintenance');
+  assert.equal(state.stages[0].approval,undefined);
+});
