@@ -761,10 +761,24 @@ export async function verifyHistoricalPrSourceSuccessor(repository, sourceSha, p
       pr.base?.repo?.full_name !== repository ||
       !Number.isSafeInteger(pr?.number) || !token) return false;
   const {prefix}=repoParts(repository);
-  const [compare,associated]=await Promise.all([
-    request(prefix+'/compare/'+sourceSha+'...'+pr.head.sha, {token}),
-    request(prefix+'/commits/'+sourceSha+'/pulls?per_page=100', {token}),
-  ]);
+  const comparePath=prefix+'/compare/'+sourceSha+'...'+pr.head.sha;
+  let compare;
+  try {
+    compare=await request(comparePath,{token});
+  } catch (error) {
+    // #5269: GitHub answers a comparison between histories with no common
+    // ancestor (for example the orphan `gitops` branch) with 404 "No common
+    // ancestor". For this candidate that is a negative ancestry answer, not
+    // an evidence-infrastructure failure: the candidate loop continues.
+    // Every other rejection - including a 404 for a missing object - still
+    // propagates fail-closed.
+    const message=String(error?.message ?? '');
+    if (message.includes('GET '+comparePath+': 404 ') &&
+        message.includes('No common ancestor')) return false;
+    throw error;
+  }
+  const associated=await request(prefix+'/commits/'+sourceSha+'/pulls?per_page=100',
+    {token});
   if (!Array.isArray(associated) || associated.length >= 100 ||
       compare?.base_commit?.sha !== sourceSha ||
       compare?.merge_base_commit?.sha !== sourceSha ||
@@ -1514,6 +1528,48 @@ async function selfTest() {
       [{number:assocPr.number+1,merged_at:pr.merged_at,head:{repo:sameRepo},
         base:{ref:'main',repo:sameRepo}}]),false,
     'ancestor source associated with a different PR is not accepted');
+
+  // #5269: an orphan-history candidate (for example the `gitops` deployment
+  // mirror, which shares no commit with product branches) makes GitHub answer
+  // the compare with 404 "No common ancestor". That is a negative ancestry
+  // answer for this candidate, never a crash that aborts the closure proof.
+  const orphanHead='c'.repeat(40);
+  const orphanPr={...assocPr,number:pr.number+9,head:{sha:orphanHead,repo:sameRepo},
+    base:{ref:'gitops',repo:sameRepo}};
+  const orphanCompare='/repos/BestNathan/nession/compare/'+sha+'...'+orphanHead;
+  assert.equal(await verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error('GitHub GET '+orphanCompare+
+      ': 404 {"message":"No common ancestor between '+sha+' and '+orphanHead+'"}');}),
+    false,'an orphan-history candidate is not a same-PR successor');
+  await assert.rejects(verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error(
+      'GitHub GET '+orphanCompare+': 500 upstream unavailable');}),
+    /500 upstream unavailable/,'non-404 compare failures still propagate');
+  await assert.rejects(verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error(
+      'GitHub GET '+orphanCompare+': 404 {"message":"Not Found"}');}),
+    /404 \{"message":"Not Found"\}/,
+    'a 404 for a missing object still fails closed');
+  const closureHistory=async path=>{
+    if (path.includes('/compare/'+sha+'...'+orphanHead))
+      throw Error('GitHub GET '+path+': 404 {"message":"No common ancestor"}');
+    if (path.includes('/compare/')) return {base_commit:{sha},merge_base_commit:{sha},
+      status:'ahead',behind_by:0,ahead_by:2};
+    if (path.includes('/commits/')) return [{number:assocPr.number,merged_at:pr.merged_at,
+      head:{repo:sameRepo},base:{ref:'main',repo:sameRepo}}];
+    throw Error('unexpected history evidence path');
+  };
+  const orphanOnly=await qualifyIssuePrSourceForClosure(issue,[orphanPr],
+    fixtureQuality,(oldHead,newPr)=>verifyHistoricalPrSourceSuccessor(
+      'BestNathan/nession',oldHead,newPr,'fixture-token',closureHistory));
+  assert.equal(orphanOnly.qualified,false);
+  assert.match(orphanOnly.reason,/lacks an authenticated merged-PR successor/);
+  const loopQualified=await qualifyIssuePrSourceForClosure(issue,[orphanPr,assocPr],
+    fixtureQuality,(oldHead,newPr)=>verifyHistoricalPrSourceSuccessor(
+      'BestNathan/nession',oldHead,newPr,'fixture-token',closureHistory));
+  assert.equal(loopQualified.qualified,true,
+    'an unrelated-history candidate does not abort the same-PR successor proof');
+  assert.deepEqual(loopQualified.verified_successors,[successorSha]);
 
   // #4669: a same-PR force-push/retarget has no Git ancestry to the accepted
   // source. The positive fixture requires the exact GitHub force-push pair and
