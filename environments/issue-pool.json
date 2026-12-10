@@ -3,7 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "allocated",
+      "state": "releasing",
       "owner_issue": 5169,
       "allocation_id": "9f89378a-7f8f-40ef-b113-0c078658286f",
       "issue_epoch": null,
@@ -63,7 +63,8 @@
         "1d760199e38803f0cf3c3552ad794f87ae25b4a6",
         "81527faad6de188f5710b45db777ee9419b5c3ef",
         "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ]
+      ],
+      "revocation_digest": "sha256:07a79f9aaee87c7f9b8d8414cd1ca38d1506e7a89fe78e15faf26264fe7f6be5"
     },
     {
       "environment_id": "staging-02",
