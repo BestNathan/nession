@@ -1,0 +1,13 @@
+# Teach Kustomize about cert-manager's issuer references so the overlay's
+# `nameSuffix` rewrites `Certificate.spec.issuerRef.name` together with the
+# Issuer it points at. Without this, the Issuers are suffixed while their
+# references stay unsuffixed and cert-manager cannot resolve them.
+nameReference:
+  - kind: Issuer
+    group: cert-manager.io
+    version: v1
+    fieldSpecs:
+      - path: spec/issuerRef/name
+        kind: Certificate
+        group: cert-manager.io
+        version: v1

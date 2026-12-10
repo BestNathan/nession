@@ -1,0 +1,62 @@
+# TLS material for the cooperative Server handoff (#5169).
+#
+# The handoff controller and the Agent both verify the Server certificate
+# against a CA bundle (NESSON_HANDOFF_INGRESS_CA / AGENT_SERVER_CA), so the
+# Server Secret must carry a real CA plus a leaf certificate whose SAN is the
+# dedicated ingress Service host. cert-manager issues it in-cluster; no private
+# key is ever committed here.
+#
+# Chain: self-signed Issuer -> CA Certificate (isCA) -> CA Issuer ->
+# server Certificate (dnsName = ingress Service host) in Secret
+# `nession-handoff-tls` (tls.crt, tls.key, ca.crt).
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: handoff-selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: handoff-ca
+spec:
+  isCA: true
+  commonName: nession-staging-01-handoff-ca
+  secretName: nession-handoff-ca
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: handoff-selfsigned
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: handoff-ca-issuer
+spec:
+  ca:
+    secretName: nession-handoff-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: handoff-server
+spec:
+  secretName: nession-handoff-tls
+  duration: 2160h
+  renewBefore: 360h
+  commonName: nession-server-agent-ingress-staging-01-isolated
+  dnsNames:
+    - nession-server-agent-ingress-staging-01-isolated
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  usages:
+    - server auth
+  issuerRef:
+    name: handoff-ca-issuer
+    kind: Issuer
+    group: cert-manager.io

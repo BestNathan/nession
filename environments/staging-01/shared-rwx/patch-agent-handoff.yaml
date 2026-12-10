@@ -1,0 +1,29 @@
+# Phase-1 Agent switch to the dedicated handoff ingress (#5169).
+#
+# The Agent must dial the ingress Service, not the readiness-gated Server
+# Service: the ingress accepts the connection while the candidate runtime is
+# unready and forwards it to the serving writer. This patch lands together with
+# the phase-1 Server patch, because port 18081 starts listening only when the
+# handoff-enabled Server revision runs.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-agent
+          env:
+            - name: AGENT_SERVER_URL
+              value: "wss://nession-server-agent-ingress-staging-01-isolated:18081"
+            - name: AGENT_SERVER_CA
+              value: /etc/nession/handoff-tls/ca.crt
+          volumeMounts:
+            - name: handoff-tls
+              mountPath: /etc/nession/handoff-tls
+              readOnly: true
+      volumes:
+        - name: handoff-tls
+          secret:
+            secretName: nession-handoff-tls

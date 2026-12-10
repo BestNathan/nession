@@ -3,6 +3,8 @@ kind: Kustomization
 
 namespace: nession
 nameSuffix: -staging-01-isolated
+configurations:
+- name-references.yaml
 labels:
 - includeTemplates: true
   pairs:
@@ -13,6 +15,8 @@ resources:
 - access.yaml
 - network.yaml
 - sealed-auth.yaml
+- service-agent-ingress.yaml
+- handoff-tls.yaml
 - storage-bootstrap.yaml
 - storage-mount-diagnostic.yaml
 - storage-mount-proof.yaml
@@ -324,6 +328,8 @@ patches:
     name: nession-ui
 - path: patch-agent.yaml
 - path: patch-server.yaml
+- path: patch-agent-handoff.yaml
+- path: patch-server-handoff-bootstrap.yaml
 - path: credential-references.yaml
 commonAnnotations:
   nession.dev/snapshot-artifact-id: "16303879746"

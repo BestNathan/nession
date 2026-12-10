@@ -1,0 +1,89 @@
+# Phase 1 of the two-phase cooperative Server handoff (#5169).
+#
+# The running Server predates the writer journal. It holds the build-root lock
+# and will never release it, so a RollingUpdate candidate could not claim and
+# could not become ready; Recreate terminates the old process first, then this
+# revision finds an empty journal and claims it with `bootstrap = true`.
+#
+# Instance pair for this rehearsal: A = 6b1f5c1a-f799-46b8-b048-0959756b69a9,
+# peer B = 798f8bda-edf4-4c1e-87a2-e8bba31259d6. Phase 2
+# (patch-server-handoff-rolling.yaml) names the pair the other way round.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          ports:
+            - containerPort: 18081
+              name: agent-ingress
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+                - CHOWN
+                - SETGID
+                - SETUID
+                - NET_BIND_SERVICE
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: TLS_CERT_PATH
+              value: /etc/nession/handoff-tls/tls.crt
+            - name: TLS_KEY_PATH
+              value: /etc/nession/handoff-tls/tls.key
+            - name: NESSION_RUNTIME_HANDOFF_INSTANCE
+              value: "6b1f5c1a-f799-46b8-b048-0959756b69a9"
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE
+              value: "798f8bda-edf4-4c1e-87a2-e8bba31259d6"
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN
+              value: "0.0.0.0:18081"
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND
+              value: "nession-server-staging-01-isolated:18080"
+            - name: NESSION_RUNTIME_HANDOFF_BOOTSTRAP
+              value: "true"
+            - name: NESSION_HANDOFF_INGRESS_CA
+              value: /etc/nession/handoff-tls/ca.crt
+            - name: NESSION_HANDOFF_INGRESS_SERVER_NAME
+              value: "nession-server-agent-ingress-staging-01-isolated"
+            - name: NESSION_HANDOFF_FRONT_DOOR
+              value: "127.0.0.1:443"
+            - name: NESSION_HANDOFF_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NESSION_HANDOFF_REVISION
+              value: "handoff-a"
+            - name: NESSION_HANDOFF_TIMEOUT_SECS
+              value: "300"
+          volumeMounts:
+            - name: handoff-tls
+              mountPath: /etc/nession/handoff-tls
+              readOnly: true
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - /usr/local/bin/nession-server
+                  - --handoff-controller
+                  - --config
+                  - /etc/nession/config.toml
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: 443
+              scheme: HTTPS
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 2
+      volumes:
+        - name: handoff-tls
+          secret:
+            secretName: nession-handoff-tls

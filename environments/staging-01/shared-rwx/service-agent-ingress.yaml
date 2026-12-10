@@ -1,0 +1,31 @@
+# Dedicated Agent reconnect ingress for the cooperative Server handoff (#5169).
+# Base name only: the overlay `nameSuffix` renders
+# `nession-server-agent-ingress-staging-01-isolated`, which is the certificate
+# SAN, the Agent's AGENT_SERVER_URL host and NESSION_HANDOFF_INGRESS_SERVER_NAME.
+# Never hardcode that suffix here or add the suffix twice.
+#
+# publishNotReadyAddresses is deliberate: the candidate ingress must be
+# reachable while its own Rust runtime is still waiting for the release. Its
+# forwarding table comes from the durable writer journal, so a reconnect caught
+# in the transition lands on the active writer instead of being dropped. The
+# normal frontend/MCP Service stays readiness-gated.
+#
+# The selector is pinned to ONE lane: app/component alone also match the
+# production, preprod and base staging Server pods in the shared namespace.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nession-server-agent-ingress
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    app: nession
+    component: server
+    env: staging-01-isolated
+    nession.dev/slot-workload: "true"
+  ports:
+    - name: agent-ingress
+      port: 18081
+      targetPort: 18081
+      protocol: TCP
+  type: ClusterIP
