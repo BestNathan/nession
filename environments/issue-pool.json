@@ -3,55 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "releasing",
-      "owner_issue": 5028,
-      "allocation_id": "333a198a-c882-41bf-bff7-966b3a6f2d7b",
-      "issue_epoch": null,
-      "intent": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "request": {
-          "id": "github:comment:7579694801",
-          "created_at": "2026-12-10T08:15:33Z"
-        }
-      },
-      "credential_digest": "sha256:9bb35fb0177378a71a1843f8f78ec7e11f597b01280a7491cc459ae06165bbd1",
-      "desired": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "manifest_artifact_id": 16303879746,
-        "manifest_artifact_digest": "sha256:2e2471e4dd9dc511f9c0ce0da7bcdcc13c4d9cb329f413f161cfaa294a301aa2",
-        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
-        "image_digests": {
-          "agent": "sha256:c8176199df50fa1642ccfaa7e016e914fa87968d97eff22c958f934cfb9fc45f",
-          "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
-          "ui": "sha256:bac6bc098ecd581b5c35b2ac3af91c59cdb0b0f534a35effecd280802a50364d"
-        }
-      },
-      "desired_request_id": "github:comment:7579694801",
-      "applied_sources": [
-        "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ],
-      "revocation_digest": "sha256:7934ce5f6a969708fcdb76160e08af06cd0b67cc7f60b63df1ffc89f6f1bebd3",
-      "release": {
-        "revision": "9ac978e78267659460195b64410d8482f2e8a975",
-        "cleanup_attempt": 48506356717,
-        "cleanup_deadline": 1796891962,
-        "cleanup_platform_proof": {
-          "repository": "BestNathan/nession",
-          "workflow_id": 447117537,
-          "run_id": 48506356717,
-          "run_attempt": 1,
-          "actor_id": 26139217,
-          "head_sha": "940497dca5217169455c67f2b9566d743986266a",
-          "dispatched_at": "2026-12-10T08:37:26Z",
-          "receipt_sha256": "c2894fd3ca71287d36675c2268412b3fc04b3a2aca0e13d8d21ca5c65d1bbd29",
-          "observed_at": "2026-12-10T08:37:22Z"
-        },
-        "cleanup": {
-          "job_uid": "820dbae9-bdd9-4b75-8b5e-2f02a229506a",
-          "pod_uid": "8afea445-00af-4add-be01-6f21e9bdb611"
-        },
-        "credential_attempt": 48507458577
-      }
+      "state": "free"
     },
     {
       "environment_id": "staging-02",
