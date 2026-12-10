@@ -1,0 +1,30 @@
+apiVersion: builtin
+kind: PatchTransformer
+metadata:
+  name: scope-deployment-identity-annotations
+# The writer adds the snapshot/updated-role identity annotations with
+# Kustomize `commonAnnotations`, which Kustomize also copies into every
+# Deployment PodTemplate. A role-selective apply changes those annotation
+# values; leaving them in a retained role's PodTemplate would change its hash
+# and restart the pods the update must preserve. Keep the annotations on the
+# Deployment metadata (identity readback) and strip them from every
+# PodTemplate. `gitops-commit.sh verify-render-invariance` fails closed if a
+# new identity annotation leaks into a PodTemplate.
+target:
+  group: apps
+  version: v1
+  kind: Deployment
+patch: |-
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: scoped-deployment
+  spec:
+    template:
+      metadata:
+        annotations:
+          nession.dev/snapshot-artifact-id: null
+          nession.dev/updated-roles: null
+          nession.dev/snapshot-artifact-id-agent: null
+          nession.dev/snapshot-artifact-id-server: null
+          nession.dev/snapshot-artifact-id-ui: null
