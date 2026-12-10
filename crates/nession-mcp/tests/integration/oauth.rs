@@ -1529,3 +1529,178 @@ async fn authorize_form_referrer_policy_is_same_origin_while_redirects_and_error
         Some("no-referrer")
     );
 }
+
+#[tokio::test]
+async fn authorize_csp_form_action_allows_only_validated_callback_origin() {
+    let (host, _) = build_oauth_host(false, OAuthStateConfig::default());
+    let challenge = s256_challenge(PKCE_VERIFIER);
+
+    // 1. External HTTPS callback: GET (200) and wrong-token retry POST (401) both emit
+    //    `form-action 'self' https://chatgpt.com` (origin only, no path/wildcard).
+    let expected_https_csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'";
+    let https_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", CLIENT_ID)
+        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "csp-https-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let get_https = host
+        .handle(empty_req(
+            Method::GET,
+            &format!("/oauth/authorize?{https_query}"),
+        ))
+        .await;
+    assert_eq!(get_https.status(), StatusCode::OK);
+    assert_eq!(
+        get_https
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_https_csp)
+    );
+    let cookie = extract_csrf_cookie(&get_https);
+    let html = body_text(get_https).await;
+    let tx_id = extract_hidden_input(&html, "transaction_id");
+    let csrf = extract_hidden_input(&html, "csrf_token");
+
+    let bad_tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("transaction_id", &tx_id)
+        .append_pair("csrf_token", &csrf)
+        .append_pair("token", "wrong-token")
+        .append_pair("action", "approve")
+        .finish();
+    let retry_https = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(bad_tok_form)))
+                .expect("retry req"),
+        )
+        .await;
+    assert_eq!(retry_https.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        retry_https
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_https_csp)
+    );
+
+    // Cancel retains 303 + `Referrer-Policy: no-referrer` and redirects with `error=access_denied`.
+    let cancel_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("transaction_id", &tx_id)
+        .append_pair("csrf_token", &csrf)
+        .append_pair("action", "cancel")
+        .finish();
+    let cancel_resp = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(cancel_form)))
+                .expect("cancel req"),
+        )
+        .await;
+    assert_eq!(cancel_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        cancel_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    let cancel_loc = cancel_resp
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("cancel location");
+    assert!(cancel_loc.contains("error=access_denied"));
+
+    // 2. Loopback RFC 8252 ephemeral port callback: CSP pins exact ephemeral port.
+    let codex_client_id = "https://chatgpt.com/oauth/codex/client.json";
+    let loopback_redirect = "http://127.0.0.1:43210/callback";
+    let expected_loopback_csp = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:43210; frame-ancestors 'none'; base-uri 'none'";
+    let mut fetcher = MockCimdFetcher::with_default_client();
+    fetcher.clients.insert(
+        codex_client_id.to_string(),
+        ClientMetadata {
+            client_id: codex_client_id.to_string(),
+            client_name: Some("Codex CLI".to_string()),
+            redirect_uris: vec!["http://127.0.0.1/callback".to_string()],
+            grant_types: Some(vec![
+                "authorization_code".to_string(),
+                "refresh_token".to_string(),
+            ]),
+            response_types: Some(vec!["code".to_string()]),
+            token_endpoint_auth_method: Some("none".to_string()),
+            token_endpoint_auth_methods_supported: Some(vec!["none".to_string()]),
+        },
+    );
+    let (codex_host, _) =
+        build_oauth_host_with_fetcher(false, OAuthStateConfig::default(), fetcher);
+    let lb_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", codex_client_id)
+        .append_pair("redirect_uri", loopback_redirect)
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "csp-lb-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let get_lb = codex_host
+        .handle(empty_req(
+            Method::GET,
+            &format!("/oauth/authorize?{lb_query}"),
+        ))
+        .await;
+    assert_eq!(get_lb.status(), StatusCode::OK);
+    assert_eq!(
+        get_lb
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some(expected_loopback_csp)
+    );
+
+    // 3. Unregistered/malicious redirect_uri is rejected with 400 plain error (no authorize HTML).
+    let bad_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", CLIENT_ID)
+        .append_pair("redirect_uri", "https://evil.example/cb")
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "csp-bad-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let bad_resp = host
+        .handle(empty_req(
+            Method::GET,
+            &format!("/oauth/authorize?{bad_query}"),
+        ))
+        .await;
+    assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        bad_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+}
