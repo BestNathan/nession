@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
-# Regression tests for scripts/rustc-wrapper.sh.
+# Regression tests for scripts/rustc-wrapper.sh (#5192).
+#
+# The wrapper is the only transparent compiler entry. These tests pin:
+#   * pinned-tool selection (never a PATH sccache);
+#   * per-compile SCCACHE_BASEDIRS + path-sensitive env-deps protection;
+#   * private store/socket/config and remote-backend sanitization;
+#   * CI / explicit opt-out / missing-tool fallback with one bounded notice;
+#   * argument preservation and true compiler exit-code propagation.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -7,48 +14,182 @@ wrapper="$root/scripts/rustc-wrapper.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+repo="$tmp/repo"
+home="$tmp/cache"
+sockdir="$tmp/sock"
 log="$tmp/log"
+err="$tmp/err"
+mkdir -p "$repo/.git" "$home/tool/v0.21.0" "$sockdir" "$tmp/pathbin"
 
-cat >"$tmp/fake-rustc" <<'EOF'
+fake_rustc="$tmp/fake-rustc"
+cat >"$fake_rustc" <<'EOF'
 #!/usr/bin/env bash
-printf 'rustc:%s\n' "$*" >>"$NSESSION_WRAPPER_TEST_LOG"
+printf 'rustc-pid=%s\n' "$$" >>"$NSESSION_WRAPPER_TEST_LOG"
+for arg in "$@"; do printf 'rustc-arg=<<%s>>\n' "$arg" >>"$NSESSION_WRAPPER_TEST_LOG"; done
+if [ "${NSESSION_WRAPPER_TEST_FAIL:-0}" = "1" ]; then
+  echo "fake rustc: deliberate failure" >&2
+  exit 42
+fi
+exit 0
 EOF
-chmod +x "$tmp/fake-rustc"
+chmod +x "$fake_rustc"
 
-cat >"$tmp/sccache" <<'EOF'
+tool="$home/tool/v0.21.0/sccache"
+cat >"$tool" <<'EOF'
 #!/usr/bin/env bash
-printf 'sccache:%s\n' "$*" >>"$NSESSION_WRAPPER_TEST_LOG"
-"$@"
+{
+  printf 'tool-called=%s\n' "$1"
+  printf 'basedirs=<<%s>>\n' "${SCCACHE_BASEDIRS-unset}"
+  printf 'basedirs_verbatim=<<%s>>\n' "${SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS-unset}"
+  printf 'allow_incremental=<<%s>>\n' "${SCCACHE_ALLOW_INCREMENTAL-unset}"
+  printf 'ignore_io=<<%s>>\n' "${SCCACHE_IGNORE_SERVER_IO_ERROR-unset}"
+  printf 'server_uds=<<%s>>\n' "${SCCACHE_SERVER_UDS-unset}"
+  printf 'cache_dir=<<%s>>\n' "${SCCACHE_DIR-unset}"
+  printf 'cache_size=<<%s>>\n' "${SCCACHE_CACHE_SIZE-unset}"
+  printf 'conf=<<%s>>\n' "${SCCACHE_CONF-unset}"
+  printf 'bucket=<<%s>>\n' "${SCCACHE_BUCKET-unset}"
+  printf 'server_port=<<%s>>\n' "${SCCACHE_SERVER_PORT-unset}"
+} >>"$NSESSION_WRAPPER_TEST_LOG"
+rustc=$1
+shift
+exec "$rustc" "$@"
 EOF
-chmod +x "$tmp/sccache"
+chmod +x "$tool"
 
-assert_line() {
-  expected=$1
-  actual=$(cat "$log")
-  if [ "$actual" != "$expected" ]; then
-    echo "rustc-wrapper selftest failed" >&2
-    echo "  expected: $expected" >&2
-    echo "  actual:   $actual" >&2
-    echo "  Fix: keep local/CI selection logic in scripts/rustc-wrapper.sh consistent" >&2
-    exit 1
-  fi
+# A PATH sccache must never be selected by the wrapper.
+cat >"$tmp/pathbin/sccache" <<'EOF'
+#!/usr/bin/env bash
+echo "PATH-SCCACHE-CALLED" >>"$NSESSION_WRAPPER_TEST_LOG"
+exit 99
+EOF
+chmod +x "$tmp/pathbin/sccache"
+
+fail() {
+  echo "rustc-wrapper selftest failed: $1" >&2
+  echo "  Fix: keep scripts/rustc-wrapper.sh + scripts/lib/local-build-cache.sh consistent" >&2
+  if [ -f "$err" ]; then sed 's/^/  stderr: /' "$err" >&2; fi
+  if [ -f "$log" ]; then sed 's/^/  log: /' "$log" >&2; fi
+  exit 1
 }
 
-: >"$log"
-PATH="$tmp:/usr/bin:/bin" CI=false GITHUB_ACTIONS=false NSESSION_WRAPPER_TEST_LOG="$log" "$wrapper" "$tmp/fake-rustc" --crate-name demo
-assert_line "sccache:$tmp/fake-rustc --crate-name demo
-rustc:--crate-name demo"
+contains() { # $1 file, $2 needle, $3 label
+  grep -Fq -- "$2" "$1" || fail "$3 (missing [$2])"
+}
+not_contains() { # $1 file, $2 needle, $3 label
+  if grep -Fq -- "$2" "$1"; then fail "$3 (unexpected [$2])"; fi
+}
+count_contains() { # $1 file, $2 needle
+  local n
+  n=$(grep -Fc -- "$2" "$1" 2>/dev/null || true)
+  printf '%s' "${n:-0}"
+}
 
-: >"$log"
-PATH="$tmp:/usr/bin:/bin" CI=true NSESSION_WRAPPER_TEST_LOG="$log" "$wrapper" "$tmp/fake-rustc" --crate-name demo
-assert_line "rustc:--crate-name demo"
+canonical_repo=$( cd "$repo" && pwd -P )
 
-: >"$log"
-PATH="/usr/bin:/bin" CI=false GITHUB_ACTIONS=false NSESSION_WRAPPER_TEST_LOG="$log" "$wrapper" "$tmp/fake-rustc" --crate-name demo
-assert_line "rustc:--crate-name demo"
+# GitHub Actions exports CI=true and GITHUB_ACTIONS=true to every step; the
+# wrapper bypasses the cache there by design. Clear both so only the explicit
+# bypass cases below (whose assignments come later and win) can trigger it.
+run() { # remaining args are env assignments
+  : >"$log"
+  : >"$err"
+  set +e
+  env CI= GITHUB_ACTIONS= \
+    PATH="$tmp/pathbin:/usr/bin:/bin" \
+    NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
+    NSESSION_BUILD_CACHE_HOME="$home" \
+    NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
+    TMPDIR="$tmp" \
+    NSESSION_WRAPPER_TEST_LOG="$log" \
+    "$@" \
+    "$wrapper" "$fake_rustc" --crate-name demo "arg with space" >/dev/null 2>"$err"
+  rc=$?
+  set -e
+}
 
-: >"$log"
-PATH="$tmp:/usr/bin:/bin" CI=false GITHUB_ACTIONS=false NSESSION_DISABLE_SCCACHE=1 NSESSION_WRAPPER_TEST_LOG="$log" "$wrapper" "$tmp/fake-rustc" --crate-name demo
-assert_line "rustc:--crate-name demo"
+# --- 1. pinned tool, dynamic basedirs, private layout, sanitized env ---------
+SCCACHE_BUCKET=inherited-bucket SCCACHE_SERVER_PORT=4999 run
+[ "$rc" -eq 0 ] || fail "local pinned-tool invocation exited $rc"
+contains "$log" "tool-called=$fake_rustc" "the pinned tool was not invoked with rustc"
+contains "$log" "basedirs=<<$canonical_repo>>" "SCCACHE_BASEDIRS is not the canonical checkout root"
+contains "$log" "basedirs_verbatim=<<CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH>>" "path-sensitive env deps are not verbatim"
+contains "$log" "allow_incremental=<<1>>" "default incremental bypass is not 1"
+contains "$log" "ignore_io=<<1>>" "supported fail-open is not enabled"
+contains "$log" "server_uds=<<$sockdir/" "the private UDS is not selected"
+contains "$log" "/v0.21.0/artifacts>>" "the store is not versioned under the private cache home"
+contains "$log" "/v0.21.0/runtime/config.toml>>" "the project-only config is not selected"
+contains "$log" "cache_size=<<10G>>" "default cache size is not 10G"
+contains "$log" "bucket=<<unset>>" "an inherited remote bucket was not sanitized"
+contains "$log" "server_port=<<unset>>" "an inherited global server port was not sanitized"
+contains "$log" "rustc-arg=<<--crate-name>>" "rustc arguments were not preserved"
+contains "$log" "rustc-arg=<<arg with space>>" "an argument containing a space was not preserved"
+not_contains "$log" "PATH-SCCACHE-CALLED" "a PATH sccache was invoked instead of the pinned tool"
+[ -d "$sockdir" ] || fail "the private socket directory was not created"
+[ -d "$home" ] || fail "the private cache home was not created"
 
-echo "rustc wrapper selftest OK ✓ local sccache + CI/no-sccache fallbacks"
+# --- 2. CARGO_TARGET_DIR is an explicitly qualified second basedir ----------
+CARGO_TARGET_DIR="$tmp/private-target" run
+[ "$rc" -eq 0 ] || fail "CARGO_TARGET_DIR invocation exited $rc"
+contains "$log" "basedirs=<<$canonical_repo:$tmp/private-target>>" "CARGO_TARGET_DIR was not added as a basedir"
+
+# --- 3. CI and explicit opt-out bypass even with the tool installed ---------
+run CI=true
+[ "$rc" -eq 0 ] || fail "CI bypass exited $rc"
+not_contains "$log" "tool-called=" "CI did not bypass the pinned tool"
+contains "$log" "rustc-arg=<<--crate-name>>" "CI bypass did not run rustc"
+
+run GITHUB_ACTIONS=true
+[ "$rc" -eq 0 ] || fail "GITHUB_ACTIONS bypass exited $rc"
+not_contains "$log" "tool-called=" "GITHUB_ACTIONS did not bypass the pinned tool"
+
+run NSESSION_DISABLE_SCCACHE=1
+[ "$rc" -eq 0 ] || fail "explicit opt-out exited $rc"
+not_contains "$log" "tool-called=" "NSESSION_DISABLE_SCCACHE=1 did not bypass the pinned tool"
+
+# --- 4. compiler failures stay compiler failures ----------------------------
+run NSESSION_WRAPPER_TEST_FAIL=1
+[ "$rc" -eq 42 ] || fail "compiler exit 42 was turned into $rc"
+contains "$err" "fake rustc: deliberate failure" "compiler stderr was not propagated"
+contains "$log" "tool-called=" "the failure did not go through the pinned tool"
+
+# --- 5. missing pinned tool: plain rustc + one bounded notice ---------------
+rm -f "$tool"
+: >"$err"
+set +e
+env CI= GITHUB_ACTIONS= \
+  PATH="$tmp/pathbin:/usr/bin:/bin" \
+  NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
+  NSESSION_BUILD_CACHE_HOME="$home" \
+  NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
+  TMPDIR="$tmp" NSESSION_WRAPPER_TEST_LOG="$log" \
+  "$wrapper" "$fake_rustc" --crate-name demo >/dev/null 2>>"$err"
+rc1=$?
+env CI= GITHUB_ACTIONS= \
+  PATH="$tmp/pathbin:/usr/bin:/bin" \
+  NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
+  NSESSION_BUILD_CACHE_HOME="$home" \
+  NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
+  TMPDIR="$tmp" NSESSION_WRAPPER_TEST_LOG="$log" \
+  "$wrapper" "$fake_rustc" --crate-name demo >/dev/null 2>>"$err"
+rc2=$?
+set -e
+[ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] || fail "missing-tool fallback did not run rustc (rc=$rc1/$rc2)"
+[ "$(count_contains "$err" 'pinned sccache 0.21.0 is not installed')" -eq 1 ] \
+  || fail "the missing-tool notice was not emitted exactly once per Cargo process"
+
+# --- 6. invalid overrides fail closed with a diagnostic ---------------------
+# The tool is still absent; invalid values must be rejected before any tool
+# lookup so the diagnostic names the actual problem. Clear the one-notice stamp
+# so each distinct bypass reason can be asserted.
+rm -f "$tmp"/nession-build-cache-notice.*
+run NSESSION_BUILD_CACHE_HOME=relative/cache
+[ "$rc" -eq 0 ] || fail "invalid cache home did not fall back to rustc"
+contains "$err" "NSESSION_BUILD_CACHE_HOME must be an absolute path" "invalid cache home diagnostic missing"
+not_contains "$log" "tool-called=" "invalid cache home still used the cache"
+
+rm -f "$tmp"/nession-build-cache-notice.*
+run NSESSION_BUILD_CACHE_INCREMENTAL=unsupported
+[ "$rc" -eq 0 ] || fail "invalid incremental policy did not fall back to rustc"
+contains "$err" "NSESSION_BUILD_CACHE_INCREMENTAL must be 1 or cache" "invalid incremental diagnostic missing"
+not_contains "$log" "tool-called=" "invalid incremental policy still used the cache"
+
+echo "rustc wrapper selftest OK ✓ pinned tool, dynamic basedirs, isolation, sanitization, bypass, exit codes"

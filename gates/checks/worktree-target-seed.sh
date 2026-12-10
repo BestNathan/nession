@@ -16,6 +16,7 @@ GATE_INPUTS=(
   '.claude/hooks/create-worktree.sh'
   'scripts/build-cache-status-selftest.sh'
   'scripts/build-cache-status.sh'
+  'scripts/lib/local-build-cache.sh'
   'scripts/seed-worktree-base-selftest.sh'
   'scripts/seed-worktree-base.sh'
   'scripts/seed-worktree-target-selftest.sh'
