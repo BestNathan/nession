@@ -7,9 +7,8 @@ import { requireIssueEnvironmentTopology } from './development-environment-topol
 import {
   CLEANUP_FENCE, CLEANUP_FIELD_REFS, verifyIssueCleanupEgress, verifyIssueEnvironmentQuiescence,
 } from './issue-environment-cleanup-observe.mjs';
+import { ISSUE_ENVIRONMENT_TOOL_IMAGE } from './issue-environment-image.mjs';
 import { validatePool } from './issue-environment-lifecycle.mjs';
-
-const image = 'ghcr.io/bestnathan/nession@sha256:b558135c30be6070669fc1bbbfe89307e040509b11cec035f63b7a508e9dd4f8';
 const cleanupCommand = ['/bin/sh', '-ec'];
 function cleanupArgs(scope, deadline) {
   return [[
@@ -93,7 +92,7 @@ export function renderIssueEnvironmentCleanupJob(input) {
           enableServiceLinks: false, nodeSelector: { 'kubernetes.io/arch': 'amd64', 'kubernetes.io/os': 'linux' },
           securityContext: { runAsUser: 0, runAsGroup: 0, seccompProfile: { type: 'RuntimeDefault' } },
           containers: [{
-            name: 'cleanup', image, command: cleanupCommand, args: cleanupArgs(scope, deadline), terminationMessagePolicy: 'File',
+            name: 'cleanup', image: ISSUE_ENVIRONMENT_TOOL_IMAGE, command: cleanupCommand, args: cleanupArgs(scope, deadline), terminationMessagePolicy: 'File',
             env: Object.entries(CLEANUP_FIELD_REFS)
               .map(([name, fieldPath]) => ({ name, valueFrom: { fieldRef: { fieldPath } } })),
             resources: {
