@@ -188,9 +188,9 @@ export function snapshotOverlayReference(overlay, text) {
     /^  nession\.dev\/updated-roles: "?([a-z]+(?:,[a-z]+)*)"?$/gm)];
   if (updatedAnnotations.length > 1) fail('snapshot overlay declares duplicate updated-role annotations');
   // An updated-roles annotation makes the overlay role-selective even when a
-  // rollback returns every role to one shared snapshot artifact: `mixed` only
-  // reports distinct artifact groups, while `selective` reports the explicit
-  // updated/retained selection the receipt must preserve.
+  // rollback returns every role to one shared snapshot artifact. The explicit
+  // updated/retained selection is what the component receipt must preserve;
+  // the artifact groups alone cannot express it.
   const selective = updatedAnnotations.length === 1;
   let updatedRoles = null;
   if (selective) {

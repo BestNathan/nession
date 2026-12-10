@@ -1270,7 +1270,7 @@ function selfTest() {
   assert.deepEqual(staging01Receipt.role_contract.roles, CORE_ROLES);
 
   // #5169: role-selective component attestation through the collector. The
-  // mixed overlay must be bound to authenticated component provenance; a
+  // selective overlay must be bound to authenticated component provenance; a
   // missing or mismatched component fails closed before any receipt.
   const componentUpdatedSha = 'abcdef1' + 'a'.repeat(33);
   const componentRetainedSha = '0'.repeat(7) + 'd'.repeat(33);
