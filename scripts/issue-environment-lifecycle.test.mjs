@@ -196,6 +196,28 @@ test('a role-selective deploy retains the prior authenticated component identity
   assert.equal(thirdApplied.slot.desired.components.agent.artifact_id, thirdSnapshot.artifact_id);
   assert.equal(thirdApplied.slot.desired.components.server.artifact_id, snapshot.artifact_id);
   assert.equal(thirdApplied.slot.desired.components.ui.artifact_id, baselineSnapshot.artifact_id);
+  // Rollback: the Server returns to its own prior verified artifact (the
+  // baseline build) while every retained role keeps its identity exactly.
+  // The updated Server may share a retained role's artifact; its identity is
+  // never inferred from the retained Agent's source SHA.
+  const rollbackFacts = { issue: issue(41), allocation_id, source_sha: A, request: request(483, '13') };
+  const rollbackRequested = transition(thirdApplied.slots, {
+    ...rollbackFacts, action: 'request-deploy', roles: ['server'],
+  });
+  const rollbackApplied = transition(rollbackRequested.slots, {
+    ...rollbackFacts, action: 'apply-deploy', snapshot: baselineSnapshot, roles: ['server'],
+  });
+  assert.deepEqual(rollbackApplied.slot.desired.updated_roles, ['server']);
+  assert.equal(rollbackApplied.slot.desired.source_sha, A);
+  assert.equal(rollbackApplied.slot.desired.manifest_artifact_id, baselineSnapshot.artifact_id);
+  assert.equal(rollbackApplied.slot.desired.components.server.artifact_id, baselineSnapshot.artifact_id);
+  assert.equal(rollbackApplied.slot.desired.components.server.source_sha, A);
+  assert.equal(rollbackApplied.slot.desired.components.agent.artifact_id, thirdSnapshot.artifact_id);
+  assert.equal(rollbackApplied.slot.desired.components.ui.artifact_id, baselineSnapshot.artifact_id);
+  assert.deepEqual(rollbackApplied.slot.applied_sources, [A, B]);
+  // The stored rollback state is a valid pool, not only a transition result.
+  assert.equal(transition(rollbackApplied.slots, { action: 'status', issue: issue(41) }).result,
+    'allocated');
 });
 
 test('reconciliation finds missed closes and rechecks the Issue and allocation before releasing', async () => {

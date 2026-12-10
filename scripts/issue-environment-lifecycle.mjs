@@ -203,8 +203,9 @@ function snapshotIdentity(slot, sourceSha, snapshot, rolesInput) {
     const retained = prior[role];
     check(validComponent(retained, role),
       'retained ' + role + ' has no authenticated component identity');
-    check(retained.artifact_id !== snapshot.artifact_id,
-      'retained ' + role + ' must keep a distinct snapshot artifact');
+    // A rollback may return the updated role to the same authenticated artifact
+    // the retained roles still hold. Retained roles keep their prior component
+    // identity exactly; no distinctness between role artifacts is required.
     components[role] = { ...retained };
   }
   return {

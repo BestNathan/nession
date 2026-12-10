@@ -11,6 +11,8 @@ const assert = require('node:assert/strict');
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const EXECUTION = /^[a-f0-9]{64}$/;
+const REQUEST = /^github:(?:comment|run):[1-9][0-9]{0,15}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CORE_ROLES = ['agent', 'server', 'ui'];
 
 function deploymentSnapshot() {
@@ -89,6 +91,129 @@ function issueDeployment(record, label) {
   return workloads;
 }
 
+// Each deployment record carries the component identities it attested. A
+// uniform legacy record has none; callers treat that as "identity unavailable"
+// and fall back to the pod-level continuity facts.
+function recordComponents(record, label) {
+  if (record.components === undefined) return null;
+  assert.ok(Array.isArray(record.components), label + ' deployment components are invalid');
+  const components = new Map();
+  for (const component of record.components) {
+    assert.ok(component && typeof component === 'object', label + ' deployment component is invalid');
+    assert.ok(CORE_ROLES.includes(component.role), label + ' deployment component role is invalid');
+    assert.equal(components.has(component.role), false, label + ' contains a duplicate component role');
+    assert.equal(typeof component.retained, 'boolean', label + ' ' + component.role + ' retained flag is invalid');
+    assert.match(String(component.source_sha ?? ''), SHA, label + ' ' + component.role + ' source is invalid');
+    assert.match(String(component.build_config_digest ?? ''), DIGEST,
+      label + ' ' + component.role + ' build config digest is invalid');
+    assert.ok(Number.isSafeInteger(component.artifact_id) && component.artifact_id > 0,
+      label + ' ' + component.role + ' artifact id is invalid');
+    components.set(component.role, component);
+  }
+  return components;
+}
+
+// The Server's own earlier authenticated identities for the updated role.
+// Rollback proof reads this history instead of inferring the Server's target
+// from whatever source SHA the retained Agent still runs.
+function componentHistory(snapshot, role) {
+  const history = snapshot.component_history;
+  if (history === undefined) return [];
+  assert.ok(history && typeof history === 'object' && !Array.isArray(history),
+    'deployment component history is invalid');
+  const entries = history[role];
+  if (entries === undefined) return [];
+  assert.ok(Array.isArray(entries), role + ' deployment component history is invalid');
+  return entries.map((entry) => {
+    assert.ok(entry && typeof entry === 'object' && !Array.isArray(entry),
+      role + ' deployment component history entry is invalid');
+    assert.match(String(entry.source_sha ?? ''), SHA, role + ' history source is invalid');
+    assert.match(String(entry.build_config_digest ?? ''), DIGEST, role + ' history config digest is invalid');
+    assert.ok(Number.isSafeInteger(entry.artifact_id) && entry.artifact_id > 0,
+      role + ' history artifact id is invalid');
+    assert.match(String(entry.artifact_digest ?? ''), DIGEST, role + ' history artifact digest is invalid');
+    assert.match(String(entry.image_digest ?? ''), DIGEST, role + ' history image digest is invalid');
+    assert.match(String(entry.execution_id ?? ''), EXECUTION, role + ' history execution id is invalid');
+    assert.ok(Number.isFinite(Date.parse(entry.observed_at)), role + ' history observation time is invalid');
+    assert.match(String(entry.request_id ?? ''), REQUEST, role + ' history request is invalid');
+    return entry;
+  });
+}
+
+// The managed Issue lane's measured shared claim. The trust boundary already
+// binds every field to the registered topology; the Case re-checks the shape
+// and the RWX/Bound guarantee so the evidence is explicit.
+function deploymentStorage(snapshot) {
+  const storage = snapshot.storage;
+  assert.ok(storage && typeof storage === 'object' && !Array.isArray(storage),
+    'deployment binding has no shared storage identity');
+  assert.equal(storage.schema_version, 1, 'shared storage schema is invalid');
+  assert.equal(storage.kind, 'nession_issue_storage_observation',
+    'shared storage kind is invalid');
+  assert.equal(storage.phase, 'Bound', 'shared storage claim is not Bound');
+  assert.match(String(storage.claim ?? ''), /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/,
+    'shared storage claim name is invalid');
+  assert.match(String(storage.claim_uid ?? ''), UUID,
+    'shared storage claim UID is invalid');
+  assert.match(String(storage.volume_name ?? ''), /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/,
+    'shared storage volume name is invalid');
+  assert.match(String(storage.volume_uid ?? ''), UUID,
+    'shared storage volume UID is invalid');
+  assert.ok(Array.isArray(storage.access_modes) && storage.access_modes.includes('ReadWriteMany'),
+    'shared storage claim is not ReadWriteMany');
+  return storage;
+}
+
+// The sampled rollout series for every registered workload. Samples carry the
+// Deployment strategy/replica counts and the pods owned by each Deployment, so
+// old/new overlap, cold pull, readiness transitions and retained-pod
+// continuity are measured from the trusted observer instead of assumed.
+function rolloutSamples(snapshot) {
+  const rollout = snapshot.rollout;
+  assert.ok(rollout && typeof rollout === 'object' && !Array.isArray(rollout),
+    'deployment binding has no sampled rollout observation');
+  assert.equal(rollout.schema_version, 1, 'rollout observation schema is invalid');
+  assert.equal(rollout.kind, 'nession_rollout_observation', 'rollout observation kind is invalid');
+  assert.ok(Array.isArray(rollout.samples) && rollout.samples.length > 0,
+    'deployment binding has no rollout samples');
+  return rollout.samples.map((sample) => {
+    assert.ok(sample && typeof sample === 'object' && !Array.isArray(sample),
+      'rollout sample is invalid');
+    assert.ok(Number.isFinite(Date.parse(sample.at)), 'rollout sample time is invalid');
+    assert.ok(Array.isArray(sample.workloads), 'rollout sample workloads are missing');
+    const workloads = new Map();
+    for (const workload of sample.workloads) {
+      assert.ok(workload && typeof workload === 'object', 'rollout workload is invalid');
+      assert.ok(CORE_ROLES.includes(workload.role), 'rollout workload role is not registered');
+      assert.equal(workloads.has(workload.role), false, 'rollout sample duplicates a role');
+      assert.ok(Number.isSafeInteger(workload.generation) && workload.generation > 0,
+        workload.role + ' rollout generation is invalid');
+      assert.ok(['RollingUpdate', 'Recreate'].includes(workload.strategy?.type),
+        workload.role + ' rollout strategy is invalid');
+      assert.ok(Array.isArray(workload.pods), workload.role + ' rollout pods are missing');
+      const pods = workload.pods.map((pod) => {
+        assert.ok(pod && typeof pod === 'object', 'rollout pod is invalid');
+        assert.ok(Number.isFinite(Date.parse(pod.created_at)), 'rollout pod creation is invalid');
+        assert.equal(typeof pod.ready, 'boolean', 'rollout pod readiness is invalid');
+        assert.ok(['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown'].includes(pod.phase),
+          'rollout pod phase is invalid');
+        assert.ok(pod.digest === null || DIGEST.test(pod.digest), 'rollout pod digest is invalid');
+        return pod;
+      });
+      workloads.set(workload.role, { ...workload, pods });
+    }
+    assert.deepEqual([...workloads.keys()].sort(), [...CORE_ROLES].sort(),
+      'rollout sample does not cover the registered workloads');
+    return { at: sample.at, attempt: sample.attempt, workloads };
+  });
+}
+
+function rolloutWorkload(sample, role) {
+  const workload = sample.workloads.get(role);
+  assert.ok(workload, 'rollout sample is missing the ' + role + ' workload');
+  return workload;
+}
+
 function identityEvidence(components) {
   return CORE_ROLES.map((role) => {
     const component = components.get(role);
@@ -125,5 +250,7 @@ function run(verify) {
 }
 
 module.exports = {
-  CORE_ROLES, componentMap, deploymentSnapshot, identityEvidence, issueDeployment, pending, run,
+  CORE_ROLES, componentHistory, componentMap, deploymentSnapshot, deploymentStorage,
+  identityEvidence, issueDeployment, pending, recordComponents, rolloutSamples,
+  rolloutWorkload, run,
 };

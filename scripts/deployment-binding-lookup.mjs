@@ -30,11 +30,82 @@ function fail(message) {
 function issueDeploymentOf(candidate) {
   return {
     ...candidate.item.issue_deployment,
+    ...(candidate.item.components ? {
+      // Each deployment record carries the role identities it actually
+      // attested, so continuity can compare components rather than only pods.
+      components: candidate.item.components.map(({ role, source_sha, build_config_digest, artifact_id, retained }) =>
+        ({ role, source_sha, build_config_digest, artifact_id, retained })),
+    } : {}),
     execution_id: candidate.execution_id,
     observed_at: candidate.item.observed_at,
     run_id: candidate.source.run_id,
     run_attempt: candidate.source.run_attempt,
   };
+}
+
+// One role's authenticated identity inside a stored deployment record. A
+// uniform snapshot record identifies every role by its primary build; a
+// role-selective record names each role's own component.
+function componentIdentity(item, roleName) {
+  const image = item.images.find((entry) => entry.role === roleName);
+  if (!image) return null;
+  if (item.components) {
+    const component = item.components.find((entry) => entry.role === roleName);
+    if (!component) return null;
+    return {
+      source_sha: component.source_sha,
+      build_config_digest: component.build_config_digest,
+      artifact_id: component.artifact_id,
+      artifact_digest: component.build.artifact_digest,
+      image_digest: image.pinned_digest ?? image.digest,
+    };
+  }
+  if (item.build?.kind !== 'nession_snapshot_build_source') return null;
+  return {
+    source_sha: item.source_sha,
+    build_config_digest: item.build.build_config_digest,
+    artifact_id: item.build.artifact_id,
+    artifact_digest: item.build.artifact_digest,
+    image_digest: image.pinned_digest ?? image.digest,
+  };
+}
+
+// The updated roles' own earlier authenticated identities for this fenced
+// Issue allocation. A rollback to the Server's previous verified deployment
+// identity is proven from this history; it is never inferred from whatever
+// source SHA a retained role happens to keep.
+function componentHistory(chosen, candidates) {
+  if (!chosen.item.components || !chosen.item.issue_deployment) return undefined;
+  const issue = chosen.item.issue_deployment;
+  const updatedRoles = chosen.item.components
+    .filter((entry) => !entry.retained).map((entry) => entry.role);
+  const earlier = candidates.filter((candidate) => candidate.overlay === chosen.overlay &&
+    candidate.observedAt < chosen.observedAt && candidate.item.issue_deployment &&
+    candidate.item.issue_deployment.issue_number === issue.issue_number &&
+    candidate.item.issue_deployment.allocation_id === issue.allocation_id &&
+    candidate.item.issue_deployment.request_id !== issue.request_id)
+    .sort((a, b) => b.observedAt - a.observedAt);
+  const history = {};
+  for (const candidate of earlier) {
+    for (const roleName of updatedRoles) {
+      const identity = componentIdentity(candidate.item, roleName);
+      if (!identity) continue;
+      const entries = (history[roleName] ??= []);
+      // Keep the newest occurrence of each distinct authenticated identity.
+      if (entries.some((entry) => entry.source_sha === identity.source_sha &&
+          entry.artifact_id === identity.artifact_id && entry.image_digest === identity.image_digest)) {
+        continue;
+      }
+      if (entries.length >= 10) continue;
+      entries.push({
+        ...identity,
+        observed_at: candidate.item.observed_at,
+        request_id: candidate.item.issue_deployment.request_id,
+        execution_id: candidate.execution_id,
+      });
+    }
+  }
+  return history;
 }
 
 function previousIssueDeployment(chosen, candidates) {
@@ -58,6 +129,7 @@ function priorIssueAllocation(chosen, candidates) {
 }
 
 function bindingOf(chosen, candidates = []) {
+  const history = componentHistory(chosen, candidates);
   return {
     environment_id: chosen.item.environment_id,
     attested: true,
@@ -80,6 +152,23 @@ function bindingOf(chosen, candidates = []) {
           // receipt's primary source.
           components: chosen.item.components.map(({ role, source_sha, build_config_digest, artifact_id, retained, build }) =>
             ({ role, source_sha, build_config_digest, artifact_id, retained, build: { ...build } })),
+          ...(history ? { component_history: history } : {}),
+        } : {}),
+        // The managed Issue lane's measured shared claim and rollout series.
+        // The Case decides what the series means; the binding only carries the
+        // already-validated observations.
+        ...(chosen.item.storage ? { storage: { ...chosen.item.storage } } : {}),
+        ...(chosen.item.rollout_observation ? {
+          rollout: {
+            ...chosen.item.rollout_observation,
+            samples: chosen.item.rollout_observation.samples.map((sample) => ({
+              ...sample,
+              workloads: sample.workloads.map((workload) => ({
+                ...workload, strategy: { ...workload.strategy },
+                pods: workload.pods.map((pod) => ({ ...pod })),
+              })),
+            })),
+          },
         } : {}),
         ...(chosen.item.issue_deployment ? {
           issue_deployment: issueDeploymentOf(chosen),
@@ -428,8 +517,33 @@ function storedComponentRecord({ runId = 400, updatedSha = 'a'.repeat(40), retai
       };
     }),
   };
+  const storage = {
+    schema_version: 1, kind: 'nession_issue_storage_observation',
+    claim: SHARED_RWX_STAGING_01.claim, claim_uid: SHARED_RWX_STAGING_01.claim_uid,
+    volume_name: SHARED_RWX_STAGING_01.volume_name,
+    volume_uid: SHARED_RWX_STAGING_01.volume_uid,
+    phase: 'Bound', access_modes: ['ReadWriteMany'],
+  };
+  const rolloutObservation = {
+    schema_version: 1, kind: 'nession_rollout_observation',
+    samples: [{
+      at: '2026-10-25T03:59:50.000Z', attempt: 1,
+      workloads: ['agent', 'server', 'ui'].map((role) => ({
+        role, name: overlay.expected_workloads[role], uid: 'uid-' + role,
+        generation: 7, observed_generation: 7, replicas: 1, ready_replicas: 1,
+        available_replicas: 1, updated_replicas: 1,
+        strategy: { type: 'RollingUpdate', max_surge: '1', max_unavailable: '0' },
+        pods: [{
+          name: 'pod-' + role, uid: 'pod-' + role,
+          created_at: '2026-10-25T03:00:00.000Z', deleted_at: null,
+          ready: true, phase: 'Running', reason: null, digest: null,
+        }],
+      })),
+    }],
+  };
   const receipt = attestDeployment({
     overlay, provenance, gitopsRevision: 'b'.repeat(40), observation, updatedRoles: ['server'],
+    storage, rolloutObservation,
   });
   return enrichReceipt(receipt, {
     source: { repository: 'BestNathan/nession', run_id: runId, run_attempt: 1, workflow_id: 42,
@@ -486,6 +600,16 @@ function selfTest() {
       ['ui', true, 'd'.repeat(40)]]);
   assert.equal(componentBinding.snapshot.components[1].artifact_id, 900);
   assert.equal(componentBinding.snapshot.components[0].artifact_id, 800);
+  assert.equal(componentBinding.snapshot.storage.claim_uid, SHARED_RWX_STAGING_01.claim_uid);
+  assert.equal(componentBinding.snapshot.storage.volume_uid, SHARED_RWX_STAGING_01.volume_uid);
+  assert.equal(componentBinding.snapshot.rollout.samples.length, 1);
+  assert.deepEqual(componentBinding.snapshot.rollout.samples[0].workloads
+    .map((entry) => [entry.role, entry.strategy.type, entry.strategy.max_surge,
+      entry.strategy.max_unavailable]), [
+    ['agent', 'RollingUpdate', '1', '0'],
+    ['server', 'RollingUpdate', '1', '0'],
+    ['ui', 'RollingUpdate', '1', '0'],
+  ]);
   assert.equal(componentBinding.source_sha, 'a'.repeat(40));
 
   // A newer record for the same SHA wins.
@@ -598,6 +722,97 @@ function selfTest() {
   const matchingBoth = { path: path101, record: storedRecord({ runId: 101, sourceSha: isolatedSha }) };
   assert.throws(() => selectFreshDeploymentBinding({ environmentId: 'staging-01', sourceSha: isolatedSha,
     records: [isolated, matchingBoth] }), /ambiguous deployment topology/);
+
+  // #5169 rollback: the binding exposes the updated Server's own earlier
+  // authenticated identities for the same fenced allocation. A uniform
+  // baseline record contributes its role identity; the retained Agent's
+  // source is irrelevant to the rollback target.
+  const historyIssue = 5169;
+  const historyAllocation = '75d514b2-0a0d-4f08-b494-485bf71e858e';
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  const historyBuild = (sourceSha, artifactId, seed) => ({
+    schema_version: 1, kind: 'nession_snapshot_build_source', repository: 'BestNathan/nession',
+    source_sha: sourceSha, build_config_digest: 'sha256:' + seed.repeat(64),
+    run_id: 900, run_attempt: 1, workflow_id: 9, event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: 'c'.repeat(40), path: '.github/workflows/release-snapshot.yml',
+    artifact_id: artifactId, artifact_name: 'snapshot',
+    artifact_digest: 'sha256:' + seed.repeat(64), provenance_sha256: seed.repeat(64),
+  });
+  const historyComponent = (role, sourceSha, artifactId, seed, retained) => ({
+    role, source_sha: sourceSha, build_config_digest: 'sha256:' + seed.repeat(64),
+    artifact_id: artifactId, retained, build: historyBuild(sourceSha, artifactId, seed),
+  });
+  const historyItem = ({ sourceSha, observedAt, requestId, components, build, serverSeed }) => ({
+    schema_version: 2,
+    environment_id: 'staging-01',
+    namespace: SHARED_RWX_STAGING_01.namespace,
+    role_contract: { schema_version: 1, roles: ['agent', 'server', 'ui'],
+      overlays: [SHARED_RWX_STAGING_01.overlay_path] },
+    gitops_revision: 'c'.repeat(40),
+    observed_at: observedAt,
+    source_sha: sourceSha,
+    ...(build ? { build } : {}),
+    ...(components ? { components } : {}),
+    images: ['agent', 'server', 'ui'].map((role) => ({
+      role,
+      digest: 'sha256:' + (role === 'server' ? serverSeed : role === 'agent' ? '1' : '3').repeat(64),
+      pinned_digest: 'sha256:' + (role === 'server' ? serverSeed : role === 'agent' ? '1' : '3').repeat(64),
+    })),
+    workloads: ['agent', 'server', 'ui'].map((role) => ({
+      role, uid: 'uid-' + role, ready: true, generation: 4, observed_generation: 4,
+      digest: 'sha256:' + '9'.repeat(64),
+    })),
+    remote_observation: { samples: [{ at: observedAt }, { at: observedAt }] },
+    issue_deployment: { issue_number: historyIssue, allocation_id: historyAllocation, request_id: requestId },
+  });
+  const candidate = (seed, item, observedAt) => ({
+    overlay: SHARED_RWX_STAGING_01.overlay_path,
+    observedAt: Date.parse(observedAt),
+    execution_id: seed.repeat(64),
+    source: { run_id: 700, run_attempt: 1 },
+    path: 'runs/2026-10-25/700-1/deployment/staging-01.json',
+    item,
+  });
+  const baseline = candidate('1', historyItem({
+    sourceSha: shaA, observedAt: '2026-10-25T01:00:00Z', requestId: 'github:comment:118',
+    build: historyBuild(shaA, 800, '1'), serverSeed: '7',
+  }), '2026-10-25T01:00:00Z');
+  const forward = candidate('2', historyItem({
+    sourceSha: shaB, observedAt: '2026-10-25T02:00:00Z', requestId: 'github:comment:119',
+    build: historyBuild(shaB, 900, '2'), serverSeed: '8',
+    components: [
+      historyComponent('agent', shaA, 800, '1', true),
+      historyComponent('server', shaB, 900, '2', false),
+      historyComponent('ui', shaA, 800, '1', true),
+    ],
+  }), '2026-10-25T02:00:00Z');
+  const rollback = candidate('3', historyItem({
+    sourceSha: shaA, observedAt: '2026-10-25T03:00:00Z', requestId: 'github:comment:120',
+    build: historyBuild(shaA, 800, '1'), serverSeed: '7',
+    components: [
+      historyComponent('agent', shaA, 800, '1', true),
+      historyComponent('server', shaA, 800, '1', false),
+      historyComponent('ui', shaA, 800, '1', true),
+    ],
+  }), '2026-10-25T03:00:00Z');
+  const foreign = candidate('4', historyItem({
+    sourceSha: shaB, observedAt: '2026-10-25T01:30:00Z', requestId: 'github:comment:117',
+    build: historyBuild(shaB, 700, '4'), serverSeed: '5',
+  }), '2026-10-25T01:30:00Z');
+  foreign.item.issue_deployment.allocation_id = '7506c2cb-6239-42e8-9708-e6b8c965751a';
+  const rollbackBinding = bindingOf(rollback, [baseline, forward, foreign, rollback]);
+  assert.deepEqual(
+    rollbackBinding.snapshot.component_history.server.map((entry) => [entry.source_sha, entry.artifact_id]),
+    [[shaB, 900], [shaA, 800]]);
+  const rollbackTarget = rollbackBinding.snapshot.component_history.server
+    .find((entry) => entry.source_sha === shaA && entry.artifact_id === 800);
+  assert.equal(rollbackTarget.image_digest, 'sha256:' + '7'.repeat(64));
+  assert.equal(rollbackTarget.build_config_digest, 'sha256:' + '1'.repeat(64));
+  assert.equal(rollbackTarget.request_id, 'github:comment:118');
+  assert.equal(rollbackBinding.snapshot.component_history.agent, undefined);
+  assert.equal(rollbackBinding.snapshot.issue_deployment.components
+    .find((entry) => entry.role === 'server').artifact_id, 800);
 
   console.log('deployment binding lookup: environment/SHA selection, latest and ambiguity fixtures passed');
 }

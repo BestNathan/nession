@@ -109,7 +109,7 @@ function uniformSnapshotReference() {
   });
   return {
     artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest,
-    updated_roles: ['agent', 'server', 'ui'], mixed: false,
+    updated_roles: ['agent', 'server', 'ui'], selective: false, mixed: false,
     roles: Object.fromEntries(['agent', 'server', 'ui'].map((name) => [name, role()])),
   };
 }

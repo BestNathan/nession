@@ -137,6 +137,10 @@ export async function collectRemoteStaging({
       clusterContext: initial.cluster_context, observedAt: timestamp,
       deployments, pods, requireIssueProbes: ownership !== null,
       verifyStorage,
+      // The live re-attestation carries the same already-validated evidence
+      // documents; drift in readiness or identity still fails boundedSample.
+      storage: selective ? initial.storage ?? null : null,
+      rolloutObservation: selective ? initial.rollout_observation ?? null : null,
     });
     samples.push(boundedSample(initial, live, timestamp,
       Math.max(0, Math.round(monotonic() - began))));

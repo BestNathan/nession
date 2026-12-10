@@ -156,16 +156,18 @@ jobs:
           fi
           snapshot="$(node scripts/deployment-identity-collect.mjs snapshot-reference "${overlay_args[@]}")"
           MANIFEST_ID=""
-          SNAPSHOT_MIXED=false
+          SNAPSHOT_SELECTIVE=false
           COMPONENT_ASSIGNMENTS=""
           if [[ "$snapshot" != null ]]; then
             FULL="$(jq -er .source_sha <<<"$snapshot")"
             MANIFEST_ID="$(jq -er .artifact_id <<<"$snapshot")"
-            if [[ "$(jq -r '.mixed // false' <<<"$snapshot")" == true ]]; then
-              # Role-selective snapshot (#5169): one authenticated artifact per
-              # role. No single manifest/build source can describe the lane, so
-              # every role's artifact is staged and authenticated independently.
-              SNAPSHOT_MIXED=true
+            if [[ "$(jq -r '.selective // false' <<<"$snapshot")" == true ]]; then
+              # Role-selective snapshot (#5169): an explicit updated/retained
+              # split, one authenticated artifact per role. No single
+              # manifest/build source can describe the lane, so every role's
+              # artifact is staged and authenticated independently. A rollback
+              # may legitimately reuse the retained roles' artifact.
+              SNAPSHOT_SELECTIVE=true
               COMPONENT_ASSIGNMENTS="$(jq -er '.roles | to_entries | map("\(.key)=\(.value.artifact_id)") | join(",")' <<<"$snapshot")"
               [[ -n "$COMPONENT_ASSIGNMENTS" ]] ||
                 { echo "::error::role-selective snapshot has no component assignments"; exit 1; }
@@ -212,7 +214,7 @@ jobs:
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
             echo "SNAPSHOT_MANIFEST_ID=$MANIFEST_ID"
-            echo "SNAPSHOT_MIXED=$SNAPSHOT_MIXED"
+            echo "SNAPSHOT_SELECTIVE=$SNAPSHOT_SELECTIVE"
             if [[ -n "$COMPONENT_ASSIGNMENTS" ]]; then
               echo "COMPONENT_ASSIGNMENTS=$COMPONENT_ASSIGNMENTS"
             fi
@@ -239,7 +241,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update && sudo apt-get install -y skopeo
-          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+          if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
             if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
               NESSION_ISSUE_ENVIRONMENT_POOL=enabled ISSUE_ENV_SOURCE_SHA="$DEPLOYED_SHA" \
                 node scripts/issue-environment-snapshot.mjs stage-components "$RUNNER_TEMP/provenance" "$COMPONENT_ASSIGNMENTS"
@@ -300,7 +302,7 @@ jobs:
             printf '%s' "$KUBE_CONFIG_CI" | base64 -d > "$KUBECONFIG"
           fi
           chmod 600 "$KUBECONFIG"
-          for resource in deployments pods; do
+          for resource in deployments pods persistentvolumeclaims; do
             kubectl --request-timeout=20s auth can-i get "$resource" -n "$NAMESPACE" --quiet \
               || { echo "::error::kubeconfig cannot read $resource in $NAMESPACE"; exit 1; }
           done
@@ -372,19 +374,18 @@ jobs:
           # neither retries nor timeout produce a Run Record.
           attempts=18
           attested=false
-          rm -f "$RUNNER_TEMP/deployment-attestation.json"
+          rm -f "$RUNNER_TEMP/deployment-attestation.json" "$RUNNER_TEMP/rollout-samples.json"
           collector_args=(
             --overlay-path "$OVERLAY_PATH"
             --overlay "$RUNNER_TEMP/overlay.yaml"
             --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
             --environment "$ENVIRONMENT"
             --cluster-context "$CLUSTER_CONTEXT"
-            --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             --deployments "$RUNNER_TEMP/deployments.json"
             --pods "$RUNNER_TEMP/pods.json"
             --out "$RUNNER_TEMP/deployment-attestation.json"
           )
-          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+          if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
             # Every role was authenticated independently; the single build
             # source cannot describe the lane.
             collector_args+=(--component-provenance "$RUNNER_TEMP/provenance/component-provenance.json")
@@ -403,15 +404,36 @@ jobs:
             )
           fi
           for attempt in $(seq 1 "$attempts"); do
-            if (( attempt > 1 )); then
-              kubectl --request-timeout=20s -n "$NAMESPACE" get deployments -o json \
-                > "$RUNNER_TEMP/deployments.json"
-              kubectl --request-timeout=20s -n "$NAMESPACE" get pods -o json \
-                > "$RUNNER_TEMP/pods.json"
+            # Fresh read-only metadata for every attempt: the attestation and
+            # the rollout series must describe the same snapshot.
+            kubectl --request-timeout=20s -n "$NAMESPACE" get deployments -o json \
+              > "$RUNNER_TEMP/deployments.json"
+            kubectl --request-timeout=20s -n "$NAMESPACE" get pods -o json \
+              > "$RUNNER_TEMP/pods.json"
+            attempt_args=(--observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+            if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
+              # The managed Issue lane binds the registered shared claim and
+              # every sampled rollout state (overlap, cold pull, readiness).
+              kubectl --request-timeout=20s -n "$NAMESPACE" get persistentvolumeclaims -o json \
+                > "$RUNNER_TEMP/persistentvolumeclaims.json"
+              node scripts/deployment-identity-collect.mjs rollout-sample \
+                --overlay-path "$OVERLAY_PATH" \
+                --overlay "$RUNNER_TEMP/overlay.yaml" \
+                --environment "$ENVIRONMENT" \
+                --attempt "$attempt" \
+                --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                --deployments "$RUNNER_TEMP/deployments.json" \
+                --pods "$RUNNER_TEMP/pods.json" \
+                --samples "$RUNNER_TEMP/rollout-samples.json"
+              attempt_args+=(
+                --persistentvolumeclaims "$RUNNER_TEMP/persistentvolumeclaims.json"
+                --rollout-samples "$RUNNER_TEMP/rollout-samples.json"
+              )
             fi
             status=0
             node scripts/deployment-identity-collect.mjs attest \
               "${collector_args[@]}" \
+              "${attempt_args[@]}" \
               > "$RUNNER_TEMP/deployment-attempt.stdout" \
               2> "$RUNNER_TEMP/deployment-attempt.stderr" || status=$?
             if (( status == 0 )); then
@@ -481,7 +503,7 @@ jobs:
             --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
             --out "$RUNNER_TEMP/deployment-attestation.json"
           )
-          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+          if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
             remote_args+=(--component-provenance "$RUNNER_TEMP/provenance/component-provenance.json")
           else
             remote_args+=(--provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json")

@@ -204,6 +204,11 @@ export function executionIdentity(item, source) {
     // attestation runs extend the trusted immutable identity.
     ...(item.remote_observation ? { remote_observation: item.remote_observation } : {}),
     ...(item.issue_deployment ? { issue_deployment: item.issue_deployment } : {}),
+    // The managed Issue lane's measured storage identity and rollout series
+    // are part of the immutable execution identity once present; legacy and
+    // uniform receipts omit both and keep their historical execution IDs.
+    ...(item.storage ? { storage: item.storage } : {}),
+    ...(item.rollout_observation ? { rollout_observation: item.rollout_observation } : {}),
   }));
 }
 
@@ -487,6 +492,31 @@ function selfTest() {
     ...fourItem,
     components: components.map((component) => ({ ...component, retained: true })),
   }, source), 'retained/updated selection is part of the identity');
+  // #5169: the managed-lane storage identity and sampled rollout are immutable
+  // execution facts; changing either produces a different identity.
+  const storageEvidence = {
+    schema_version: 1, kind: 'nession_issue_storage_observation',
+    environment_id: 'staging-01', namespace: 'nession',
+    claim: 'nession-server-data-staging',
+    claim_uid: '1db5c367-f619-4795-b7d8-70230c39c4f7',
+    volume_name: 'nession-nfs-staging-server',
+    volume_uid: '5bb28700-da22-4469-90d7-e304acd2e09e',
+    phase: 'Bound', access_modes: ['ReadWriteMany'],
+  };
+  const rolloutEvidence = {
+    schema_version: 1, kind: 'nession_rollout_observation',
+    environment_id: 'staging-01', namespace: 'nession',
+    source_sha: fourItem.source_sha, gitops_revision: fourItem.gitops_revision, samples: [],
+  };
+  const evidencedIdentity = executionIdentity({
+    ...fourItem, components, storage: storageEvidence, rollout_observation: rolloutEvidence,
+  }, source);
+  assert.notEqual(evidencedIdentity, componentIdentity);
+  assert.notEqual(evidencedIdentity, executionIdentity({
+    ...fourItem, components,
+    storage: { ...storageEvidence, claim_uid: '00000000-0000-4000-8000-000000000000' },
+    rollout_observation: rolloutEvidence,
+  }, source), 'the measured storage identity is part of the identity');
   const changedContract = structuredClone(fourEnriched);
   changedContract.role_contract.roles = ['agent', 'server', 'ui'];
   assert.throws(() => validateStoredRecord(changedContract),

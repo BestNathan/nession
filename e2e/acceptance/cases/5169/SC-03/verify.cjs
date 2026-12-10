@@ -2,9 +2,13 @@
 // #5169 SC-03 deployed Case (preparation).
 //
 // Rollback proof shape: after a forward role-selective update, the current
-// Server component returns to the source the retained Agent kept all along,
-// with a distinct authenticated artifact, while the Agent pod/digest is
-// unchanged across the previous and current Issue deployment records.
+// Server component returns to one of the Server's own previously verified
+// deployment identities (source, config, artifact and image digest) for the
+// same fenced Issue allocation. The target identity is read from authenticated
+// history; it is never inferred from the retained Agent's source SHA, which
+// only happens to match in some rollback sequences. The Agent pod and component
+// identity stay unchanged across the previous and current Issue deployment
+// records while the Server pod is replaced.
 //
 // SC-03 also requires failed-readiness retraction, builder ownership and
 // reconnection evidence. Those facts are not part of the authenticated
@@ -12,8 +16,17 @@
 // Pending with concrete evidence instead of claiming the whole criterion.
 const assert = require('node:assert/strict');
 const {
-  componentMap, deploymentSnapshot, identityEvidence, issueDeployment, pending, run,
+  componentHistory, componentMap, deploymentSnapshot, deploymentStorage, identityEvidence,
+  issueDeployment, pending, recordComponents, rolloutSamples, rolloutWorkload, run,
 } = require('../../../shared/deployment-selectivity-cases.cjs');
+
+function sameIdentity(entry, identity) {
+  return entry.source_sha === identity.source_sha &&
+    entry.build_config_digest === identity.build_config_digest &&
+    entry.artifact_id === identity.artifact_id &&
+    entry.artifact_digest === identity.artifact_digest &&
+    entry.image_digest === identity.image_digest;
+}
 
 run(() => {
   const snapshot = deploymentSnapshot();
@@ -29,48 +42,156 @@ run(() => {
     return pending('The binding is role-selective but not a Server update with a retained Agent',
       identityEvidence(components));
   }
-  if (!snapshot.issue_deployment || !snapshot.previous_issue_deployment) {
+  if (!snapshot.issue_deployment) {
     return pending('Authenticated Server/Agent component identity is present; the current '
-      + 'and previous Issue deployment records are required for rollback continuity',
+      + 'Issue deployment record is required for rollback continuity',
     identityEvidence(components));
   }
   const currentRecord = snapshot.issue_deployment;
-  const previousRecord = snapshot.previous_issue_deployment;
   const current = issueDeployment(currentRecord, 'current');
-  const previous = issueDeployment(previousRecord, 'previous');
-  assert.notEqual(previousRecord.request_id, currentRecord.request_id,
-    'previous deployment is not a distinct request');
-  assert.notEqual(previousRecord.source_sha, currentRecord.source_sha,
-    'previous deployment did not run a different primary source');
-  if (server.source_sha !== agent.source_sha) {
-    return pending('The authenticated pair is a forward upgrade, not a rollback to the '
-      + 'retained Agent release', identityEvidence(components));
+
+  // A rollback returns the Server to an identity it already authenticated
+  // before, for this same fenced allocation. The target comes from the
+  // Server's own history, never from the retained Agent's source SHA.
+  const history = componentHistory(snapshot, 'server');
+  const identity = {
+    source_sha: server.source_sha,
+    build_config_digest: server.build_config_digest,
+    artifact_id: server.artifact_id,
+    artifact_digest: server.build.artifact_digest,
+    image_digest: snapshot.image_digests.server,
+  };
+  const rolledBackTo = history.find((entry) => sameIdentity(entry, identity));
+  if (!rolledBackTo) {
+    return pending('The current Server identity is not a previously authenticated identity of '
+      + 'this Issue allocation; the binding is a forward update, not a rollback',
+    identityEvidence(components));
   }
-  assert.notEqual(previous.source_sha, agent.source_sha,
-    'previous deployment already ran the retained release');
-  const currentAgent = current.get('agent');
-  const previousAgent = previous.get('agent');
-  assert.equal(currentAgent.uid, previousAgent.uid,
-    'Agent pod was replaced during rollback instead of retained');
-  assert.equal(currentAgent.digest, previousAgent.digest,
-    'Agent runtime digest changed during rollback instead of being retained');
+  assert.notEqual(rolledBackTo.request_id, currentRecord.request_id,
+    'the matching Server identity was not recorded by an earlier request');
+  assert.ok(Date.parse(rolledBackTo.observed_at) < Date.parse(currentRecord.observed_at),
+    'the matching Server identity was not observed before the rollback');
+  assert.notEqual(rolledBackTo.execution_id, currentRecord.execution_id,
+    'the matching Server identity is not a distinct authenticated execution');
+
   const currentServer = current.get('server');
-  const previousServer = previous.get('server');
-  assert.notEqual(currentServer.uid, previousServer.uid,
-    'Server pod was not replaced by the rollback');
-  assert.notEqual(currentServer.digest, previousServer.digest,
-    'Server runtime digest did not change on rollback');
-  assert.ok(Number(snapshot.remote_samples) >= 2,
-    'fewer than two authenticated remote observation samples');
+  const previousRecord = snapshot.previous_issue_deployment;
+  if (previousRecord) {
+    // When an earlier distinct deployment record exists, the retained Agent
+    // must keep the identity it authenticated there.
+    const previous = issueDeployment(previousRecord, 'previous');
+    const previousComponents = recordComponents(previousRecord, 'previous');
+    if (previousComponents) {
+      const previousAgent = previousComponents.get('agent');
+      assert.ok(previousAgent, 'previous deployment does not record the retained Agent component');
+      assert.equal(previousAgent.retained, true, 'previous deployment did not retain the Agent');
+      assert.equal(agent.source_sha, previousAgent.source_sha,
+        'retained Agent source changed from the previous deployment');
+      assert.equal(agent.build_config_digest, previousAgent.build_config_digest,
+        'retained Agent config changed from the previous deployment');
+      assert.equal(agent.artifact_id, previousAgent.artifact_id,
+        'retained Agent artifact changed from the previous deployment');
+    }
+    assert.equal(current.get('agent').digest, previous.get('agent').digest,
+      'Agent runtime digest changed during rollback instead of being retained');
+  }
+
+  // Measured rollback evidence: the shared claim and the sampled Deployment
+  // and pod series. Failed readiness and reconnection are only meaningful if
+  // they are actually observed.
+  const storage = deploymentStorage(snapshot);
+  const samples = rolloutSamples(snapshot);
+  assert.ok(samples.length >= 2, 'fewer than two measured rollback samples');
+  const targetDigest = currentServer.digest;
+  const observedServer = (snapshot.observed_workloads ?? []).find((entry) => entry.role === 'server');
+  assert.ok(observedServer, 'the binding does not observe the Server workload');
+  assert.equal(observedServer.digest, targetDigest,
+    'attested Server workload digest disagrees with the rollback record');
+
+  // Retained Agent/UI pods must stay the same Running/Ready instances with the
+  // authenticated runtime digest for the whole rollback series.
+  const retainedPods = {};
+  for (const roleName of ['agent', 'ui']) {
+    const expectedDigest = current.get(roleName).digest;
+    let expectedUids = null;
+    for (const sample of samples) {
+      const workload = rolloutWorkload(sample, roleName);
+      assert.ok(workload.pods.length > 0, roleName + ' rollback sample has no running pod');
+      const uids = workload.pods.map((pod) => pod.uid).sort().join(',');
+      if (expectedUids === null) expectedUids = uids;
+      assert.equal(uids, expectedUids, roleName + ' pod identity changed during the rollback');
+      for (const pod of workload.pods) {
+        assert.equal(pod.ready, true, roleName + ' pod was not continuously ready during the rollback');
+        assert.equal(pod.phase, 'Running', roleName + ' pod did not stay Running');
+        assert.equal(pod.deleted_at, null, roleName + ' pod was terminated during the rollback');
+        assert.equal(pod.digest, expectedDigest,
+          roleName + ' runtime digest changed during the rollback');
+      }
+    }
+    retainedPods[roleName] = expectedUids;
+  }
+
+  const serverSamples = samples.map((sample) => ({
+    at: sample.at, workload: rolloutWorkload(sample, 'server'),
+  }));
+  for (const { workload } of serverSamples) {
+    assert.equal(workload.strategy.type, 'RollingUpdate',
+      'rollback Server Deployment strategy is not RollingUpdate');
+    assert.equal(workload.strategy.max_surge, '1', 'rollback Server maxSurge is not 1');
+    assert.equal(workload.strategy.max_unavailable, '0', 'rollback Server maxUnavailable is not 0');
+    assert.ok(workload.pods.length <= 2, 'rollback Server surged beyond one replacement pod');
+  }
+  // Failed readiness: when the failed candidate pod is still observable in the
+  // rollback window it must be not Ready while the rollback target keeps
+  // serving. If the candidate was already retracted before the first sample,
+  // the observation is missing: report the prerequisite instead of inferring
+  // the retraction or failing a rollback that preserved service.
+  const failedReadiness = serverSamples.find(({ workload }) =>
+    workload.pods.some((pod) => pod.digest !== null && pod.digest !== targetDigest &&
+      pod.ready === false) &&
+    workload.pods.some((pod) => pod.digest === targetDigest && pod.ready === true));
+  const failedPod = failedReadiness?.workload.pods
+    .find((pod) => pod.digest !== null && pod.digest !== targetDigest && pod.ready === false);
+  // Usable service is preserved: the target digest stays Ready in every
+  // sample that has a Server pod, through the failed candidate and rollback.
+  for (const { workload } of serverSamples) {
+    assert.ok(workload.pods.some((pod) => pod.digest === targetDigest && pod.ready === true),
+      'the rollback target was not continuously serving');
+  }
+  const lastServer = serverSamples.at(-1).workload;
+  assert.equal(lastServer.pods.length, 1, 'rollback did not converge to a single Server pod');
+  assert.equal(lastServer.pods[0].digest, targetDigest,
+    'the converged rollback Server pod is not the target digest');
+  assert.equal(lastServer.pods[0].ready, true, 'the converged rollback Server pod is not ready');
+
   const evidence = [
     ...identityEvidence(components),
-    { type: 'runtime', value: 'Server pod ' + currentServer.uid + ' digest ' + currentServer.digest
-      + ' rolled back from pod ' + previousServer.uid + ' digest ' + previousServer.digest
-      + ' to retained release ' + agent.source_sha },
-    { type: 'runtime', value: 'Agent pod ' + currentAgent.uid + ' digest ' + currentAgent.digest
-      + ' remained through the rollback' },
+    { type: 'provenance', value: 'Server rolled back to its own authenticated identity source='
+      + rolledBackTo.source_sha + ' artifact=' + rolledBackTo.artifact_id
+      + ' build=' + rolledBackTo.artifact_digest + ' image=' + rolledBackTo.image_digest
+      + ' observed ' + rolledBackTo.observed_at + ' by request ' + rolledBackTo.request_id },
+    { type: 'storage', value: 'shared claim ' + storage.claim + ' uid ' + storage.claim_uid
+      + ' volume ' + storage.volume_name + ' uid ' + storage.volume_uid + ' Bound ReadWriteMany' },
+    { type: 'runtime', value: 'rollback Server RollingUpdate maxSurge=1 maxUnavailable=0 across '
+      + serverSamples.length + ' measured samples; converged to pod ' + lastServer.pods[0].uid },
+    { type: 'runtime', value: 'retained Agent pods ' + retainedPods.agent + ' and UI pods '
+      + retainedPods.ui + ' stayed Running/Ready with unchanged digests through rollback' },
   ];
-  return pending('Authenticated rollback identity and retained-Agent continuity are proven; '
-    + 'failed-readiness retraction, builder ownership and reconnection evidence are not yet '
-    + 'part of the authenticated deployment observation', evidence);
+  if (!failedReadiness) {
+    evidence.push({ type: 'runtime', value: 'measurement prerequisite: the failed-readiness '
+      + 'candidate pod was retracted before the rollback sample series began' });
+    return pending('Authenticated rollback to the Server\'s own previous verified deployment identity, '
+      + 'measured serving-target continuity, shared claim and retained Agent/UI instance continuity are '
+      + 'proven; the failed-readiness candidate pod was already retracted before sampling, so the '
+      + 'failed-readiness retraction itself is not proven. Re-run the rehearsal so the rollback samples '
+      + 'the failed candidate while the incumbent keeps serving.', evidence);
+  }
+  evidence.push({ type: 'runtime', value: 'failed-readiness pod ' + failedPod.uid + ' digest '
+    + failedPod.digest + ' reason ' + (failedPod.reason ?? 'none') + ' observed at '
+    + failedReadiness.at + ' while rollback target ' + targetDigest + ' stayed Ready' });
+  return pending('Authenticated rollback to the Server\'s own previous verified deployment identity, '
+    + 'measured failed-readiness retraction with the serving target preserved, shared claim and '
+    + 'retained Agent/UI instance continuity are proven; builder ownership, live Session reconnection '
+    + 'and request-level HTTP/WS/MCP continuity are not authenticated by the read-only deployment '
+    + 'observer', evidence);
 });

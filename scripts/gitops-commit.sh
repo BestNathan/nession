@@ -138,7 +138,9 @@ write_issue_environment() {
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
-      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
+      kustomize build . > "$tmp/.git/issue-environment-render-before.yaml"
+      node "$script_dir/issue-environment-credential.mjs" "$transaction" \
+        < "$tmp/.git/issue-environment-render-before.yaml"
       local role
       # A previous role-selective update may have left per-role overrides.
       # Always rebuild the full selection from the transaction so no stale
@@ -170,6 +172,16 @@ write_issue_environment() {
         kustomize edit set replicas nession-server=1 nession-agent=1 nession-ui=1
       fi
       node "$policy_script" check-snapshot-overlay "$overlay_path" kustomization.yaml
+      if [[ -n "$updated_roles" ]]; then
+        # Prove the render moved only the selected roles' PodTemplates. The
+        # overlay must scope identity annotations out of PodTemplates or this
+        # fails closed before any commit.
+        kustomize build . > "$tmp/.git/issue-environment-render-after.yaml"
+        /usr/bin/python3 -c 'import json,sys,yaml; json.dump({"before": list(yaml.safe_load_all(open(sys.argv[1]))), "after": list(yaml.safe_load_all(open(sys.argv[2])))}, sys.stdout)' \
+          "$tmp/.git/issue-environment-render-before.yaml" \
+          "$tmp/.git/issue-environment-render-after.yaml" |
+          node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-render-invariance "$transaction"
+      fi
     )
     git add -- "$overlay_path"
   fi

@@ -6,6 +6,7 @@ import { constants, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSyn
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { GHCR } from './ci/snapshot-provenance.mjs';
 import { ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
 import { ISSUE_ENVIRONMENT_REPO, readIssueLifecycleEpoch, readNativeIssue } from './issue-environment-command.mjs';
 import { stageIssueSlotCredential } from './issue-environment-credential.mjs';
@@ -323,6 +324,97 @@ async function verifyRenderedRelease(checkout, pool, transaction) {
   }
 }
 
+// Kustomize `commonAnnotations` are applied to every rendered resource,
+// including each workload's PodTemplate. On a role-selective apply the
+// writer changes the snapshot identity annotations, so a propagating
+// annotation would change every retained PodTemplate hash and restart the
+// very pods the update must preserve. The overlay scopes them with a
+// transformer; this check fails closed if any rendered PodTemplate still
+// carries one.
+const IDENTITY_ANNOTATION = /^nession\.dev\/(?:snapshot-artifact-id(?:-[a-z]+)?|updated-roles)$/;
+
+function assertScopedIdentityAnnotations(documents, label) {
+  if (!Array.isArray(documents)) throw new Error(label + ' render must be a list of Kubernetes documents');
+  for (const document of documents) {
+    const annotations = document?.spec?.template?.metadata?.annotations;
+    if (!annotations) continue;
+    for (const key of Object.keys(annotations)) {
+      assert.equal(IDENTITY_ANNOTATION.test(key), false,
+        label + ' ' + String(document.kind ?? 'resource') + ' PodTemplate carries the deployment '
+        + 'identity annotation ' + key);
+    }
+  }
+}
+
+function renderedDeployments(documents, label) {
+  if (!Array.isArray(documents)) throw new Error(label + ' render must be a list of Kubernetes documents');
+  const deployments = new Map();
+  for (const document of documents) {
+    if (document?.kind !== 'Deployment') continue;
+    const name = String(document.metadata?.name ?? '');
+    if (!name) throw new Error(label + ' render has an unnamed Deployment');
+    if (deployments.has(name)) throw new Error(label + ' render contains a duplicate Deployment ' + name);
+    deployments.set(name, document);
+  }
+  return deployments;
+}
+
+function templateWithoutImages(template) {
+  const copy = structuredClone(template);
+  for (const container of copy?.spec?.containers ?? []) container.image = '<image>';
+  return copy;
+}
+
+// Prove a role-selective apply moves only the selected roles' images. Every
+// retained role's rendered PodTemplate must be byte-identical, and every
+// updated role's template may differ only in the container image(s) the
+// writer actually changed. Both renders are Kustomize output for the same
+// overlay before and after the writer's edits.
+export function verifyRenderInvariance(transaction, beforeDocuments, afterDocuments) {
+  const slot = transaction?.slot;
+  const updatedRoles = slot?.desired?.updated_roles;
+  if (!Array.isArray(updatedRoles) || updatedRoles.length === 0) {
+    throw new Error('render invariance requires a role-selective deploy');
+  }
+  const environmentId = String(slot.environment_id ?? '');
+  const topology = requireIssueEnvironmentTopology(environmentId);
+  const roles = requiredRolesForEnvironment(environmentId);
+  if (!updatedRoles.every((roleName) => roles.includes(roleName))) {
+    throw new Error('render invariance updated roles are not registered');
+  }
+  assertScopedIdentityAnnotations(beforeDocuments, 'before');
+  assertScopedIdentityAnnotations(afterDocuments, 'after');
+  const before = renderedDeployments(beforeDocuments, 'before');
+  const after = renderedDeployments(afterDocuments, 'after');
+  assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort(),
+    'selective apply changed the rendered Deployment inventory');
+  for (const roleName of roles) {
+    const name = 'nession-' + roleName + topology.name_suffix;
+    assert.ok(before.has(name) && after.has(name), 'render is missing the ' + roleName + ' Deployment');
+    const previous = before.get(name).spec?.template;
+    const current = after.get(name).spec?.template;
+    assert.ok(previous && current, roleName + ' Deployment has no PodTemplate');
+    if (updatedRoles.includes(roleName)) {
+      const component = slot.desired.components?.[roleName];
+      assert.ok(component, 'transaction is missing the ' + roleName + ' desired component identity');
+      const previousImages = (previous.spec?.containers ?? []).map((container) => container.image);
+      const currentImages = (current.spec?.containers ?? []).map((container) => container.image);
+      assert.equal(currentImages.length, previousImages.length,
+        'updated ' + roleName + ' PodTemplate changed its container inventory');
+      const changed = currentImages.filter((image, index) => image !== previousImages[index]);
+      assert.equal(changed.length, 1,
+        'updated ' + roleName + ' PodTemplate must change exactly one container image');
+      assert.equal(changed[0], GHCR + ':' + component.image_tag + '@' + component.image_digest,
+        'updated ' + roleName + ' PodTemplate image does not match the desired component');
+      assert.deepEqual(templateWithoutImages(current), templateWithoutImages(previous),
+        'updated ' + roleName + ' PodTemplate changed beyond its image');
+    } else {
+      assert.deepEqual(current, previous,
+        'retained ' + roleName + ' PodTemplate changed during a selective apply');
+    }
+  }
+}
+
 async function run() {
   const [, , checkout, operation, output, directory] = process.argv;
   const poolFile = join(checkout, ISSUE_POOL_PATH);
@@ -337,6 +429,11 @@ async function run() {
   }
   if (operation === 'verify-release-render') {
     await verifyRenderedRelease(checkout, pool, JSON.parse(readFileSync(output, 'utf8')));
+    return;
+  }
+  if (operation === 'verify-render-invariance') {
+    const render = JSON.parse(readFileSync(0, 'utf8'));
+    verifyRenderInvariance(JSON.parse(readFileSync(output, 'utf8')), render.before, render.after);
     return;
   }
 
