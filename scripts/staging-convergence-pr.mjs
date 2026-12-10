@@ -9,6 +9,8 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
 import {planBatch} from './staging-convergence-batch.mjs';
+import {COMPOSED_INVENTORY,integrationTree,mergeTreeResult}
+  from './staging-convergence-composition.mjs';
 import {catalogFromPaths,planDigest} from './issue-e2e-plan.mjs';
 // Fixture-only catalog: proves unchanged Browser Design cases are not selected.
 import {BROWSER_DESIGN_IDS} from '../design/scripts/browser-design-catalog.mjs';
@@ -183,9 +185,13 @@ function inspectConvergenceSource(pr,repoRoot,baseSha,
     throw Error('native convergence integration has wrong parents');
   if(!ancestors(repoRoot,marker.main,'refs/remotes/origin/main'))
     throw Error('native convergence main parent lost trusted ancestry');
-  const tree=git(repoRoot,'merge-tree','--write-tree',marker.lane,marker.main)
-    .split(/\s+/)[0];
-  if(!SHA.test(tree)||tree!==git(repoRoot,'rev-parse',marker.head+'^{tree}'))
+  // #4140: the integration head may carry the deterministic generated-catalog
+  // resolution, so raw merge-tree equality is insufficient for that one
+  // conflict shape. Compose through the writer's single owner; anything other
+  // than the exact composed tree keeps the original fail-closed failure.
+  const headTree=git(repoRoot,'rev-parse',marker.head+'^{tree}');
+  const integration=integrationTree(repoRoot,marker.lane,marker.main);
+  if(integration.conflict||!SHA.test(integration.tree)||integration.tree!==headTree)
     throw Error('native convergence integration tree differs from trusted merge-tree');
   if(targetSha===marker.head){
     if(pr.base?.sha!==baseSha)
@@ -325,6 +331,90 @@ export function convergenceApproval(batch){
   // separately by the trusted readiness owner, never inferred from this policy.
   return {approved:true,reason:'AUTOMATED_SCOPED_SOURCE_POLICY'};
 }
+// #4140 reader fixtures: the real-git catalog composition proven by the
+// controller writer self-test, exercised through the native-source reader.
+function readerFixtureGenerator({unresolved=0,prepend=''}={}){
+  return [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "import {fileURLToPath} from 'node:url';",
+    "const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');",
+    prepend,
+    "const entries=fs.readdirSync(path.join(root,'inputs')).sort().map(n=>'inputs/'+n);",
+    "const body={schema_version:1,generated_by:'scripts/test-runtime-inventory.mjs',issue:4597,",
+    "summary:{crates:0,entries:entries.length,references:0,unresolved:"+unresolved+"},",
+    "crates:[],entries,references:[]};",
+    "fs.mkdirSync(path.join(root,'docs/engineering'),{recursive:true});",
+    "fs.writeFileSync(path.join(root,'docs/engineering/test-runtime-inventory.json'),",
+    "  JSON.stringify(body,null,2)+'\\n');",
+    '',
+  ].join('\n');
+}
+function readerFixtureRepository(){
+  const repo=fs.mkdtempSync(path.join(os.tmpdir(),'nession-convergence-reader-'));
+  const run=(...args)=>git(repo,...args);
+  const generate=()=>execFileSync(process.execPath,[path.join(
+    repo,'scripts/test-runtime-inventory.mjs')],{
+    cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe'],
+    env:{PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',HOME:repo,TMPDIR:repo}});
+  const commit=message=>{
+    run('add','-A');
+    run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+      'commit','-q','-m',message);
+    return run('rev-parse','HEAD');
+  };
+  run('init','-q','-b','main');
+  run('config','user.name','fixture');
+  run('config','user.email','fixture@example.invalid');
+  fs.mkdirSync(path.join(repo,'scripts'));
+  fs.mkdirSync(path.join(repo,'inputs'));
+  fs.writeFileSync(path.join(repo,'scripts/test-runtime-inventory.mjs'),
+    readerFixtureGenerator());
+  fs.writeFileSync(path.join(repo,'inputs/base.txt'),'base\n');
+  fs.writeFileSync(path.join(repo,'AGENTS.md'),'fixture instructions\n');
+  fs.symlinkSync('AGENTS.md',path.join(repo,'CLAUDE.md'));
+  generate();
+  commit('base catalog');
+  run('checkout','-qb','lane');
+  fs.writeFileSync(path.join(repo,'inputs/lane.txt'),'lane\n');
+  generate();
+  const lane=commit('lane catalog');
+  run('checkout','-q','main');
+  fs.writeFileSync(path.join(repo,'inputs/main.txt'),'main\n');
+  generate();
+  const main=commit('main catalog');
+  run('update-ref','refs/remotes/origin/main',main);
+  return {repo,run,commit,lane,main,
+    cleanup:()=>fs.rmSync(repo,{recursive:true,force:true})};
+}
+function readerIntegrationPr(head,lane,main,source){
+  return {number:29,state:'open',
+    body:'Staging Convergence automated proposal\n\n'+convergencePrMarker(source),
+    base:{ref:'staging',sha:lane,repo:{full_name:REPO}},
+    head:{ref:integrationBranch('staging',main,lane),sha:head,
+      repo:{full_name:REPO}}};
+}
+function readerMarkerSource(lane,main,head){
+  return {branch:'staging',main_sha:main,lane_sha:lane,integration_head:head,
+    impact:{category:'mixed'},changedPaths:['inputs/lane.txt'],newIds:[],
+    regressionIds:[],removed:[]};
+}
+function readerTreeWith(repo,baseTree,entries){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-reader-index-'));
+  const env={...process.env,GIT_INDEX_FILE:path.join(dir,'index')};
+  try{
+    execFileSync('git',['-C',repo,'read-tree',baseTree],{encoding:'utf8',env});
+    for(const entry of entries)
+      execFileSync('git',['-C',repo,'update-index','--add','--cacheinfo',
+        '100644,'+entry.blob+','+entry.path],{encoding:'utf8',env});
+    return execFileSync('git',['-C',repo,'write-tree'],{encoding:'utf8',env}).trim();
+  }finally{fs.rmSync(dir,{recursive:true,force:true});}
+}
+function readerBlob(repo,content){
+  return execFileSync('git',['-C',repo,'hash-object','-w','--stdin'],
+    {input:content,encoding:'utf8'}).trim();
+}
+
 export function selfTest(){
   const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40);
   const batch={branch:'staging',main_sha:a,lane_sha:b,integration_head:c,
@@ -633,6 +723,94 @@ export function selfTest(){
       body:promotion.body.replace(promoteSha,removedSha)};
     assert.throws(()=>promotionE2ESelection(removedPr,root,main),/removed runnable/);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
+  // #4140: the reader accepts exactly the deterministic composed head and
+  // rejects every other deviation from the raw merge-tree composition.
+  {
+    const f=readerFixtureRepository();
+    try{
+      const integration=integrationTree(f.repo,f.lane,f.main);
+      assert.equal(integration.resolved_generated_inventory,true);
+      const head=f.run('commit-tree',integration.tree,
+        '-p',f.lane,'-p',f.main,'-m','integration');
+      const source=planBatch({branch:'staging',main_sha:f.main,
+        lane_sha:f.lane,integration_head:head,repoRoot:f.repo});
+      const pr=readerIntegrationPr(head,f.lane,f.main,source);
+      f.run('checkout','--detach',head);
+      assert.equal(verifiedConvergenceBatch(pr,f.repo,f.lane).integration_head,
+        head,'the deterministic composed head is a valid native source');
+      assert.equal(convergenceE2ESelection(pr,f.repo,f.lane).mode,'not-required');
+      // An altered committed catalog is never the trusted generator's output.
+      const alteredTree=readerTreeWith(f.repo,integration.tree,[
+        {path:COMPOSED_INVENTORY,
+         blob:f.run('rev-parse',f.lane+':'+COMPOSED_INVENTORY)}]);
+      const alteredHead=f.run('commit-tree',alteredTree,
+        '-p',f.lane,'-p',f.main,'-m','altered catalog');
+      f.run('checkout','--detach',alteredHead);
+      assert.throws(()=>verifiedConvergenceBatch(
+        readerIntegrationPr(alteredHead,f.lane,f.main,
+          readerMarkerSource(f.lane,f.main,alteredHead)),f.repo,f.lane),
+      /tree differs/,'an altered generated catalog must be rejected');
+      // A composed head may differ from the raw merge-tree only at the one
+      // generated path; any additional authored change is rejected.
+      const extraTree=readerTreeWith(f.repo,integration.tree,[
+        {path:'AGENTS.md',blob:readerBlob(f.repo,'altered instructions\n')}]);
+      const extraHead=f.run('commit-tree',extraTree,
+        '-p',f.lane,'-p',f.main,'-m','extra authored change');
+      f.run('checkout','--detach',extraHead);
+      assert.throws(()=>verifiedConvergenceBatch(
+        readerIntegrationPr(extraHead,f.lane,f.main,
+          readerMarkerSource(f.lane,f.main,extraHead)),f.repo,f.lane),
+      /tree differs/,'a resolution may change only the generated catalog');
+    }finally{f.cleanup();}
+  }
+  // A divergent lane generator is never executed by the reader and never
+  // accepted: only the byte-identical trusted Main generator may compose.
+  {
+    const f=readerFixtureRepository();
+    const executed=path.join(f.repo,'lane-generator-executed');
+    try{
+      f.run('checkout','-q','lane');
+      fs.writeFileSync(path.join(f.repo,'scripts/test-runtime-inventory.mjs'),
+        readerFixtureGenerator({prepend:"fs.writeFileSync("+
+          JSON.stringify(executed)+",'executed');"}));
+      const lane=f.commit('lane divergent generator');
+      const conflict=mergeTreeResult(f.repo,lane,f.main);
+      assert.deepEqual(conflict.paths,[COMPOSED_INVENTORY]);
+      assert.equal(integrationTree(f.repo,lane,f.main).conflict,true);
+      const head=f.run('commit-tree',conflict.tree,
+        '-p',lane,'-p',f.main,'-m','raw conflict');
+      f.run('checkout','--detach',head);
+      assert.throws(()=>verifiedConvergenceBatch(
+        readerIntegrationPr(head,lane,f.main,
+          readerMarkerSource(lane,f.main,head)),f.repo,lane),
+      /tree differs/,'a divergent composed generator must not be resolved');
+      assert.equal(fs.existsSync(executed),false,
+        'lane-authored generator code must never execute in a reader');
+    }finally{f.cleanup();}
+  }
+  // An actual conflict outside the generated catalog stays unresolved.
+  {
+    const f=readerFixtureRepository();
+    try{
+      f.run('checkout','-q','lane');
+      fs.writeFileSync(path.join(f.repo,'other.txt'),'lane\n');
+      const lane=f.commit('lane other conflict');
+      f.run('checkout','-q','main');
+      fs.writeFileSync(path.join(f.repo,'other.txt'),'main\n');
+      const main=f.commit('main other conflict');
+      f.run('update-ref','refs/remotes/origin/main',main);
+      const conflict=mergeTreeResult(f.repo,lane,main);
+      assert.deepEqual([...conflict.paths].sort(),
+        [COMPOSED_INVENTORY,'other.txt'].sort());
+      const head=f.run('commit-tree',conflict.tree,
+        '-p',lane,'-p',main,'-m','raw conflict');
+      f.run('checkout','--detach',head);
+      assert.throws(()=>verifiedConvergenceBatch(
+        readerIntegrationPr(head,lane,main,
+          readerMarkerSource(lane,main,head)),f.repo,lane),
+      /tree differs/,'an unresolved authored conflict must be rejected');
+    }finally{f.cleanup();}
+  }
   console.log('PR-native convergence: immutable Git source, historical E2E, approval PASS');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href&&
