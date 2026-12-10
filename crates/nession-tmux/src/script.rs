@@ -113,12 +113,23 @@ pub fn validate_env_key(key: &str) -> Result<()> {
     if key.is_empty() {
         anyhow::bail!("environment variable name must not be empty");
     }
+    let display_key = if key.len() > 64 {
+        let prefix = key.get(..key.floor_char_boundary(64)).unwrap_or(key);
+        format!("{prefix}...")
+    } else {
+        key.to_string()
+    };
     if key.starts_with('-') {
-        anyhow::bail!("environment variable name must not start with '-'");
+        anyhow::bail!("environment variable name {display_key:?} must not start with '-'");
     }
     for byte in key.bytes() {
-        if byte == 0 || byte == b'=' || byte <= 0x20 || byte == 0x7f {
-            anyhow::bail!("environment variable name contains invalid byte 0x{byte:02x}");
+        if byte == b'=' {
+            anyhow::bail!("environment variable name {display_key:?} contains =");
+        }
+        if byte == 0 || byte <= 0x20 || byte == 0x7f {
+            anyhow::bail!(
+                "environment variable name {display_key:?} contains invalid byte 0x{byte:02x}"
+            );
         }
     }
     Ok(())
