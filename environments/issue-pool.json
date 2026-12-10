@@ -14,7 +14,22 @@
           "created_at": "2026-12-10T17:56:30Z"
         }
       },
-      "credential_digest": "sha256:7ed14af201cb506c3ed5b05ced909fc0bb2c19cd5a567ddb2572d4dd809c8702"
+      "credential_digest": "sha256:7ed14af201cb506c3ed5b05ced909fc0bb2c19cd5a567ddb2572d4dd809c8702",
+      "desired": {
+        "source_sha": "1d760199e38803f0cf3c3552ad794f87ae25b4a6",
+        "manifest_artifact_id": 16436255469,
+        "manifest_artifact_digest": "sha256:1399ec20bfbc17da8cc2225a797711f3e512f711b241f4e14e63a1bf0a4bfa72",
+        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
+        "image_digests": {
+          "agent": "sha256:df8af0bb04f288f5cf170d881b8c349a681ca3c0784d0010f3e6ddfc10b83a90",
+          "server": "sha256:9e34caaec998be36a7bd6b5e1095f515e736fb8ff755b9f1d314a20f1de0f0d6",
+          "ui": "sha256:f7dd1c5c73edd4c832488d0a40f2ee1e23d02684c7a5f00254cd6ea4ad83d80f"
+        }
+      },
+      "desired_request_id": "github:comment:7595349288",
+      "applied_sources": [
+        "1d760199e38803f0cf3c3552ad794f87ae25b4a6"
+      ]
     },
     {
       "environment_id": "staging-02",
