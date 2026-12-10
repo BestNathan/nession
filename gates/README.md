@@ -191,6 +191,19 @@ SHA, candidate SHA, run and attempt with the review. This static comparison
 supplies evidence for review. Activation also requires execution evidence and
 an authorized transaction for the same candidate and baseline.
 
+### Automatic protected maintenance
+
+A policy diff limited to Gate implementations, additive quality-profile suite
+entries, policy test files and exact-additive evidence bindings is classified
+`protected-maintenance` by protected Main during the convergence preflight.
+For that class the required `nession/convergence-qualification` context is
+published from the protected preflight result; the Registry stage is an audit
+record and cannot block the merge. Trust roots (workflows/actions, the
+protected runner, planner/selector/verifier/producer/registry machinery,
+evidence readers, admission and auto-merge code) still require the owner-review
+path below. See
+[quality-policy-governance-automatic](../docs/engineering/quality-policy-governance-automatic.md).
+
 The repository owner can record a review using **CI / Quality Policy Review**
 on protected `main`. Complete the preflight at that revision and inspect the
 proposal before submitting the review. The input is a JSON object with

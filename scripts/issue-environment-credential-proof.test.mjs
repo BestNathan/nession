@@ -8,6 +8,7 @@ import test from 'node:test';
 
 import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
 import { issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
+import { ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS } from './issue-environment-image.mjs';
 import {
   renderIssueEnvironmentCredentialProofJob,
   verifyIssueEnvironmentCredentialProof,
@@ -187,6 +188,25 @@ test('rejects a substituted Job, Pod, another attempt and a mismatched image', (
     const input = completeFixture();
     mutate(input);
     assert.throws(() => verifyIssueEnvironmentCredentialProof(input), /Job|Pod|receipt|proof/i);
+  }
+});
+
+test('the pinned tool build may prove itself through its recorded trusted mirror digest', () => {
+  const input = completeFixture();
+  const [repository, digest] = Object.entries(ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS)[0];
+  input.pods[0].status.containerStatuses[0].imageID = 'docker-pullable://' + repository + '@' + digest;
+  assert.equal(verifyIssueEnvironmentCredentialProof(input).access_revoked, true);
+});
+
+test('the credential receipt fails closed for an unrecorded digest or unknown mirror repository', () => {
+  const [repository, digest] = Object.entries(ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS)[0];
+  for (const imageID of [
+    repository + '@sha256:' + 'c'.repeat(64),
+    'registry.example.invalid/nession@' + digest,
+  ]) {
+    const input = completeFixture();
+    input.pods[0].status.containerStatuses[0].imageID = imageID;
+    assert.throws(() => verifyIssueEnvironmentCredentialProof(input), /image-pinned credential termination receipt/);
   }
 });
 

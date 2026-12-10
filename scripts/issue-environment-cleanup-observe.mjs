@@ -5,12 +5,12 @@ import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
+import { isIssueEnvironmentImageReference, issueEnvironmentImageIdentityMatches } from './issue-environment-image.mjs';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const NAME = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const UID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const IMAGE = /^([a-z0-9.-]+(?::[0-9]+)?\/[a-z0-9._/-]+)(?::[A-Za-z0-9_.-]{1,128})?@(sha256:[a-f0-9]{64})$/;
 export const CLEANUP_FENCE = Object.freeze({
   environment_id: 'nession.dev/environment-id',
   owner_issue: 'nession.dev/owner-issue',
@@ -327,7 +327,7 @@ export function verifyIssueCleanupEgress(policies, pod) {
 
 function jobSucceeded(job, expected, topology) {
   check(NAME.test(expected.job_name ?? '') && UID.test(expected.job_uid ?? '') &&
-    NAME.test(expected.service_account ?? '') && IMAGE.test(expected.image ?? '') &&
+    NAME.test(expected.service_account ?? '') && isIssueEnvironmentImageReference(expected.image) &&
     Array.isArray(expected.command) && expected.command.length > 0 && Array.isArray(expected.args) &&
     [...expected.command, ...expected.args].every(arg => typeof arg === 'string' && arg.length <= 16384),
   'invalid exact cleanup Job expectation');
@@ -364,11 +364,8 @@ function terminatedReceipt(pod, expected) {
   const status = pod.status.containerStatuses;
   const statusEntry = status?.[0];
   const terminated = statusEntry?.state?.terminated;
-  const pinned = IMAGE.exec(expected.image);
-  const observed = typeof statusEntry?.imageID === 'string'
-    ? IMAGE.exec(statusEntry.imageID.replace(/^docker-pullable:\/\//, '')) : null;
   check(Array.isArray(status) && status.length === 1 && statusEntry.name === 'cleanup' &&
-    statusEntry.restartCount === 0 && observed?.[1] === pinned[1] && observed?.[2] === pinned[2] &&
+    statusEntry.restartCount === 0 && issueEnvironmentImageIdentityMatches(expected.image, statusEntry.imageID) &&
     terminated?.exitCode === 0 && terminated.reason === 'Completed' &&
     typeof terminated.message === 'string' && Buffer.byteLength(terminated.message) <= 1024,
   'cleanup Pod lacks its successful pinned container termination receipt');

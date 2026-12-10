@@ -1,5 +1,7 @@
 // Runs from protected control. Candidate Git objects are data only.
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {validatePattern} from '../../gates/lib/catalog.mjs';
 import {repositoryGit} from '../../gates/lib/impact.mjs';
 import {compareBundles} from './quality-plan-bundle.mjs';
@@ -12,8 +14,12 @@ const receiptIf="    if: ${{ !cancelled() && needs.scope.result == 'success' }}\
 const atomicOrder='  atomic-receipts:\n    needs: [scope, gate]\n'+receiptIf;
 const nativeOrder='  atomic-receipts:\n    needs: [scope, gate, native-macos-check]\n'+receiptIf;
 export const expandableGate='gates/checks/rust-format.sh'; // Used by the original qualification fixture.
-export const automaticPolicyClasses=Object.freeze(['receipt-order','strict-input-expansion','isolated-test-addition']);
+export const automaticPolicyClasses=Object.freeze(['receipt-order','strict-input-expansion','isolated-test-addition','protected-maintenance']);
+export const protectedMaintenanceClass='protected-maintenance';
 const gatePath=/^gates\/checks\/([a-z0-9]+(?:-[a-z0-9]+)*)\.sh$/;
+const gateId=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const testPath=/^scripts\/(?:ci|evidence)\/[^/]+\.test\.mjs$/;
+const bindingsFile='scripts/evidence/bindings.mjs';
 const suitePaths=new Set(qualityProfiles.map(name=>'gates/suites/'+name+'.gates'));
 
 const policyRoots = ['gates/checks/','gates/lib/','gates/suites/','scripts/ci/quality-',
@@ -141,6 +147,90 @@ export function classifyPolicyEdits(changes) {
   return 'review';
 }
 
+// A protected-maintenance edit is limited to files the protected preflight
+// executes as isolated candidate code or reads as declaration data. Host
+// verifier/producer/workflow changes stay review.
+function suiteAdditive(before,after) {
+  if (typeof before!=='string'||typeof after!=='string'||!after.startsWith(before)||after===before) return false;
+  if (before&&!before.endsWith('\n')) return false;
+  const lines=after.slice(before.length).split('\n');
+  if (lines.pop()!=='') return false;
+  return lines.length>0 && lines.every(id=>gateId.test(id)) && new Set(lines).size===lines.length;
+}
+
+function frozenArrays(source) {
+  const pattern=/export const ([A-Za-z0-9_]+) = Object\.freeze\(\[\n/g;
+  const arrays=[];
+  let match;
+  while((match=pattern.exec(source))) {
+    const start=match.index;
+    const bodyStart=start+match[0].length;
+    const end=source.indexOf('\n]);',bodyStart);
+    if(end===-1) return null;
+    arrays.push({name:match[1],start,bodyStart,bodyEnd:end,end:end+4});
+    pattern.lastIndex=end+4;
+  }
+  return arrays.length?arrays:null;
+}
+
+function frozenSkeleton(source,arrays) {
+  let out='',last=0;
+  for(const array of arrays) {
+    out+=source.slice(last,array.start)+'\u0000';
+    last=array.end;
+  }
+  return out+source.slice(last);
+}
+
+function frozenEntries(body) {
+  const entries=[];
+  let depth=0,start=0,quote=null,escape=false;
+  for(let index=0;index<body.length;index++) {
+    const character=body[index];
+    if(quote) {
+      if(escape) escape=false;
+      else if(character==='\\') escape=true;
+      else if(character===quote) quote=null;
+      continue;
+    }
+    if(character==="'"||character==='"'||character==='`') { quote=character; continue; }
+    if(character==='('||character==='['||character==='{') depth++;
+    else if(character===')'||character===']'||character==='}') depth--;
+    else if(character===','&&depth===0) {
+      entries.push(body.slice(start,index));
+      start=index+1;
+    }
+  }
+  const tail=body.slice(start);
+  if(tail.trim()) entries.push(tail);
+  return entries.map(entry=>entry.trim()).filter(Boolean);
+}
+
+// Data-only bindings keep the module's non-array text and every baseline entry
+// byte-identical; only complete frozen entry additions are allowed.
+function additiveBindings(before,after) {
+  if(typeof before!=='string'||typeof after!=='string'||before===after) return false;
+  const prior=frozenArrays(before),next=frozenArrays(after);
+  if(!prior||!next||prior.map(item=>item.name).join('\0')!==next.map(item=>item.name).join('\0')) return false;
+  if(frozenSkeleton(before,prior)!==frozenSkeleton(after,next)) return false;
+  for(let index=0;index<prior.length;index++) {
+    const oldEntries=frozenEntries(before.slice(prior[index].bodyStart,prior[index].bodyEnd));
+    const newEntries=frozenEntries(after.slice(next[index].bodyStart,next[index].bodyEnd));
+    let cursor=0;
+    for(const entry of oldEntries) {
+      const found=newEntries.indexOf(entry,cursor);
+      if(found===-1) return false;
+      cursor=found+1;
+    }
+    for(const entry of newEntries) {
+      if(oldEntries.includes(entry)) continue;
+      const body=entry.replace(/^(?:\s*\/\/[^\n]*\n)+/,'').trim();
+      if(!/^(?:issueBinding|binding|Object\.freeze)\(\{[\s\S]*\}\)$/.test(body)) return false;
+    }
+  }
+  return true;
+}
+
 const git=(root,...args)=>repositoryGit(root,args);
 const utf8=bytes=>new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
 
@@ -180,4 +270,72 @@ export function classifyPolicyCandidate(root,active,control,source) {
   }
   const {candidate,blockers}=compareBundles(root,active,source);
   return {classification:blockers.length?'review':classification,manifest:candidate.manifestDigest};
+}
+
+function gateBlob(root,revision,id) {
+  const entry=utf8(git(root,'ls-tree','-z',revision,'--','gates/checks/'+id+'.sh'));
+  return /^100755 blob [a-f0-9]{40}\t/.test(entry) && entry.slice(entry.indexOf('\t')+1)==='gates/checks/'+id+'.sh\0';
+}
+
+function maintenanceChange(root,revision,{file,mode,before,after,status}) {
+  if (gatePath.test(file)) return status!=='D' && ['100644','100755'].includes(mode);
+  if (suitePaths.has(file)) {
+    if (status!=='M'||mode!=='100644'||!suiteAdditive(before,after)) return false;
+    const added=after.slice(before.length).trimEnd().split('\n');
+    return added.every(id=>gateBlob(root,revision,id));
+  }
+  if (testPath.test(file)) return status!=='D' && mode==='100644';
+  if (file===bindingsFile) return status==='M' && mode==='100644' && additiveBindings(before,after);
+  return false;
+}
+
+// Protected Main computes this class from the exact candidate diff. The
+// Registry is not consulted: the preflight's baseline is protected Main.
+export function classifyProtectedPolicy(root,baseline,candidate) {
+  for (const revision of [baseline,candidate]) assert.match(revision,sha);
+  if (git(root,'merge-base',baseline,candidate).toString().trim()!==baseline) {
+    return {classification:'review',maintenance:false,reason:'candidate does not include baseline'};
+  }
+  let blockers;
+  try {
+    ({blockers}=compareBundles(root,baseline,candidate));
+  } catch (cause) {
+    return {classification:'review',maintenance:false,reason:'policy bundle '+cause.message};
+  }
+  if (blockers.length) return {classification:'review',maintenance:false,reason:'policy blockers'};
+  const rows=utf8(git(root,'diff','--raw','--no-ext-diff','--no-textconv','--no-relative','--ignore-submodules=none',
+    '--no-renames','--no-abbrev','-z',baseline,candidate,'--')).split('\0');
+  assert.ok(rows.pop()==='' && rows.length%2===0,'incomplete policy diff');
+  if (!rows.length) return {classification:'review',maintenance:false,reason:'empty policy diff'};
+  while (rows.length) {
+    const [header,file]=rows.splice(0,2);
+    const match=/^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([AMDT])$/.exec(header);
+    const [,oldMode,mode,oldOid,newOid,status]=match??[];
+    if (!match) return {classification:'review',maintenance:false,reason:'unrecognized policy diff'};
+    if (trustFiles.has(file) && file!==bindingsFile) {
+      return {classification:'review',maintenance:false,reason:'trust root '+file};
+    }
+    const before=status==='A'?null:utf8(git(root,'cat-file','blob',oldOid));
+    const after=status==='D'?null:utf8(git(root,'cat-file','blob',newOid));
+    if (!maintenanceChange(root,candidate,{file,mode,before,after,status})) {
+      return {classification:'review',maintenance:false,reason:'outside maintenance surface '+file};
+    }
+  }
+  return {classification:protectedMaintenanceClass,maintenance:true};
+}
+
+if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const [command,root,baseline,candidate]=process.argv.slice(2);
+  if (command!=='classify'||!root||!baseline||!candidate) {
+    console.error('usage: quality-policy-eligibility.mjs classify <git-root> <baseline> <candidate>');
+    process.exit(2);
+  }
+  let result;
+  try {
+    result=classifyProtectedPolicy(root,baseline,candidate);
+  } catch (error) {
+    result={classification:'review',maintenance:false,
+      reason:String(error.message).replace(/[\x00-\x1f\x7f]/g,' ').slice(0,300)};
+  }
+  console.log(JSON.stringify(result));
 }
