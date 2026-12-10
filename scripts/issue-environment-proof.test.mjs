@@ -278,6 +278,49 @@ test('Issue workload readback requires the approved RWX claim and only registere
   assert.throws(() => verifyIssueWorkloadStorage(spec, { volumeMounts: [{ name: 'data', mountPath: '/data' }] }, 'server'),
     /registered claim and subPaths/);
   assert.throws(() => verifyIssueWorkloadStorage(spec, container, 'ui'), /registered claim and subPaths/);
+  // #5169: the registered handoff TLS Secret volume is the only non-claim
+  // volume the handoff roles (Agent and Server) may mount; every other extra
+  // volume stays rejected.
+  const handoffMount = { name: 'handoff-tls', mountPath: '/etc/nession/handoff-tls', readOnly: true };
+  const handoffVolume = {
+    name: 'handoff-tls',
+    secret: { secretName: topology.handoff_tls_secret, defaultMode: 420 },
+  };
+  const handoffContainer = { volumeMounts: [mount, handoffMount] };
+  const handoffSpec = {
+    ...spec,
+    volumes: [handoffVolume, { name: 'data', persistentVolumeClaim: { claimName: topology.claim } }],
+    containers: [handoffContainer],
+  };
+  verifyIssueWorkloadStorage(handoffSpec, handoffContainer, 'server');
+  const agentMounts = [
+    mount,
+    { name: 'claude-home', mountPath: '/root/.claude', subPath: topology.subpaths.claude_home },
+    handoffMount,
+  ];
+  const agentContainer = { volumeMounts: agentMounts };
+  const agentSpec = {
+    ...spec,
+    volumes: [
+      handoffVolume,
+      { name: 'claude-home', persistentVolumeClaim: { claimName: topology.claim } },
+      { name: 'data', persistentVolumeClaim: { claimName: topology.claim } },
+    ],
+    containers: [agentContainer],
+  };
+  verifyIssueWorkloadStorage(agentSpec, agentContainer, 'agent');
+  assert.throws(() => verifyIssueWorkloadStorage({ ...handoffSpec, volumes: [
+    { name: 'handoff-tls', secret: { secretName: 'other-secret' } },
+    { name: 'data', persistentVolumeClaim: { claimName: topology.claim } },
+  ] }, handoffContainer, 'server'), /registered claim and subPaths/);
+  assert.throws(() => verifyIssueWorkloadStorage(handoffSpec,
+    { volumeMounts: [mount, { ...handoffMount, readOnly: false }] }, 'server'),
+  /registered claim and subPaths/);
+  assert.throws(() => verifyIssueWorkloadStorage(handoffSpec,
+    { volumeMounts: [mount, handoffMount] }, 'ui'), /registered claim and subPaths/);
+  assert.throws(() => verifyIssueWorkloadStorage({ ...spec, volumes: [
+    ...spec.volumes, { name: 'scratch', emptyDir: {} },
+  ] }, container, 'server'), /registered claim and subPaths/);
   const auth = { name: 'SERVER_AUTH_TOKEN', valueFrom: { secretKeyRef: {
     name: issueSlotCredentialBaseName(allocation) + topology.name_suffix, key: 'auth-token',
   } } };
