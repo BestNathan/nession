@@ -7,13 +7,13 @@ import { getTarget } from './ci/seal-gitops-secret.mjs';
 import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 import { ISSUE_ALLOCATION_ID, issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
+import { ISSUE_ENVIRONMENT_TOOL_IMAGE, issueEnvironmentImageIdentityMatches } from './issue-environment-image.mjs';
 import { validatePool } from './issue-environment-lifecycle.mjs';
 
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const SHA = /^[a-f0-9]{40}$/;
 const UID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const NODE = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
-const IMAGE = 'ghcr.io/bestnathan/nession@sha256:b558135c30be6070669fc1bbbfe89307e040509b11cec035f63b7a508e9dd4f8';
 const SERVICE_ACCOUNT = 'nession-slot';
 const CONTAINER = 'credential-proof';
 const MOUNT = '/run/issue-credential';
@@ -139,7 +139,7 @@ function desiredPod(context, rendered) {
       seccompProfile: { type: 'RuntimeDefault' },
     },
     containers: [{
-      name: CONTAINER, image: IMAGE,
+      name: CONTAINER, image: ISSUE_ENVIRONMENT_TOOL_IMAGE,
       command: ['/bin/sh', '-ec'], args: [commandFor(context.secret_key)],
       env: evidenceEnv(context),
       terminationMessagePolicy: 'File',
@@ -304,8 +304,8 @@ export function verifyIssueEnvironmentCredentialProof(input) {
   const status = statuses?.[0];
   const terminated = status?.state?.terminated;
   requireProof(Array.isArray(statuses) && statuses.length === 1 && status.name === CONTAINER &&
-    status.restartCount === 0 && typeof status.imageID === 'string' &&
-    status.imageID.replace(/^docker-pullable:\/\//, '') === IMAGE &&
+    status.restartCount === 0 &&
+    issueEnvironmentImageIdentityMatches(ISSUE_ENVIRONMENT_TOOL_IMAGE, status.imageID) &&
     terminated?.exitCode === 0 && terminated.reason === 'Completed' && typeof terminated.message === 'string' &&
     Buffer.byteLength(terminated.message) <= 1024,
   'missing successful image-pinned credential termination receipt');
