@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2093,
-    "references": 1234,
+    "entries": 2095,
+    "references": 1247,
     "unresolved": 0
   },
   "crates": [
@@ -2033,6 +2033,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 138
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 645
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
@@ -8108,6 +8114,11 @@
     },
     {
       "file": "e2e/tests/browser/login.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -15321,6 +15332,60 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 666,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "csp_origin_from_validated_redirect_uri(\"http://127.0.0.1:43210/callback\"),",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 667,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "Ok(\"http://127.0.0.1:43210\".to_string())",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 670,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "csp_origin_from_validated_redirect_uri(\"http://localhost:51234/callback\"),",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 671,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "Ok(\"http://localhost:51234\".to_string())",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 711,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "build_authorize_csp(\"http://127.0.0.1:49216/callback\"),",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/authorize.rs",
+      "line": 712,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:49216; frame-ancestors 'none'; base-uri 'none'\"",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
       "file": "crates/nession-mcp/src/oauth/client.rs",
       "line": 814,
       "kind": "fixed-port",
@@ -15516,6 +15581,24 @@
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
       "reference": "assert!(location.starts_with(\"http://127.0.0.1:49551/callback?\"));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 1636,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let loopback_redirect = \"http://127.0.0.1:43210/callback\";",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 1637,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let expected_loopback_csp = \"default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:43210; frame-ancestors 'none'; base-uri 'none'\";",
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
@@ -19018,6 +19101,51 @@
       "disposition": "tooling-owned-root",
       "reference": "const content=execFileSync('git',['-C',repoRoot,'show',BASELINE_SHA+':pages/'+file],{",
       "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "line": 24,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "execFileSync(",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "line": 66,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "runtime-constant",
+      "reference": "const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-oauth-csp-e2e-'));",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "line": 133,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "execFileSync(",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "line": 140,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "const proc: ChildProcess = spawn(",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
+      "line": 201,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "runtime-constant",
+      "reference": "fs.rmSync(tmpDir, { recursive: true, force: true });",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
