@@ -54,6 +54,7 @@ export function planCommentTransaction(slots, { plan, issue, issue_epoch }, exec
     return transitionPool(slots, {
       action: 'apply-deploy', issue, allocation_id: execution.allocation_id, source_sha: plan.target_sha,
       request: { id: plan.request_id, created_at: plan.created_at }, snapshot: execution.snapshot,
+      roles: plan.roles,
     });
   }
   switch (plan.action) {
@@ -68,7 +69,7 @@ export function planCommentTransaction(slots, { plan, issue, issue_epoch }, exec
       if (!allocation.slot || allocation.slot.state !== 'allocated') return allocation;
       return transitionPool(allocation.slots, {
         action: 'request-deploy', issue, allocation_id: allocation.slot.allocation_id, source_sha: plan.target_sha,
-        request: { id: plan.request_id, created_at: plan.created_at },
+        request: { id: plan.request_id, created_at: plan.created_at }, roles: plan.roles,
       });
     }
     default:

@@ -31,6 +31,25 @@ test('environment dispatch carries the immutable Issue comment, action and exact
   assert.equal(plan('/env status')?.action, 'status');
 });
 
+test('a deploy may select a role subset without changing the dispatch tuple', () => {
+  const selective = plan('/env deploy ' + sha + ' roles=server');
+  assert.deepEqual(selective.roles, ['server']);
+  assert.deepEqual(dispatchInputs(selective), {
+    issue_number: '5028', source_comment_id: '55', action: 'deploy', source_sha: sha, allocation_id: '',
+  });
+  assert.deepEqual(plan('/env deploy ' + sha + ' roles=server,ui').roles, ['server', 'ui']);
+  assert.deepEqual(plan('/env deploy ' + sha + ' roles=agent,server,ui').roles,
+    ['agent', 'server', 'ui']);
+  for (const command of ['/env deploy ' + sha + ' roles=', '/env deploy ' + sha + ' roles=server,',
+    '/env deploy ' + sha + ' roles=Server', '/env deploy ' + sha + ' roles=server,server',
+    '/env acquire roles=server', '/env deploy ' + sha + ' roles=server extra']) {
+    assert.equal(parseCommand(command), null, command);
+  }
+  // The dispatch tuple carries no role input: the trusted writer re-reads the
+  // original comment body and derives the selection from that authority.
+  assert.equal(dispatchInputs(selective).roles, undefined);
+});
+
 test('rejects stale, unauthenticated, mismatched and malformed environment comments', () => {
   for (const command of ['/env deploy main', '/env deploy ' + sha + '\n', '/env release',
     '/env acquire extra', '/env deploy ' + sha.slice(7), '/env release staging']) {

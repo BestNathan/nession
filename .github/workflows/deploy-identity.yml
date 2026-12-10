@@ -156,9 +156,20 @@ jobs:
           fi
           snapshot="$(node scripts/deployment-identity-collect.mjs snapshot-reference "${overlay_args[@]}")"
           MANIFEST_ID=""
+          SNAPSHOT_MIXED=false
+          COMPONENT_ASSIGNMENTS=""
           if [[ "$snapshot" != null ]]; then
             FULL="$(jq -er .source_sha <<<"$snapshot")"
             MANIFEST_ID="$(jq -er .artifact_id <<<"$snapshot")"
+            if [[ "$(jq -r '.mixed // false' <<<"$snapshot")" == true ]]; then
+              # Role-selective snapshot (#5169): one authenticated artifact per
+              # role. No single manifest/build source can describe the lane, so
+              # every role's artifact is staged and authenticated independently.
+              SNAPSHOT_MIXED=true
+              COMPONENT_ASSIGNMENTS="$(jq -er '.roles | to_entries | map("\(.key)=\(.value.artifact_id)") | join(",")' <<<"$snapshot")"
+              [[ -n "$COMPONENT_ASSIGNMENTS" ]] ||
+                { echo "::error::role-selective snapshot has no component assignments"; exit 1; }
+            fi
             [[ -n "$EXPECTED_GITOPS" ]] ||
               { echo "::error::snapshots require an exact GitOps revision"; exit 1; }
             if [[ "$route_mode" == issue ]]; then
@@ -201,6 +212,10 @@ jobs:
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
             echo "SNAPSHOT_MANIFEST_ID=$MANIFEST_ID"
+            echo "SNAPSHOT_MIXED=$SNAPSHOT_MIXED"
+            if [[ -n "$COMPONENT_ASSIGNMENTS" ]]; then
+              echo "COMPONENT_ASSIGNMENTS=$COMPONENT_ASSIGNMENTS"
+            fi
             if [[ "$route_mode" == issue ]]; then
               echo "ISSUE_POOL_FILE=$RUNNER_TEMP/issue-pool.json"
               echo "ISSUE_NUMBER=$ISSUE_NUMBER"
@@ -224,13 +239,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update && sudo apt-get install -y skopeo
-          if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
-            NESSION_ISSUE_ENVIRONMENT_POOL=enabled ISSUE_ENV_SOURCE_SHA="$DEPLOYED_SHA" \
-              node scripts/issue-environment-snapshot.mjs stage "$RUNNER_TEMP/provenance" "$SNAPSHOT_MANIFEST_ID"
+          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+            if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
+              NESSION_ISSUE_ENVIRONMENT_POOL=enabled ISSUE_ENV_SOURCE_SHA="$DEPLOYED_SHA" \
+                node scripts/issue-environment-snapshot.mjs stage-components "$RUNNER_TEMP/provenance" "$COMPONENT_ASSIGNMENTS"
+            else
+              node scripts/ci/snapshot-provenance.mjs read-components \
+                "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA" "$COMPONENT_ASSIGNMENTS"
+            fi
+            [[ -s "$RUNNER_TEMP/provenance/component-provenance.json" ]] ||
+              { echo "::error::role-selective snapshot provenance was not staged"; exit 1; }
           else
-            node scripts/ci/snapshot-provenance.mjs read "$SNAPSHOT_MANIFEST_ID" "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA"
+            if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
+              NESSION_ISSUE_ENVIRONMENT_POOL=enabled ISSUE_ENV_SOURCE_SHA="$DEPLOYED_SHA" \
+                node scripts/issue-environment-snapshot.mjs stage "$RUNNER_TEMP/provenance" "$SNAPSHOT_MANIFEST_ID"
+            else
+              node scripts/ci/snapshot-provenance.mjs read "$SNAPSHOT_MANIFEST_ID" "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA"
+            fi
+            cp "$RUNNER_TEMP/provenance/build-source.json" "$RUNNER_TEMP/build-source.json"
           fi
-          cp "$RUNNER_TEMP/provenance/build-source.json" "$RUNNER_TEMP/build-source.json"
 
       - name: Validate CI secret availability (values never printed)
         env:
@@ -350,8 +377,6 @@ jobs:
             --overlay-path "$OVERLAY_PATH"
             --overlay "$RUNNER_TEMP/overlay.yaml"
             --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
-            --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json"
-            --build-source "$RUNNER_TEMP/build-source.json"
             --environment "$ENVIRONMENT"
             --cluster-context "$CLUSTER_CONTEXT"
             --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -359,6 +384,16 @@ jobs:
             --pods "$RUNNER_TEMP/pods.json"
             --out "$RUNNER_TEMP/deployment-attestation.json"
           )
+          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+            # Every role was authenticated independently; the single build
+            # source cannot describe the lane.
+            collector_args+=(--component-provenance "$RUNNER_TEMP/provenance/component-provenance.json")
+          else
+            collector_args+=(
+              --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json"
+              --build-source "$RUNNER_TEMP/build-source.json"
+            )
+          fi
           if [[ -n "${MCP_OVERLAY_PATH:-}" ]]; then
             collector_args+=(
               --mcp-overlay-path "$MCP_OVERLAY_PATH"
@@ -444,9 +479,13 @@ jobs:
             --overlay-path "$OVERLAY_PATH"
             --overlay "$RUNNER_TEMP/overlay.yaml"
             --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
-            --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json"
             --out "$RUNNER_TEMP/deployment-attestation.json"
           )
+          if [[ "${SNAPSHOT_MIXED:-false}" == true ]]; then
+            remote_args+=(--component-provenance "$RUNNER_TEMP/provenance/component-provenance.json")
+          else
+            remote_args+=(--provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json")
+          fi
           if [[ -n "${MCP_OVERLAY_PATH:-}" ]]; then
             remote_args+=(
               --mcp-overlay-path "$MCP_OVERLAY_PATH"

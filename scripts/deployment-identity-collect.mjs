@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
 import { lookupIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag } from './ci/snapshot-provenance.mjs';
 
 import {
   CORE_ROLES,
@@ -67,6 +68,14 @@ const SAFE_REJECTION_PREFIXES = [
   /^no ready pod reports the (agent|server|ui|mcp) deployment image$/,
   /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/,
   /^missing --[a-z-]+$/,
+  /^missing --provenance or --component-provenance$/,
+  /^a role-selective snapshot /,
+  /^role-selective snapshot /,
+  /^component provenance /,
+  /^component attestation /,
+  /^a component attestation /,
+  /^updated roles /,
+  /^explicit updated roles /,
   /^usage: attest /,
   /^(provenance|deployments|pods) is (not valid JSON|unreadable)$/,
   /^deployment attestation receipt /,
@@ -523,7 +532,7 @@ export function observationFromKubernetes({
 
 export function attestFromObservations({
   overlayPath, overlayText, supplementalOverlays = [], gitopsRevision, provenance,
-  buildSource = null, provenanceSha256 = null, environmentId,
+  componentProvenance = null, buildSource = null, provenanceSha256 = null, environmentId,
   clusterContext, observedAt, deployments, pods, requireIssueProbes = false, verifyStorage,
 }) {
   const overlay = parseEnvironmentContract({
@@ -532,6 +541,41 @@ export function attestFromObservations({
     supplementalOverlays,
   });
   const snapshot = snapshotOverlayReference(overlay, overlayText);
+  if (snapshot?.mixed) {
+    // A role-selective overlay declares one authenticated snapshot identity per
+    // role. The single build source cannot represent that, so the trusted
+    // caller must supply the component provenance document instead, and the
+    // overlay's per-role artifact/source/config must agree with it exactly.
+    if (componentProvenance === null) {
+      fail('a role-selective snapshot requires component build provenance');
+    }
+    if (buildSource !== null || provenance !== null) {
+      fail('component provenance must not be combined with a single build source');
+    }
+    const binding = validateProvenance(componentProvenance);
+    if (binding.schema_version !== 3) fail('role-selective snapshot requires component build provenance');
+    for (const [roleName, reference] of Object.entries(snapshot.roles)) {
+      const component = binding.components?.[roleName];
+      if (!component || component.source_sha !== reference.source_sha ||
+          component.build_config_digest !== reference.build_config_digest ||
+          component.artifact_id !== reference.artifact_id) {
+        fail(roleName + ' overlay snapshot does not match the authenticated component');
+      }
+    }
+    if (binding.source_sha !== snapshot.source_sha) {
+      fail('overlay snapshot does not match the authenticated component primary source');
+    }
+    const observation = observationFromKubernetes({
+      overlay, environmentId, clusterContext, observedAt, deployments, pods, requireIssueProbes, verifyStorage,
+    });
+    return attestDeployment({
+      overlay, provenance: componentProvenance, gitopsRevision, observation,
+      updatedRoles: snapshot.updated_roles,
+    });
+  }
+  if (componentProvenance !== null) {
+    fail('component build provenance requires a role-selective snapshot overlay');
+  }
   if (snapshot && (buildSource?.artifact_id !== snapshot.artifact_id ||
       buildSource.source_sha !== snapshot.source_sha ||
       buildSource.build_config_digest !== snapshot.build_config_digest)) {
@@ -605,16 +649,24 @@ function main(args) {
     process.stdout.write(JSON.stringify(snapshotOverlayReference(overlay, overlayText)) + '\n');
     return;
   }
-  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... --provenance ... [--build-source ...] --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
+  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... (--provenance ... [--build-source ...] | --component-provenance ...) --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
   const environmentId = arg(args, 'environment');
-  const provenancePath = arg(args, 'provenance');
-  const provenanceText = fs.readFileSync(provenancePath, 'utf8');
-  let provenance;
-  try {
-    provenance = JSON.parse(provenanceText);
-  } catch {
-    fail('provenance is not valid JSON');
+  const provenancePath = optionalArg(args, 'provenance');
+  const componentProvenancePath = optionalArg(args, 'component-provenance');
+  if (provenancePath === null && componentProvenancePath === null) {
+    fail('missing --provenance or --component-provenance');
   }
+  let provenance = null;
+  if (provenancePath !== null) {
+    const provenanceText = fs.readFileSync(provenancePath, 'utf8');
+    try {
+      provenance = JSON.parse(provenanceText);
+    } catch {
+      fail('provenance is not valid JSON');
+    }
+  }
+  const componentProvenance = componentProvenancePath === null
+    ? null : readJson(componentProvenancePath, 'component-provenance');
   const buildSourcePath = optionalArg(args, 'build-source');
   const buildSource = buildSourcePath ? readJson(buildSourcePath, 'build-source') : null;
   const receipt = attestFromObservations({
@@ -623,9 +675,10 @@ function main(args) {
     supplementalOverlays: supplementalArgs(args, environmentId),
     gitopsRevision: arg(args, 'gitops-revision'),
     provenance,
+    componentProvenance,
     buildSource,
-    provenanceSha256: buildSource
-      ? crypto.createHash('sha256').update(provenanceText).digest('hex') : null,
+    provenanceSha256: buildSource && provenancePath
+      ? crypto.createHash('sha256').update(fs.readFileSync(provenancePath, 'utf8')).digest('hex') : null,
     environmentId,
     clusterContext: arg(args, 'cluster-context'),
     observedAt: arg(args, 'observed-at'),
@@ -788,6 +841,145 @@ function staging01Fixtures(options = {}) {
   });
 }
 
+// Role-selective staging-01 fixture: the Server moves to a new snapshot
+// artifact while Agent/UI keep the prior artifact. The overlay and the
+// component provenance carry the same per-role identity.
+function componentSnapshotManifest(sourceSha, recipe, runId) {
+  const identity = buildIdentity(sourceSha, 80, 16, 'sha256:' + recipe);
+  return {
+    schema_version: 2,
+    kind: 'nession_build_provenance',
+    repository: 'BestNathan/nession',
+    ...identity,
+    producer: { workflow_sha: 'c'.repeat(40), run_id: runId, run_attempt: 1 },
+    images: Object.fromEntries([...CORE_ROLES, 'mcp'].map((roleName, index) => [roleName, {
+      tag: snapshotTag(roleName, identity),
+      digests: { [GHCR]: 'sha256:' + String(index + 1).repeat(64) },
+      platform_digests: { [GHCR]: {
+        amd64: 'sha256:' + String(index + 1).repeat(64),
+        arm64: 'sha256:' + String(index + 5).repeat(64),
+      } },
+    }])),
+  };
+}
+
+function componentSnapshotBuildSource(manifest, artifactId, artifactDigest, manifestSha256) {
+  return {
+    schema_version: 1,
+    kind: 'nession_snapshot_build_source',
+    repository: 'BestNathan/nession',
+    source_sha: manifest.source_sha,
+    build_config_digest: manifest.build_config_digest,
+    run_id: manifest.producer.run_id,
+    run_attempt: manifest.producer.run_attempt,
+    workflow_id: 42,
+    head_sha: manifest.producer.workflow_sha,
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    path: SNAPSHOT_WORKFLOW,
+    artifact_id: artifactId,
+    artifact_name: artifactName(manifest),
+    artifact_digest: artifactDigest,
+    provenance_sha256: manifestSha256,
+  };
+}
+
+function componentProvenanceFixture(updatedSha, retainedSha) {
+  const updatedManifest = componentSnapshotManifest(updatedSha, 'a'.repeat(64), 501);
+  const retainedManifest = componentSnapshotManifest(retainedSha, 'b'.repeat(64), 401);
+  const components = {};
+  for (const roleName of CORE_ROLES) {
+    const updated = roleName === 'server';
+    const manifest = updated ? updatedManifest : retainedManifest;
+    const artifactId = updated ? 900 : 800;
+    const artifactDigest = 'sha256:' + (updated ? 'd' : 'e').repeat(64);
+    const manifestSha256 = (updated ? '1' : '2').repeat(64);
+    components[roleName] = {
+      artifact_id: artifactId,
+      artifact_digest: artifactDigest,
+      manifest_sha256: manifestSha256,
+      manifest,
+      build_source: componentSnapshotBuildSource(manifest, artifactId, artifactDigest, manifestSha256),
+    };
+  }
+  return {
+    schema_version: 1,
+    kind: 'nession_component_build_provenance',
+    source_sha: updatedSha,
+    components,
+  };
+}
+
+function componentOverlayText(provenance) {
+  const lines = [
+    'apiVersion: kustomize.config.k8s.io/v1beta1',
+    'kind: Kustomization',
+    'namespace: nession-staging-01',
+    'nameSuffix: -staging-01',
+    'labels:',
+    '  - pairs:',
+    '      env: staging-01',
+    'resources:',
+    '- ../../../base/nession',
+    'images:',
+  ];
+  for (const roleName of CORE_ROLES) {
+    const image = provenance.components[roleName].manifest.images[roleName];
+    lines.push(
+      '  - name: ghcr.io/bestnathan/nession-' + roleName,
+      '    newName: ghcr.io/bestnathan/nession',
+      '    newTag: ' + image.tag,
+      '    digest: ' + image.digests[GHCR],
+    );
+  }
+  lines.push(
+    'commonAnnotations:',
+    '  nession.dev/snapshot-artifact-id: "900"',
+    '  nession.dev/snapshot-artifact-id-agent: "800"',
+    '  nession.dev/snapshot-artifact-id-ui: "800"',
+    '  nession.dev/updated-roles: server',
+  );
+  return lines.join('\n');
+}
+
+function componentKubernetesFixtures(provenance) {
+  const deployments = { items: [] };
+  const pods = { items: [] };
+  for (const roleName of CORE_ROLES) {
+    const image = provenance.components[roleName].manifest.images[roleName];
+    const name = workloadName(roleName, '-staging-01');
+    const imageId = 'ghcr.io/bestnathan/nession@' + image.digests[GHCR];
+    deployments.items.push({
+      metadata: {
+        name, namespace: 'nession-staging-01', uid: 'uid-' + roleName,
+        generation: 9, labels: { app: 'nession', env: 'staging-01' },
+      },
+      spec: { replicas: 1, template: { spec: { containers: [{
+        name: roleName, image: 'ghcr.io/bestnathan/nession:' + image.tag + '@' + image.digests[GHCR],
+      }] } } },
+      status: {
+        observedGeneration: 9, replicas: 1, updatedReplicas: 1, availableReplicas: 1,
+        conditions: [{ type: 'Available', status: 'True' }],
+      },
+    });
+    pods.items.push({
+      metadata: {
+        name: name + '-abc12', namespace: 'nession-staging-01',
+        labels: { app: 'nession', env: 'staging-01' },
+        ownerReferences: [{ kind: 'ReplicaSet', name: name + '-abc12' }],
+      },
+      status: {
+        phase: 'Running',
+        containerStatuses: [{
+          name: roleName, image: 'ghcr.io/bestnathan/nession:' + image.tag + '@' + image.digests[GHCR],
+          imageID: imageId, ready: true,
+        }],
+      },
+    });
+  }
+  return { deployments, pods };
+}
+
 function selfTest() {
   const base = {
     overlayPath: OVERLAY_PATH,
@@ -857,6 +1049,75 @@ function selfTest() {
   const staging01Receipt = deploymentAttestationReceipt(staging01);
   assert.equal(staging01Receipt.images.length, 3);
   assert.deepEqual(staging01Receipt.role_contract.roles, CORE_ROLES);
+
+  // #5169: role-selective component attestation through the collector. The
+  // mixed overlay must be bound to authenticated component provenance; a
+  // missing or mismatched component fails closed before any receipt.
+  const componentUpdatedSha = 'abcdef1' + 'a'.repeat(33);
+  const componentRetainedSha = '0'.repeat(7) + 'd'.repeat(33);
+  const componentProvenance = componentProvenanceFixture(componentUpdatedSha, componentRetainedSha);
+  const componentOverlay = componentOverlayText(componentProvenance);
+  const componentBase = {
+    overlayPath: 'environments/staging-01/isolated/kustomization.yaml',
+    overlayText: componentOverlay,
+    gitopsRevision: 'b'.repeat(40),
+    provenance: null,
+    componentProvenance,
+    environmentId: 'staging-01',
+    clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:00Z',
+    ...componentKubernetesFixtures(componentProvenance),
+  };
+  const componentReceipt = attestFromObservations(componentBase);
+  assert.equal(componentReceipt.schema_version, 2);
+  assert.equal(componentReceipt.source_sha, componentUpdatedSha);
+  assert.deepEqual(componentReceipt.components.map((entry) => [entry.role, entry.retained]),
+    [['agent', true], ['server', false], ['ui', true]]);
+  assert.equal(componentReceipt.components[0].source_sha, componentRetainedSha);
+  assert.equal(componentReceipt.components[1].artifact_id, 900);
+  assert.throws(() => attestFromObservations({ ...componentBase, componentProvenance: null }),
+    /role-selective snapshot requires component build provenance/);
+  assert.throws(() => attestFromObservations({
+    ...componentBase,
+    overlayText: componentOverlay.replace(
+      'nession.dev/snapshot-artifact-id-agent: "800"', 'nession.dev/snapshot-artifact-id-agent: "801"'),
+  }), /agent overlay snapshot does not match the authenticated component/);
+  assert.throws(() => attestFromObservations({
+    ...componentBase,
+    overlayText: componentOverlay.replace(
+      /newTag: server-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+      'newTag: ' + componentProvenance.components.agent.manifest.images.server.tag),
+  }), /server overlay snapshot does not match the authenticated component/);
+  assert.throws(() => attestFromObservations({
+    overlayPath: OVERLAY_PATH,
+    overlayText: OVERLAY_TEXT,
+    supplementalOverlays: [MCP_SUPPLEMENTAL],
+    gitopsRevision: 'b'.repeat(40),
+    provenance: provenanceFixture(),
+    componentProvenance,
+    environmentId: 'staging',
+    clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:00Z',
+    ...kubernetesFixtures(),
+  }), /component build provenance requires a role-selective snapshot overlay/);
+
+  // A failed role-selective observation still emits the bounded, sanitized
+  // diagnostic with each role's own component identity.
+  const componentDiagnostic = deploymentIdentityFailureObservation({
+    overlayPath: componentBase.overlayPath,
+    overlayText: componentBase.overlayText,
+    gitopsRevision: componentBase.gitopsRevision,
+    provenance: componentProvenance,
+    deployments: componentBase.deployments,
+    pods: componentBase.pods,
+    error: new Error('server workload is not ready'),
+  });
+  assert.equal(componentDiagnostic.source_sha, componentUpdatedSha);
+  assert.deepEqual(componentDiagnostic.roles.map((entry) => entry.role), CORE_ROLES);
+  assert.equal(componentDiagnostic.roles[1].expected_tag,
+    componentProvenance.components.server.manifest.images.server.tag);
+  assert.equal(componentDiagnostic.roles[0].expected_tag,
+    componentProvenance.components.agent.manifest.images.agent.tag);
 
   // A legacy schema-v1 three-role receipt (no role contract) remains readable
   // as historical evidence and is never upgraded into four-role proof.
@@ -1307,12 +1568,16 @@ if (process.argv[1]?.endsWith('deployment-identity-collect.mjs')) {
     if (process.argv[2] === 'attest') {
       try {
         const args = process.argv.slice(2);
+        // A role-selective lane carries component provenance instead of one
+        // build source; the diagnostic supports both shapes.
+        const provenanceFile = optionalArg(args, 'provenance') ??
+          optionalArg(args, 'component-provenance');
         const diagnostic = deploymentIdentityFailureObservation({
           overlayPath: arg(args, 'overlay-path'),
           overlayText: fs.readFileSync(arg(args, 'overlay'), 'utf8'),
           supplementalOverlays: supplementalArgs(args, arg(args, 'environment')),
           gitopsRevision: arg(args, 'gitops-revision'),
-          provenance: readJson(arg(args, 'provenance'), 'provenance'),
+          provenance: readJson(provenanceFile, 'provenance'),
           deployments: readJson(arg(args, 'deployments'), 'deployments'),
           pods: readJson(arg(args, 'pods'), 'pods'),
           error,

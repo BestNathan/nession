@@ -196,6 +196,10 @@ export function executionIdentity(item, source) {
     // records omit both fields and keep their historical execution IDs.
     ...(item.role_contract ? { role_contract: item.role_contract } : {}),
     ...(item.build ? { build: item.build } : {}),
+    // A role-selective receipt additionally binds each role's authenticated
+    // source/artifact identity. Legacy and uniform receipts omit the field and
+    // keep their historical execution IDs.
+    ...(item.components ? { components: item.components } : {}),
     // Keep legacy execution IDs byte-identical; only new observation-bearing
     // attestation runs extend the trusted immutable identity.
     ...(item.remote_observation ? { remote_observation: item.remote_observation } : {}),
@@ -470,6 +474,19 @@ function selfTest() {
   assert.equal(fourIndex.target_sha, fourItem.source_sha);
   assert.notEqual(fourEnriched.execution_id, enriched.execution_id,
     'four-role and legacy three-role receipts must not share an execution ID');
+  // #5169: a role-selective receipt binds every role's authenticated component
+  // and the updated/retained selection into the immutable identity.
+  const components = fourItem.workloads.map((workload) => ({
+    role: workload.role, source_sha: fourItem.source_sha,
+    build_config_digest: 'f'.repeat(64), artifact_id: 900,
+    retained: workload.role !== 'server', build: fourItem.build,
+  }));
+  const componentIdentity = executionIdentity({ ...fourItem, components }, source);
+  assert.notEqual(componentIdentity, executionIdentity(fourItem, source));
+  assert.notEqual(componentIdentity, executionIdentity({
+    ...fourItem,
+    components: components.map((component) => ({ ...component, retained: true })),
+  }, source), 'retained/updated selection is part of the identity');
   const changedContract = structuredClone(fourEnriched);
   changedContract.role_contract.roles = ['agent', 'server', 'ui'];
   assert.throws(() => validateStoredRecord(changedContract),

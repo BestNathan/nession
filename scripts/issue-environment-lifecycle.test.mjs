@@ -127,6 +127,77 @@ test('an authenticated snapshot uses only the registered lane roles and replay k
   assert.equal(redeployed.slot.allocation_id, allocation_id);
 });
 
+test('a role-selective deploy retains the prior authenticated component identity', () => {
+  const acquired = acquire([free('staging-01')], 41);
+  const allocation_id = acquired.slot.allocation_id;
+  const buildAt = (sha, offset) => {
+    const build = buildIdentity(sha, '96', '14');
+    return {
+      artifact_id: 8152 + offset,
+      artifact_digest: 'sha256:' + String(4 + offset).repeat(64),
+      manifest: {
+        schema_version: 2, kind: 'nession_build_provenance', repository: REPOSITORY, ...build,
+        producer: { workflow_sha: B, run_id: 2 + offset, run_attempt: 1 },
+        images: Object.fromEntries(ROLES.map((role, index) => [role, {
+          tag: snapshotTag(role, build),
+          digests: { [GHCR]: 'sha256:' + String((index + 5 + offset) % 10).repeat(64) },
+          platform_digests: { [GHCR]: { amd64: 'sha256:' + 'a'.repeat(64), arm64: 'sha256:' + 'b'.repeat(64) } },
+        }])),
+      },
+    };
+  };
+  const baselineFacts = { issue: issue(41), allocation_id, source_sha: A, request: request(480, '10') };
+  const baselineRequested = transition(acquired.slots, { ...baselineFacts, action: 'request-deploy' });
+  const baselineSnapshot = buildAt(A, 0);
+  const baselined = transition(baselineRequested.slots,
+    { ...baselineFacts, action: 'apply-deploy', snapshot: baselineSnapshot });
+  assert.equal(baselined.slot.desired.updated_roles, undefined);
+  assert.equal(baselined.slot.desired.components, undefined);
+
+  const selectiveFacts = { issue: issue(41), allocation_id, source_sha: B, request: request(481, '11') };
+  assert.throws(() => transition(baselined.slots, {
+    ...selectiveFacts, action: 'request-deploy', roles: ['worker'],
+  }), /deployment roles are invalid/);
+  assert.throws(() => transition(baselined.slots, {
+    ...selectiveFacts, action: 'request-deploy', roles: ['server', 'server'],
+  }), /deployment roles are invalid/);
+  const requested = transition(baselined.slots, {
+    ...selectiveFacts, action: 'request-deploy', roles: ['server'],
+  });
+  assert.deepEqual(requested.slot.intent.roles, ['server']);
+  const snapshot = buildAt(B, 1);
+  const apply = { ...selectiveFacts, action: 'apply-deploy', snapshot, roles: ['server'] };
+  const applied = transition(requested.slots, apply);
+  assert.deepEqual(applied.slot.desired.updated_roles, ['server']);
+  assert.deepEqual(Object.keys(applied.slot.desired.components), ['agent', 'server', 'ui']);
+  assert.equal(applied.slot.desired.components.server.source_sha, B);
+  assert.equal(applied.slot.desired.components.server.artifact_id, snapshot.artifact_id);
+  assert.equal(applied.slot.desired.components.agent.source_sha, A);
+  assert.equal(applied.slot.desired.components.agent.artifact_id, baselineSnapshot.artifact_id);
+  assert.equal(applied.slot.desired.components.ui.artifact_id, baselineSnapshot.artifact_id);
+  assert.equal(applied.slot.desired.image_digests.agent, applied.slot.desired.components.agent.image_digest);
+  assert.equal(applied.slot.desired.image_digests.server, snapshot.manifest.images.server.digests[GHCR]);
+  assert.deepEqual(applied.slot.applied_sources, [A, B]);
+  assert.equal(transition(applied.slots, apply).result, 'ALREADY_APPLIED');
+  // Reusing the same request with the other role set is a different intent.
+  assert.throws(() => transition(applied.slots, { ...apply, roles: ['agent'] }),
+    /stale deployment intent/);
+  // A second selective update keeps the last selected role on its identity and
+  // moves the newly selected one.
+  const thirdFacts = { issue: issue(41), allocation_id, source_sha: B, request: request(482, '12') };
+  const thirdRequested = transition(applied.slots, {
+    ...thirdFacts, action: 'request-deploy', roles: ['agent'],
+  });
+  const thirdSnapshot = buildAt(B, 2);
+  const thirdApplied = transition(thirdRequested.slots, {
+    ...thirdFacts, action: 'apply-deploy', snapshot: thirdSnapshot, roles: ['agent'],
+  });
+  assert.deepEqual(thirdApplied.slot.desired.updated_roles, ['agent']);
+  assert.equal(thirdApplied.slot.desired.components.agent.artifact_id, thirdSnapshot.artifact_id);
+  assert.equal(thirdApplied.slot.desired.components.server.artifact_id, snapshot.artifact_id);
+  assert.equal(thirdApplied.slot.desired.components.ui.artifact_id, baselineSnapshot.artifact_id);
+});
+
 test('reconciliation finds missed closes and rechecks the Issue and allocation before releasing', async () => {
   const first = acquire([free('staging-01'), free('staging-02')], 41);
   const second = acquire(first.slots, 42);

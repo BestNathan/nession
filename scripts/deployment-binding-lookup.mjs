@@ -7,8 +7,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { artifactName, buildIdentity, snapshotTag } from './ci/snapshot-provenance.mjs';
-import { declaredImage, environmentOverlayPath, snapshotEnvironmentOverlayPath } from './deployment-identity-policy.mjs';
+import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag } from './ci/snapshot-provenance.mjs';
+import {
+  attestDeployment, declaredImage, environmentOverlayPath, parseEnvironmentContract,
+  snapshotEnvironmentOverlayPath,
+} from './deployment-identity-policy.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
 import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 
@@ -71,6 +74,13 @@ function bindingOf(chosen, candidates = []) {
         observed_workloads: chosen.item.workloads.map(({ role, uid, ready, generation, observed_generation, digest }) =>
           ({ role, uid, ready, generation, observed_generation, digest })),
         remote_samples: chosen.item.remote_observation?.samples?.length ?? 0,
+        ...(chosen.item.components ? {
+          // A role-selective lane binds every role to its own authenticated
+          // source/artifact; retained roles keep an older identity than the
+          // receipt's primary source.
+          components: chosen.item.components.map(({ role, source_sha, build_config_digest, artifact_id, retained, build }) =>
+            ({ role, source_sha, build_config_digest, artifact_id, retained, build: { ...build } })),
+        } : {}),
         ...(chosen.item.issue_deployment ? {
           issue_deployment: issueDeploymentOf(chosen),
           ...previousIssueDeployment(chosen, candidates),
@@ -322,6 +332,113 @@ function storedIsolatedRecord({ runId, sourceSha, observedAt }) {
   });
 }
 
+// #5169: a role-selective lane authenticates one snapshot artifact per role.
+// The binding must expose each role's own source/artifact so a deployed Case
+// can prove the updated role and any retained role independently.
+function storedComponentRecord({ runId = 400, updatedSha = 'a'.repeat(40), retainedSha = 'd'.repeat(40) } = {}) {
+  const identity = {
+    updated: buildIdentity(updatedSha, '97', '15', 'sha256:' + 'a'.repeat(64)),
+    retained: buildIdentity(retainedSha, '96', '14', 'sha256:' + 'b'.repeat(64)),
+  };
+  const manifest = (name, producerRun, seed) => ({
+    schema_version: 2, kind: 'nession_build_provenance', repository: 'BestNathan/nession',
+    ...identity[name],
+    producer: { workflow_sha: 'c'.repeat(40), run_id: producerRun, run_attempt: 1 },
+    images: Object.fromEntries(['agent', 'server', 'ui', 'mcp'].map((role, index) => [role, {
+      tag: snapshotTag(role, identity[name]),
+      digests: { [GHCR]: 'sha256:' + String(seed + index).padStart(2, '0').repeat(32) },
+      platform_digests: { [GHCR]: {
+        amd64: 'sha256:' + String(seed + index).padStart(2, '0').repeat(32),
+        arm64: 'sha256:' + String(seed + index + 4).padStart(2, '0').repeat(32),
+      } },
+    }])),
+  });
+  const manifests = {
+    updated: manifest('updated', 501, 3),
+    retained: manifest('retained', 401, 7),
+  };
+  const component = (name, artifactId, digestSeed, shaSeed) => ({
+    artifact_id: artifactId,
+    artifact_digest: 'sha256:' + digestSeed.repeat(64),
+    manifest_sha256: shaSeed.repeat(64),
+    manifest: manifests[name],
+    build_source: {
+      schema_version: 1, kind: 'nession_snapshot_build_source', repository: 'BestNathan/nession',
+      source_sha: manifests[name].source_sha, build_config_digest: manifests[name].build_config_digest,
+      run_id: manifests[name].producer.run_id, run_attempt: 1, workflow_id: 42,
+      event: 'workflow_dispatch', head_branch: 'main', head_sha: 'c'.repeat(40),
+      path: SNAPSHOT_WORKFLOW, artifact_id: artifactId,
+      artifact_name: artifactName(manifests[name]), artifact_digest: 'sha256:' + digestSeed.repeat(64),
+      provenance_sha256: shaSeed.repeat(64),
+    },
+  });
+  const provenance = {
+    schema_version: 1, kind: 'nession_component_build_provenance', source_sha: updatedSha,
+    components: {
+      agent: component('retained', 800, 'e', '2'),
+      server: component('updated', 900, 'd', '1'),
+      ui: component('retained', 800, 'e', '2'),
+    },
+  };
+  const overlayText = [
+    'apiVersion: kustomize.config.k8s.io/v1beta1',
+    'kind: Kustomization',
+    'namespace: ' + SHARED_RWX_STAGING_01.namespace,
+    'nameSuffix: ' + SHARED_RWX_STAGING_01.name_suffix,
+    'labels:', '  - pairs:', '      env: ' + SHARED_RWX_STAGING_01.env_label,
+    'resources:', '- ../../../base/nession',
+    'images:',
+    ...['agent', 'server', 'ui'].flatMap((role) => {
+      const image = (role === 'server' ? manifests.updated : manifests.retained).images[role];
+      return [
+        '  - name: ghcr.io/bestnathan/nession-' + role,
+        '    newName: ghcr.io/bestnathan/nession',
+        '    newTag: ' + image.tag,
+        '    digest: ' + image.digests[GHCR],
+      ];
+    }),
+    'commonAnnotations:',
+    '  nession.dev/snapshot-artifact-id: "900"',
+    '  nession.dev/snapshot-artifact-id-agent: "800"',
+    '  nession.dev/snapshot-artifact-id-ui: "800"',
+    '  nession.dev/updated-roles: server',
+  ].join('\n');
+  const overlay = parseEnvironmentContract({
+    coreOverlayPath: SHARED_RWX_STAGING_01.overlay_path,
+    coreOverlayText: overlayText,
+  });
+  const observation = {
+    environment_id: overlay.environment_id,
+    namespace: overlay.namespace,
+    cluster_context: 'ci',
+    observed_at: '2026-10-25T04:00:00Z',
+    workloads: ['agent', 'server', 'ui'].map((role) => {
+      const declared = overlay.images[role];
+      return {
+        role,
+        name: overlay.expected_workloads[role],
+        namespace: overlay.namespace,
+        uid: 'uid-' + role,
+        generation: 7,
+        observed_generation: 7,
+        ready: true,
+        image: declaredImage(declared),
+        image_id: declared.repository + '@' + declared.digest,
+        labels: { env: overlay.env_label },
+      };
+    }),
+  };
+  const receipt = attestDeployment({
+    overlay, provenance, gitopsRevision: 'b'.repeat(40), observation, updatedRoles: ['server'],
+  });
+  return enrichReceipt(receipt, {
+    source: { repository: 'BestNathan/nession', run_id: runId, run_attempt: 1, workflow_id: 42,
+      event: 'workflow_dispatch', head_sha: 'c'.repeat(40), head_branch: 'main' },
+    workflowUrl: 'https://github.com/BestNathan/nession/actions/runs/' + runId,
+    recordPath: 'runs/2026-10-25/' + runId + '-1/deployment/staging-01.json',
+  });
+}
+
 function selfTest() {
   const path100 = 'runs/2026-10-25/100-1/deployment/staging-01.json';
   const path101 = 'runs/2026-10-25/101-1/deployment/staging-01.json';
@@ -352,6 +469,24 @@ function selfTest() {
   assert.equal(fourBinding.identity_schema, 2);
   assert.deepEqual(fourBinding.roles, ['agent', 'server', 'ui', 'mcp']);
   assert.equal(fourBinding.image_digests.mcp, 'sha256:' + '4'.repeat(64));
+
+  // #5169: a role-selective receipt binds the updated Server to the new
+  // source/artifact while the retained Agent and UI keep the prior one.
+  const path400 = 'runs/2026-10-25/400-1/deployment/staging-01.json';
+  const componentBinding = selectDeploymentBinding({
+    environmentId: 'staging-01',
+    sourceSha: 'a'.repeat(40),
+    records: [{ path: path400, record: storedComponentRecord() }],
+  });
+  assert.equal(componentBinding.identity_schema, 2);
+  assert.equal(componentBinding.snapshot.components.length, 3);
+  assert.deepEqual(
+    componentBinding.snapshot.components.map((entry) => [entry.role, entry.retained, entry.source_sha]),
+    [['agent', true, 'd'.repeat(40)], ['server', false, 'a'.repeat(40)],
+      ['ui', true, 'd'.repeat(40)]]);
+  assert.equal(componentBinding.snapshot.components[1].artifact_id, 900);
+  assert.equal(componentBinding.snapshot.components[0].artifact_id, 800);
+  assert.equal(componentBinding.source_sha, 'a'.repeat(40));
 
   // A newer record for the same SHA wins.
   const newer = selectDeploymentBinding({

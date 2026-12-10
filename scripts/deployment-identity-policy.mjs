@@ -11,7 +11,7 @@
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
+import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 import { lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
 
@@ -168,19 +168,88 @@ function declaredDigest(image, roleName) {
 
 export function snapshotOverlayReference(overlay, text) {
   if (!Object.values(overlay.images).some(image => image.digest)) return null;
-  const artifact = [...text.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
-  if (artifact.length !== 1 || !Number.isSafeInteger(Number(artifact[0][1]))) {
+  const snapshotText = String(text ?? '');
+  const artifacts = [...snapshotText.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
+  if (artifacts.length !== 1 || !Number.isSafeInteger(Number(artifacts[0][1]))) {
     fail('digest-pinned overlay requires one snapshot artifact ID');
   }
-  const images = Object.entries(overlay.images);
-  const matched = images.map(([roleName, image]) => image.tag.slice(roleName.length + 1)
-    .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/));
-  if (!images.every(([, image]) => image.digest && image.repository === GHCR) ||
-      matched.some(entry => !entry || entry[0] !== matched[0]?.[0])) {
-    fail('overlay does not pin one snapshot identity across the registered roles');
+  const defaultArtifact = Number(artifacts[0][1]);
+  const roleNames = Object.keys(overlay.images);
+  const overrides = new Map();
+  for (const match of snapshotText.matchAll(
+    /^  nession\.dev\/snapshot-artifact-id-([a-z]+): "([1-9][0-9]*)"$/gm)) {
+    const [, roleName, raw] = match;
+    if (!roleNames.includes(roleName)) fail('snapshot artifact override names an unknown role');
+    if (overrides.has(roleName)) fail(roleName + ' snapshot artifact override is duplicated');
+    if (!Number.isSafeInteger(Number(raw))) fail(roleName + ' snapshot artifact override is invalid');
+    overrides.set(roleName, Number(raw));
   }
-  return { artifact_id: Number(artifact[0][1]), source_sha: matched[0][1],
-    build_config_digest: 'sha256:' + matched[0][2] };
+  const updatedAnnotations = [...snapshotText.matchAll(
+    /^  nession\.dev\/updated-roles: "?([a-z]+(?:,[a-z]+)*)"?$/gm)];
+  if (updatedAnnotations.length > 1) fail('snapshot overlay declares duplicate updated-role annotations');
+  let updatedRoles = null;
+  if (updatedAnnotations.length === 1) {
+    updatedRoles = updatedAnnotations[0][1].split(',');
+    if (new Set(updatedRoles).size !== updatedRoles.length ||
+        !updatedRoles.every((roleName) => roleNames.includes(roleName))) {
+      fail('snapshot updated-role annotation is invalid');
+    }
+  }
+  const matched = new Map(roleNames.map((roleName) => {
+    const entry = overlay.images[roleName].tag.slice(roleName.length + 1)
+      .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/);
+    if (!entry) fail(roleName + ' overlay tag is not a snapshot identity');
+    if (!overlay.images[roleName].digest || overlay.images[roleName].repository !== GHCR) {
+      fail(roleName + ' overlay does not pin an immutable GHCR snapshot digest');
+    }
+    return [roleName, entry];
+  }));
+  const references = new Map(roleNames.map((roleName) => [roleName, {
+    artifact_id: overrides.get(roleName) ?? defaultArtifact,
+    source_sha: matched.get(roleName)[1],
+    build_config_digest: 'sha256:' + matched.get(roleName)[2],
+  }]));
+  const groups = new Map();
+  for (const [roleName, reference] of references) {
+    const group = groups.get(reference.artifact_id) ?? [];
+    group.push(roleName);
+    groups.set(reference.artifact_id, group);
+  }
+  for (const [artifactId, group] of groups) {
+    const first = references.get(group[0]);
+    if (group.some((roleName) => references.get(roleName).source_sha !== first.source_sha ||
+        references.get(roleName).build_config_digest !== first.build_config_digest)) {
+      fail('artifact ' + artifactId + ' does not pin one snapshot identity across its roles');
+    }
+  }
+  if (updatedRoles === null) {
+    if (overrides.size !== 0) fail('per-role snapshot overrides require an updated-roles annotation');
+    updatedRoles = [...roleNames];
+  } else {
+    if (updatedRoles.length === 0) fail('snapshot updated-role annotation must not be empty');
+    if (updatedRoles.some((roleName) => overrides.has(roleName))) {
+      fail('updated roles must not declare a per-role snapshot override');
+    }
+    if (!updatedRoles.every((roleName) => references.get(roleName).artifact_id === defaultArtifact)) {
+      fail('updated roles must share the primary snapshot artifact');
+    }
+    if (!roleNames.every((roleName) => updatedRoles.includes(roleName) ||
+        references.get(roleName).artifact_id !== defaultArtifact)) {
+      fail('retained roles require an explicit non-primary snapshot artifact');
+    }
+    if (!roleNames.some((roleName) => !updatedRoles.includes(roleName))) {
+      fail('a role-selective snapshot requires at least one retained role');
+    }
+  }
+  const primary = references.get(updatedRoles[0]);
+  return {
+    artifact_id: defaultArtifact,
+    source_sha: primary.source_sha,
+    build_config_digest: primary.build_config_digest,
+    updated_roles: [...updatedRoles],
+    mixed: groups.size > 1,
+    roles: Object.fromEntries(references),
+  };
 }
 
 // Caller-nominated environment names are never authority. The trusted GitOps
@@ -511,6 +580,9 @@ export function parseEnvironmentContract({
 // trusted release workflow). A short-SHA tag is only a naming convention, so it
 // is cross-checked against the full source SHA rather than trusted as proof.
 export function validateProvenance(provenance) {
+  if (provenance?.kind === 'nession_component_build_provenance') {
+    return validateComponentProvenance(provenance);
+  }
   if (provenance?.schema_version === 2) return validateManifest(provenance);
   if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
     fail('build provenance must be an object');
@@ -578,6 +650,76 @@ export function validateProvenance(provenance) {
     }
   }
   return { source_sha: sourceSha, images: result };
+}
+
+// A component provenance document authenticates one snapshot manifest per
+// role. It is the role-selective counterpart of a single snapshot manifest:
+// every role keeps its own immutable source/config/artifact identity, so an
+// update may move the Server while the Agent/UI remain on their prior
+// authenticated snapshot. Each component is fully re-authenticated here; the
+// overlay's per-role tag must match the component manifest.
+export function validateComponentProvenance(provenance) {
+  if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance) ||
+      Number(provenance.schema_version) !== 1 ||
+      provenance.kind !== 'nession_component_build_provenance') {
+    fail('unsupported component build provenance');
+  }
+  const components = provenance.components;
+  if (!components || typeof components !== 'object' || Array.isArray(components)) {
+    fail('component build provenance must contain components');
+  }
+  const roleNames = Object.keys(components);
+  if (roleNames.length === 0 || new Set(roleNames).size !== roleNames.length ||
+      !roleNames.every((roleName) => CORE_ROLES.includes(roleName))) {
+    fail('component build provenance roles are invalid');
+  }
+  const images = {};
+  const validated = {};
+  for (const roleName of roleNames) {
+    const component = components[roleName];
+    if (!component || typeof component !== 'object' || Array.isArray(component)) {
+      fail('component build provenance has an invalid ' + roleName + ' component');
+    }
+    const manifest = validateManifest(component.manifest);
+    const buildSource = validateBuildSource(
+      component.build_source, manifest.source_sha, component.manifest_sha256);
+    if (buildSource.artifact_id !== component.artifact_id ||
+        buildSource.artifact_digest !== component.artifact_digest) {
+      fail(roleName + ' component artifact identity disagrees with its build source');
+    }
+    const image = manifest.images[roleName];
+    if (!image) fail('component manifest is missing the ' + roleName + ' image');
+    images[roleName] = {
+      tag: image.tag,
+      digest: image.digests[GHCR],
+      digests: image.digests,
+      platform_digests: image.platform_digests,
+      source_sha: manifest.source_sha,
+      build_config_digest: manifest.build_config_digest,
+      artifact_id: buildSource.artifact_id,
+    };
+    validated[roleName] = {
+      source_sha: manifest.source_sha,
+      build_config_digest: manifest.build_config_digest,
+      artifact_id: buildSource.artifact_id,
+      build: buildSource,
+    };
+  }
+  for (const coreRole of CORE_ROLES) {
+    if (!validated[coreRole]) fail('component build provenance is missing the ' + coreRole + ' component');
+  }
+  const sourceSha = String(provenance.source_sha ?? '');
+  if (!SHA.test(sourceSha) ||
+      !Object.values(validated).some((entry) => entry.source_sha === sourceSha)) {
+    fail('component build provenance primary source is invalid');
+  }
+  return {
+    schema_version: 3,
+    kind: 'nession_component_build_provenance',
+    source_sha: sourceSha,
+    images,
+    components: validated,
+  };
 }
 
 export function validateRoleContract(contract, environmentId) {
@@ -700,6 +842,7 @@ export function validateBuildSource(build, sourceSha, provenanceSha256) {
 
 export function attestDeployment({
   overlay, provenance, gitopsRevision, observation, buildSource = null, provenanceSha256 = null,
+  updatedRoles: updatedRolesInput = null,
 }) {
   if (!overlay || typeof overlay !== 'object') fail('trusted GitOps overlay is required');
   const roles = Array.isArray(overlay.roles) ? [...overlay.roles] : [...CORE_ROLES];
@@ -722,6 +865,7 @@ export function attestDeployment({
   const gitopsSha = String(gitopsRevision ?? '');
   if (!SHA.test(gitopsSha)) fail('GitOps revision must be a 40-character hex SHA');
   const binding = validateProvenance(provenance);
+  const componentBinding = binding.schema_version === 3;
   for (const roleName of roles) {
     if (!binding.images[roleName]) {
       fail('build provenance is missing the ' + roleName + ' image');
@@ -731,19 +875,78 @@ export function attestDeployment({
     if (declared.tag !== published.tag) {
       fail(roleName + ' deployed tag disagrees with build provenance');
     }
-    if (binding.schema_version === 2 ? !declared.digest || declared.digest !== published.digests[declared.repository] :
-      declared.digest !== undefined) {
+    if ((binding.schema_version === 2 || componentBinding)
+      ? !declared.digest || declared.digest !== published.digests[declared.repository]
+      : declared.digest !== undefined) {
       fail(roleName + ' overlay digest disagrees with build provenance');
     }
   }
-  const build = buildSource === null
-    ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
-  if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
-      build.build_config_digest !== binding.build_config_digest || build.head_sha !== binding.producer.workflow_sha ||
-      build.run_id !== binding.producer.run_id || build.run_attempt !== binding.producer.run_attempt)) {
-    fail('snapshot manifest disagrees with the authenticated producer');
+  let build = null;
+  let componentRecords = null;
+  if (componentBinding) {
+    if (buildSource !== null) {
+      fail('component provenance must not be combined with a single build source');
+    }
+    if (!roleContract) fail('component attestation requires a versioned role contract');
+    if (!binding.components || !roles.every((roleName) => binding.components[roleName])) {
+      fail('component provenance is missing a registered role');
+    }
+    if (!Array.isArray(updatedRolesInput) || updatedRolesInput.length === 0 ||
+        new Set(updatedRolesInput).size !== updatedRolesInput.length ||
+        !updatedRolesInput.every((roleName) => roles.includes(roleName))) {
+      fail('component attestation requires an explicit updated-role selection');
+    }
+    const updatedRoles = [...updatedRolesInput];
+    if (updatedRoles.length === roles.length) {
+      fail('a component attestation requires at least one retained role');
+    }
+    const primary = binding.components[updatedRoles[0]];
+    for (const roleName of updatedRoles) {
+      const component = binding.components[roleName];
+      if (component.source_sha !== primary.source_sha ||
+          component.build_config_digest !== primary.build_config_digest ||
+          component.artifact_id !== primary.artifact_id) {
+        fail('updated roles must share one primary component identity');
+      }
+    }
+    if (binding.source_sha !== primary.source_sha) {
+      fail('component build provenance primary source disagrees with the updated roles');
+    }
+    for (const roleName of roles) {
+      if (!updatedRoles.includes(roleName) &&
+          binding.components[roleName].artifact_id === primary.artifact_id) {
+        fail('retained ' + roleName + ' must keep a distinct snapshot artifact');
+      }
+    }
+    build = primary.build;
+    componentRecords = roles.map((roleName) => {
+      const component = binding.components[roleName];
+      return {
+        role: roleName,
+        source_sha: component.source_sha,
+        build_config_digest: component.build_config_digest,
+        artifact_id: component.artifact_id,
+        retained: !updatedRoles.includes(roleName),
+        build: component.build,
+      };
+    });
+  } else {
+    if (updatedRolesInput !== null) {
+      fail('explicit updated roles require component build provenance');
+    }
+    build = buildSource === null
+      ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
+    if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
+        build.build_config_digest !== binding.build_config_digest ||
+        build.head_sha !== binding.producer.workflow_sha ||
+        build.run_id !== binding.producer.run_id ||
+        build.run_attempt !== binding.producer.run_attempt)) {
+      fail('snapshot manifest disagrees with the authenticated producer');
+    }
   }
-  if (roleContract && !build) fail('a versioned deployment identity requires trusted build provenance');
+  if (roleContract && !build && !componentBinding) {
+    fail('a versioned deployment identity requires trusted build provenance');
+  }
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
     fail('cluster observation must be an object');
   }
@@ -830,6 +1033,7 @@ export function attestDeployment({
     source_sha: binding.source_sha,
     ...(roleContract ? { role_contract: roleContract } : {}),
     ...(build ? { build } : {}),
+    ...(componentRecords ? { components: componentRecords } : {}),
     images: roles.map((roleName) => ({
       role: roleName,
       tag: overlay.images[roleName].tag,
@@ -965,6 +1169,83 @@ export function validateAttestation(receipt) {
   const build = schemaVersion === 2
     ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
     : null;
+  // A role-selective attestation is additive to schema v2: `components`
+  // records the authenticated per-role source/artifact identity and whether
+  // that role was updated or retained. The top-level source/build are the
+  // primary (updated) component, so the historical consumer contract for
+  // `source_sha` and `build` keeps its meaning.
+  let components = null;
+  if (receipt.components !== undefined) {
+    if (schemaVersion !== 2) fail('legacy deployment attestation must not declare components');
+    if (!Array.isArray(receipt.components) || receipt.components.length !== roles.length) {
+      fail('attestation components must name every registered role');
+    }
+    const componentByRole = new Map();
+    for (const raw of receipt.components) {
+      const roleName = role(raw?.role, 'attestation component role');
+      if (!roles.includes(roleName)) {
+        fail(roleName + ' attestation component is not part of the role contract');
+      }
+      if (componentByRole.has(roleName)) {
+        fail('attestation contains duplicate ' + roleName + ' component');
+      }
+      const componentSource = String(raw.source_sha ?? '');
+      if (!SHA.test(componentSource)) fail(roleName + ' component source SHA is invalid');
+      const componentConfig = String(raw.build_config_digest ?? '');
+      if (!DIGEST.test(componentConfig)) fail(roleName + ' component build config digest is invalid');
+      if (raw.retained !== true && raw.retained !== false) {
+        fail(roleName + ' component retained flag is invalid');
+      }
+      const componentBuild = validateBuildSource(
+        raw.build, componentSource, raw.build?.provenance_sha256);
+      if (componentBuild.kind !== 'nession_snapshot_build_source' ||
+          componentBuild.source_sha !== componentSource ||
+          componentBuild.build_config_digest !== componentConfig ||
+          componentBuild.artifact_id !== raw.artifact_id) {
+        fail(roleName + ' component identity disagrees with its build source');
+      }
+      componentByRole.set(roleName, {
+        role: roleName,
+        source_sha: componentSource,
+        build_config_digest: componentConfig,
+        artifact_id: componentBuild.artifact_id,
+        retained: raw.retained,
+        build: componentBuild,
+      });
+    }
+    const updated = [...componentByRole.values()].filter((entry) => entry.retained === false);
+    const retained = [...componentByRole.values()].filter((entry) => entry.retained === true);
+    if (updated.length === 0 || retained.length === 0) {
+      fail('component attestation requires both updated and retained roles');
+    }
+    const primary = updated[0];
+    for (const entry of updated) {
+      if (entry.source_sha !== primary.source_sha ||
+          entry.build_config_digest !== primary.build_config_digest ||
+          entry.artifact_id !== primary.artifact_id) {
+        fail('updated roles must share one primary component identity');
+      }
+    }
+    for (const entry of retained) {
+      if (entry.artifact_id === primary.artifact_id) {
+        fail('retained ' + entry.role + ' must keep a distinct snapshot artifact');
+      }
+    }
+    if (sourceSha !== primary.source_sha) {
+      fail('attestation source SHA disagrees with the updated component');
+    }
+    if (!build || build.source_sha !== primary.build.source_sha ||
+        build.build_config_digest !== primary.build.build_config_digest ||
+        build.artifact_id !== primary.build.artifact_id ||
+        build.artifact_digest !== primary.build.artifact_digest ||
+        build.provenance_sha256 !== primary.build.provenance_sha256 ||
+        build.head_sha !== primary.build.head_sha ||
+        build.run_id !== primary.build.run_id ||
+        build.run_attempt !== primary.build.run_attempt) {
+      fail('attestation build disagrees with the updated component');
+    }
+    components = roles.map((roleName) => componentByRole.get(roleName));
+  }
   const snapshotRoute = roleContract && registeredSnapshotRoute(environmentId, roleContract.overlays[0]);
   if (snapshotRoute && (namespace !== snapshotRoute.namespace || build?.kind !== 'nession_snapshot_build_source')) {
     fail('snapshot attestation requires the registered namespace and authenticated snapshot');
@@ -988,7 +1269,8 @@ export function validateAttestation(receipt) {
     if (!DIGEST.test(digest)) fail(roleName + ' attestation digest is invalid');
     const pinned = image.pinned_digest;
     if (build?.kind === 'nession_snapshot_build_source') {
-      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, build)) {
+      const identity = components?.find((entry) => entry.role === roleName) ?? build;
+      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, identity)) {
         fail(roleName + ' snapshot attestation has invalid pinned image identity');
       }
     } else if (pinned !== undefined) {
@@ -1068,6 +1350,7 @@ export function validateAttestation(receipt) {
     source_sha: sourceSha,
     ...(roleContract ? { role_contract: roleContract } : {}),
     ...(build ? { build } : {}),
+    ...(components ? { components } : {}),
     images: roles.map((roleName) => ({ role: roleName, ...images.get(roleName) })),
     workloads: roles.map((roleName) => workloads.get(roleName)),
     ...(receipt.remote_observation === undefined ? {} : {
@@ -1228,6 +1511,137 @@ function buildSourceFixture(sourceSha) {
     artifact_id: 123456,
     artifact_name: 'nession-build-provenance',
     artifact_digest: 'sha256:' + 'e'.repeat(64),
+  };
+}
+
+function snapshotManifestFixture(sourceSha, { recipe = 'a'.repeat(64), runId = 501, configSeed = 0 } = {}) {
+  const identity = buildIdentity(sourceSha, 80 + configSeed, 16, 'sha256:' + recipe);
+  return {
+    schema_version: 2,
+    kind: 'nession_build_provenance',
+    repository: 'BestNathan/nession',
+    ...identity,
+    producer: { workflow_sha: 'c'.repeat(40), run_id: runId, run_attempt: 1 },
+    images: Object.fromEntries(PUBLISHED_ROLES.map((roleName, index) => [roleName, {
+      tag: snapshotTag(roleName, identity),
+      digests: { [GHCR]: 'sha256:' + String(index + 1).repeat(64) },
+      platform_digests: {
+        [GHCR]: {
+          amd64: 'sha256:' + String(index + 1).repeat(64),
+          arm64: 'sha256:' + String(index + 5).repeat(64),
+        },
+      },
+    }])),
+  };
+}
+
+function snapshotBuildSourceFixture(manifest, artifactId, artifactDigest, manifestSha256) {
+  return {
+    schema_version: 1,
+    kind: 'nession_snapshot_build_source',
+    repository: 'BestNathan/nession',
+    source_sha: manifest.source_sha,
+    build_config_digest: manifest.build_config_digest,
+    run_id: manifest.producer.run_id,
+    run_attempt: manifest.producer.run_attempt,
+    workflow_id: 42,
+    head_sha: manifest.producer.workflow_sha,
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    path: SNAPSHOT_WORKFLOW,
+    artifact_id: artifactId,
+    artifact_name: artifactName(manifest),
+    artifact_digest: artifactDigest,
+    provenance_sha256: manifestSha256,
+  };
+}
+
+function componentProvenanceFixture({ updatedSha, retainedSha, updatedRoles = ['server'] }) {
+  const updatedManifest = snapshotManifestFixture(updatedSha, { recipe: 'a'.repeat(64), runId: 501 });
+  const retainedManifest = snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 });
+  const components = {};
+  for (const roleName of CORE_ROLES) {
+    const updated = updatedRoles.includes(roleName);
+    const manifest = updated ? updatedManifest : retainedManifest;
+    const artifactId = updated ? 900 : 800;
+    const artifactDigest = 'sha256:' + (updated ? 'd' : 'e').repeat(64);
+    const manifestSha256 = (updated ? '1' : '2').repeat(64);
+    components[roleName] = {
+      artifact_id: artifactId,
+      artifact_digest: artifactDigest,
+      manifest_sha256: manifestSha256,
+      manifest,
+      build_source: snapshotBuildSourceFixture(manifest, artifactId, artifactDigest, manifestSha256),
+    };
+  }
+  return {
+    schema_version: 1,
+    kind: 'nession_component_build_provenance',
+    source_sha: updatedSha,
+    components,
+  };
+}
+
+function componentOverlayFixture({ updatedSha, retainedSha, updatedRoles = ['server'] }) {
+  const updatedManifest = snapshotManifestFixture(updatedSha, { recipe: 'a'.repeat(64), runId: 501 });
+  const retainedManifest = snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 });
+  const path = 'environments/staging-01/isolated/kustomization.yaml';
+  const updated = new Set(updatedRoles);
+  const image = (roleName) => {
+    const manifest = updated.has(roleName) ? updatedManifest : retainedManifest;
+    return [
+      '  - name: ghcr.io/bestnathan/nession-' + roleName,
+      '    newName: ghcr.io/bestnathan/nession',
+      '    newTag: ' + manifest.images[roleName].tag,
+      '    digest: ' + manifest.images[roleName].digests[GHCR],
+    ];
+  };
+  const lines = [
+    'apiVersion: kustomize.config.k8s.io/v1beta1',
+    'kind: Kustomization',
+    'namespace: nession-staging-01',
+    'nameSuffix: -staging-01',
+    'labels:',
+    '  - pairs:',
+    '      env: staging-01',
+    'resources:',
+    '- ../../../base/nession',
+    'images:',
+    ...CORE_ROLES.flatMap(image),
+  ];
+  const annotation = (key, value) => lines.push('  ' + key + ': ' + value);
+  lines.push('commonAnnotations:');
+  annotation('nession.dev/snapshot-artifact-id', '"900"');
+  for (const roleName of CORE_ROLES) {
+    if (updated.has(roleName)) continue;
+    annotation('nession.dev/snapshot-artifact-id-' + roleName, '"800"');
+  }
+  annotation('nession.dev/updated-roles', updatedRoles.join(','));
+  return { path, text: lines.join('\n') };
+}
+
+function componentObservationFixture(overlay, provenance) {
+  return {
+    environment_id: overlay.environment_id,
+    namespace: overlay.namespace,
+    cluster_context: 'home-k8s',
+    observed_at: '2026-10-24T16:00:00Z',
+    workloads: CORE_ROLES.map((roleName) => {
+      const component = provenance.components[roleName];
+      return {
+        role: roleName,
+        name: overlay.expected_workloads[roleName],
+        namespace: overlay.namespace,
+        uid: 'uid-' + roleName,
+        generation: 7,
+        observed_generation: 7,
+        ready: true,
+        image: overlay.images[roleName].repository + ':' + overlay.images[roleName].tag +
+          '@' + overlay.images[roleName].digest,
+        image_id: overlay.images[roleName].repository + '@' + component.manifest.images[roleName].digests[GHCR],
+        labels: { env: overlay.env_label },
+      };
+    }),
   };
 }
 
@@ -1604,6 +2018,178 @@ function selfTest() {
   legacyWithContract.role_contract = stagingContract.role_contract;
   assert.throws(() => validateAttestation(legacyWithContract),
     /legacy deployment attestation must not declare a role contract/);
+
+  // #5169: role-selective component identity. The updated Server is
+  // authenticated from a new snapshot artifact while Agent/UI retain the prior
+  // artifact and are never restarted. Every role keeps its own immutable
+  // source/config/artifact identity in both the overlay annotation and the
+  // receipt; the global annotation stays the primary (updated) artifact.
+  const retainedSha = '0'.repeat(7) + 'd'.repeat(33);
+  const componentOverlayObject = componentOverlayFixture({ updatedSha: sourceSha, retainedSha });
+  const componentProvenance = componentProvenanceFixture({ updatedSha: sourceSha, retainedSha });
+  const componentOverlay = parseEnvironmentContract({
+    coreOverlayPath: componentOverlayObject.path,
+    coreOverlayText: componentOverlayObject.text,
+  });
+  const componentReference = snapshotOverlayReference(componentOverlay, componentOverlayObject.text);
+  assert.equal(componentReference.mixed, true);
+  assert.deepEqual(componentReference.updated_roles, ['server']);
+  assert.equal(componentReference.artifact_id, 900);
+  assert.equal(componentReference.source_sha, sourceSha);
+  assert.equal(componentReference.build_config_digest.length, 71);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(componentReference.roles).map(([role, entry]) => [role, entry.artifact_id])),
+    { agent: 800, server: 900, ui: 800 });
+  assert.equal(componentReference.roles.agent.source_sha, retainedSha);
+
+  const componentObservation = componentObservationFixture(componentOverlay, componentProvenance);
+  const componentReceipt = attestDeployment({
+    overlay: componentOverlay,
+    provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40),
+    observation: componentObservation,
+    updatedRoles: componentReference.updated_roles,
+  });
+  assert.equal(componentReceipt.schema_version, 2);
+  assert.equal(componentReceipt.source_sha, sourceSha);
+  assert.equal(componentReceipt.build.artifact_id, 900);
+  assert.deepEqual(componentReceipt.components.map((entry) => [entry.role, entry.retained]),
+    [['agent', true], ['server', false], ['ui', true]]);
+  assert.equal(componentReceipt.components[0].source_sha, retainedSha);
+  assert.equal(componentReceipt.components[0].build.artifact_id, 800);
+  assert.equal(componentReceipt.components[1].artifact_id, 900);
+  const validatedComponent = validateAttestation(componentReceipt);
+  assert.deepEqual(validatedComponent.components, componentReceipt.components);
+  assert.equal(validatedComponent.source_sha, sourceSha);
+  assert.equal(validatedComponent.build.artifact_id, 900);
+
+  // A baseline single-snapshot receipt stays additive-compatible: no
+  // components, unchanged validation, unchanged execution identity inputs.
+  assert.equal(validateAttestation(fourReceipt).components, undefined);
+
+  const componentReject = (mutate, pattern, options = {}) => {
+    const nextOverlay = structuredClone(componentOverlay);
+    const nextProvenance = structuredClone(componentProvenance);
+    const nextObservation = structuredClone(componentObservation);
+    mutate({ overlay: nextOverlay, provenance: nextProvenance, observation: nextObservation });
+    assert.throws(() => attestDeployment({
+      overlay: nextOverlay,
+      provenance: nextProvenance,
+      gitopsRevision: 'b'.repeat(40),
+      observation: nextObservation,
+      updatedRoles: options.updatedRoles ?? componentReference.updated_roles,
+    }), pattern);
+  };
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+  }), /explicit updated-role selection/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: CORE_ROLES,
+  }), /at least one retained role/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: ['server'], buildSource: buildSourceFixture(sourceSha),
+  }), /must not be combined with a single build source/);
+  componentReject(({ provenance: next }) => { next.source_sha = retainedSha; },
+    /primary source disagrees with the updated roles/);
+  componentReject(({ provenance: next }) => {
+    next.components.agent.build_source.artifact_id = 777;
+  }, /agent component artifact identity disagrees/);
+  componentReject(({ observation: next }) => {
+    next.workloads[1].image_id = 'ghcr.io/bestnathan/nession@sha256:' + '9'.repeat(64);
+  }, /imageID does not match/);
+  componentReject(({ overlay: next }) => {
+    next.images.server.digest = 'sha256:' + '9'.repeat(64);
+  }, /overlay digest disagrees with build provenance/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: ['server', 'agent'],
+  }), /updated roles must share one primary component identity/);
+
+  // Overlay parser negatives: the annotation is the only authority for which
+  // artifact each role runs, so an ambiguous or contradictory selection must
+  // never be attested.
+  const overlayText = componentOverlayObject.text;
+  const reparse = (text) => snapshotOverlayReference(
+    parseEnvironmentContract({ coreOverlayPath: componentOverlayObject.path, coreOverlayText: text }), text);
+  assert.throws(() => reparse(overlayText.replace('  nession.dev/updated-roles: server', '')),
+    /per-role snapshot overrides require an updated-roles annotation/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: agent')),
+  /updated roles must not declare a per-role snapshot override/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/snapshot-artifact-id: "900"',
+    '  nession.dev/snapshot-artifact-id: "900"\n  nession.dev/snapshot-artifact-id-extra: "1"')),
+  /override names an unknown role/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: server,server')),
+  /updated-role annotation is invalid/);
+  const uniformOverlay = componentOverlayFixture({
+    updatedSha: sourceSha, retainedSha: sourceSha, updatedRoles: [...CORE_ROLES],
+  });
+  assert.throws(() => snapshotOverlayReference(
+    parseEnvironmentContract({ coreOverlayPath: uniformOverlay.path, coreOverlayText: uniformOverlay.text }),
+    uniformOverlay.text), /at least one retained role/);
+  const quotedReference = reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: "server"'));
+  assert.deepEqual(quotedReference.updated_roles, ['server']);
+  const roleOverrideRemoved = overlayText.replace('  nession.dev/snapshot-artifact-id-agent: "800"', '');
+  assert.throws(() => reparse(roleOverrideRemoved),
+    /does not pin one snapshot identity across its roles/);
+  const retainedOnPrimary = overlayText
+    .replace('  nession.dev/snapshot-artifact-id-agent: "800"', '')
+    .replace(/newTag: agent-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+      'newTag: ' + componentProvenance.components.server.manifest.images.agent.tag);
+  assert.throws(() => reparse(retainedOnPrimary),
+    /retained roles require an explicit non-primary snapshot artifact/);
+  const agentTagMoved = overlayText.replace(
+    /newTag: agent-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+    'newTag: ' + componentProvenance.components.server.manifest.images.agent.tag);
+  assert.throws(() => reparse(agentTagMoved), /does not pin one snapshot identity across its roles/);
+
+  // Receipt negatives: durable-store validation must re-derive the same
+  // per-role chain and reject a forged or ambiguous component selection.
+  const componentReceiptReject = (mutate, pattern) => {
+    const next = structuredClone(componentReceipt);
+    mutate(next);
+    assert.throws(() => validateAttestation(next), pattern);
+  };
+  componentReceiptReject((next) => { next.components = undefined; },
+    /invalid pinned image identity/);
+  componentReceiptReject((next) => { next.components.pop(); },
+    /must name every registered role/);
+  componentReceiptReject((next) => { next.components[0].retained = 'yes'; },
+    /retained flag is invalid/);
+  componentReceiptReject((next) => {
+    next.components[0].artifact_id = 900;
+    next.components[0].build.artifact_id = 900;
+  }, /must keep a distinct snapshot artifact/);
+  componentReceiptReject((next) => { next.components[1].artifact_id = 800; },
+    /component identity disagrees with its build source/);
+  componentReceiptReject((next) => {
+    const component = next.components[1];
+    component.source_sha = retainedSha;
+    component.build = {
+      ...component.build,
+      source_sha: retainedSha,
+      artifact_name: artifactName({
+        source_sha: retainedSha, build_config_digest: component.build_config_digest,
+      }),
+    };
+  }, /source SHA disagrees with the updated component/);
+  componentReceiptReject((next) => { next.build = { ...next.build, run_id: 999 }; },
+    /build disagrees with the updated component/);
+  componentReceiptReject((next) => { next.components[1].retained = true; },
+    /requires both updated and retained roles/);
+  componentReceiptReject((next) => {
+    next.schema_version = 1;
+    delete next.role_contract;
+  }, /legacy deployment attestation must not declare components/);
 
   console.log('deployment-identity-policy: overlay, provenance and observed-workload scenarios passed');
 }

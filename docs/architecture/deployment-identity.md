@@ -49,7 +49,9 @@ Version 2 (`schema_version: 2`) receipts bind:
   provenance artifact id/name/digest and the SHA-256 of the exact provenance
   bytes used; and
 - optional `remote_observation`: two bounded, monotonic read-only samples with
-  zero Acceptance verdict.
+  zero Acceptance verdict; and
+- optional `components[]`: per-role authenticated source/config/artifact
+  identity for a role-selective snapshot lane (see below).
 
 Legacy version 1 receipts with exactly `agent`/`server`/`ui` remain readable
 as historical evidence under their original three-role contract. They are
@@ -204,3 +206,48 @@ their identities independently of the Actions archive.
 The existing staging release and automatic deployment path retains its
 version 1 provenance. Production remains in the qualified, versioned
 release flow and the snapshot writer rejects it before any GitOps change.
+
+## Role-selective component identity (#5169)
+
+A role-selective update moves selected components (normally `server`) to a new
+snapshot while every retained role keeps the exact artifact it already runs.
+The GitOps overlay expresses this additively:
+
+- `nession.dev/snapshot-artifact-id` remains the primary (updated) artifact;
+- `nession.dev/snapshot-artifact-id-<role>` pins each retained role's own
+  artifact;
+- `nession.dev/updated-roles` names the roles that move.
+
+`snapshotOverlayReference()` in `scripts/deployment-identity-policy.mjs` is
+the single parser/validator for that annotation set. It returns the primary
+identity plus a per-role artifact/source/config map, and rejects a partial
+selection: retained roles must use explicit non-primary artifacts, updated
+roles must share one primary identity, and at least one role must be retained.
+`nession.dev/updated-roles` is a literal list, not a sparse override: every
+registered role is either updated or explicitly retained.
+
+The authenticated component provenance document
+(`kind: nession_component_build_provenance`, `schema_version: 1`) records one
+manifest, artifact id/digest, manifest SHA-256 and snapshot build source per
+role. `Deploy / Identity` stages it through
+`issue-environment-snapshot.mjs stage-components` (Issue lane) or
+`snapshot-provenance.mjs read-components` (owner lane), and the collector
+authenticates every artifact independently before attesting. It never
+combines component provenance with a single build source.
+
+A role-selective receipt remains `schema_version: 2` but adds `components[]`:
+`{role, source_sha, build_config_digest, artifact_id, retained, build}` for
+every registered role. Top-level `source_sha`/`build`/`images[]` remain the
+primary updated identity, so existing readers keep their meaning. A receipt is
+valid only when at least one role is retained; promotion identity rejects
+component receipts because a staging release must remain one build. Deployed
+Case bindings expose the same `components` projection.
+
+The Issue command `/env deploy <sha> roles=server` records the selective
+intent. The lifecycle carries each retained role's prior authenticated
+component forward, and the GitOps writer sets images and replicas only for
+updated roles. A first deployment must be all-role because there is no prior
+component identity to retain.
+
+Nothing in this section changes the staging release flow: staging promotion
+and production continue to require a uniform build.

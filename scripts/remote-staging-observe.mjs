@@ -89,11 +89,21 @@ export function boundedSample(attestation, observed, at, offsetMs) {
 
 export async function collectRemoteStaging({
   attestation, overlayPath, overlayText, supplementalOverlays = [],
-  gitopsRevision, provenance, issueBinding = null,
+  gitopsRevision, provenance = null, componentProvenance = null, issueBinding = null,
   read = kubectlJSON, wait = sleep, clock = () => new Date().toISOString(),
   monotonic = () => performance.now(),
 }) {
   const initial = validateAttestation(attestation);
+  // A role-selective lane authenticates one snapshot artifact per role; the
+  // single build source cannot represent it. The caller must present the same
+  // component provenance document the original attestation was built from.
+  const selective = Array.isArray(initial.components);
+  if (selective && componentProvenance === null) {
+    fail('role-selective remote observation requires component provenance');
+  }
+  if (!selective && componentProvenance !== null) {
+    fail('component provenance requires a role-selective attestation');
+  }
   if (!isDeploymentIdentityEnvironment(initial.environment_id) ||
       initial.remote_observation || !process.env.KUBECONFIG) {
     fail('remote-staging requires a fresh attested Staging identity and CI kubeconfig');
@@ -118,9 +128,11 @@ export async function collectRemoteStaging({
     if (ownership) verifyIssueStorageClaim(await read(initial.namespace, 'persistentvolumeclaims'), topology);
     const timestamp = clock();
     const live = attestFromObservations({
-      overlayPath, overlayText, supplementalOverlays, gitopsRevision, provenance,
-      buildSource: initial.build ?? null,
-      provenanceSha256: initial.build?.provenance_sha256 ?? null,
+      overlayPath, overlayText, supplementalOverlays, gitopsRevision,
+      provenance: selective ? null : provenance,
+      componentProvenance: selective ? componentProvenance : null,
+      buildSource: selective ? null : initial.build ?? null,
+      provenanceSha256: selective ? null : initial.build?.provenance_sha256 ?? null,
       environmentId: initial.environment_id,
       clusterContext: initial.cluster_context, observedAt: timestamp,
       deployments, pods, requireIssueProbes: ownership !== null,
@@ -253,10 +265,15 @@ async function main() {
   const args = process.argv.slice(2);
   if (args[0] === 'self-test') return selfTest();
   if (args[0] !== 'run' || required(args, 'profile') !== 'remote-staging') {
-    fail('usage: run --profile remote-staging --attestation FILE --overlay-path PATH --overlay FILE --gitops-revision SHA --provenance FILE --out FILE');
+    fail('usage: run --profile remote-staging --attestation FILE --overlay-path PATH --overlay FILE --gitops-revision SHA (--provenance FILE | --component-provenance FILE) --out FILE');
   }
   const attestationFile = required(args, 'attestation');
   const out = required(args, 'out');
+  const provenanceFile = optional(args, 'provenance');
+  const componentProvenanceFile = optional(args, 'component-provenance');
+  if ((provenanceFile === null) === (componentProvenanceFile === null)) {
+    fail('remote-staging requires exactly one of --provenance or --component-provenance');
+  }
   if (!path.isAbsolute(attestationFile) || out !== attestationFile) {
     fail('collector can only replace its own absolute attestation file');
   }
@@ -299,7 +316,9 @@ async function main() {
     overlayText: fs.readFileSync(required(args, 'overlay'), 'utf8'),
     supplementalOverlays,
     gitopsRevision: required(args, 'gitops-revision'),
-    provenance: jsonFile(required(args, 'provenance'), 'provenance'),
+    provenance: provenanceFile === null ? null : jsonFile(provenanceFile, 'provenance'),
+    componentProvenance: componentProvenanceFile === null
+      ? null : jsonFile(componentProvenanceFile, 'component provenance'),
     issueBinding,
   });
   // Only the canonical, allowlisted projection reaches persistent storage.

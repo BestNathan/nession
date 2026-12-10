@@ -1,7 +1,7 @@
 // The GitOps writer supplies current slot records and authenticated facts.
 // Re-evaluate at its pinned revision immediately before any desired-state write.
 import { randomUUID } from 'node:crypto';
-import { GHCR, SHA, validateManifest } from './ci/snapshot-provenance.mjs';
+import { GHCR, SHA, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
 import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
@@ -16,6 +16,46 @@ const positiveId = value => Number.isSafeInteger(value) && value > 0;
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+// A role-selective deployment stores only the proper subset it updates.
+// Absence means the historical all-role deployment and keeps legacy records
+// byte-compatible.
+function selectedRoles(slot, roles) {
+  const available = requiredRolesForEnvironment(slot.environment_id);
+  if (roles === undefined || roles === null) return null;
+  check(Array.isArray(roles) && roles.length > 0 && new Set(roles).size === roles.length &&
+    roles.every(role => available.includes(role)),
+  'deployment roles are invalid');
+  return roles.length === available.length ? null : [...roles];
+}
+
+function validStoredRoles(value, available) {
+  return value === undefined || (Array.isArray(value) && value.length > 0 &&
+    value.length < available.length && new Set(value).size === value.length &&
+    value.every(role => available.includes(role)));
+}
+
+function validComponent(component, role) {
+  return component && typeof component === 'object' && !Array.isArray(component) &&
+    SHA.test(component.source_sha ?? '') && DIGEST.test(component.build_config_digest ?? '') &&
+    positiveId(component.artifact_id) && DIGEST.test(component.artifact_digest ?? '') &&
+    DIGEST.test(component.image_digest ?? '') && component.image_tag === snapshotTag(role, component);
+}
+
+function priorComponents(slot) {
+  const desired = slot.desired;
+  if (!desired) return null;
+  if (desired.components) return desired.components;
+  const roles = requiredRolesForEnvironment(slot.environment_id);
+  return Object.fromEntries(roles.map(role => [role, {
+    source_sha: desired.source_sha,
+    build_config_digest: desired.build_config_digest,
+    artifact_id: desired.manifest_artifact_id,
+    artifact_digest: desired.manifest_artifact_digest,
+    image_digest: desired.image_digests?.[role],
+    image_tag: snapshotTag(role, desired),
+  }]));
 }
 
 function inputTimestamp(input) {
@@ -63,8 +103,36 @@ export function validatePool(slots) {
         'release checkpoints require a releasing allocation with a staged revocation');
     }
     if (slot.intent != null) {
-      check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? ''),
-        'invalid deployment intent in slot inventory');
+      check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? '') &&
+        validStoredRoles(slot.intent.roles, requiredRolesForEnvironment(slot.environment_id)),
+      'invalid deployment intent in slot inventory');
+    }
+    if (slot.desired != null) {
+      const roles = requiredRolesForEnvironment(slot.environment_id);
+      const desired = slot.desired;
+      check(SHA.test(desired.source_sha ?? '') && positiveId(desired.manifest_artifact_id) &&
+        DIGEST.test(desired.manifest_artifact_digest ?? '') &&
+        DIGEST.test(desired.build_config_digest ?? '') &&
+        desired.image_digests && typeof desired.image_digests === 'object' &&
+        !Array.isArray(desired.image_digests) &&
+        roles.every(role => DIGEST.test(desired.image_digests[role] ?? '')),
+      'invalid desired deployment in slot inventory');
+      check(validStoredRoles(desired.updated_roles, roles),
+        'invalid desired updated roles in slot inventory');
+      if (desired.updated_roles === undefined) {
+        check(desired.components === undefined,
+          'invalid desired component identity in slot inventory');
+      } else {
+        const components = desired.components;
+        check(components && typeof components === 'object' && !Array.isArray(components) &&
+          Object.keys(components).length === roles.length &&
+          roles.every(role => validComponent(components[role], role)) &&
+          desired.updated_roles.every(role =>
+            components[role].artifact_id === desired.manifest_artifact_id &&
+            components[role].source_sha === desired.source_sha) &&
+          roles.every(role => desired.image_digests[role] === components[role].image_digest),
+        'invalid desired component identity in slot inventory');
+      }
     }
     if (slot.applied_sources !== undefined) {
       const sources = slot.applied_sources;
@@ -86,12 +154,13 @@ export function compareRequests(first, second) {
   return BigInt(firstId) > BigInt(secondId) ? 1 : -1;
 }
 
-function exactIntent(slot, sourceSha, request) {
+function exactIntent(slot, sourceSha, request, roles) {
   return slot.intent?.source_sha === sourceSha &&
-    slot.intent?.request.id === request.id && slot.intent?.request.created_at === request.created_at;
+    slot.intent?.request.id === request.id && slot.intent?.request.created_at === request.created_at &&
+    JSON.stringify(slot.intent?.roles ?? null) === JSON.stringify(roles);
 }
 
-function snapshotIdentity(slot, sourceSha, snapshot) {
+function snapshotIdentity(slot, sourceSha, snapshot, rolesInput) {
   // This shape is supplied by the protected Snapshot manifest reader after
   // artifact, producer, publication and registry re-authentication.
   check(positiveId(snapshot?.artifact_id) && DIGEST.test(snapshot?.artifact_digest ?? ''),
@@ -99,12 +168,50 @@ function snapshotIdentity(slot, sourceSha, snapshot) {
   const manifest = validateManifest(snapshot.manifest);
   check(manifest.source_sha === sourceSha, 'authenticated snapshot source does not match deploy intent');
   const roles = requiredRolesForEnvironment(slot.environment_id);
-  return {
+  const updatedRoles = selectedRoles(slot, rolesInput);
+  const base = {
     source_sha: sourceSha,
     manifest_artifact_id: snapshot.artifact_id,
     manifest_artifact_digest: snapshot.artifact_digest,
     build_config_digest: manifest.build_config_digest,
-    image_digests: Object.fromEntries(roles.map(role => [role, manifest.images[role].digests[GHCR]])),
+  };
+  if (updatedRoles === null) {
+    return {
+      ...base,
+      image_digests: Object.fromEntries(roles.map(role => [role, manifest.images[role].digests[GHCR]])),
+    };
+  }
+  // A role-selective update keeps each retained role on its previously
+  // authenticated component identity; only the selected roles move to the new
+  // snapshot. The first deployment has no prior component to retain.
+  const prior = priorComponents(slot);
+  check(prior, 'a role-selective update requires a previously applied component identity');
+  const updated = new Set(updatedRoles);
+  const components = {};
+  for (const role of roles) {
+    if (updated.has(role)) {
+      components[role] = {
+        source_sha: sourceSha,
+        build_config_digest: manifest.build_config_digest,
+        artifact_id: snapshot.artifact_id,
+        artifact_digest: snapshot.artifact_digest,
+        image_digest: manifest.images[role].digests[GHCR],
+        image_tag: snapshotTag(role, manifest),
+      };
+      continue;
+    }
+    const retained = prior[role];
+    check(validComponent(retained, role),
+      'retained ' + role + ' has no authenticated component identity');
+    check(retained.artifact_id !== snapshot.artifact_id,
+      'retained ' + role + ' must keep a distinct snapshot artifact');
+    components[role] = { ...retained };
+  }
+  return {
+    ...base,
+    image_digests: Object.fromEntries(roles.map(role => [role, components[role].image_digest])),
+    updated_roles: [...updatedRoles],
+    components,
   };
 }
 
@@ -164,14 +271,14 @@ export function transitionPool(slots, command) {
       check(owned.state === 'allocated', 'deployment requires an allocated slot');
       const { source_sha: sourceSha, request } = command;
       check(SHA.test(sourceSha ?? '') && validRequest(request), 'exact source and authenticated request are required');
-      const current = exactIntent(owned, sourceSha, request);
+      const roles = selectedRoles(owned, command.roles);
+      const current = exactIntent(owned, sourceSha, request, roles);
       if (action === 'apply-deploy') {
         check(current, 'stale deployment intent');
-        const desired = snapshotIdentity(owned, sourceSha, command.snapshot);
+        const desired = snapshotIdentity(owned, sourceSha, command.snapshot, roles);
         if (owned.desired_request_id === request.id) {
-          check(owned.desired?.manifest_artifact_digest === desired.manifest_artifact_digest &&
-            owned.desired?.manifest_artifact_id === desired.manifest_artifact_id,
-          'deploy intent already applied a different snapshot');
+          check(JSON.stringify(owned.desired) === JSON.stringify(desired),
+            'deploy intent already applied a different snapshot');
           return unchanged(owned, 'ALREADY_APPLIED');
         }
         const previousSources = owned.applied_sources ?? (owned.desired ? [owned.desired.source_sha] : []);
@@ -184,7 +291,10 @@ export function transitionPool(slots, command) {
         return unchanged(owned, 'EXISTING_INTENT');
       }
       check(!owned.intent || compareRequests(request, owned.intent.request) > 0, 'stale deployment intent');
-      return replace(owned, { ...owned, intent: { source_sha: sourceSha, request } }, 'REQUESTED');
+      return replace(owned, {
+        ...owned,
+        intent: { source_sha: sourceSha, request, ...(roles ? { roles } : {}) },
+      }, 'REQUESTED');
     }
 
     case 'begin-release':

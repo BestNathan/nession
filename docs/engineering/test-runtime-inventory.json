@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2096,
+    "entries": 2098,
     "references": 1247,
     "unresolved": 0
   },
@@ -7794,6 +7794,16 @@
     },
     {
       "file": "e2e/acceptance/cases/5028/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5169/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5169/SC-03/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
