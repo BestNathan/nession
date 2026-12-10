@@ -2,9 +2,15 @@
 
 Decided and implemented in [#5192](https://github.com/BestNathan/nession/issues/5192),
 which replaces the "worktrees never share compilation" model of
-[#986](https://github.com/BestNathan/nession/issues/986)/#988. The CoW seed base from
-[#4469](https://github.com/BestNathan/nession/issues/4469) still exists and is **not
-retired**; retiring it requires a separate owner decision based on measured evidence.
+[#986](https://github.com/BestNathan/nession/issues/986)/#988.
+[#5193](https://github.com/BestNathan/nession/issues/5193) retires the legacy CoW target
+seed from [#4469](https://github.com/BestNathan/nession/issues/4469). The owner explicitly
+accepted the measured tradeoff on 2026-12-10
+([Issue comment 7584358587](https://github.com/BestNathan/nession/issues/5193#issuecomment-7584358587)):
+sccache-only default is 11.7% slower for a new-worktree build than warm seed-only
+(51.986 s vs 46.521 s, +5.465 s median; build-only +21.8%). That is an accepted measured
+tradeoff, **not** a numeric threshold pass. SC-01 remains Pending until the merged-main
+Acceptance records it. This document describes the post-retirement state.
 
 ## What is shared
 
@@ -12,19 +18,19 @@ retired**; retiring it requires a separate owner decision based on measured evid
 worktree A -> private target A ┐
 worktree B -> private target B ├─ one pinned private sccache daemon + disk store
 worktree C -> private target C ┘   (per repository identity, OS user and host)
-
-CoW seed base / main -> new worktree target   (optional warm start, unchanged)
 ```
+
+Worktree creation is Git-only: no seed base, target clone or full-build prewarm. A new
+worktree starts with an empty private target.
 
 | Layer | Scope | Shared across worktrees? |
 |---|---|---|
 | `target/` | one per worktree | **No.** Private Cargo lock, fingerprints and incremental state |
-| CoW seed | dedicated base (main fallback) → new worktree, at creation | One-way, one-time clone of *unmodified dependency blocks* |
 | sccache | one private daemon + store per repository identity | **Yes**, for cacheable non-incremental compilations |
 | incremental state | inside each private `target/` | **No**, never via the cache |
 
 The cache is populated by normal `cargo build/check/test/clippy` and `just` recipes. No
-seed worktree, root checkout build, branch name or commit namespace is required.
+root checkout build, branch name or commit namespace is required.
 
 ## Layout and identity
 
@@ -187,8 +193,36 @@ Headline on macOS arm64 / rustc 1.96.0 / sccache 0.21.0: a full-workspace build 
 default). With `CARGO_INCREMENTAL=0`, the same full workspace drops from 65.6 s to 21.3 s
 (67.5%), and the representative crate from 23.57 s to 6.96 s (70.5%). The proposed 50%
 wall-time target comes from that full-share mode; the default trades part of it for fast
-repeated edits. No default cutover or seed retirement follows from this measurement
-without an explicit owner decision.
+repeated edits. No default cutover follows from this measurement without an explicit
+owner decision. The #5193 seed-retirement decision is recorded separately in the
+qualification record.
+
+## Seed retirement and migration
+
+The #5193 owner decision is recorded in
+[Issue comment 7584358587](https://github.com/BestNathan/nession/issues/5193#issuecomment-7584358587).
+The source retirement lands through normal review; SC-01 remains Pending until merged-main
+Acceptance records it. No existing machine data is deleted by the source change.
+
+- The WorktreeCreate hook is Git-only and never invokes a seed. The dedicated
+  `.claude/worktrees/_seed-base`, `.target-seed-backup.*` directories, existing seeded
+  targets, dirty worktrees and backups are **not** deleted by the source change.
+- Existing worktrees keep their private `target/` and continue to build. No migration
+  step is required, and no Cargo profile, target layout or CI cache behavior changes.
+- Verify a migration with `just build-cache-verify` and a normal build in a fresh
+  worktree: independent private targets, shared cache, no seed path. The
+  `worktree-target-seed` Gate ID is retained by the protected Quality catalog as the
+  retirement guard; it now runs the post-retirement worktree selftest and fails if a
+  retired seed entrypoint or hook seed block returns.
+- Rollback is the source revert of the retirement commit. The seed scripts, hook block
+  and recipes return; the Gate stays in the catalog and reverts to its pre-retirement
+  body with the rest of the source. Machine state was never modified.
+  `just seed-worktree-base` can then reconstruct or refresh the base explicitly. Stale
+  target output is never restored automatically.
+- Machine cleanup is a separate, owner-authorized operation. Confirm the target is
+  registered, clean and not building; preserve dirty worktrees and backups; use
+  `git worktree remove` for the base if appropriate. Never blanket `rm -rf`; no CI or
+  Agent hook performs cleanup.
 
 ## Rollback and maintenance
 
@@ -199,6 +233,6 @@ without an explicit owner decision.
   `SCCACHE_SERVER_UDS=<socket> SCCACHE_DIR=<store>/artifacts SCCACHE_CONF=<config> <tool>
   --stop-server`. Never stop or reset the machine-wide sccache daemon.
 - The store can be removed manually only after that daemon is stopped. The wrapper never
-  deletes private targets, seed data or other caches.
+  deletes private targets or other caches.
 - Scope identity is versioned (`nession-build-cache-scope-v2`); a future identity change
   must use a new store generation rather than rewriting an active cache.

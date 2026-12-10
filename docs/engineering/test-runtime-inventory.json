@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2100,
-    "references": 1270,
+    "entries": 2095,
+    "references": 1272,
     "unresolved": 0
   },
   "crates": [
@@ -4692,31 +4692,6 @@
       "disposition": "e2e-runtime"
     },
     {
-      "file": "e2e/acceptance/cases/2735/SC-01/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
-      "file": "e2e/acceptance/cases/2735/SC-02/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
-      "file": "e2e/acceptance/cases/2735/SC-03/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
-      "file": "e2e/acceptance/cases/2735/SC-04/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
-      "file": "e2e/acceptance/cases/2735/SC-05/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
       "file": "e2e/acceptance/cases/2742/SC-01/verify.spec.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -7822,6 +7797,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5193/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/565/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8967,16 +8947,6 @@
       "disposition": "tooling"
     },
     {
-      "file": "scripts/seed-worktree-base-selftest.sh",
-      "owner": "scripts tooling",
-      "disposition": "tooling"
-    },
-    {
-      "file": "scripts/seed-worktree-target-selftest.sh",
-      "owner": "scripts tooling",
-      "disposition": "tooling"
-    },
-    {
       "file": "scripts/server-handler-concurrency-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
@@ -8988,6 +8958,11 @@
     },
     {
       "file": "scripts/trusted-case-discovery-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/worktree-create-hook-selftest.sh",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -19291,6 +19266,24 @@
       "effect": "delete",
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(work, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5193/SC-04/verify.cjs",
+      "line": 43,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-5193-sc04-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5193/SC-04/verify.cjs",
+      "line": 179,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
