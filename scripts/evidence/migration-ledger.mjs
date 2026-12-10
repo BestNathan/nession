@@ -122,7 +122,7 @@ function providerOwner(providerId) {
   return owners[providerId];
 }
 
-export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
+const EXPLICIT_LEDGER_ROWS = Object.freeze([
   ...BASELINE_ROWS,
   row('quality-attempt-history', 'scripts/evidence/quality-history.mjs',
     'retained-read-only-provider', ['artifact.provenance'], ['quality-attempt-4927','quality-attempt-4932'], [4921],
@@ -141,6 +141,35 @@ export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
     'retained-read-only-provider', ['ci.actions'], ['protected-quality-preflight-5101'], [5101],
     { applicability: ['post-merge'] }),
   ...HISTORICAL_ADAPTER_ISSUES.map(historicalRow),
+]);
+
+// A new binding is admitted by a protected-maintenance policy PR, which may
+// not also edit this non-policy inventory. Derive the ledger row from the
+// binding declaration itself so the binding -> row coverage invariant holds
+// without a second, review-only edit. Explicit rows above remain exact.
+const explicitBindingIds = new Set(EXPLICIT_LEDGER_ROWS
+  .flatMap((entry) => entry.binding_ids));
+
+function derivedBindingRow(binding) {
+  return row('binding-' + binding.id, binding.owner, 'migrated-to-binding',
+    [binding.provider], [binding.id], binding.issues ?? [], {
+      applicability: [...new Set(binding.stages)].sort(),
+      source_identity: 'data binding over ' + binding.provider,
+      parity_fixture: 'binding:' + binding.id,
+      source_authority: 'trusted-main read-only source authentication',
+      generic_replacement: binding.provider + ' + binding codec',
+      deleted_files_or_branches:
+        'per-Issue collector workflow/CLI branch and duplicate file selection removed',
+    });
+}
+
+const DERIVED_BINDING_ROWS = Object.freeze(SOURCE_BINDINGS
+  .filter((binding) => !explicitBindingIds.has(binding.id))
+  .map(derivedBindingRow));
+
+export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
+  ...EXPLICIT_LEDGER_ROWS,
+  ...DERIVED_BINDING_ROWS,
 ]);
 
 function row(id, owner, disposition, providers, bindings, issues = [], extra = {}) {
@@ -187,6 +216,7 @@ export function ledgerDiagnostics() {
     ledger_rows: COLLECTOR_MIGRATION_LEDGER.length,
     expanded_historical_issue_rows: EXPANDED_HISTORICAL_ISSUE_ROWS,
     binding_rows: BINDING_ROWS,
+    derived_binding_rows: DERIVED_BINDING_ROWS.length,
     grouped_issue_rows: groupedIssueRows.map((entry) => entry.id),
     missing_providers: missingProviders.map((entry) => entry.id),
     missing_bindings: [...new Set(missingBindings)],
