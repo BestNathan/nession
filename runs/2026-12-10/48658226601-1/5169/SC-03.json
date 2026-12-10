@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "c45a294cb5db62a3ccaacaadbf928015fba85118835df59e21e19dda4ad6539a",
+  "run_id": 48658226601,
+  "run_attempt": 1,
+  "issue": 5169,
+  "criterion": "SC-03",
+  "criterion_text": ": Failed readiness and rollback preserve usable service and durable state; real successful upgrade and rollback evidence across old/new pods, including builder ownership and reconnection. Report measured availability rather than an assumed zero-downtime result. Production adoption via normal authorized release after staging validation.",
+  "stage": "post-merge",
+  "target_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
+  "contract_sha256": "e3a04b86eb9833ac4150266ef8a23e91ac14a13a4b3d04bc61c40a637cd210b0",
+  "case_revision": "81527faad6de188f5710b45db777ee9419b5c3ef",
+  "case_tree_sha": "3169283591652132adddb72645b7a3e1e2ddc048",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-10T22:06:52.712Z",
+  "finished_at": "2026-12-10T22:07:19.790Z",
+  "duration_ms": 27078,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Server rolled back to its own previously authenticated deployment identity on staging-01 (source 81527faad6de188f5710b45db777ee9419b5c3ef, artifact 16444828316), with the shared Bound ReadWriteMany claim and the retained Agent/UI pods unchanged; the lane sampled the failed-readiness candidate while the target kept serving, and the exact target SHA rehearsal proved the controller retracts (aborted_writer_active), the later revision takes the writer, and the same durable Session reconnects and round-trips input with a measured interruption of 4140ms",
+      "evidence": [
+        {
+          "type": "provenance",
+          "value": "agent retained source=1d760199e38803f0cf3c3552ad794f87ae25b4a6 artifact=16436255469 build=sha256:1399ec20bfbc17da8cc2225a797711f3e512f711b241f4e14e63a1bf0a4bfa72"
+        },
+        {
+          "type": "provenance",
+          "value": "server updated source=81527faad6de188f5710b45db777ee9419b5c3ef artifact=16444828316 build=sha256:84569e91a68999a454232fc5dfefb9d8ce3b625242b235e1bf292c22123f6009"
+        },
+        {
+          "type": "provenance",
+          "value": "ui retained source=1d760199e38803f0cf3c3552ad794f87ae25b4a6 artifact=16436255469 build=sha256:1399ec20bfbc17da8cc2225a797711f3e512f711b241f4e14e63a1bf0a4bfa72"
+        },
+        {
+          "type": "provenance",
+          "value": "Server rolled back to its own authenticated identity source=81527faad6de188f5710b45db777ee9419b5c3ef artifact=16444828316 build=sha256:84569e91a68999a454232fc5dfefb9d8ce3b625242b235e1bf292c22123f6009 image=sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452 observed 2026-12-10T20:40:44.000Z by request github:comment:7599614488"
+        },
+        {
+          "type": "storage",
+          "value": "shared claim nession-server-data-staging uid 1db5c367-f619-4795-b7d8-70230c39c4f7 volume nession-nfs-staging-server uid 5bb28700-da22-4469-90d7-e304acd2e09e Bound ReadWriteMany"
+        },
+        {
+          "type": "runtime",
+          "value": "rollback Server RollingUpdate maxSurge=1 maxUnavailable=0 across 2 measured samples; converged to pod df6ecb1b-1c68-4592-a4f6-65f87a67a869"
+        },
+        {
+          "type": "runtime",
+          "value": "retained Agent pods 0f25b922-443f-4858-9a0b-a019fc182353 and UI pods 900b517c-590d-45ca-b742-7b029eebf96a stayed Running/Ready with unchanged digests through rollback"
+        },
+        {
+          "type": "runtime",
+          "value": "real-binary failed-readiness candidate at the exact target SHA: controller exit 0 outcome aborted_writer_active; the active writer stayed b and published no request; the Session stayed readable"
+        },
+        {
+          "type": "runtime",
+          "value": "real-binary rollback handoff: controller exit 0 outcome completed; journal active:a -> released:b -> active:b ended active:c"
+        },
+        {
+          "type": "runtime",
+          "value": "measured interruption across the handoff: frontend HTTP 14/56 succeeded, MCP 8/36 succeeded, longest observed failure window 4140ms; successful samples resumed after recovery"
+        },
+        {
+          "type": "session",
+          "value": "the Agent reconnected and Session ca5c2576-6ce4-48c8-8e20-c7e280438812 kept its durable instance and round-tripped HANDOFF-CONTINUITY-ROLLBACK through the rollback with exactly one listed Session"
+        },
+        {
+          "type": "runtime",
+          "value": "failed-readiness pod fa673633-e6d9-4bb9-8412-43ec155d580c digest sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252 reason CrashLoopBackOff observed at 2026-12-10T21:41:59.000Z while rollback target sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452 stayed Ready"
+        }
+      ],
+      "duration_ms": 21170,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
+    "attestation_execution_id": "6a62dba2b2b0f5752ef3b4c0172b4517a8ae8d01f88688c6f942c2604ddb0182",
+    "gitops_revision": "e6c14507dd394f021d433f9777275a9eac6e9d68",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:df8af0bb04f288f5cf170d881b8c349a681ca3c0784d0010f3e6ddfc10b83a90",
+      "server": "sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452",
+      "ui": "sha256:f7dd1c5c73edd4c832488d0a40f2ee1e23d02684c7a5f00254cd6ea4ad83d80f"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 48658226601,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "d9665320d65757eadb8bb3ee43d60fc7391e112a",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/48658226601",
+    "record_path": "runs/2026-12-10/48658226601-1/5169/SC-03.json",
+    "source_result_sha256": "ad0d0e94c26e0571478ed2f5ef02d8fb4817a0c2caf01c1af7a20fc38dcf112d"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-48658226601-1",
+    "sha256": "ad0d0e94c26e0571478ed2f5ef02d8fb4817a0c2caf01c1af7a20fc38dcf112d",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48658226601",
+    "durability": "time-limited; object archival not configured"
+  }
+}
