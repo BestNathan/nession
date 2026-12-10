@@ -122,12 +122,18 @@ run(() => {
   const serverSamples = samples.map((sample) => ({
     at: sample.at, workload: rolloutWorkload(sample, 'server'),
   }));
+  // The trusted observer may sample once before ArgoCD reconciles the new
+  // revision; that earlier Deployment generation is the state being replaced,
+  // not the measured rollout. The GitOps RollingUpdate contract is asserted
+  // on the target generation, which the final sample must carry.
+  const finalServerGeneration = serverSamples.at(-1).workload.generation;
   for (const { workload } of serverSamples) {
+    assert.ok(workload.pods.length <= 2, 'Server surged beyond one replacement pod');
+    if (workload.generation !== finalServerGeneration) continue;
     assert.equal(workload.strategy.type, 'RollingUpdate',
       'Server Deployment strategy is not RollingUpdate');
     assert.equal(workload.strategy.max_surge, '1', 'Server maxSurge is not 1');
     assert.equal(workload.strategy.max_unavailable, '0', 'Server maxUnavailable is not 0');
-    assert.ok(workload.pods.length <= 2, 'Server surged beyond one replacement pod');
   }
   if (!serverSamples.some(({ workload }) => workload.pods.length >= 2)) {
     missing.push('no sample observed the old and new Server pods together');
