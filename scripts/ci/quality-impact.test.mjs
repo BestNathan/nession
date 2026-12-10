@@ -75,6 +75,20 @@ test('the protected workload stages native plugin clients before disconnecting i
   assert.ok(ordered[0] >= 0 && ordered[0] < ordered[1] && ordered[1] < ordered[2]);
 });
 
+test('protected preflight supports native macOS ARM64 and new Gate capabilities with fail-closed runner checks',() => {
+  const preflight = fs.readFileSync(path.join(root,'.github/workflows/ci-quality-policy-preflight.yml'),'utf8');
+  const shell = fs.readFileSync(path.join(root,'scripts/ci/quality-lightweight.sh'),'utf8');
+  assert.match(preflight, /runs-on: \$\{\{ matrix\.runsOn \}\}/);
+  assert.match(preflight, /qualify-native-workload/);
+  assert.match(shell, /qualify-native-workload\)/);
+  assert.match(shell, /test "\$\(uname -sm\)" = 'Darwin arm64'/);
+  for (const cap of ['actionlint','analytics-deps','analytics-tools']) {
+    assert.ok(yaml.includes(`contains(matrix.requires, '${cap}')`), 'ci-quality missing capability setup: '+cap);
+    assert.ok(preflight.includes(`contains(matrix.requires, '${cap}')`), 'preflight missing capability setup: '+cap);
+    assert.ok(shell.includes(cap), 'quality-lightweight missing capability: '+cap);
+  }
+});
+
 test('ordinary and protected standalone light Gates use the same private execution boundary',t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-single-gate-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
