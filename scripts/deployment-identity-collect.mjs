@@ -78,6 +78,15 @@ const SAFE_REJECTION_PREFIXES = [
   /^component provenance /,
   /^component attestation /,
   /^a component attestation /,
+  // #5169 role-selective Issue lanes validate the shared claim and the
+  // sampled rollout; these bounded collector/policy messages must stay
+  // visible in the rejection receipt instead of degrading to "unclassified".
+  /^storage observation /,
+  /^unsupported storage observation$/,
+  /^registered Issue storage claim /,
+  /^rollout observation /,
+  /^unsupported rollout observation$/,
+  /^rollout sample /,
   /^updated roles /,
   /^explicit updated roles /,
   /^usage: attest /,
@@ -109,7 +118,7 @@ function rejectionClass(message, retryable) {
   if (/(is unreadable|is not valid JSON|missing --|usage:)/.test(message)) return 'input';
   if (/(overlay|GitOps revision|kustomization)/.test(message)) return 'overlay';
   if (/provenance/.test(message)) return 'provenance';
-  if (/(observation|timestamp|must be an array|container statuses)/.test(message)) return 'observation';
+  if (/(observation|timestamp|rollout|storage|must be an array|container statuses)/.test(message)) return 'observation';
   if (/environment/.test(message)) return 'environment';
   return 'unknown';
 }
@@ -1855,6 +1864,19 @@ function selfTest() {
   const readinessRejection = deploymentIdentityRejection(Error('server pod is not Running'));
   assert.equal(readinessRejection.class, 'readiness');
   assert.equal(readinessRejection.retryable, true);
+  // #5169: the role-selective storage/rollout invariants are bounded collector
+  // messages, not hostile input. Keep their exact text in the rejection
+  // receipt so a failed observation never degrades to "unclassified".
+  for (const known of [
+    'rollout sample is unordered, stale, or after the attestation',
+    'rollout sample must cover every registered workload',
+    'storage observation requires a bound claim',
+    'registered Issue storage claim is not Bound RWX to its approved PV',
+  ]) {
+    const rejection = deploymentIdentityRejection(Error(known));
+    assert.equal(rejection.class, 'observation', known);
+    assert.equal(rejection.message, known);
+  }
   for (const known of [
     'no ready pod reports the server deployment image',
     'missing running pod for agent deployment',

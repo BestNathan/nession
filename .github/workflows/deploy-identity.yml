@@ -410,7 +410,7 @@ jobs:
               > "$RUNNER_TEMP/deployments.json"
             kubectl --request-timeout=20s -n "$NAMESPACE" get pods -o json \
               > "$RUNNER_TEMP/pods.json"
-            attempt_args=(--observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
+            attempt_args=()
             if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
               # The managed Issue lane binds the registered shared claim and
               # every sampled rollout state (overlap, cold pull, readiness).
@@ -430,6 +430,10 @@ jobs:
                 --rollout-samples "$RUNNER_TEMP/rollout-samples.json"
               )
             fi
+            # The attestation snapshot timestamp must never predate the
+            # rollout sample it validates: a slow claim read between the two
+            # reads made the sample look "after the attestation" (#5169).
+            attempt_args+=(--observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
             status=0
             node scripts/deployment-identity-collect.mjs attest \
               "${collector_args[@]}" \
