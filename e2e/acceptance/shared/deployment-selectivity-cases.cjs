@@ -239,18 +239,37 @@ function run(verify) {
       evidence: result.evidence ?? [],
     }) + '\n');
   } catch (error) {
-    process.stdout.write(JSON.stringify({
-      status: 'fail',
-      summary: String(error && error.message ? error.message : error).slice(-4400),
-      evidence: [{ type: 'runtime',
-        value: 'the authenticated deployment binding did not satisfy the Case contract' }],
-    }) + '\n');
-    process.exitCode = 1;
+    writeFailure(error);
   }
+}
+
+// Async form for Cases that execute a real-binary rehearsal in addition to
+// the authenticated binding. The stdout contract is identical.
+async function runAsync(verify) {
+  try {
+    const result = await verify();
+    process.stdout.write(JSON.stringify({
+      status: result.status,
+      summary: result.summary,
+      evidence: result.evidence ?? [],
+    }) + '\n');
+  } catch (error) {
+    writeFailure(error);
+  }
+}
+
+function writeFailure(error) {
+  process.stdout.write(JSON.stringify({
+    status: 'fail',
+    summary: String(error && error.message ? error.message : error).slice(-4400),
+    evidence: [{ type: 'runtime',
+      value: 'the authenticated deployment binding did not satisfy the Case contract' }],
+  }) + '\n');
+  process.exitCode = 1;
 }
 
 module.exports = {
   CORE_ROLES, componentHistory, componentMap, deploymentSnapshot, deploymentStorage,
   identityEvidence, issueDeployment, pending, recordComponents, rolloutSamples,
-  rolloutWorkload, run,
+  rolloutWorkload, run, runAsync,
 };

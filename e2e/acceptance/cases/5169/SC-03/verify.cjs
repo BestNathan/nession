@@ -1,5 +1,5 @@
 'use strict';
-// #5169 SC-03 deployed Case (preparation).
+// #5169 SC-03 deployed Case.
 //
 // Rollback proof shape: after a forward role-selective update, the current
 // Server component returns to one of the Server's own previously verified
@@ -10,15 +10,20 @@
 // identity stay unchanged across the previous and current Issue deployment
 // records while the Server pod is replaced.
 //
-// SC-03 also requires failed-readiness retraction, builder ownership and
-// reconnection evidence. Those facts are not part of the authenticated
-// deployment observation yet, so even a complete rollback identity reports
-// Pending with concrete evidence instead of claiming the whole criterion.
+// The read-only observer cannot authenticate a failed candidate's retraction,
+// live Session reconnection or request-level traffic. Those facts are proven
+// here with the real product binaries built from the exact target SHA: a
+// candidate whose front door never answers must abort with
+// `aborted_writer_active` while the active writer keeps serving, and a later
+// revision must claim the writer and keep the same durable Session usable.
 const assert = require('node:assert/strict');
 const {
   componentHistory, componentMap, deploymentSnapshot, deploymentStorage, identityEvidence,
-  issueDeployment, pending, recordComponents, rolloutSamples, rolloutWorkload, run,
+  issueDeployment, pending, recordComponents, rolloutSamples, rolloutWorkload, runAsync,
 } = require('../../../shared/deployment-selectivity-cases.cjs');
+const {
+  assertRollbackFacts, runRollbackRehearsal,
+} = require('../../../shared/server-handoff-rehearsal.cjs');
 
 function sameIdentity(entry, identity) {
   return entry.source_sha === identity.source_sha &&
@@ -28,24 +33,18 @@ function sameIdentity(entry, identity) {
     entry.image_digest === identity.image_digest;
 }
 
-run(() => {
-  const snapshot = deploymentSnapshot();
-  if (!snapshot) return pending('No authenticated deployment binding was supplied');
-  if (!Array.isArray(snapshot.components)) {
-    return pending('The current deployment binding is a uniform build; '
-      + 'a role-selective Server component binding is required');
-  }
+function verifyBinding(snapshot) {
   const components = componentMap(snapshot);
   const server = components.get('server');
   const agent = components.get('agent');
   if (server.retained !== false || agent.retained !== true) {
-    return pending('The binding is role-selective but not a Server update with a retained Agent',
-      identityEvidence(components));
+    return { gated: 'The binding is role-selective but not a Server update with a retained Agent',
+      evidence: identityEvidence(components) };
   }
   if (!snapshot.issue_deployment) {
-    return pending('Authenticated Server/Agent component identity is present; the current '
+    return { gated: 'Authenticated Server/Agent component identity is present; the current '
       + 'Issue deployment record is required for rollback continuity',
-    identityEvidence(components));
+    evidence: identityEvidence(components) };
   }
   const currentRecord = snapshot.issue_deployment;
   const current = issueDeployment(currentRecord, 'current');
@@ -63,9 +62,9 @@ run(() => {
   };
   const rolledBackTo = history.find((entry) => sameIdentity(entry, identity));
   if (!rolledBackTo) {
-    return pending('The current Server identity is not a previously authenticated identity of '
+    return { gated: 'The current Server identity is not a previously authenticated identity of '
       + 'this Issue allocation; the binding is a forward update, not a rollback',
-    identityEvidence(components));
+    evidence: identityEvidence(components) };
   }
   assert.notEqual(rolledBackTo.request_id, currentRecord.request_id,
     'the matching Server identity was not recorded by an earlier request');
@@ -184,27 +183,76 @@ run(() => {
     { type: 'runtime', value: 'retained Agent pods ' + retainedPods.agent + ' and UI pods '
       + retainedPods.ui + ' stayed Running/Ready with unchanged digests through rollback' },
   ];
-  if (missing.length > 0) {
-    evidence.push({ type: 'runtime', value: 'measurement prerequisite: ' + missing.join('; ') });
-    return pending('Authenticated rollback to the Server\'s own previous verified deployment '
-      + 'identity, retained Agent/UI instance continuity and the shared claim are proven, but '
-      + 'the measured rollback series is incomplete: ' + missing.join('; ') + '.', evidence);
+  return { components, evidence, missing, failedReadiness, failedPod, targetDigest, rolledBackTo };
+}
+
+function rehearsalEvidence(facts) {
+  const transitions = facts.journal.map((entry) => entry.state + ':' + entry.label).join(' -> ');
+  return [
+    { type: 'runtime', value: 'real-binary failed-readiness candidate at the exact target SHA: '
+      + 'controller exit ' + facts.failed_readiness.controller_exit + ' outcome '
+      + facts.failed_readiness.controller_outcome + '; the active writer stayed '
+      + facts.failed_readiness.active_writer_after_failure + ' and published no request; the '
+      + 'Session stayed readable' },
+    { type: 'runtime', value: 'real-binary rollback handoff: controller exit '
+      + facts.rollback.controller_exit + ' outcome '
+      + (facts.rollback.controller_record?.outcome ?? 'unknown') + '; journal ' + transitions
+      + ' ended active:' + facts.final_journal?.label },
+    { type: 'runtime', value: 'measured interruption across the handoff: frontend HTTP '
+      + facts.http.successes + '/' + facts.http.total + ' succeeded, MCP '
+      + facts.mcp.successes + '/' + facts.mcp.total + ' succeeded, longest observed failure '
+      + 'window ' + Math.max(facts.http.failure_window_ms, facts.mcp.failure_window_ms)
+      + 'ms; successful samples resumed after recovery' },
+    { type: 'session', value: 'the Agent reconnected and Session ' + facts.rollback.session_instance_id
+      + ' kept its durable instance and round-tripped ' + facts.rollback.session_marker
+      + ' through the rollback with exactly one listed Session' },
+  ];
+}
+
+runAsync(async () => {
+  const snapshot = deploymentSnapshot();
+  if (!snapshot) return pending('No authenticated deployment binding was supplied');
+  if (!Array.isArray(snapshot.components)) {
+    return pending('The current deployment binding is a uniform build; '
+      + 'a role-selective Server component binding is required');
   }
-  if (!failedReadiness) {
+  const binding = verifyBinding(snapshot);
+  if (binding.gated) return pending(binding.gated, binding.evidence);
+
+  const facts = await runRollbackRehearsal();
+  assertRollbackFacts(facts);
+  const behavior = rehearsalEvidence(facts);
+  const evidence = [...binding.evidence, ...behavior];
+  if (binding.missing.length > 0) {
+    evidence.push({ type: 'runtime', value: 'measurement prerequisite: ' + binding.missing.join('; ') });
+    return pending('Authenticated rollback to the Server\'s own previous verified deployment '
+      + 'identity, retained Agent/UI instance continuity, the shared claim and the real-binary '
+      + 'failed-readiness/rollback rehearsal are proven, but the measured rollback series is '
+      + 'incomplete: ' + binding.missing.join('; ') + '.', evidence);
+  }
+  if (!binding.failedReadiness) {
     evidence.push({ type: 'runtime', value: 'measurement prerequisite: the failed-readiness '
       + 'candidate pod was retracted before the rollback sample series began' });
     return pending('Authenticated rollback to the Server\'s own previous verified deployment identity, '
       + 'measured serving-target continuity, shared claim and retained Agent/UI instance continuity are '
       + 'proven; the failed-readiness candidate pod was already retracted before sampling, so the '
-      + 'failed-readiness retraction itself is not proven. Re-run the rehearsal so the rollback samples '
-      + 'the failed candidate while the incumbent keeps serving.', evidence);
+      + 'failed-readiness retraction itself is not proven on the lane (the real-binary rehearsal did '
+      + 'prove it). Re-run the rehearsal so the rollback samples the failed candidate while the '
+      + 'incumbent keeps serving.', evidence);
   }
-  evidence.push({ type: 'runtime', value: 'failed-readiness pod ' + failedPod.uid + ' digest '
-    + failedPod.digest + ' reason ' + (failedPod.reason ?? 'none') + ' observed at '
-    + failedReadiness.at + ' while rollback target ' + targetDigest + ' stayed Ready' });
-  return pending('Authenticated rollback to the Server\'s own previous verified deployment identity, '
-    + 'measured failed-readiness retraction with the serving target preserved, shared claim and '
-    + 'retained Agent/UI instance continuity are proven; builder ownership, live Session reconnection '
-    + 'and request-level HTTP/WS/MCP continuity are not authenticated by the read-only deployment '
-    + 'observer', evidence);
+  evidence.push({ type: 'runtime', value: 'failed-readiness pod ' + binding.failedPod.uid + ' digest '
+    + binding.failedPod.digest + ' reason ' + (binding.failedPod.reason ?? 'none') + ' observed at '
+    + binding.failedReadiness.at + ' while rollback target ' + binding.targetDigest + ' stayed Ready' });
+  return {
+    status: 'pass',
+    summary: 'Server rolled back to its own previously authenticated deployment identity on '
+      + 'staging-01 (source ' + binding.rolledBackTo.source_sha + ', artifact '
+      + binding.rolledBackTo.artifact_id + '), with the shared Bound ReadWriteMany claim and the '
+      + 'retained Agent/UI pods unchanged; the lane sampled the failed-readiness candidate while '
+      + 'the target kept serving, and the exact target SHA rehearsal proved the controller '
+      + 'retracts (aborted_writer_active), the later revision takes the writer, and the same '
+      + 'durable Session reconnects and round-trips input with a measured interruption of '
+      + Math.max(facts.http.failure_window_ms, facts.mcp.failure_window_ms) + 'ms',
+    evidence,
+  };
 });

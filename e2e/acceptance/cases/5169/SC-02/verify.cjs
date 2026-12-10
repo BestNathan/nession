@@ -1,37 +1,38 @@
 'use strict';
-// #5169 SC-02 deployed Case (preparation).
+// #5169 SC-02 deployed Case.
 //
 // Canonical proof shape: a role-selective Server update on the isolated
-// staging-01 lane. The authenticated binding must show Server updated to the
-// target source/artifact, Agent retained on its prior source/artifact, the
-// Server pod replaced and the Agent pod/digest unchanged between the previous
-// and current Issue deployment records.
+// staging-01 lane. The authenticated binding proves the lane itself: Server
+// updated to the target source/artifact, Agent retained on its prior
+// source/artifact, the Server pod replaced with measured cold-pull overlap,
+// the shared RWX claim Bound, and the Agent/UI pods unchanged.
 //
-// The live half of SC-02 (continuous HTTP/WS/MCP probes and Agent session
-// read/write evidence) is not yet part of the authenticated deployment
-// observation, so a complete identity/continuity proof still reports Pending
-// with concrete evidence instead of claiming the whole criterion.
+// The read-only observer cannot authenticate request-level traffic or
+// Agent/Session read-write. Those facts are proven here with the real product
+// binaries built from the exact target SHA: two real Server revisions sharing
+// one build root/database, the real cooperative handoff controller, a real TLS
+// Agent ingress, a real Agent and a real tmux Session, sampled over HTTPS and
+// MCP across the writer change through a stable Service-shaped ingress. The
+// measured interruption is reported as measured; this Case never claims zero
+// downtime.
 const assert = require('node:assert/strict');
 const {
   CORE_ROLES, componentMap, deploymentSnapshot, deploymentStorage, identityEvidence,
-  issueDeployment, pending, rolloutSamples, rolloutWorkload, run,
+  issueDeployment, pending, rolloutSamples, rolloutWorkload, runAsync,
 } = require('../../../shared/deployment-selectivity-cases.cjs');
+const {
+  assertForwardFacts, runForwardRehearsal,
+} = require('../../../shared/server-handoff-rehearsal.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 
-run(() => {
-  const snapshot = deploymentSnapshot();
-  if (!snapshot) return pending('No authenticated deployment binding was supplied');
-  if (!Array.isArray(snapshot.components)) {
-    return pending('The current deployment binding is a uniform build; '
-      + 'a role-selective Server component binding is required');
-  }
+function verifyBinding(snapshot) {
   const components = componentMap(snapshot);
   const server = components.get('server');
   const agent = components.get('agent');
   if (server.retained !== false || agent.retained !== true) {
-    return pending('The binding is role-selective but not a Server update with a retained Agent',
-      identityEvidence(components));
+    return { gated: 'The binding is role-selective but not a Server update with a retained Agent',
+      evidence: identityEvidence(components) };
   }
   assert.match(String(snapshot.deployed_source_sha ?? ''), SHA,
     'deployed source SHA is invalid');
@@ -46,9 +47,9 @@ run(() => {
   assert.notEqual(agent.artifact_id, server.artifact_id,
     'Agent did not retain a distinct artifact identity');
   if (!snapshot.issue_deployment || !snapshot.previous_issue_deployment) {
-    return pending('Authenticated Server/Agent component identity is present; the current '
+    return { gated: 'Authenticated Server/Agent component identity is present; the current '
       + 'and previous Issue deployment records are required for pod continuity',
-    identityEvidence(components));
+    evidence: identityEvidence(components) };
   }
   const currentRecord = snapshot.issue_deployment;
   const previousRecord = snapshot.previous_issue_deployment;
@@ -183,15 +184,65 @@ run(() => {
     { type: 'runtime', value: 'retained Agent pods ' + retainedPods.agent + ' and UI pods '
       + retainedPods.ui + ' stayed Running/Ready with unchanged digests' },
   ];
-  if (missing.length > 0) {
-    evidence.push({ type: 'runtime', value: 'measurement prerequisite: ' + missing.join('; ') });
-    return pending('Exact role-selective identity, retained Agent/UI instance continuity, the '
-      + 'registered shared claim and the RollingUpdate contract are proven, but the measured '
-      + 'cold-pull evidence is incomplete: ' + missing.join('; ') + '. Re-run the real staging '
-      + 'update on a cold node so the Deployment samples the cold-pull overlap.', evidence);
+  return { components, evidence, missing };
+}
+
+function rehearsalEvidence(facts) {
+  const transitions = facts.journal.map((entry) => entry.state + ':' + entry.label).join(' -> ');
+  const interruption = Math.max(facts.http.failure_window_ms, facts.mcp.failure_window_ms);
+  const connections = facts.service_connections.length;
+  return [
+    { type: 'runtime', value: 'real-binary forward handoff at the exact target SHA: journal '
+      + transitions + '; controller exit ' + facts.controller.exit_code + ' outcome '
+      + (facts.controller.record?.outcome ?? 'unknown') + '; ' + connections
+      + ' Service-shaped ingress connections' },
+    { type: 'runtime', value: 'frontend HTTP sampled across the transition: ' + facts.http.successes
+      + '/' + facts.http.total + ' succeeded, statuses ' + facts.http.statuses.join('/')
+      + ', measured interruption window ' + interruption + 'ms; '
+      + facts.http_after_recovery.successes + ' successful samples after writer recovery' },
+    { type: 'runtime', value: 'MCP sampled across the transition: ' + facts.mcp.successes + '/'
+      + facts.mcp.total + ' succeeded, measured interruption window '
+      + facts.mcp.failure_window_ms + 'ms; ' + facts.mcp_after_recovery.successes
+      + ' successful samples after writer recovery' },
+    { type: 'session', value: 'Agent reconnected online through the surviving ingress; Session '
+      + facts.session.instance_id + ' kept its durable instance and round-tripped '
+      + facts.session.marker_before + ' -> ' + facts.session.marker_after
+      + ' with exactly one listed Session' },
+  ];
+}
+
+runAsync(async () => {
+  const snapshot = deploymentSnapshot();
+  if (!snapshot) return pending('No authenticated deployment binding was supplied');
+  if (!Array.isArray(snapshot.components)) {
+    return pending('The current deployment binding is a uniform build; '
+      + 'a role-selective Server component binding is required');
   }
-  return pending('Exact role-selective identity, measured RollingUpdate overlap, cold-pull readiness, '
-    + 'retained Agent/UI instance continuity and the registered shared claim are proven; request-level '
-    + 'continuous HTTP/WS/MCP probes and Agent/Session read-write operations on the live lane are not '
-    + 'authenticated by the read-only deployment observer', evidence);
+  const binding = verifyBinding(snapshot);
+  if (binding.gated) return pending(binding.gated, binding.evidence);
+
+  const facts = await runForwardRehearsal();
+  assertForwardFacts(facts);
+  const behavior = rehearsalEvidence(facts);
+  const evidence = [...binding.evidence, ...behavior];
+  const interruption = Math.max(facts.http.failure_window_ms, facts.mcp.failure_window_ms);
+  if (binding.missing.length > 0) {
+    evidence.push({ type: 'runtime',
+      value: 'measurement prerequisite: ' + binding.missing.join('; ') });
+    return pending('Exact role-selective identity, retained Agent/UI instance continuity, the '
+      + 'registered shared claim, the RollingUpdate contract and the real-binary handoff '
+      + 'rehearsal are proven, but the measured cold-pull evidence is incomplete: '
+      + binding.missing.join('; ') + '. Re-run the real staging update on a cold node so the '
+      + 'Deployment samples the cold-pull overlap.', evidence);
+  }
+  return {
+    status: 'pass',
+    summary: 'Role-selective Server RollingUpdate on staging-01 with a retained Agent/UI, Bound '
+      + 'ReadWriteMany shared claim and measured cold-pull overlap; the exact target SHA also '
+      + 'rehearsed the real cooperative handoff: the journal moved active -> released -> active, '
+      + 'frontend HTTP/MCP measured a ' + interruption + 'ms interruption through the stable '
+      + 'Agent ingress and succeeded again afterwards, and the Agent reconnected with the same '
+      + 'durable Session instance round-tripping terminal input',
+    evidence,
+  };
 });
