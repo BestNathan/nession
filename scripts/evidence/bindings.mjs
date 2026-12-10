@@ -19,6 +19,20 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  // Original attempt plan: GitHub Actions artifact 16327910217.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5215, runId:48388356455, attempt:1,
+    head:'d2f48a72a5323b0e8740063568ce4f867bc33f0a', base:'4c6f98a78f3350eda551acc19fbf5d5f31eb5f32',
+    policySha:'990e310df036677ea00e9d8486d9edf4c08e3844',
+    digest:'434e2c97491c15ab0fead670bb257af516715f3df0022eff572bf4dbe2d511b8',
+  }),
+  // Original attempt plan: GitHub Actions artifact 16363440692.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5215, runId:48464395968, attempt:1,
+    head:'cbd450c28e14b5af61ddb1b85ca617ce69639856', base:'d2a346474c35aff852f5217d30ed0f9c436e2178',
+    policySha:'10dbceddf4f81beeb925c517cfdff87969c13d57',
+    digest:'b456ab7b9dc3e78dfa3cd80983682d4c10dc5585d8f3abfd0075125fab517c02',
+  }),
   // Original Quality artifact 16095441886 and its independently protected preflight.
   Object.freeze({
     repo:'BestNathan/nession', target:'main', prNumber:5098, runId:47897745886, attempt:1,
