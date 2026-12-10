@@ -2,15 +2,20 @@
 #
 # Phase 1 (patch-server-handoff-bootstrap.yaml) let revision A
 # (6b1f5c1a-f799-46b8-b048-0959756b69a9) claim a fresh managed root with
-# Recreate. This revision replaces it with revision B
-# (798f8bda-edf4-4c1e-87a2-e8bba31259d6), whose peer is A, under
-# RollingUpdate maxSurge=1/maxUnavailable=0. The incumbent A keeps serving
-# until B's controller proves the candidate front door reaches A, A releases
-# the durable writer journal to B, and B's own front door answers.
+# Recreate. Revision B (798f8bda-edf4-4c1e-87a2-e8bba31259d6) then took over
+# from A. This file now names revision C
+# (334ddb28-00e9-435a-b3cf-4a441b1cdec3), whose peer is the live writer B,
+# under RollingUpdate maxSurge=1/maxUnavailable=0. The incumbent B keeps
+# serving until C's controller proves the candidate front door reaches B, B
+# releases the durable writer journal to C, and C's own front door answers.
 #
-# B must use a distinct image digest from A; the selective Issue-environment
-# apply sets that snapshot image and the per-role identity annotations. Keep
-# the pair, controller flags and TLS mount here until the rehearsal ends.
+# A replacement pod must never reuse the active writer's instance UUID: the
+# controller would treat the journal's Active record as its own, publish no
+# request, and the candidate could never open the writer-held build root.
+# C must likewise use a distinct image digest from B; the selective
+# Issue-environment apply sets that snapshot image and the per-role identity
+# annotations. Keep the pair, controller flags and TLS mount here until the
+# rehearsal ends.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -46,9 +51,9 @@ spec:
             - name: TLS_KEY_PATH
               value: /etc/nession/handoff-tls/tls.key
             - name: NESSION_RUNTIME_HANDOFF_INSTANCE
-              value: "798f8bda-edf4-4c1e-87a2-e8bba31259d6"
+              value: "334ddb28-00e9-435a-b3cf-4a441b1cdec3"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE
-              value: "6b1f5c1a-f799-46b8-b048-0959756b69a9"
+              value: "798f8bda-edf4-4c1e-87a2-e8bba31259d6"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN
               value: "0.0.0.0:18081"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND
@@ -66,7 +71,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.uid
             - name: NESSION_HANDOFF_REVISION
-              value: "handoff-b"
+              value: "handoff-c"
             - name: NESSION_HANDOFF_TIMEOUT_SECS
               value: "300"
             # The controller flags below need the pod UID without an env-name
@@ -97,7 +102,7 @@ spec:
                     --ingress-server-name nession-server-agent-ingress-staging-01-isolated
                     --front-door 127.0.0.1:443
                     --pod-uid "$POD_UID"
-                    --revision handoff-b
+                    --revision handoff-c
                     --timeout-secs 300
           readinessProbe:
             httpGet:
