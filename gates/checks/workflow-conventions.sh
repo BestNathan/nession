@@ -44,7 +44,6 @@ GATE_INPUTS=(
   'scripts/staging-convergence-audit-attest.mjs'
   'scripts/staging-convergence-automerge.mjs'
   'scripts/staging-convergence-batch.mjs'
-  'scripts/staging-convergence-composition.mjs'
   'scripts/staging-convergence-pr.mjs'
   'scripts/staging-convergence-readiness.mjs'
   'scripts/workflow-conventions.mjs'
