@@ -103,6 +103,17 @@ const issueDispatch = {
   GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]',
 };
 
+function uniformSnapshotReference() {
+  const role = () => ({
+    artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest,
+  });
+  return {
+    artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest,
+    updated_roles: ['agent', 'server', 'ui'], selective: false,
+    roles: Object.fromEntries(['agent', 'server', 'ui'].map((name) => [name, role()])),
+  };
+}
+
 function snapshotOverlayText({ namespace, suffix, env }) {
   const core = ['agent', 'server', 'ui'];
   return [
@@ -201,9 +212,7 @@ test('an additional registered Issue slot uses only its own topology and native 
     assert.deepEqual(policy.requiredRolesForEnvironment('staging-02'), ['agent', 'server', 'ui']);
     assert.throws(() => policy.snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /manual use/);
     const overlay = policy.parseEnvironmentContract({ coreOverlayPath: path, coreOverlayText: text });
-    assert.deepEqual(policy.snapshotOverlayReference(overlay, text), ${JSON.stringify({
-      artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest,
-    })});
+    assert.deepEqual(policy.snapshotOverlayReference(overlay, text), ${JSON.stringify(uniformSnapshotReference())});
     assert.throws(() => policy.parseEnvironmentContract({ coreOverlayPath: path,
       coreOverlayText: text.replaceAll('staging-02-isolated', 'staging-01-isolated') }), /registered namespace/);
     assert.throws(() => collector.attestFromObservations({
@@ -242,7 +251,7 @@ function verifySnapshotReceipt(route, { namespace, suffix, env }) {
     coreOverlayPath: route, coreOverlayText: overlayText,
   });
   const hint = snapshotOverlayReference(overlay, overlayText);
-  assert.deepEqual(hint, { artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest });
+  assert.deepEqual(hint, uniformSnapshotReference());
   const buildSource = verifyProducer(manifest, run, jobs, artifact);
   const observation = { environment_id: 'staging-01', namespace,
     cluster_context: 'snapshot-fixture', observed_at: '2026-12-08T00:01:02Z',

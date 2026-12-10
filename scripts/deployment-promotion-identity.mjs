@@ -158,6 +158,9 @@ export function validatePromotionReceipt({ receipt, laneSha, environmentId = PRO
     fail('deployment receipt does not bind the four-role staging contract');
   }
   if (!item.build) fail('deployment receipt has no trusted build source');
+  // A role-selective receipt intentionally retains older artifacts for some
+  // roles; it is an Issue-lane continuity proof, never one lane build.
+  if (item.components) fail('a role-selective deployment receipt cannot satisfy promotion identity');
   return { stored, item };
 }
 
