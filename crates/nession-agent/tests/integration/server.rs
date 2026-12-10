@@ -4317,21 +4317,22 @@ async fn a_peer_naming_many_sessions_gets_workers_for_a_bounded_number_of_them()
             }),
         );
         create_ids.push(create.id.clone());
-        sink.send(WsMessage::Text(
+        sink.feed(WsMessage::Text(
             serde_json::to_value(&create).unwrap().to_string(),
         ))
         .await
-        .expect("send the create");
+        .expect("feed the create");
     }
 
     // Behind the flood: with non-blocking admission the reader reaches this
     // frame immediately, even while every admitted create is parked.
     let query = new_message(msg_types::SESSION_LIST, serde_json::json!({}));
-    sink.send(WsMessage::Text(
+    sink.feed(WsMessage::Text(
         serde_json::to_value(&query).unwrap().to_string(),
     ))
     .await
-    .expect("send the query");
+    .expect("feed the query");
+    sink.flush().await.expect("flush the flood burst");
 
     let mut pending: Vec<&str> = create_ids.iter().map(String::as_str).collect();
     pending.push(&query.id);
