@@ -32,9 +32,62 @@ const AUTHORIZE_HTML: &str = include_str!("../../assets/oauth/authorize.html");
 pub const CSRF_COOKIE_NAME: &str = "nession_oauth_csrf";
 /// Maximum POST form body size (16 KiB).
 const MAX_FORM_BODY_BYTES: usize = 16 * 1024;
-/// Strict Content-Security-Policy for the authorize HTML page.
+/// Fallback strict Content-Security-Policy for the authorize HTML page.
 const AUTHORIZE_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+/// Derive a canonical CSP origin (`scheme://host[:port]`) from an already-validated
+/// [`PendingAuthorization::redirect_uri`].
+///
+/// Chromium enforces CSP3 `form-action` on `303 See Other` redirect targets after
+/// a native HTML `<form method="POST">` submission. Allowing `'self'` plus only
+/// the exact validated callback origin lets Chromium complete the OAuth redirect
+/// while still blocking form submissions and redirects to any other origin.
+pub(crate) fn csp_origin_from_validated_redirect_uri(
+    redirect_uri: &str,
+) -> Result<String, &'static str> {
+    let url = Url::parse(redirect_uri).map_err(|_| "invalid redirect_uri URL")?;
+    let scheme = url.scheme();
+    if scheme != "https" && scheme != "http" {
+        return Err("unsupported redirect_uri scheme for CSP form-action");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("redirect_uri must not contain userinfo");
+    }
+    let host = url.host_str().ok_or("redirect_uri missing host")?;
+    if host.is_empty() {
+        return Err("redirect_uri missing host");
+    }
+    if scheme == "http" && !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return Err("http redirect_uri must be a canonical loopback host");
+    }
+
+    let origin = match url.port() {
+        Some(port) => format!("{scheme}://{host}:{port}"),
+        None => format!("{scheme}://{host}"),
+    };
+
+    if !origin
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'\'' | b'"' | b'*' | b'\\'))
+    {
+        return Err("redirect_uri origin contains disallowed CSP characters");
+    }
+    if http::HeaderValue::from_str(&origin).is_err() {
+        return Err("redirect_uri origin is not a valid HTTP header value");
+    }
+
+    Ok(origin)
+}
+
+fn build_authorize_csp(validated_redirect_uri: &str) -> String {
+    match csp_origin_from_validated_redirect_uri(validated_redirect_uri) {
+        Ok(origin) => format!(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' {origin}; frame-ancestors 'none'; base-uri 'none'"
+        ),
+        Err(_) => AUTHORIZE_CSP.to_string(),
+    }
+}
 
 pub(crate) type OAuthBody = BoxBody<Bytes, Infallible>;
 
@@ -410,11 +463,16 @@ fn render_authorize_page(
     // browsers serialize the exact issuer `Origin` header on native HTML
     // `<form method="POST">` submissions (Fetch Standard: `no-referrer` causes
     // browsers to send `Origin: null`, which our strict CSRF check rejects).
-    // Redirects and plain error responses retain `Referrer-Policy: no-referrer`.
+    // Scope `form-action` to `'self'` plus the exact validated callback origin
+    // from the immutable `PendingAuthorization` so Chromium's CSP3 `form-action`
+    // redirect check permits the `303` redirect to the registered client callback
+    // while blocking any other destination. Redirects and plain error responses
+    // retain `Referrer-Policy: no-referrer`.
+    let authorize_csp = build_authorize_csp(&pending.redirect_uri);
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(CONTENT_SECURITY_POLICY, AUTHORIZE_CSP)
+        .header(CONTENT_SECURITY_POLICY, authorize_csp)
         .header("X-Frame-Options", "DENY")
         .header("X-Content-Type-Options", "nosniff")
         .header(CACHE_CONTROL, "no-store")
@@ -582,4 +640,76 @@ pub fn html_escape(input: &str) -> String {
         }
     }
     escaped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_authorize_csp, csp_origin_from_validated_redirect_uri, AUTHORIZE_CSP};
+
+    #[test]
+    fn csp_origin_extracts_canonical_https_and_loopback_origins() {
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri(
+                "https://chatgpt.com/connector_platform_oauth_redirect?foo=bar"
+            ),
+            Ok("https://chatgpt.com".to_string())
+        );
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri("https://chatgpt.com:443/callback"),
+            Ok("https://chatgpt.com".to_string())
+        );
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri("https://oauth.example.com:8443/cb"),
+            Ok("https://oauth.example.com:8443".to_string())
+        );
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri("http://127.0.0.1:43210/callback"),
+            Ok("http://127.0.0.1:43210".to_string())
+        );
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri("http://localhost:51234/callback"),
+            Ok("http://localhost:51234".to_string())
+        );
+        assert_eq!(
+            csp_origin_from_validated_redirect_uri("http://[::1]:51234/callback"),
+            Ok("http://[::1]:51234".to_string())
+        );
+    }
+
+    #[test]
+    fn csp_origin_rejects_unsafe_schemes_non_loopback_http_userinfo_and_injection() {
+        for bad in [
+            "http://chatgpt.com/callback",
+            "http://127.0.0.2:43210/callback",
+            "http://evil.example:8080/callback",
+            "javascript:alert(1)",
+            "data:text/html,<h1>hi</h1>",
+            "myapp://callback",
+            "https://user:pass@chatgpt.com/callback",
+            "https://user@chatgpt.com/callback",
+            "https://chatgpt.com;script-src 'unsafe-inline'/cb",
+            "https://*.chatgpt.com/cb",
+            "https://chatgpt.com\r\nX-Injected: 1/cb",
+            "not a url",
+            "",
+        ] {
+            assert!(
+                csp_origin_from_validated_redirect_uri(bad).is_err(),
+                "expected error for {bad:?}"
+            );
+            assert_eq!(build_authorize_csp(bad), AUTHORIZE_CSP);
+        }
+    }
+
+    #[test]
+    fn build_authorize_csp_preserves_strict_directives_with_validated_origin() {
+        assert_eq!(
+            build_authorize_csp("https://chatgpt.com/connector_platform_oauth_redirect"),
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'; base-uri 'none'"
+        );
+        assert_eq!(
+            build_authorize_csp("http://127.0.0.1:49216/callback"),
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:49216; frame-ancestors 'none'; base-uri 'none'"
+        );
+    }
 }
