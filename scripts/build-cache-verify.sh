@@ -594,7 +594,7 @@ echo
 
 if [ "$violations" -gt 0 ]; then
   echo "build-cache-verify: $violations structural violation(s)" >&2
-  echo "  Every worktree must keep its own target; see scripts/seed-worktree-target.sh" >&2
+  echo "  Every worktree must keep its own target; shared or aliased targets are a structural violation" >&2
   exit 1
 fi
 if [ "$probe_failed" -gt 0 ]; then

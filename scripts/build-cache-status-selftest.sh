@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression tests for scripts/build-cache-status.sh (#4469).
+# Regression tests for scripts/build-cache-status.sh (#4469, #5193).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -17,9 +17,6 @@ if [ "${1:-}" = "rev-parse" ] && [ "${2:-}" = "--show-toplevel" ]; then
 fi
 if [ "${1:-}" = "-C" ] && [ "${3:-}" = "worktree" ] && [ "${4:-}" = "list" ]; then
   printf 'worktree %s\n' "$NSESSION_TEST_STATUS_MAIN"
-  if [ -n "${NSESSION_TEST_STATUS_BASE:-}" ]; then
-    printf 'worktree %s\n' "$NSESSION_TEST_STATUS_BASE"
-  fi
   printf 'worktree %s\n' "$NSESSION_TEST_STATUS_ROOT"
   exit 0
 fi
@@ -49,20 +46,20 @@ fail_test() {
 }
 assert_eq() { [ "$1" = "$2" ] || fail_test "$3" "expected [$2], got [$1]"; }
 assert_contains() { case "$1" in *"$2"*) ;; *) fail_test "$3" "missing [$2] in: $1" ;; esac; }
+assert_not_contains() { case "$1" in *"$2"*) fail_test "$3" "unexpected [$2] in: $1" ;; esac; }
 
 rootdir="$tmp/root"
 maindir="$tmp/main"
-base="$maindir/.claude/worktrees/_seed-base"
-mkdir -p "$rootdir" "$base/target/deps"
+mkdir -p "$rootdir/.cargo" "$rootdir/scripts"
+cat >"$rootdir/.cargo/config.toml" <<'EOF'
+[build]
+rustc-wrapper = "scripts/rustc-wrapper.sh"
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' >"$rootdir/scripts/rustc-wrapper.sh"
+chmod +x "$rootdir/scripts/rustc-wrapper.sh"
 printf 'lock\n' >"$rootdir/Cargo.lock"
 printf 'toolchain\n' >"$rootdir/rust-toolchain.toml"
-printf 'lock\n' >"$maindir/Cargo.lock"
-printf 'toolchain\n' >"$maindir/rust-toolchain.toml"
-printf 'lock\n' >"$base/Cargo.lock"
-printf 'toolchain\n' >"$base/rust-toolchain.toml"
-printf 'dependency\n' >"$base/target/deps/artifact"
 
-status_base="$base"
 cache_home="$tmp/cache-home"
 cache_sock="$tmp/cache-sock"
 run_status() {
@@ -70,71 +67,33 @@ run_status() {
   out=$(env PATH="$bin:/usr/bin:/bin" \
     NSESSION_TEST_STATUS_ROOT="$rootdir" \
     NSESSION_TEST_STATUS_MAIN="$maindir" \
-    NSESSION_TEST_STATUS_BASE="$status_base" \
     NSESSION_BUILD_CACHE_HOME="$cache_home" \
     NSESSION_BUILD_CACHE_SOCKET_DIR="$cache_sock" \
-    TMPDIR="$tmp" \
+    TMPDIR="$tmp" "$@" \
     bash "$status" 2>"$tmp/stderr")
   rc=$?
   set -e
 }
 
-unset NSESSION_SEED_SOURCE
 run_status
-assert_eq "$rc" 0 'status exits 0 with a warm base'
-assert_contains "$out" "dedicated seed base: available ($base/target)" 'status reports the warm base'
-assert_contains "$out" "resolved seed source: $base (dedicated seed base)" 'status resolves the base'
-assert_contains "$out" 'seed source compatibility: compatible' 'status reports compatible inputs'
+assert_eq "$rc" 0 'status exits 0 with a missing pinned tool'
+assert_contains "$out" "workspace: $rootdir" 'status reports the workspace'
+assert_contains "$out" "private target: $rootdir/target" 'status reports the private target'
+assert_contains "$out" "main worktree: $maindir" 'status reports the main worktree'
 assert_contains "$out" 'local compiler cache (pinned sccache 0.21.0)' 'status reports the pinned cache owner'
+assert_contains "$out" 'wrapper: .cargo/config.toml selects scripts/rustc-wrapper.sh (executable)' 'status reports the repository wrapper'
 assert_contains "$out" "pinned tool: not installed at $cache_home/tool/v0.21.0/sccache" 'status reports the missing pinned tool'
 assert_contains "$out" 'Fix: just build-cache-setup' 'status names the pinned-tool setup path'
 assert_contains "$out" 'basedirs: per compile' 'status reports dynamic basedirs'
 assert_contains "$out" 'daemon: not running' 'status does not start a daemon'
+assert_not_contains "$out" 'seed' 'status no longer reports the retired CoW seed mechanism'
 [ ! -e "$cache_home" ] || fail_test 'status must be read-only' "status created the cache home $cache_home"
 [ ! -e "$cache_sock" ] || fail_test 'status must be read-only' "status created the socket dir $cache_sock"
-pass_test 'status reports a warm compatible dedicated base and a read-only pinned cache'
+pass_test 'status reports the cache owner, private target and read-only state'
 
-rm -rf "$base/target"
-run_status
-assert_eq "$rc" 0 'status exits 0 without a base target'
-assert_contains "$out" "dedicated seed base: unavailable (no target/ at $base)" 'status reports the missing base target'
-assert_contains "$out" "resolved seed source: $maindir (main fallback; no target/)" 'status shows the main fallback'
-assert_contains "$out" 'New worktrees will start cold' 'status explains the cold start'
-assert_contains "$out" 'just seed-worktree-base' 'status offers the base refresh'
-pass_test 'status distinguishes a missing base from a usable main fallback'
+run_status CI=true
+assert_eq "$rc" 0 'status exits 0 in CI'
+assert_contains "$out" 'CI: set — the wrapper deliberately execs rustc directly here' 'status explains the CI bypass'
+pass_test 'status explains the CI wrapper bypass'
 
-mkdir -p "$base/target/deps"
-printf 'different-lock\n' >"$base/Cargo.lock"
-run_status
-assert_eq "$rc" 0 'status exits 0 with an incompatible base'
-assert_contains "$out" 'seed source compatibility: Cargo.lock differs' 'status reports the incompatible lock'
-assert_contains "$out" 'refresh the dedicated base: just seed-worktree-base' 'status offers the base refresh for staleness'
-pass_test 'status reports an incompatible dedicated base'
-
-status_base=''
-run_status
-assert_eq "$rc" 0 'status exits 0 with an unregistered base'
-assert_contains "$out" "dedicated seed base: unavailable (not registered at $base)" 'status rejects an unregistered base path'
-assert_contains "$out" 'remove the stale path' 'status names the unregistered-base fix'
-assert_contains "$out" "resolved seed source: $maindir (main fallback; no target/)" 'status does not use an unregistered base'
-status_base="$base"
-pass_test 'status rejects an unregistered base path'
-
-rm -rf "$base"
-status_base=''
-run_status
-assert_eq "$rc" 0 'status exits 0 with a missing base'
-assert_contains "$out" "dedicated seed base: unavailable (missing at $base)" 'status distinguishes a missing base'
-assert_contains "$out" 'Fix: just seed-worktree-base' 'status offers the missing-base fix'
-assert_contains "$out" "resolved seed source: $maindir (main fallback; no target/)" 'status falls back to main when the base is missing'
-status_base="$base"
-pass_test 'status distinguishes a missing base'
-
-unset NSESSION_SEED_SOURCE
-NSESSION_SEED_SOURCE='relative/path' run_status
-assert_eq "$rc" 0 'status exits 0 with an invalid explicit source'
-assert_contains "$out" 'resolved seed source: unavailable (NSESSION_SEED_SOURCE must be an absolute path' 'status reports the invalid explicit source'
-assert_contains "$out" 'unset NSESSION_SEED_SOURCE' 'status names the fix for the invalid source'
-pass_test 'status reports an invalid explicit source'
-
-echo "build-cache-status selftest OK ✓ warm base, missing base, incompatible base, invalid explicit source"
+echo "build-cache-status selftest OK ✓ cache owner, private target, CI bypass, no retired seed state"

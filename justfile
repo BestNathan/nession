@@ -48,8 +48,9 @@ quick:
 check-rustc-wrapper:
     ./gates/run rustc-wrapper
 
-# Prove worktree warm seeding never aliases/overwrites a target and removes
-# workspace-member outputs before publishing the private destination.
+# Prove the retired legacy CoW target seed cannot return: worktree creation is
+# Git-only, an empty private target is published, and existing seeded/dirty
+# worktrees are preserved. The Gate ID is retained as the retirement guard.
 check-worktree-target-seed:
     ./gates/run worktree-target-seed
 
@@ -57,34 +58,6 @@ check-worktree-target-seed:
 # target rather than always reporting success.
 check-build-cache-verify:
     ./gates/run build-cache-verifier
-
-# Create or update the dedicated warm seed base at .claude/worktrees/_seed-base
-# (detached origin/main, falling back to main/HEAD) and warm its dev target.
-# New worktrees seed from it when Cargo.lock and rust-toolchain.toml match;
-# main remains the fallback. The base is machine-local state and is never
-# committed. Use --check for a read-only report, --no-fetch for local refs,
-# or --release to warm the release profile.
-seed-worktree-base:
-    bash ./scripts/seed-worktree-base.sh
-
-# Read-only state report for the dedicated seed base.
-seed-worktree-base-check:
-    bash ./scripts/seed-worktree-base.sh --check
-
-# Best-effort warm-start for a newly-created worktree. Source selection is
-# NSESSION_SEED_SOURCE > dedicated seed base (when it has a target/) > main.
-# On APFS/reflink-capable filesystems this clone-shares dependency artifacts
-# while keeping a private target directory and then removes all workspace-member
-# artifacts. Prints a machine-readable seeded/skipped/failed outcome; a skip or
-# failure is not an error and never publishes a partial target.
-seed-worktree-target:
-    bash ./scripts/seed-worktree-target.sh
-
-# Reseed a worktree that already has a target. The existing target is renamed
-# to a .target-seed-backup.* sibling (never deleted) before the new seed is
-# published, so the worktree's own build state stays recoverable.
-seed-worktree-target-replace:
-    bash ./scripts/seed-worktree-target.sh --replace
 
 # Install or check the pinned sccache used by the local Rust compiler cache.
 # This is the only command that downloads it; builds fall back to plain rustc
@@ -95,9 +68,9 @@ build-cache-setup:
 build-cache-setup-check:
     bash ./scripts/build-cache-setup.sh --check
 
-# Show the active local compiler-cache/worktree seed state, including the
-# dedicated base, its compatibility, the pinned daemon/store identity and the
-# resolved seed source. Read-only: it never starts or resets a daemon.
+# Show the active local compiler-cache state: private target, wrapper selection,
+# pinned daemon/store identity and budget. Read-only: it never starts or resets
+# a daemon.
 build-cache-status:
     bash ./scripts/build-cache-status.sh
 
