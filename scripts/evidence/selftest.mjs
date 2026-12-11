@@ -113,6 +113,97 @@ assert.deepEqual((await collectJob({...workflowRun, head_repository: { full_name
 assert.deepEqual((await collectJob(workflowRun, {...workflowJob, run_attempt: 1})).fields, {});
 assert.deepEqual((await collectJob(workflowRun, {...workflowJob, steps: workflowJob.steps.slice(0, 1)})).fields, {});
 
+// Historical closure readback (#5269/#5273): a workflow_run ingest run is
+// event-pinned to the triggering head, while its trusted checkout is the
+// then-current default-branch tip. The codec accepts the checkout only from
+// the job log's own `git log -1 --format=%H` output, and the closure only from
+// the exact projected-record line followed by a JSON action line equal to the
+// pinned closure object.
+const closureBinding = {
+  id: 'fixture-closure',
+  codec: 'closure-readback',
+  field: 'verified_closure_readback',
+  observation: {
+    repository: 'Example/main',
+    runId: 31,
+    attempt: 4,
+    jobId: 41,
+    workflowPath: '.github/workflows/acceptance-case-ingest.yml',
+    event: 'workflow_run',
+    headSha: 'c'.repeat(40),
+    jobName: 'ingest',
+    requiredSteps: ['Checkout trusted ingestion tooling', 'Project only currently eligible results'],
+    projection: 'runs/2026-12-10/91-1/5169/SC-03.json',
+    closure: {action: 'closed', reason: 'accepted SCs and merged implementation PRs', prs: [5247, 5180]},
+  },
+};
+const closureQuery = {
+  repository: 'Example/main', stage: 'post-merge', target_sha: 'd'.repeat(40),
+};
+const closureRun = {
+  id: 31, run_attempt: 4, head_sha: 'c'.repeat(40), head_branch: 'main',
+  event: 'workflow_run', status: 'completed', conclusion: 'success',
+  path: '.github/workflows/acceptance-case-ingest.yml',
+  repository: {full_name: 'Example/main'}, head_repository: {full_name: 'Example/main'},
+};
+const closureJob = {
+  id: 41, run_id: 31, run_attempt: 4, head_sha: 'c'.repeat(40), name: 'ingest',
+  status: 'completed', conclusion: 'success',
+  steps: closureBinding.observation.requiredSteps.map((name) => ({
+    name, status: 'completed', conclusion: 'success',
+  })),
+};
+const closureLog = [
+  '2026-12-10T23:05:35.2387769Z [command]/usr/bin/git log -1 --format=%H',
+  '2026-12-10T23:05:35.2422752Z ' + 'd'.repeat(40),
+  '2026-12-10T23:05:46.1001776Z Projecting runs/2026-12-10/91-1/5169/SC-03.json',
+  '2026-12-10T23:05:46.7548052Z {"projected":true,"changed":false}',
+  '2026-12-10T23:06:07.9892756Z ' + JSON.stringify(
+    {action: 'closed', reason: 'accepted SCs and merged implementation PRs', prs: [5247, 5180]}),
+].join('\n');
+async function collectClosure(run, job, log) {
+  const responses = new Map([
+    ['/repos/Example/main/actions/runs/31/attempts/4', run],
+    ['/repos/Example/main/actions/jobs/41', job],
+  ]);
+  const reader = createTrustedReadContext({
+    requestJson: async (apiPath) => {
+      assert.ok(responses.has(apiPath), apiPath);
+      return responses.get(apiPath);
+    },
+    requestText: async (apiPath) => {
+      assert.equal(apiPath, '/repos/Example/main/actions/jobs/41/logs');
+      return log;
+    },
+  });
+  return executeBindings('ci.actions', closureQuery,
+    {get: reader.getJson, getText: reader.getText}, [closureBinding]);
+}
+const closureProof = await collectClosure(closureRun, closureJob, closureLog);
+assert.deepEqual(closureProof.errors, []);
+assert.equal(closureProof.fields.verified_closure_readback?.checked_out_sha, 'd'.repeat(40));
+assert.equal(closureProof.fields.verified_closure_readback?.workflow_head_sha, 'c'.repeat(40));
+assert.equal(closureProof.fields.verified_closure_readback?.workflow_event, 'workflow_run');
+assert.deepEqual(closureProof.fields.verified_closure_readback?.closure,
+  closureBinding.observation.closure);
+assert.deepEqual((await collectClosure({...closureRun, run_attempt: 3}, closureJob, closureLog)).fields, {});
+assert.deepEqual((await collectClosure({...closureRun, head_sha: 'e'.repeat(40)}, closureJob, closureLog)).fields, {});
+assert.deepEqual((await collectClosure(closureRun, {...closureJob, run_attempt: 2}, closureLog)).fields, {});
+assert.deepEqual((await collectClosure(closureRun,
+  {...closureJob, steps: closureJob.steps.slice(0, 1)}, closureLog)).fields, {});
+assert.deepEqual((await collectClosure(closureRun, closureJob,
+  closureLog.replace('d'.repeat(40), 'f'.repeat(40)))).fields, {});
+assert.deepEqual((await collectClosure(closureRun, closureJob,
+  closureLog.replace('SC-03.json', 'SC-04.json'))).fields, {});
+assert.deepEqual((await collectClosure(closureRun, closureJob,
+  closureLog.split('\n').filter((line) => !line.includes('"action":"closed"')).join('\n'))).fields, {});
+assert.deepEqual((await collectClosure(closureRun, closureJob,
+  closureLog.replace('"action":"closed"', '"action":"pending"'))).fields, {});
+const closureLines = closureLog.split('\n');
+assert.deepEqual((await collectClosure(closureRun, closureJob,
+  [closureLines[0], closureLines[1], closureLines[4], closureLines[2], closureLines[3]].join('\n'))).fields,
+  {}, 'a closure line before the projection line is not a closure');
+
 const REPO = 'BestNathan/nession';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHA_4837 = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
