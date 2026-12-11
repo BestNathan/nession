@@ -168,6 +168,18 @@ export function e2eSample(receipt,job,run,main,isAncestor=ancestor){
     workflow_id:run.workflow_id,run_id:run.id,run_attempt:run.run_attempt,job_id:job.id,measured_at:job.completed_at,
     outcome:'success',completeness:'complete',report_digest:hash(JSON.stringify(receipt)),value:execution(tests,0,0)};
 }
+export function failedE2eSample(sample,job,run,main,isAncestor=ancestor){
+  const execute='Run full canonical Playwright suite at pinned SHA',emit='Observe complete failed Full measurement';
+  assert.ok(trustedRun(run,FULL,run.workflow_id,main,'schedule',isAncestor));
+  assert.ok(trustedJob(job,run,execute)&&job.name==='full'&&job.conclusion==='failure'&&
+    step(job,execute).conclusion==='failure'&&step(job,emit)?.conclusion==='success');
+  assert.ok(validSample(sample,'e2e-playwright')&&sample.outcome==='failure');
+  assert.equal(sample.source_sha,run.head_sha);assert.equal(sample.run_id,run.id);
+  assert.equal(sample.run_attempt,run.run_attempt);
+  assert.ok(date(job.started_at)&&Date.parse(sample.measured_at)>=Date.parse(job.started_at)-60000&&
+    Date.parse(sample.measured_at)<=Date.parse(job.completed_at)+60000);
+  return {...sample,workflow_id:run.workflow_id,job_id:job.id};
+}
 function discoverFull(slot,main){
   const id=workflowId(FULL);
   for(const hint of listRuns(id,'schedule',MAX_FULL_RUNS)){
@@ -180,12 +192,16 @@ function discoverFull(slot,main){
     if(full.length!==1)continue;
     const job=full[0], execute='Run full canonical Playwright suite at pinned SHA';
     if(trustedJob(job,run,execute))best(slot,'latest_attempt',attemptOf(job,run,execute));
-    if(job.conclusion!=='success'||!trustedJob(job,run,'Verify complete per-ID assertions'))continue;
+    const failed=job.conclusion==='failure'&&trustedJob(job,run,execute)&&step(job,execute).conclusion==='failure'&&
+      step(job,'Observe complete failed Full measurement')?.conclusion==='success';
+    if(!failed&&(job.conclusion!=='success'||!trustedJob(job,run,'Verify complete per-ID assertions')))continue;
     try{
       const log=api('/actions/jobs/'+job.id+'/logs',32*1024*1024).toString('utf8');
-      const rows=log.split(/\r?\n/).map(x=>x.match(/^20\d\d-\d\d-\d\dT\S+Z\s+E2E_FULL_PER_ID_V1 (\{.*\})\s*$/)).filter(Boolean);
+      const pattern=failed?/^20\d\d-\d\d-\d\dT\S+Z\s+REPO_HEALTH_E2E_V1 (\{.*\})\s*$/:/^20\d\d-\d\d-\d\dT\S+Z\s+E2E_FULL_PER_ID_V1 (\{.*\})\s*$/;
+      const rows=log.split(/\r?\n/).map(x=>x.match(pattern)).filter(Boolean);
       assert.equal(rows.length,1,'missing or ambiguous Full receipt');
-      best(slot,'sample',e2eSample(JSON.parse(rows[0][1]),job,run,main));
+      const receipt=JSON.parse(rows[0][1]);
+      best(slot,'sample',failed?failedE2eSample(receipt,job,run,main):e2eSample(receipt,job,run,main));
       if(slot.sample)break;
     }catch(error){console.warn('Rejected Full evidence from '+run.id+': '+error.message.slice(0,140));}
   }
@@ -215,6 +231,14 @@ function selfTest(){
   assert.throws(()=>attestGateSample({...sample,source_sha:'b'.repeat(40)},art,job,run,key,sha,isAncestor));
   assert.throws(()=>attestGateSample(sample,art,{...job,steps:[]},run,key,sha,isAncestor));
   assert.throws(()=>attestGateSample({...sample,completeness:'unavailable'},art,job,run,key,sha,isAncestor));
+  const fullRun={...run,path:FULL,event:'schedule'};
+  const fullJob={...job,name:'full',conclusion:'failure',steps:[
+    {name:'Run full canonical Playwright suite at pinned SHA',status:'completed',conclusion:'failure'},
+    {name:'Observe complete failed Full measurement',status:'completed',conclusion:'success'}]};
+  const failed={...sample,gate_id:'e2e-playwright',outcome:'failure',value:execution(4,1,0)};
+  assert.equal(failedE2eSample(failed,fullJob,fullRun,sha,isAncestor).value.failed,1);
+  assert.throws(()=>failedE2eSample({...failed,run_attempt:2},fullJob,fullRun,sha,isAncestor));
+  assert.throws(()=>failedE2eSample(failed,{...fullJob,steps:fullJob.steps.slice(0,1)},fullRun,sha,isAncestor));
   console.log('Latest repository health source verification fixtures passed');
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
