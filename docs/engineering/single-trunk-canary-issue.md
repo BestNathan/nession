@@ -80,7 +80,6 @@ acceptance:
 
 | ID | Type | Result | Evidence |
 |---|---|---|---|
-| - | - | Pending | no E2E obligation for this disposable proof |
 
 ## Product alignment
 
@@ -193,10 +192,12 @@ successive P1 HEADs, `m1`/`m2` the squash merge commits.
 Each verifier carries a `CANARY` object documented at its top. The executor
 replaces `status: 'pending'` with the exact records:
 
-- SC-02: cutover PR and squash merge SHA, retained PRs/commits, the two
-  denied admission run/attempt pairs, the accepted deployment store index and
-  record paths plus the pinned `acceptance-results` revision, and the
-  cutover merged-at time used for the "no new integration PR" check.
+- SC-02: the cutover switch PR (`cutover.pr`, its exact HEAD `cutover.head_sha`
+  and squash merge `cutover.merge_sha` — distinct from the canary PR in
+  `admission.pr`), retained PRs/commits, the two denied admission
+  run/attempt pairs, the accepted deployment store index and record paths
+  plus the pinned `acceptance-results` revision, and the cutover merged-at
+  time used for the "no new integration PR" check.
 - SC-03: the pinned staging-01 slot record (Issue, allocation, source SHA,
   record path) and the `acceptance-results` revision used to read it.
 - SC-05: `C`, `P1`/`P2`, `h1`/`h2`/`h3`/`m1`/`m2`, the Fail/Pass store
