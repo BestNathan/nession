@@ -237,22 +237,42 @@ export function readMergedQualityPr(prNumber) {
     {encoding:'utf8',timeout:30000,maxBuffer:2*1024*1024}));
 }
 
-export function stagedPolicyOnMain(root,state,control,{readPr,fetchCandidate}={}) {
+// The merged-PR mapping names the PR, but only GitHub's commit association
+// proves that the protected Main commit itself was produced by that exact PR.
+export function readAssociatedQualityPrs(merge) {
+  assert.match(merge,sha,'invalid staged squash commit');
+  return JSON.parse(execFileSync('gh',['api','--method','GET','repos/BestNathan/nession/commits/'+merge+'/pulls'],
+    {encoding:'utf8',timeout:30000,maxBuffer:2*1024*1024}));
+}
+
+export function stagedPolicyOnMain(root,state,control,{readPr,readCommitPulls,fetchCandidate}={}) {
   if (!state.stages.length) return null;
   assert.match(control,sha);
-  const merges=readGit(root,['log','--first-parent','--format=%H %P',state.enrollment.control+'..'+control]);
-  for (const line of merges.split('\n')) {
-    const [merge,...parents]=line.split(' ');
-    const direct=state.stages.filter(stage=>parents.length===2&&parents[0]===stage.control&&parents[1]===stage.policy.revision);
+  const commits=readGit(root,['log','--first-parent','--format=%H %P',state.enrollment.control+'..'+control])
+    .split('\n').filter(Boolean).map(line=>{
+      const [commit,...parents]=line.split(' ');
+      return {commit,parents};
+    });
+  // Exact two-parent merges stay authoritative. Resolve every legacy match in
+  // the first-parent range before considering squash candidates so a later
+  // squash can never shadow an exact staged merge on protected Main.
+  for (const {commit:merge,parents} of commits) {
+    if (parents.length!==2) continue;
+    const direct=state.stages.filter(stage=>parents[0]===stage.control&&parents[1]===stage.policy.revision);
     assert.ok(direct.length<=1,'ambiguous staged merge');
-    if (direct.length) {
-      const [stage]=direct;
-      assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
-        readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged merge tree mismatch');
-      assert.equal(inspectBundle(root,stage.policy.revision).manifestDigest,stage.policy.manifest,'staged manifest mismatch');
-      return {stage,merge,policy:stage.policy};
-    }
-    if (parents.length!==1 || !readPr) continue;
+    if (!direct.length) continue;
+    const [stage]=direct;
+    assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
+      readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged merge tree mismatch');
+    assert.equal(inspectBundle(root,stage.policy.revision).manifestDigest,stage.policy.manifest,'staged manifest mismatch');
+    return {stage,merge,policy:stage.policy};
+  }
+  if (!readPr) return null;
+  // A squash-merged stage is recoverable only through GitHub's exact merged PR
+  // mapping, the staged control as its only parent, and identical policy trees.
+  const squashes=[];
+  for (const {commit:merge,parents} of commits) {
+    if (parents.length!==1) continue;
     const candidates=state.stages.filter(stage=>stage.control===parents[0]);
     const matched=candidates.filter(stage=>{
       const pr=readPr(stage.pr);
@@ -268,21 +288,35 @@ export function stagedPolicyOnMain(root,state,control,{readPr,fetchCandidate}={}
     assert.ok(matched.length<=1,'ambiguous staged squash');
     if (!matched.length) continue;
     const [stage]=matched;
-    try { readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']); }
-    catch (error) {
-      if (!fetchCandidate) throw error;
-      fetchCandidate(root,stage.policy.revision);
-      readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']);
-    }
-    assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
-      readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged squash tree mismatch');
-    const candidate=inspectBundle(root,stage.policy.revision), actual=inspectBundle(root,merge);
-    assert.equal(candidate.manifestDigest,stage.policy.manifest,'staged manifest mismatch');
-    assert.equal(actual.tree,candidate.tree,'staged squash tree mismatch');
-    assert.deepEqual(actual.objects,candidate.objects,'staged squash policy objects mismatch');
-    return {stage,merge,policy:{revision:merge,manifest:actual.manifestDigest}};
+    // The merged-PR mapping names the stage's PR, but a replayed or foreign
+    // association must never stand in for the protected Main commit. The
+    // commit association endpoint must independently name this exact PR, base,
+    // source and merge with no competing association.
+    assert.equal(typeof readCommitPulls,'function','staged squash requires commit PR associations');
+    const associated=readCommitPulls(merge);
+    assert.ok(Array.isArray(associated),'invalid staged squash PR associations');
+    const exact=associated.filter(item=>item.number===stage.pr && item.merged_at!=null &&
+      item.merge_commit_sha===merge && item.base?.sha===stage.control &&
+      item.head?.sha===stage.policy.revision);
+    assert.equal(exact.length,1,'staged squash commit has no unique merged PR association');
+    squashes.push({stage,merge});
   }
-  return null;
+  assert.ok(squashes.length<=1,'ambiguous staged squash');
+  if (!squashes.length) return null;
+  const [{stage,merge}]=squashes;
+  try { readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']); }
+  catch (error) {
+    if (!fetchCandidate) throw error;
+    fetchCandidate(root,stage.policy.revision);
+    readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']);
+  }
+  assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
+    readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged squash tree mismatch');
+  const candidate=inspectBundle(root,stage.policy.revision), actual=inspectBundle(root,merge);
+  assert.equal(candidate.manifestDigest,stage.policy.manifest,'staged manifest mismatch');
+  assert.equal(actual.tree,candidate.tree,'staged squash tree mismatch');
+  assert.deepEqual(actual.objects,candidate.objects,'staged squash policy objects mismatch');
+  return {stage,merge,policy:{revision:merge,manifest:actual.manifestDigest}};
 }
 
 // A failed initial push must never be relabelled or replayed with a different
@@ -300,6 +334,7 @@ export function assertSquashHealthSource(root,merge,source) {
 // GitHub response instead. No candidate-controlled ref or remote is accepted.
 export const protectedSquashLookup={
   readPr:readMergedQualityPr,
+  readCommitPulls:readAssociatedQualityPrs,
   fetchCandidate(root,revision) {
     assert.match(revision,sha);
     readGit(root,['fetch','--no-tags','https://github.com/BestNathan/nession.git',revision]);

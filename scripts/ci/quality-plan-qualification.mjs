@@ -139,7 +139,11 @@ function qualify([root, preflightPath, observationPath, outputPath]) {
   for (const revision of [inputs.base,inputs.head]) assert.match(revision,sha);
   repositoryGit(root,['merge-base','--is-ancestor',inputs.base,inputs.head]);
   const baseline = planFromRevisions({...inputs,policySha:report.baseline.revision});
-  const reference = planFromRevisions({...inputs,policySha:report.candidate.revision});
+  // The candidate exercise compares against the protected policy it would
+  // replace, so a Gate declaration already merged into Main after that
+  // baseline still has to be executed under the candidate.
+  const reference = planFromRevisions({...inputs,policySha:report.candidate.revision,
+    baselinePolicy:report.baseline.revision});
   const observation = JSON.parse(fs.readFileSync(observationPath,'utf8'));
   assert.equal(typeof observation.outputs,'string','missing candidate outputs');
   const integrity = verifyPlannerExercise(observation.plan,reference,readOutputs(observation.outputs),baseline);

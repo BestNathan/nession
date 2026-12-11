@@ -189,7 +189,14 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           EXERCISE_BASE: ${{ inputs.exercise_base }}
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
-        run: control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
+        run: |
+          set -euo pipefail
+          # The candidate exercise qualifies against the protected policy it
+          # would replace, which the inspection report records exactly.
+          baseline_policy="$(jq -er '.baseline.revision' "$RUNNER_TEMP/quality-preflight.json")"
+          [[ "$baseline_policy" =~ ^[a-f0-9]{40}$ ]]
+          QUALITY_BASELINE_POLICY="$baseline_policy" \
+            control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
       - name: Authenticate observed planner outputs
         id: exercise
         if: inputs.exercise_source != ''

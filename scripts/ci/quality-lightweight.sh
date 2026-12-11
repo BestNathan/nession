@@ -136,6 +136,10 @@ DOCKERFILE
     for sha in "${CANDIDATE:?}" "${EXERCISE_BASE:?}" "${EXERCISE_SOURCE:?}"; do
       [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
     done
+    # A registry activation exercise also names the protected policy the
+    # candidate would replace. The trusted verifier passes the same revision.
+    baseline_policy="${QUALITY_BASELINE_POLICY:-}"
+    [[ -z "$baseline_policy" || "$baseline_policy" =~ ^[a-f0-9]{40}$ ]]
     image="$(cat "$image_file")"
     [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
     node_prefix="$(cd "$(dirname "$(command -v node)")/.." && pwd -P)"
@@ -147,7 +151,8 @@ DOCKERFILE
     timeout 120 bash -c 'sandbox "$@"' bash --name "$container" --memory 1g --log-driver none \
       --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
       --mount "type=bind,source=$node_prefix,target=/opt/node,readonly" \
-      --env HOME=/tmp/home --env PATH=/opt/node/bin:/usr/bin:/bin "$image" -ceuo pipefail '
+      --env HOME=/tmp/home --env PATH=/opt/node/bin:/usr/bin:/bin \
+      --env "QUALITY_BASELINE_POLICY=$baseline_policy" "$image" -ceuo pipefail '
         mkdir -p "$HOME"
         policy="$1" base="$2" source="$3"
         for role in policy source; do
