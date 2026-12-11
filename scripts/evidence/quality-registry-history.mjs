@@ -5,6 +5,7 @@ import {readQualityArtifact} from './quality-artifact.mjs';
 import {readAttemptJobs} from './reader.mjs';
 
 const workflow = '.github/workflows/ci-quality-policy-registry.yml';
+const shaPattern = /^[a-f0-9]{40}$/;
 
 async function registryWrite(api, repository, locator, readArtifact) {
   const {runId,head,event,operation,commit,previous}=locator;
@@ -39,7 +40,10 @@ async function registryWrite(api, repository, locator, readArtifact) {
   assert.equal(receipt.previous,previous);
   assert.equal(object.sha,commit);
   assert.deepEqual(object.parents.map(parent=>parent.sha),[previous]);
-  return {run:run.id,attempt:run.run_attempt,artifact:artifact.id,commit,policy:receipt.policy};
+  const squash=receipt.qualifiedPolicy
+    ? {qualifiedPolicy:receipt.qualifiedPolicy,healthSource:receipt.healthSource,health:receipt.health}
+    : {};
+  return {run:run.id,attempt:run.run_attempt,artifact:artifact.id,commit,policy:receipt.policy,...squash};
 }
 
 export async function collectAutomaticRegistryHistory({repository,sha,get,binding},{readHealth,readArtifact=readQualityArtifact}) {
@@ -65,17 +69,24 @@ export async function collectAutomaticRegistryHistory({repository,sha,get,bindin
   assert.equal(pr.merge_commit_sha,merge);
   assert.equal(merged.sha,merge);
   assert.equal(source.sha,policy.revision);
-  assert.deepEqual(merged.parents.map(parent=>parent.sha),[control,policy.revision]);
+  const parents=merged.parents.map(parent=>parent.sha);
+  // The activation commit is either the exact two-parent merge of the staged
+  // control and the qualified candidate, or GitHub's squash of that candidate
+  // onto the same control. A squash activates the protected Main commit itself
+  // and may only be observed on Main after it landed.
+  assert.ok(parents.length===1 || parents.length===2,'unexpected staged activation shape');
+  const squash=parents.length===1;
+  if (squash) assert.deepEqual(parents,[control],'squash activation parent differs from staged control');
+  else assert.deepEqual(parents,[control,policy.revision]);
   assert.equal(merged.tree.sha,source.tree.sha);
   assert.equal(stageObject.sha,stage);
   assert.equal(enrollment.operation,'enroll-automatic');
   assert.equal(activation.operation,'activate-automatic');
-  assert.equal(activation.head,merge);
   assert.equal(activation.previous,stage);
-  const [enrolled,activated,health,ancestry,stagedFile,activeFile]=await Promise.all([
+  if (squash) assert.match(activation.head,shaPattern,'squash activation has no health source');
+  else assert.equal(activation.head,merge);
+  const [enrolled,activated,ancestry,stagedFile,activeFile]=await Promise.all([
     registryWrite(api,repo,enrollment,readArtifact),registryWrite(api,repo,activation,readArtifact),
-    readHealth({head:merge,runId:qualityRun,attempt:'1',
-      publication:{commit:stage,active:policy,publishedAt:stageObject.committer.date,control:merge}},get,readArtifact),
     api('compare/'+enrollment.commit+'...'+stage+'?per_page=1'),
     api('contents/quality-policy.json?ref='+stage),
     api('contents/quality-policy.json?ref='+activation.commit),
@@ -88,7 +99,6 @@ export async function collectAutomaticRegistryHistory({repository,sha,get,bindin
   };
   const staged=record(stagedFile), active=record(activeFile);
   assert.equal(ancestry.merge_base_commit?.sha,enrollment.commit);
-  assert.deepEqual(activated.policy,policy);
   assert.equal(staged.operation,'stage-automatic');
   assert.ok(['receipt-order','strict-input-expansion'].includes(staged.classification));
   assert.equal(staged.pr,prNumber);
@@ -97,8 +107,32 @@ export async function collectAutomaticRegistryHistory({repository,sha,get,bindin
   assert.equal(active.operation,'activate-automatic');
   assert.equal(active.merge,merge);
   assert.equal(active.previous,stage);
-  assert.deepEqual(active.policy,policy);
-  assert.deepEqual(active.health,{...health,source:merge});
+  let healthSource=merge;
+  if (squash) {
+    // The squash activation preserves the qualified candidate and records the
+    // protected Main observation that supplied ordinary health. That
+    // observation may be the merge's own successful push run, in which case
+    // the producer records no separate health source, or a later run on the
+    // same lineage, which must be named exactly.
+    assert.deepEqual(activated.policy,active.policy,'squash receipt policy differs from the Registry record');
+    assert.equal(activated.policy.revision,merge,'squash activation names the wrong Main policy');
+    assert.deepEqual(activated.qualifiedPolicy,policy,'squash activation lost the qualified policy');
+    assert.deepEqual(active.qualifiedPolicy,policy,'squash Registry record lost the qualified policy');
+    assert.equal(active.healthSource,activated.healthSource,'squash Registry record names a different health source');
+    assert.deepEqual(activated.health,active.health,'squash receipt health differs from the Registry record');
+    if (activated.healthSource!==undefined) {
+      assert.match(activated.healthSource,shaPattern,'invalid squash activation health source');
+      assert.notEqual(activated.healthSource,merge,'squash activation health source is redundant');
+    }
+    healthSource=activated.healthSource ?? active.health.source;
+    assert.equal(activation.head,healthSource,'squash activation health source differs from the health run head');
+  } else {
+    assert.deepEqual(activated.policy,policy);
+    assert.deepEqual(active.policy,policy);
+  }
+  const health=await readHealth({head:healthSource,runId:qualityRun,attempt:'1',
+    publication:{commit:stage,active:active.policy,publishedAt:stageObject.committer.date,control:healthSource}},get,readArtifact);
+  assert.deepEqual(active.health,{...health,source:healthSource});
   return {head_sha:merge,pr:prNumber,classification:staged.classification,
     enrollment:enrolled,activation:activated,stage,ordinary_main_health:health};
 }

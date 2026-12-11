@@ -185,6 +185,9 @@ jobs:
     permissions:
       actions: read
       contents: read
+      # Health/discard resolve a staged squash through GitHub's exact merged PR
+      # mapping.
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
