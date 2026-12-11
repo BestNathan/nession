@@ -46,7 +46,33 @@ export function requiredContexts(branch, rules) {
   return result;
 }
 
-export function inspectProtectedCandidate(s) {
+function verifyRequiredContextsUnchanged(before,after) {
+  const original=requiredContexts(before.branch,before.rules);
+  const current=requiredContexts(after.branch,after.rules);
+  if (original.size!==current.size || [...original].some(([context,app])=>current.get(context)!==app))
+    throw Error('REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT');
+}
+
+function isExactMergeCandidate({candidate,base,head}, commit) {
+  return [candidate,base,head].every(checkSha) &&
+    candidate !== base && candidate !== head && base !== head &&
+    commit?.sha === candidate && commit.parents?.length === 2 &&
+    commit.parents[0]?.sha === base && commit.parents[1]?.sha === head;
+}
+
+// The CI job must verify the Git object it actually checked out before
+// executing Gates. A Check Run attached to the candidate cannot prove this.
+export function verifyCandidateCheckout(expected, checkout) {
+  if (!isExactMergeCandidate(expected, checkout))
+    throw Error('EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED');
+  if (checkout.clean !== true || !checkSha(checkout.tree))
+    throw Error('DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT');
+  if (expected.tree !== undefined && expected.tree !== checkout.tree)
+    throw Error('UNEXPECTED_MERGE_CANDIDATE_TREE');
+  return {...expected,tree:checkout.tree};
+}
+
+export function inspectProtectedCandidate(s, {requireTestMerge=false}={}) {
   const problems = [];
   const pr = s?.pr, branch = s?.branch;
   if (pr?.state !== 'open' || !['main', 'staging'].includes(pr?.base?.ref) ||
@@ -58,11 +84,9 @@ export function inspectProtectedCandidate(s) {
   }
   if (pr.base.sha !== branch.commit.sha)
     problems.push('STALE_BASE');
-  if (!checkSha(pr.merge_commit_sha) || !s.mergeCommit ||
-      s.mergeCommit.sha !== pr.merge_commit_sha ||
-      s.mergeCommit.parents?.length !== 2 ||
-      s.mergeCommit.parents[0].sha !== branch.commit.sha ||
-      s.mergeCommit.parents[1].sha !== pr.head.sha)
+  if (!isExactMergeCandidate({
+    candidate:pr.merge_commit_sha, base:branch.commit.sha, head:pr.head.sha,
+  },s.mergeCommit))
     problems.push('STALE_OR_UNVERIFIED_TEST_MERGE');
 
   let required;
@@ -74,11 +98,11 @@ export function inspectProtectedCandidate(s) {
   const merge = s.mergeEvidence;
   const head = s.headEvidence;
   if (!Array.isArray(merge?.checks) || !Array.isArray(merge?.statuses) ||
-      !Array.isArray(head?.checks) || !Array.isArray(head?.statuses))
+      (!requireTestMerge && (!Array.isArray(head?.checks) || !Array.isArray(head?.statuses))))
     return {state:'PENDING', candidate:null, problems:[...problems, 'CHECK_INVENTORY_UNVERIFIED']};
   // GitHub prefers the test merge when it has reported checks. HEAD success
   // must not launder a missing required context on the merge candidate.
-  const isMerge = merge.checks.length + merge.statuses.length > 0;
+  const isMerge = requireTestMerge || merge.checks.length + merge.statuses.length > 0;
   const candidate = isMerge ? pr.merge_commit_sha : pr.head.sha;
   const inventory = isMerge ? merge : head;
   for (const [context, appId] of required) {
@@ -100,7 +124,7 @@ export function inspectProtectedCandidate(s) {
         problems.push('INCOMPLETE_CHECK:' + context);
       else if (c.conclusion === 'skipped')
         problems.push('SCOPED_SKIP_REQUIRES_SCOPE_PROOF:' + context);
-      else if (!OK.has(c.conclusion))
+      else if (!(requireTestMerge ? c.conclusion === 'success' : OK.has(c.conclusion)))
         problems.push('FAILED_CHECK:' + context);
     }
     // GitHub requires both when a Check Run and a Commit Status share a name.
@@ -137,7 +161,7 @@ function commitEvidence(sha) {
   return {checks:checks.check_runs,statuses};
 }
 
-function audit(prNumber) {
+function audit(prNumber, requireTestMerge) {
   const pr = api('repos/' + REPO + '/pulls/' + prNumber);
   if (!['main','staging'].includes(pr?.base?.ref))
     throw Error('UNSUPPORTED_PR_BASE');
@@ -147,17 +171,22 @@ function audit(prNumber) {
   const rules = api('repos/' + REPO + '/rules/branches/' + pr.base.ref + '?per_page=100');
   const mergeCommit = api('repos/' + REPO + '/git/commits/' + pr.merge_commit_sha);
   const snapshot = {pr,branch,rules,mergeCommit,
-    headEvidence:commitEvidence(pr.head.sha),
+    headEvidence:requireTestMerge ? null : commitEvidence(pr.head.sha),
     mergeEvidence:commitEvidence(pr.merge_commit_sha)};
   // Re-read mutable identities after the inventory; stale observations cannot
   // certify a later HEAD or base.
   const afterPr = api('repos/' + REPO + '/pulls/' + prNumber);
   const afterBranch = api('repos/' + REPO + '/branches/' + pr.base.ref);
-  if (pr.head.sha !== afterPr.head.sha ||
+  const sameRefs = ['head','base'].every(side =>
+    pr[side].sha === afterPr[side]?.sha && pr[side].ref === afterPr[side]?.ref &&
+    pr[side].repo?.full_name === afterPr[side]?.repo?.full_name);
+  if (!sameRefs || pr.state !== afterPr.state ||
       pr.merge_commit_sha !== afterPr.merge_commit_sha ||
       branch.commit.sha !== afterBranch.commit.sha)
     throw Error('PR_OR_BASE_MOVED_DURING_AUDIT');
-  return inspectProtectedCandidate(snapshot);
+  const afterRules = api('repos/' + REPO + '/rules/branches/' + pr.base.ref + '?per_page=100');
+  verifyRequiredContextsUnchanged(snapshot,{branch:afterBranch,rules:afterRules});
+  return inspectProtectedCandidate(snapshot, {requireTestMerge});
 }
 
 function selfTest() {
@@ -177,6 +206,81 @@ function selfTest() {
     mergeEvidence:{checks:[check('rust-check'),check('web-check')],statuses:[]}};
   const evaluate = change => inspectProtectedCandidate({...good,...change});
   assert.equal(evaluate({}).state,'READY_FOR_GITHUB_RECHECK');
+  const exact = change => inspectProtectedCandidate({...good,...change}, {requireTestMerge:true});
+  assert.equal(exact({}).state,'READY_FOR_GITHUB_RECHECK');
+  const headOnly = {mergeEvidence:{checks:[],statuses:[]}};
+  assert.equal(evaluate(headOnly).state,'READY_FOR_GITHUB_RECHECK',
+    'the existing GitHub diagnostic still describes its HEAD fallback');
+  assert.equal(exact(headOnly).candidate,m);
+  assert.deepEqual(exact(headOnly).problems,
+    ['MISSING_REQUIRED_CONTEXT:rust-check','MISSING_REQUIRED_CONTEXT:web-check']);
+  assert.ok(exact({mergeEvidence:{checks:[check('rust-check',m,15368,'neutral'),
+    check('web-check')],statuses:[]}}).problems.includes('FAILED_CHECK:rust-check'));
+  assert.ok(exact({branch:{...branch,commit:{sha:'d'.repeat(40)}}})
+    .problems.includes('STALE_OR_UNVERIFIED_TEST_MERGE'));
+
+  // Model a future additive required context. GitHub has already rebuilt the
+  // test merge after Main advanced, while the PR HEAD and its checks survived.
+  const advancedBase = 'd'.repeat(40);
+  const freshCandidate = 'e'.repeat(40);
+  const candidateContext = 'nession/merge-candidate-quality';
+  const advancedBranch = {
+    ...branch,
+    commit: {sha: advancedBase},
+    protection: {required_status_checks: {
+      ...branch.protection.required_status_checks,
+      checks: [...branch.protection.required_status_checks.checks,
+        {context: candidateContext, app_id: 15368}],
+    }},
+  };
+  const advancedSnapshot = {
+    branch: advancedBranch,
+    pr: {...pr, base: {...pr.base, ref: 'main', sha: advancedBase}, merge_commit_sha: freshCandidate},
+    mergeCommit: {sha: freshCandidate, parents: [{sha: advancedBase}, {sha: a}]},
+    mergeEvidence: {checks: [check('rust-check',freshCandidate), check('web-check',freshCandidate)], statuses: []},
+  };
+  assert.deepEqual(exact(advancedSnapshot).problems, ['MISSING_REQUIRED_CONTEXT:' + candidateContext]);
+  const withCandidateCheck = (sha,app) => exact({...advancedSnapshot, mergeEvidence: {
+    ...advancedSnapshot.mergeEvidence,
+    checks: [...advancedSnapshot.mergeEvidence.checks, check(candidateContext,sha,app)],
+  }});
+  assert.deepEqual(withCandidateCheck(m,15368).problems, ['WRONG_CHECK_SHA:' + candidateContext]);
+  assert.deepEqual(withCandidateCheck(freshCandidate,19).problems, ['WRONG_CHECK_APP:' + candidateContext]);
+  assert.equal(withCandidateCheck(freshCandidate,15368).state,'READY_FOR_GITHUB_RECHECK');
+  const checks=advancedBranch.protection.required_status_checks;
+  const replaceChecks=next=>({...advancedSnapshot,branch:{...advancedBranch,protection:{
+    required_status_checks:{...checks,checks:next},
+  }}});
+  const protectedSnapshot={...advancedSnapshot,rules:[]};
+  assert.doesNotThrow(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...replaceChecks([...checks.checks].reverse()),rules:[]}));
+  assert.throws(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...replaceChecks(checks.checks.map(c=>c.context===candidateContext ? {...c,app_id:19} : c)),rules:[]}),
+  /REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT/);
+  assert.throws(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...protectedSnapshot,rules:[{type:'required_status_checks',parameters:{required_status_checks:[
+      {context:'new-rule-check',integration_id:15368},
+    ]}}]}), /REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT/);
+
+  assert.equal(exact({headEvidence:null}).state,'READY_FOR_GITHUB_RECHECK',
+    'candidate-only diagnostics must not depend on PR HEAD checks');
+  const expected = {candidate:m,base:b,head:a};
+  const tree = 'e'.repeat(40);
+  const checkout = {...good.mergeCommit,tree,clean:true};
+  assert.deepEqual(verifyCandidateCheckout(expected,checkout),{...expected,tree});
+  assert.deepEqual(verifyCandidateCheckout({...expected,tree},checkout),{...expected,tree});
+  assert.throws(()=>verifyCandidateCheckout({...expected,tree:'f'.repeat(40)},checkout),
+    /UNEXPECTED_MERGE_CANDIDATE_TREE/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,clean:false}),
+    /DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,tree:undefined}),
+    /DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,sha:a}),
+    /EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,
+    parents:[{sha:a},{sha:b}]}),/EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,
+    parents:[{sha:b},{sha:a},{sha:a}]}),/EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
   assert.ok(evaluate({pr:{...pr,base:{...pr.base,sha:a}}})
     .problems.includes('STALE_BASE'));
   assert.ok(evaluate({mergeCommit:{sha:m,parents:[{sha:b},{sha:b}]}})
@@ -219,11 +323,27 @@ function selfTest() {
 
 if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
   if (process.argv[2] === 'self-test') selfTest();
-  else if (process.argv[2] === 'audit' &&
+  else if (process.argv[2] === 'verify-candidate-checkout' && [6,7].includes(process.argv.length)) {
+    const [candidate,base,head,expectedTree] = process.argv.slice(3);
+    const readGit = (...args) => execFileSync('git', args, {
+      encoding:'utf8',
+      env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1',GIT_OPTIONAL_LOCKS:'0'},
+    });
+    const sha = readGit('rev-parse','--verify','HEAD^{commit}').trim();
+    const [headers] = readGit('cat-file','commit',sha).split('\n\n',1);
+    const tree = headers.match(/^tree ([a-f0-9]{40})$/m)?.[1];
+    const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gm)]
+      .map(([,sha]) => ({sha}));
+    const clean = readGit('status','--porcelain=v1','--untracked-files=all',
+      '--ignored=matching','--ignore-submodules=none') === '';
+    const expected = {candidate,base,head,tree:expectedTree};
+    const checked = verifyCandidateCheckout(expected, {sha,parents,tree,clean});
+    console.log(JSON.stringify(checked));
+  } else if (['audit','audit-candidate'].includes(process.argv[2]) &&
            /^[1-9][0-9]*$/.test(process.argv[3] ?? '')) {
     try {
       if (!process.env.GH_TOKEN) throw Error('MISSING_READ_TOKEN');
-      const result = audit(Number(process.argv[3]));
+      const result = audit(Number(process.argv[3]), process.argv[2] === 'audit-candidate');
       console.log(JSON.stringify(result,null,2));
       if (result.state !== 'READY_FOR_GITHUB_RECHECK') process.exitCode=2;
     } catch (error) {
@@ -231,5 +351,6 @@ if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
         .replace(/\s+/g,' ').slice(0,200)]},null,2));
       process.exitCode=2;
     }
-  } else throw Error('usage: protected-merge-audit.mjs self-test | audit PR_NUMBER');
+  } else throw Error('usage: self-test | audit PR_NUMBER | audit-candidate PR_NUMBER | '+
+    'verify-candidate-checkout CANDIDATE_SHA BASE_SHA PR_HEAD_SHA [TREE_SHA]');
 }
