@@ -3,6 +3,7 @@ import {collectQualityHistory} from './quality-history.mjs';
 import {collectAutomaticRegistryHistory} from './quality-registry-history.mjs';
 import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob} from './workflow-job.mjs';
+import {readClosureReadback} from './closure-readback.mjs';
 // Typed historical source codecs (#4892).
 //
 // A codec re-authenticates one historical receipt from its immutable source
@@ -146,6 +147,7 @@ function requireWorkspace(context) {
 
 const CODECS = new Map([
   ['workflow-job', readWorkflowJob],
+  ['closure-readback', readClosureReadback],
   ['quality-attempt', ctx => collectQualityHistory(ctx)],
   ['quality-registry-history', ctx => collectAutomaticRegistryHistory(ctx, {readHealth:readPinnedMainQuality})],
   ['protected-quality-preflight', ctx => readProtectedPreflightReplay(ctx)],
