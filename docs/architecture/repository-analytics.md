@@ -83,3 +83,5 @@ cold single day; 15 s cold full semantic, 1 s warm stock and 30 s warm day are
 optimization targets. The fixed scenario list, date batching and budget
 verdicts are owned by `benchmark-plan.mjs`; a hard-budget breach fails closed
 and must never be reported as a relaxed pass.
+
+The ordinary Metrics reconciliation consumes pinned Git objects and prepares only missing closed-day records. Native grammar fixtures and the isolated benchmark run in the existing impacted Quality validation path (benchmark on relevant main pushes), not on every scheduled Metrics tick. The benchmark retains its hard budgets and artifact evidence.

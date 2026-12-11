@@ -373,3 +373,18 @@ test('source-backed per-Agent outcomes and bounded Run/Attempt details',()=>{
   malicious.agents.outcomes['7d'].items[0].recent[0].url='https://evil.com/steal';
   assert.throws(()=>validateProjection(malicious),/invalid public Agent Run|untrusted public URL/);
 });
+
+// #5312: public latest measurements must never inherit the global projection age.
+test('repository v3 exposes independent SHA-bound health, not fabricated zeroes',()=>{
+  const old='b'.repeat(40);
+  const sample={source_sha:old,measured_at:now,run_id:23,outcome:'success',completeness:'complete',value:{lines:{rate:0.85}}};
+  const repository={...base.repository,schema_version:3,health:{'rust-coverage':{sample},'web-coverage':{sample:{...sample,source_sha:main,run_id:24}},'e2e-playwright':{latest_attempt:{outcome:'cancelled',run_id:25}}}};
+  const p=validateProjection(makeProjection({...base,repository}));
+  assert.equal(p.repository.health['rust-coverage'].status,'stale');
+  assert.equal(p.repository.health['rust-coverage'].value,0.85);
+  assert.equal(p.repository.health['web-coverage'].status,'fresh');
+  assert.equal(p.repository.health['e2e-playwright'].value,null);
+  assert.equal(p.repository.health['e2e-playwright'].latest_outcome,'cancelled');
+  assert.equal(p.repository.health['rust-test-unit'].status,'unavailable');
+  assert.throws(()=>validateProjection({...p,repository:{...p.repository,health:{...p.repository.health,'rust-coverage':{...p.repository.health['rust-coverage'],status:'fresh'}}}}),/invalid public repository health/);
+});

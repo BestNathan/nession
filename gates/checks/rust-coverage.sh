@@ -13,6 +13,8 @@ GATE_REPAIR='add tests for uncovered behavior; use `cargo llvm-cov -p <crate> --
 GATE_OWNER='scripts/check-coverage.sh'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
+  'scripts/repository-health-gate.sh'
+  'scripts/collect-repo-health.mjs'
   'Cargo.toml'
   'Cargo.lock'
   'rust-toolchain'
@@ -33,7 +35,7 @@ GATE_INPUTS=(
   'scripts/install.sh'
   'deploy/entrypoint-agent.sh'
 )
-GATE_REQUIRES=('cargo' 'cargo-llvm-cov' 'curl' 'git' 'jq' 'tmux')
+GATE_REQUIRES=('cargo' 'cargo-llvm-cov' 'curl' 'git' 'jq' 'node' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
@@ -41,7 +43,8 @@ gate_check() {
   gate_require_command jq "Install jq and rerun the gate." || return $?
   gate_require_command cargo-llvm-cov "Install with `cargo install cargo-llvm-cov` and add llvm-tools-preview." || return $?
   gate_require_command tmux "Install tmux; coverage executes the Rust tests." || return $?
-  gate_run_invariant ./scripts/check-coverage.sh
+  source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
+  gate_run_invariant repository_health_run "$GATE_ID" ./scripts/check-coverage.sh
 }
 
 gate_main "$@"

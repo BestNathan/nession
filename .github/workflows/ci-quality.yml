@@ -390,10 +390,22 @@ jobs:
           EXACT_HEAD: ${{ needs.scope.outputs.head }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/repository-health', runner.temp) || '' }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
           ./gates/run "$GATE_ID"
+      - name: Preserve repository health measurement
+        # Observation is not a required test verdict; the Gate above retains
+        # its original exit status even if the optional upload fails.
+        continue-on-error: true
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.kind == 'gate' && contains(fromJSON('["rust-test-unit","rust-test-integration","rust-coverage","web-test-unit","web-test-integration","web-coverage"]'), matrix.id) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/${{ matrix.id }}.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload native Gate diagnostics on failure
         if: failure() && matrix.kind == 'gate' && contains(matrix.requires, 'native-macos')
         uses: actions/upload-artifact@v4
@@ -1031,6 +1043,28 @@ jobs:
         run: |
           npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
           node --test scripts/repository-analytics/native-parser-check.mjs
+      - name: Isolated performance and determinism benchmark
+        if: needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          # The benchmark day is deterministic for the source SHA, never the
+          # workflow clock: the committer day in the records timezone minus one.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
+          bench_to="$(date -u -d "$day -1 day" +%F)"
+          node scripts/repository-analytics/benchmark.mjs \
+            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
+            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            --to "$bench_to" --runs 3 \
+            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
+            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
+      - name: Preserve benchmark evidence
+        if: ${{ !cancelled() && needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-analytics-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Compare real repository revision with independent LOC tools
         if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
         run: |

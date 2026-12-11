@@ -194,7 +194,7 @@ function selfTest(){
     'only the CAS-pushing Publisher may serialize on the shared writer group');
   assert.match(publisher,/^    if:.*success\(\)/m);
   assert.doesNotMatch(publisher,/^    if:.*always\(\)/m);
-  for(const dependency of ['authorize-replay','rust-health','web-health','e2e-health']) {
+  for(const dependency of ['authorize-replay','collect']) {
     assert.ok(publisher.includes(`needs.${dependency}.result == 'success'`),
       `privileged Publisher must require successful ${dependency}`);
   }

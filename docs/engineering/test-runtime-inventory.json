@@ -22314,7 +22314,7 @@
     },
     {
       "file": "scripts/run-store-integrity-selftest.mjs",
-      "line": 213,
+      "line": 216,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

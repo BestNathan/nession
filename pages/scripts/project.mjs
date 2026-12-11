@@ -33,6 +33,29 @@ function sourceFreshness(sourceTime, builtAt, hours=8) {
 }
 function safeSha(value) { return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) ? value : null; }
 function safeDate(value) { return typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : null; }
+const healthKeys=['rust-test-unit','rust-test-integration','rust-coverage','web-test-unit','web-test-integration','web-coverage','e2e-playwright'];
+function publicHealth(snapshot,mainSha) {
+  const health={};
+  for (const key of healthKeys) {
+    const slot=snapshot?.[key],sample=slot?.sample;
+    const sha=safeSha(sample?.source_sha),measured_at=safeDate(sample?.measured_at);
+    const run_id=Number.isSafeInteger(sample?.run_id)&&sample.run_id>0?sample.run_id:null;
+    const verified=sha&&measured_at&&run_id&&sample?.completeness==='complete'&&['success','failure'].includes(sample?.outcome);
+    const value=verified?(key.endsWith('coverage')?number(sample?.value?.lines?.rate):number(sample?.value?.total)):null;
+    const pass_rate=verified&&!key.endsWith('coverage')?number(sample?.value?.pass_rate):null;
+    const valid=verified&&value!==null&&(!key.endsWith('coverage')||value<=1);
+    const latest=slot?.latest_attempt;
+    health[key]={
+      status:valid?(sha===safeSha(mainSha)?'fresh':'stale'):'unavailable',
+      sha:valid?sha:null,measured_at:valid?measured_at:null,run_id:valid?run_id:null,
+      outcome:valid?sample.outcome:null,value:valid?value:null,
+      pass_rate:valid&&pass_rate!==null&&pass_rate<=1?pass_rate:null,
+      latest_outcome:['success','failure','cancelled','timed_out','neutral','action_required','startup_failure'].includes(latest?.outcome)?latest.outcome:null,
+      latest_run_id:Number.isSafeInteger(latest?.run_id)&&latest.run_id>0?latest.run_id:null,
+    };
+  }
+  return health;
+}
 function canonIssue(entry, type) {
   if (!entry || !Number.isSafeInteger(entry.number) || entry.number <= 0) return null;
   const link = GH + '/' + (type === 'issue' ? 'issues/' : 'pull/') + entry.number;
@@ -270,7 +293,7 @@ export function lineageLookupScope(issues,pulls,attested){
    ...activePulls.filter(x=>!historicalPrs.has(x.number))].slice(0,12)};
 }
 export function makeProjection({ repository, repositoryAnalytics, repositoryAnalyticsIndex, agent, registry, issues, pulls, workflowRuns, issueTimelines, prReviews, issueRunSource, acceptanceE2E, agentStoreSource, lineageEvidence, agentResultObservations, refs={}, storeMeta={}, meta={} }) {
-  const r = repository?.schema_version === 2 ? repository : null;
+  const r = [2,3].includes(repository?.schema_version) ? repository : null;
   const a = agent?.schema_version === 1 && agent?.kind === 'agent_metrics_aggregate' ? agent : null;
   const current = r?.repository || {}, efficiency = r?.efficiency || {};
   const aw = a?.windows?.['7d'] || {};
@@ -309,6 +332,7 @@ export function makeProjection({ repository, repositoryAnalytics, repositoryAnal
       ...(repositoryAnalytics === undefined ? {} : {analytics:repositoryAnalytics}),
       ...(repositoryAnalyticsIndex === undefined ? {} : {analytics_index:repositoryAnalyticsIndex}),
       available:!!r,
+      ...(r?.schema_version===3?{health:publicHealth(r.health,meta.main_sha)}:{}),
       sha:safeSha(r?.commit_sha),
       generated_at:safeDate(r?.generated_at),
       freshness:sourceFreshness(r?.generated_at,meta.generated_at),
@@ -402,7 +426,7 @@ export function validateProjection(p) {
   // Schema is constructed by an allowlist. These keys would imply an accidental raw-data leak.
   allowedFields(p,['schema_version','generated_at','source','repository','agents','work','evidence'],'root');
   allowedFields(p.source,['repository','main_sha','metrics_sha','acceptance_results_sha','issues_status','pulls_status','workflow_runs_status'],'source');
-  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency','analytics','analytics_index'],'repository');
+  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency','analytics','analytics_index','health'],'repository');
   allowedFields(p.agents,['available','generated_at','freshness','roster','outcomes','distribution','summary'],'agents');
   allowedFields(p.work,['issues_status','pulls_status','workflow_runs_status','agent_run_source','lineage','acceptance_e2e','agent_store_readiness','agent_result_observations','issues','pulls'],'work');
   validateLineageProjection(p.work.lineage);
@@ -423,6 +447,23 @@ export function validateProjection(p) {
     throw Error('E2E source checkout SHA mismatch');
   allowedFields(p.evidence,['stores'],'evidence');
   allowedFields(p.repository.current,['loc','files','tests','rust_coverage','web_coverage','protocol_units','unit_pass'],'repository.current');
+  if(p.repository.health!==undefined){
+    allowedFields(p.repository.health,healthKeys,'repository.health');
+    for(const key of healthKeys){
+      const x=p.repository.health[key];
+      allowedFields(x,['status','sha','measured_at','run_id','outcome','value','pass_rate','latest_outcome','latest_run_id'],'repository.health metric');
+      if(!['fresh','stale','unavailable'].includes(x.status)||
+         (x.status==='unavailable'?[x.sha,x.measured_at,x.run_id,x.outcome,x.value,x.pass_rate].some(v=>v!==null):
+           !safeSha(x.sha)||!safeDate(x.measured_at)||!Number.isSafeInteger(x.run_id)||x.run_id<=0||
+           !['success','failure'].includes(x.outcome)||number(x.value)===null||
+           (key.endsWith('coverage')&&x.value>1)||
+           (x.status==='fresh'&&x.sha!==p.source.main_sha))||
+         (x.pass_rate!==null&&(number(x.pass_rate)===null||x.pass_rate>1))||
+         (x.latest_run_id!==null&&(!Number.isSafeInteger(x.latest_run_id)||x.latest_run_id<=0))||
+         (x.latest_outcome!==null&&!['success','failure','cancelled','timed_out','neutral','action_required','startup_failure'].includes(x.latest_outcome)))
+        throw Error('invalid public repository health metric');
+    }
+  }
   allowedFields(p.repository.efficiency,['commits_7d','additions_7d','deletions_7d','merged_7d','open_issues','open_prs'],'repository.efficiency');
   allowedFields(p.agents.summary,['runs_7d','runs_30d','tokens_7d','tokens_observed_runs','duration_7d','duration_observed_runs','duration_avg_7d','tools_7d','tools_observed_runs','cost_7d','cost_observed_runs'],'agents.summary');
   allowedFields(p.agents.distribution,['7d','30d'],'agents.distribution');
