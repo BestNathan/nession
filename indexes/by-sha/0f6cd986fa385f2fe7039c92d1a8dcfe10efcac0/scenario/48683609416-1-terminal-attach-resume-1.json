@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 48683609416,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5238-extension-context-env",
+    "target_sha": "0f6cd986fa385f2fe7039c92d1a8dcfe10efcac0",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/48683609416",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "8b8f8b8badf1f4618f0b000b3dd80db39513668041647004bfd2760135092357"
+  },
+  "record": "runs/2026-12-11/48683609416-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "44cb410159b691f2419c374fa50cfc9f16f553adb7a9879950aae73b598997e8"
+}
