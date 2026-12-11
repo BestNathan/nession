@@ -1,10 +1,14 @@
-//! Native Antigravity CLI (`agy`) Extension for Nession (#4873).
+//! Native Antigravity CLI (`agy`) Extension for Nession (#4873, #5238, #5239).
 //!
 //! Provider-native Domain, Nession-owned Experience:
 //! - Independent Extension crate with zero dependency on `nession-claude-code`
 //!   or Codex crates.
-//! - Zero authentication management, credential discovery, token persistence,
-//!   or Profile registry: authentication is exclusively native and user-owned.
+//! - Local user-owned OAuth credential persistence and ENV account selection
+//!   (`accounts`, #5239): supersedes #4873's former credential-persistence
+//!   prohibition **only** for explicit user-owned local AGY OAuth files under
+//!   the host-injected `ExtensionContext.data_dir`. Native OAuth and refresh
+//!   remain exclusively AGY-owned; normal manual `agy` launch is preserved with
+//!   no wrapper, alias, PATH interception, HOME rewrite, or cross-Agent sync.
 //! - P0: Session-context binary discovery and bounded non-mutating capability
 //!   probes (`compat`).
 //! - P1: Process observation (`process`), fail-closed Hook binding (`binding`),
@@ -13,6 +17,7 @@
 //!   (`artifacts`), versioned Protocol Units (`protocol`), and Agent dispatcher
 //!   (`agent`).
 
+pub mod accounts;
 pub mod acp;
 pub mod agent;
 pub mod artifacts;
