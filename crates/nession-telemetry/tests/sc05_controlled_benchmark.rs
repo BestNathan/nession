@@ -10,6 +10,7 @@
 //!   4. `candidate_stalled_otlp` (loopback stalled OTLP receiver -> bounded drops)
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -44,13 +45,28 @@ struct ScenarioMeasurement {
     p99_ns: u64,
     queue_high_water: usize,
     dropped_items: u64,
+    cpu_time_us: u64,
+    peak_rss_kb: u64,
     budget_p99_ns: u64,
     within_budget: bool,
 }
 
 #[derive(Debug, Serialize)]
+struct RunnerIdentity {
+    os: String,
+    arch: String,
+    cpu_model: String,
+    cores: usize,
+}
+
+#[derive(Debug, Serialize)]
 struct BenchmarkReport {
     source_crate: &'static str,
+    source_version: &'static str,
+    source_sha: String,
+    runner: RunnerIdentity,
+    memory_before_kb: u64,
+    memory_after_kb: u64,
     workload: &'static str,
     variance_rule: &'static str,
     scenarios: Vec<ScenarioMeasurement>,
@@ -62,6 +78,71 @@ fn percentile(sorted: &[u64], pct: usize) -> u64 {
     }
     let idx = (sorted.len().saturating_sub(1)).saturating_mul(pct) / 100;
     sorted.get(idx).copied().unwrap_or(0)
+}
+
+/// Process CPU time (user + system, microseconds) and peak RSS (KiB).
+///
+/// `ru_maxrss` is bytes on macOS and KiB on Linux; normalize to KiB so the
+/// report is comparable across the supported native runners.
+#[cfg(unix)]
+fn process_usage() -> (u64, u64) {
+    // SAFETY: `getrusage(RUSAGE_SELF, ...)` writes a complete `rusage` into the
+    // zeroed MaybeUninit; the pointer is valid for the duration of the call.
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+    if rc != 0 {
+        return (0, 0);
+    }
+    let usage = unsafe { usage.assume_init() };
+    let user_us = u64::try_from(usage.ru_utime.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000_000)
+        .saturating_add(u64::try_from(usage.ru_utime.tv_usec).unwrap_or(0));
+    let sys_us = u64::try_from(usage.ru_stime.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000_000)
+        .saturating_add(u64::try_from(usage.ru_stime.tv_usec).unwrap_or(0));
+    let max_rss = u64::try_from(usage.ru_maxrss).unwrap_or(0);
+    let peak_rss_kb = if cfg!(target_os = "macos") {
+        max_rss / 1024
+    } else {
+        max_rss
+    };
+    (user_us.saturating_add(sys_us), peak_rss_kb)
+}
+
+#[cfg(not(unix))]
+fn process_usage() -> (u64, u64) {
+    (0, 0)
+}
+
+fn source_sha() -> String {
+    ["GITHUB_SHA", "CI_COMMIT_SHA", "NSESSION_SOURCE_SHA"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
+        .unwrap_or_else(|| "local".to_owned())
+}
+
+fn cpu_model() -> String {
+    std::fs::read_to_string("/proc/cpuinfo")
+        .ok()
+        .and_then(|cpuinfo| {
+            cpuinfo.lines().find_map(|line| {
+                line.strip_prefix("model name")
+                    .and_then(|rest| rest.split_once(':'))
+                    .map(|(_, value)| value.trim().to_owned())
+            })
+        })
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+fn runner_identity() -> RunnerIdentity {
+    RunnerIdentity {
+        os: std::env::var("RUNNER_OS").unwrap_or_else(|_| std::env::consts::OS.to_owned()),
+        arch: std::env::var("RUNNER_ARCH").unwrap_or_else(|_| std::env::consts::ARCH.to_owned()),
+        cpu_model: cpu_model(),
+        cores: std::thread::available_parallelism().map_or(0, std::num::NonZeroUsize::get),
+    }
 }
 
 fn dest_id(raw: &str) -> DestinationId {
@@ -91,6 +172,8 @@ fn measure_metric_loop(
         KeyValue::new("result", "completed"),
     ];
 
+    let (cpu_before_us, _) = process_usage();
+
     // Warmup
     for _ in 0..200 {
         counter.add(1, &attrs);
@@ -105,6 +188,7 @@ fn measure_metric_loop(
         samples_ns.push(dt);
     }
     let total_elapsed = total_start.elapsed();
+    let (cpu_after_us, peak_rss_kb) = process_usage();
     samples_ns.sort_unstable();
 
     let status = sdk.status();
@@ -132,6 +216,8 @@ fn measure_metric_loop(
         p99_ns,
         queue_high_water,
         dropped_items,
+        cpu_time_us: cpu_after_us.saturating_sub(cpu_before_us),
+        peak_rss_kb,
         budget_p99_ns,
         within_budget: p99_ns <= budget_p99_ns,
     }
@@ -144,6 +230,7 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|&n| n >= 2_000)
         .unwrap_or(2_500);
+    let memory_before_kb = process_usage().1;
 
     let scope = ScopeSpec::new(
         "nession.bench.runtime",
@@ -328,6 +415,7 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
         Err(err) => panic!("stalled logger: {err}"),
     };
     let mut stalled_samples = Vec::with_capacity(sample_count);
+    let (stalled_cpu_before_us, _) = process_usage();
     let stalled_start = Instant::now();
     for _ in 0..sample_count {
         let t0 = Instant::now();
@@ -338,6 +426,7 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
         stalled_samples.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
     }
     let stalled_elapsed = stalled_start.elapsed();
+    let (stalled_cpu_after_us, stalled_peak_rss_kb) = process_usage();
     stalled_samples.sort_unstable();
 
     let st_status = stalled_sdk.status();
@@ -360,6 +449,8 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
         p99_ns: st_p99,
         queue_high_water: st_hwm,
         dropped_items: st_drops,
+        cpu_time_us: stalled_cpu_after_us.saturating_sub(stalled_cpu_before_us),
+        peak_rss_kb: stalled_peak_rss_kb,
         budget_p99_ns: BUDGET_STALLED_PRODUCER_P99_NS,
         within_budget: st_p99 <= BUDGET_STALLED_PRODUCER_P99_NS && st_hwm <= queue_cap,
     };
@@ -367,15 +458,60 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
     let _ = stalled_sdk.shutdown(Duration::from_millis(200)).await;
     stalled_srv.abort();
 
+    let memory_after_kb = process_usage().1;
     let report = BenchmarkReport {
         source_crate: "nession-telemetry",
+        source_version: env!("CARGO_PKG_VERSION"),
+        source_sha: source_sha(),
+        runner: runner_identity(),
+        memory_before_kb,
+        memory_after_kb,
         workload: "single-thread synchronous producer recording (counter.add / logger.emit) across disabled, local-snapshot, healthy-otlp, and stalled-otlp",
         variance_rule: VARIANCE_RULE,
         scenarios: vec![m_noop, m_local, m_healthy, m_stalled],
     };
 
-    if let Ok(json) = serde_json::to_string_pretty(&report) {
-        println!("SC05_BENCHMARK_REPORT={json}");
+    // The report is evidence only if it is durably bound to this exact source
+    // and runner. Print one machine-readable line and write the artifact under
+    // the workspace target (never a crate-relative path that can be committed).
+    let line_json = match serde_json::to_string(&report) {
+        Ok(json) => json,
+        Err(err) => panic!("serialize benchmark report: {err}"),
+    };
+    let file_json = match serde_json::to_vec_pretty(&report) {
+        Ok(json) => json,
+        Err(err) => panic!("serialize benchmark report: {err}"),
+    };
+    let target_dir = std::env::var("CARGO_TARGET_DIR")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target").to_owned());
+    let report_path = Path::new(&target_dir).join("telemetry-sc05-benchmark.json");
+    if let Some(parent) = report_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&report_path, file_json)
+        .unwrap_or_else(|err| panic!("write benchmark report: {err}"));
+    println!("SC05_BENCHMARK_REPORT {line_json}");
+    assert!(
+        report_path.exists(),
+        "the SC-05 benchmark report artifact was not written"
+    );
+
+    assert!(!report.source_sha.is_empty(), "source identity is required");
+    assert!(report.runner.cores > 0, "runner identity is required");
+    assert!(
+        report.scenarios.iter().all(|sc| sc.sample_count >= 2_000),
+        "every scenario must meet the predeclared sample count"
+    );
+    #[cfg(unix)]
+    {
+        assert!(
+            report.memory_after_kb > 0,
+            "peak RSS must be recorded on supported native runners"
+        );
+        assert!(
+            report.scenarios.iter().any(|sc| sc.cpu_time_us > 0),
+            "process CPU time must be recorded on supported native runners"
+        );
     }
 
     for sc in &report.scenarios {

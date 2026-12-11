@@ -13,7 +13,7 @@
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use axum::body::Bytes;
 use axum::extract::State;
@@ -32,8 +32,59 @@ use opentelemetry_proto::tonic::collector::metrics::v1::{
     ExportMetricsPartialSuccess, ExportMetricsServiceRequest, ExportMetricsServiceResponse,
 };
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+use opentelemetry_proto::tonic::common::v1::any_value::Value as ProtoAnyValue;
+use opentelemetry_proto::tonic::common::v1::KeyValue as ProtoKeyValue;
 use prost::Message as _;
 use tokio::net::TcpListener;
+
+fn proto_attribute<'a>(attrs: &'a [ProtoKeyValue], key: &str) -> Option<&'a ProtoAnyValue> {
+    attrs
+        .iter()
+        .find(|kv| kv.key == key)
+        .and_then(|kv| kv.value.as_ref())
+        .and_then(|value| value.value.as_ref())
+}
+
+fn proto_string<'a>(attrs: &'a [ProtoKeyValue], key: &str) -> Option<&'a str> {
+    match proto_attribute(attrs, key) {
+        Some(ProtoAnyValue::StringValue(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn assert_scope_identity(
+    scope: &opentelemetry_proto::tonic::common::v1::InstrumentationScope,
+    expected_name: &str,
+) {
+    assert_eq!(scope.name, expected_name);
+    assert_eq!(
+        proto_string(&scope.attributes, SCOPE_CLASSES_ATTRIBUTE),
+        Some("runtime"),
+        "static ClassSet must survive on the OTLP scope"
+    );
+}
+
+fn assert_resource_identity(resource: Option<&opentelemetry_proto::tonic::resource::v1::Resource>) {
+    let Some(resource) = resource else {
+        panic!("every OTLP pipeline carries the process Resource");
+    };
+    assert_eq!(
+        proto_string(&resource.attributes, "service.namespace"),
+        Some("nession")
+    );
+    assert_eq!(
+        proto_string(&resource.attributes, "service.name"),
+        Some("nession-agent")
+    );
+    assert_eq!(
+        proto_string(&resource.attributes, "service.instance.id"),
+        Some("agent-gen-42")
+    );
+    assert_eq!(
+        proto_string(&resource.attributes, "deployment.environment.name"),
+        Some("test")
+    );
+}
 
 #[derive(Clone)]
 enum ReceiverMode {
@@ -278,6 +329,7 @@ async fn sc03_two_scopes_two_receivers_snapshot_independence_and_fault_isolation
         Err(err) => panic!("ws logger: {err}"),
     };
     let mut rec = ws_logger.create_log_record();
+    rec.set_timestamp(SystemTime::now());
     rec.set_severity_number(Severity::Info);
     rec.set_body(AnyValue::from("ws-connected"));
     rec.add_attribute("domain", "lifecycle");
@@ -336,14 +388,9 @@ async fn sc03_two_scopes_two_receivers_snapshot_independence_and_fault_isolation
     let mut saw_resource_instance = false;
     for req in &recv_metrics {
         for rm in &req.resource_metrics {
-            if let Some(res) = &rm.resource {
-                if res
-                    .attributes
-                    .iter()
-                    .any(|kv| kv.key == "service.instance.id")
-                {
-                    saw_resource_instance = true;
-                }
+            if rm.resource.is_some() {
+                assert_resource_identity(rm.resource.as_ref());
+                saw_resource_instance = true;
             }
             for sm in &rm.scope_metrics {
                 if let Some(scope) = &sm.scope {
@@ -408,12 +455,87 @@ async fn sc03_two_scopes_two_receivers_snapshot_independence_and_fault_isolation
         "resource service.instance.id must be preserved"
     );
 
+    // Logs and traces must preserve the same native structured identity as
+    // metrics: body/severity/time, span name/attributes/start-end time, scope
+    // name + static ClassSet, and the process Resource.
     let recv_logs = state_a.logs.lock().map(|g| g.clone()).unwrap_or_default();
     assert!(!recv_logs.is_empty(), "expected OTLP logs on receiver A");
+    let mut saw_log = false;
+    for req in &recv_logs {
+        for resource_logs in &req.resource_logs {
+            assert_resource_identity(resource_logs.resource.as_ref());
+            for scope_logs in &resource_logs.scope_logs {
+                assert_scope_identity(
+                    scope_logs.scope.as_ref().expect("log scope"),
+                    "nession.ws.runtime",
+                );
+                for record in &scope_logs.log_records {
+                    let Some(ProtoAnyValue::StringValue(body)) =
+                        record.body.as_ref().and_then(|body| body.value.as_ref())
+                    else {
+                        continue;
+                    };
+                    if body != "ws-connected" {
+                        continue;
+                    }
+                    saw_log = true;
+                    assert_eq!(
+                        record.severity_number, 9,
+                        "structured Info severity must survive OTLP"
+                    );
+                    assert!(
+                        record.time_unix_nano > 0,
+                        "explicit log timestamp must survive OTLP"
+                    );
+                    assert!(
+                        record.observed_time_unix_nano > 0,
+                        "observed log timestamp must survive OTLP"
+                    );
+                    assert_eq!(
+                        proto_string(&record.attributes, "domain"),
+                        Some("lifecycle")
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        saw_log,
+        "structured LogRecord body/severity/attributes/timestamp must survive OTLP"
+    );
+
     let recv_traces = state_a.traces.lock().map(|g| g.clone()).unwrap_or_default();
     assert!(
         !recv_traces.is_empty(),
         "expected OTLP traces on receiver A"
+    );
+    let mut saw_span = false;
+    for req in &recv_traces {
+        for resource_spans in &req.resource_spans {
+            assert_resource_identity(resource_spans.resource.as_ref());
+            for scope_spans in &resource_spans.scope_spans {
+                assert_scope_identity(
+                    scope_spans.scope.as_ref().expect("span scope"),
+                    "nession.ws.runtime",
+                );
+                for span in &scope_spans.spans {
+                    if span.name != "ws.handshake" {
+                        continue;
+                    }
+                    saw_span = true;
+                    assert!(
+                        span.start_time_unix_nano > 0
+                            && span.end_time_unix_nano >= span.start_time_unix_nano,
+                        "span must preserve a valid start/end timestamp"
+                    );
+                    assert_eq!(proto_string(&span.attributes, "transport"), Some("tls"));
+                }
+            }
+        }
+    }
+    assert!(
+        saw_span,
+        "span name/attributes/timestamps must survive OTLP"
     );
 
     let auths = state_a

@@ -2787,6 +2787,7 @@ name = "nession-telemetry"
 version = "1.4.6"
 dependencies = [
  "axum",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry-proto",

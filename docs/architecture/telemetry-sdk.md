@@ -123,6 +123,8 @@ Verified on the repository Rust toolchain (`rustc 1.96.0`) with minimal native L
 
 `crates/nession-telemetry/tests/sc05_controlled_benchmark.rs` runs a controlled baseline-vs-candidate workload on the same runner/toolchain (`sample_count >= 2000`, overridable via `NESSION_TELEMETRY_BENCH_SAMPLES`):
 
+- **Recorded source and resource identity:** crate version plus exact source SHA (`GITHUB_SHA`, `CI_COMMIT_SHA`, or `NSESSION_SOURCE_SHA`; `local` only outside CI), runner OS/architecture/CPU model/cores, process memory before/after, and per-scenario process CPU time and peak RSS alongside `p50/p95/p99`, throughput, queue high-water, and drops.
+- **Evidence artifact:** the report is printed as one `SC05_BENCHMARK_REPORT <json>` line and written to `$CARGO_TARGET_DIR/telemetry-sc05-benchmark.json` (workspace `target/` by default), following the `ws_runtime_baseline` source-aligned artifact pattern.
 - **Variance rule:** Single-runner deterministic workload; `sample_count >= 2000`; `p99` must remain strictly below predeclared hard budgets across disabled, healthy, and stalled sinks, and `queue_high_water <= queue_capacity`.
 - **Predeclared hard budgets (debug-safe ceilings):**
   - `baseline_noop`: `p99 <= 50,000 ns` (50 µs)

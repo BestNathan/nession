@@ -19,6 +19,7 @@ rand.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+libc = "0.2"
 opentelemetry-otlp.workspace = true
 
 [lints]

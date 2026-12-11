@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2107,
-    "references": 1287,
+    "references": 1288,
     "unresolved": 0
   },
   "crates": [
@@ -17214,7 +17214,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc03_otlp_integration.rs",
-      "line": 156,
+      "line": 207,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17223,7 +17223,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 147,
+      "line": 258,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17232,7 +17232,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 178,
+      "line": 289,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17241,7 +17241,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 332,
+      "line": 443,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -17250,7 +17250,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 379,
+      "line": 490,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17259,7 +17259,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 405,
+      "line": 516,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17268,7 +17268,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
-      "line": 434,
+      "line": 545,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17276,8 +17276,17 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-telemetry/tests/sc04_stress_and_security.rs",
+      "line": 749,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-telemetry/tests/sc05_controlled_benchmark.rs",
-      "line": 204,
+      "line": 291,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17286,7 +17295,7 @@
     },
     {
       "file": "crates/nession-telemetry/tests/sc05_controlled_benchmark.rs",
-      "line": 275,
+      "line": 362,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

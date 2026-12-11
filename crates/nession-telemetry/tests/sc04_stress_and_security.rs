@@ -23,8 +23,8 @@ use nession_telemetry::{
     ClassSet, DeploymentEnvironment, DestinationConfig, DestinationId, DestinationLimits,
     FailureClass, KeyValue, LogRecord as _, Logger as _, OtlpHttpConfig, ResourceConfig, ScopeSpec,
     SdkLimits, SecretString, ServiceRole, Severity, ShutdownDisposition, SignalSet,
-    SnapshotMetricData, Span as _, TelemetryBuilder, TelemetryClass, TelemetryConfig,
-    TelemetryError, Tracer as _,
+    SnapshotMetricData, SnapshotQuality, Span as _, TelemetryBuilder, TelemetryClass,
+    TelemetryConfig, TelemetryError, Tracer as _,
 };
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
@@ -107,12 +107,123 @@ fn sc04_cardinality_and_structural_limits_enforced() {
             ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
             tight,
         )
-        .with_scope(s1)
-        .with_scope(s2)
+        .with_scope(s1.clone())
+        .with_scope(s2.clone())
         .build()
         .err(),
         Some(TelemetryError::LimitExceeded {
             limit: "max_scopes",
+            ..
+        })
+    ));
+
+    // 3. max_streams bounds declared instrument streams before providers exist.
+    let stream_tight = TelemetryConfig::local_snapshot_only().with_limits(SdkLimits {
+        max_streams: 1,
+        ..SdkLimits::default()
+    });
+    let stream_one = s1
+        .clone()
+        .with_instrument(nession_telemetry::InstrumentDecl::new(
+            "stream_one",
+            nession_telemetry::InstrumentKind::Counter,
+            nession_telemetry::InstrumentUnit::Count,
+            "first declared stream",
+        ));
+    let stream_two = s2.with_instrument(nession_telemetry::InstrumentDecl::new(
+        "stream_two",
+        nession_telemetry::InstrumentKind::Counter,
+        nession_telemetry::InstrumentUnit::Count,
+        "second declared stream",
+    ));
+    assert!(matches!(
+        TelemetryBuilder::new(
+            ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
+            stream_tight,
+        )
+        .with_scope(stream_one)
+        .with_scope(stream_two)
+        .build()
+        .err(),
+        Some(TelemetryError::LimitExceeded {
+            limit: "max_streams",
+            ..
+        })
+    ));
+
+    // 4. max_destinations and max_routes bound the compiled routing plan.
+    let d_one = dest_id("limit-one");
+    let d_two = dest_id("limit-two");
+    let two_destinations = TelemetryConfig::disabled()
+        .with_enabled(true)
+        .with_destination(DestinationConfig::otlp_http(
+            d_one.clone(),
+            OtlpHttpConfig::new("https://one.example.com:4318"),
+        ))
+        .with_destination(DestinationConfig::otlp_http(
+            d_two.clone(),
+            OtlpHttpConfig::new("https://two.example.com:4318"),
+        ));
+    let dest_tight = two_destinations.clone().with_limits(SdkLimits {
+        max_destinations: 1,
+        ..SdkLimits::default()
+    });
+    assert!(matches!(
+        TelemetryBuilder::new(
+            ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
+            dest_tight,
+        )
+        .with_scope(s1.clone())
+        .build()
+        .err(),
+        Some(TelemetryError::LimitExceeded {
+            limit: "max_destinations",
+            ..
+        })
+    ));
+
+    let route_tight = two_destinations
+        .with_limits(SdkLimits {
+            max_routes: 1,
+            ..SdkLimits::default()
+        })
+        .with_policy(
+            TelemetryClass::runtime(),
+            ClassPolicy::new("live").with_destinations([d_one]),
+        )
+        .with_policy(
+            TelemetryClass::business(),
+            ClassPolicy::new("usage").with_destinations([d_two]),
+        );
+    let route_one = s1.with_instrument(nession_telemetry::InstrumentDecl::new(
+        "route_one",
+        nession_telemetry::InstrumentKind::Counter,
+        nession_telemetry::InstrumentUnit::Count,
+        "first route stream",
+    ));
+    let route_two = ScopeSpec::new(
+        "nession.scope.two",
+        "1.0.0",
+        ClassSet::single(TelemetryClass::business()),
+        SignalSet::METRICS,
+    )
+    .with_instrument(nession_telemetry::InstrumentDecl::new(
+        "route_two",
+        nession_telemetry::InstrumentKind::Counter,
+        nession_telemetry::InstrumentUnit::Count,
+        "second route stream",
+    ));
+    assert!(matches!(
+        TelemetryBuilder::new(
+            ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
+            route_tight,
+        )
+        .with_scope(route_one)
+        .with_scope(route_two)
+        .build()
+        .err(),
+        Some(TelemetryError::LimitExceeded {
+            limit: "max_routes",
             ..
         })
     ));
@@ -561,4 +672,148 @@ async fn sc04_adversarial_endpoints_redirects_and_secret_scrubbing() {
     target_srv.abort();
     redir_srv.abort();
     cap_srv.abort();
+}
+
+/// Reading diagnostics or snapshots is self-observation, not workload: it must
+/// never create a metric series that then feeds back into export.
+#[test]
+fn sc04_diagnostics_and_snapshot_reads_never_emit_self_observation_metrics() {
+    let scope = ScopeSpec::new(
+        "nession.recursion.test",
+        "1.0.0",
+        ClassSet::single(TelemetryClass::runtime()),
+        SignalSet::METRICS,
+    );
+    let sdk = match TelemetryBuilder::new(
+        ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
+        TelemetryConfig::local_snapshot_only(),
+    )
+    .with_scope(scope)
+    .build()
+    {
+        Ok(s) => s,
+        Err(err) => panic!("build sdk: {err}"),
+    };
+
+    for _ in 0..128 {
+        let status = sdk.status();
+        assert!(status.enabled);
+        let _ = sdk.snapshot();
+    }
+
+    let snap = sdk.snapshot();
+    assert_eq!(
+        snap.quality,
+        SnapshotQuality::NoData,
+        "diagnostics reads must not record a metric"
+    );
+    assert!(
+        snap.metrics.is_empty(),
+        "self-observation recursion created metrics: {:?}",
+        snap.metrics
+    );
+    assert!(
+        sdk.status().destinations.is_empty(),
+        "local-only diagnostics must not invent destinations"
+    );
+}
+
+/// A single item larger than the destination's byte budget is an explicit drop,
+/// never a truncated or oversized POST.
+#[tokio::test]
+async fn sc04_payload_byte_limit_drops_explicitly_without_sending() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_route = Arc::clone(&hits);
+    let app = Router::new().route(
+        "/v1/logs",
+        post(move |body: Bytes| {
+            let hits = Arc::clone(&hits_route);
+            async move {
+                if ExportLogsServiceRequest::decode(body.as_ref()).is_ok() {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                } else {
+                    StatusCode::BAD_REQUEST
+                }
+            }
+        }),
+    );
+    let listener = match TcpListener::bind("127.0.0.1:0").await {
+        Ok(l) => l,
+        Err(err) => panic!("bind receiver: {err}"),
+    };
+    let addr: SocketAddr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(err) => panic!("local addr: {err}"),
+    };
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dest = dest_id("otlp-byte-limit");
+    let config = TelemetryConfig::disabled()
+        .with_enabled(true)
+        .with_destination(DestinationConfig::otlp_http(
+            dest.clone(),
+            OtlpHttpConfig::new(format!("http://{addr}"))
+                .with_allow_insecure_loopback(true)
+                .with_signals(SignalSet::LOGS)
+                .with_limits(DestinationLimits {
+                    max_batch_bytes: 256,
+                    max_retries: 0,
+                    ..DestinationLimits::default()
+                }),
+        ))
+        .with_policy(
+            TelemetryClass::runtime(),
+            ClassPolicy::new("live")
+                .with_signals(SignalSet::LOGS)
+                .with_destinations([dest.clone()]),
+        );
+    let scope = ScopeSpec::new(
+        "nession.byte.limit",
+        "1.0.0",
+        ClassSet::single(TelemetryClass::runtime()),
+        SignalSet::LOGS,
+    );
+    let sdk = match TelemetryBuilder::new(
+        ResourceConfig::new(ServiceRole::Server, "1.4.6", DeploymentEnvironment::Test),
+        config,
+    )
+    .with_scope(scope)
+    .build()
+    {
+        Ok(s) => s,
+        Err(err) => panic!("build sdk: {err}"),
+    };
+
+    let logger = match sdk.logger("nession.byte.limit") {
+        Ok(l) => l,
+        Err(err) => panic!("logger: {err}"),
+    };
+    let mut record = logger.create_log_record();
+    record.set_severity_number(Severity::Info);
+    record.set_body(AnyValue::from("x".repeat(2048)));
+    logger.emit(record);
+
+    assert!(sdk.flush(Duration::from_secs(2)).await);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "an oversized item must never reach the collector"
+    );
+    let status = sdk.status();
+    let destination = status
+        .destinations
+        .iter()
+        .find(|d| d.id == dest)
+        .expect("destination diagnostics");
+    assert!(destination.dropped_items >= 1);
+    assert_eq!(
+        destination.last_failure_class,
+        Some(FailureClass::PayloadTooLarge)
+    );
+
+    let _ = sdk.shutdown(Duration::from_secs(1)).await;
+    server.abort();
 }
