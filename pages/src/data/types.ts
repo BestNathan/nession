@@ -87,7 +87,19 @@ export interface RepositoryAnalyticsIndex {
   months:{month:string;sha256:string;bytes:number;count:number}[];
 }
 
+export interface RepositoryHealthMetric {
+  status: 'fresh' | 'stale' | 'unavailable';
+  sha: string | null;
+  measured_at: string | null;
+  run_id: number | null;
+  outcome: 'success' | 'failure' | null;
+  value: number | null;
+  pass_rate: number | null;
+  latest_outcome: string | null;
+  latest_run_id: number | null;
+}
 export interface RepositorySection {
+  health?: Record<string, RepositoryHealthMetric>;
   analytics?: RepositoryAnalytics;
   analytics_index?:RepositoryAnalyticsIndex;
   available?: boolean;

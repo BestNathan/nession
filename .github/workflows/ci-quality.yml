@@ -390,10 +390,19 @@ jobs:
           EXACT_HEAD: ${{ needs.scope.outputs.head }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
+          NSESSION_REPOSITORY_HEALTH_DIR: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/repository-health', runner.temp) || '' }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
           ./gates/run "$GATE_ID"
+      - name: Preserve repository health measurement
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.kind == 'gate' && contains(fromJSON('["rust-test-unit","rust-test-integration","rust-coverage","web-test-unit","web-test-integration","web-coverage"]'), matrix.id) }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-health-${{ matrix.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-health/${{ matrix.id }}.json
+          if-no-files-found: warn
+          retention-days: 14
       - name: Upload native Gate diagnostics on failure
         if: failure() && matrix.kind == 'gate' && contains(matrix.requires, 'native-macos')
         uses: actions/upload-artifact@v4

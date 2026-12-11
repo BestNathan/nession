@@ -23,7 +23,14 @@ fi
 
 FILTER='HTMLCanvasElement|not wrapped in act|Function components cannot be given refs'
 
-output=$(npx vitest run "$@" --reporter=default 2>&1)
+report_args=()
+if [ -n "${NSESSION_WEB_TEST_REPORT:-}" ]; then
+    report_args+=(--reporter=json "--outputFile.json=$NSESSION_WEB_TEST_REPORT")
+fi
+if [ -n "${NSESSION_WEB_COVERAGE_DIR:-}" ]; then
+    report_args+=("--coverage.reportsDirectory=$NSESSION_WEB_COVERAGE_DIR")
+fi
+output=$(npx vitest run "$@" --reporter=default "${report_args[@]}" 2>&1)
 rc=$?
 
 echo "$output" | grep -v -E "$FILTER" || true
