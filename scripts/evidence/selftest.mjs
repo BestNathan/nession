@@ -131,6 +131,7 @@ const closureBinding = {
     workflowPath: '.github/workflows/acceptance-case-ingest.yml',
     event: 'workflow_run',
     headSha: 'c'.repeat(40),
+    headBranch: 'main',
     jobName: 'ingest',
     requiredSteps: ['Checkout trusted ingestion tooling', 'Project only currently eligible results'],
     projection: 'runs/2026-12-10/91-1/5169/SC-03.json',
@@ -203,6 +204,85 @@ const closureLines = closureLog.split('\n');
 assert.deepEqual((await collectClosure(closureRun, closureJob,
   [closureLines[0], closureLines[1], closureLines[4], closureLines[2], closureLines[3]].join('\n'))).fields,
   {}, 'a closure line before the projection line is not a closure');
+
+// The same codec covers the Acceptance / Orchestrator reconcile profile: the
+// reconcile-merged-pr job prints the raw per-Issue closure JSON array and has
+// no Projecting marker, and its run head branches from the PR (not main).
+const reconcileBinding = {
+  id: 'fixture-reconcile-closure',
+  codec: 'closure-readback',
+  field: 'verified_closure_readback',
+  observation: {
+    repository: 'Example/main',
+    runId: 51,
+    attempt: 2,
+    jobId: 61,
+    workflowPath: '.github/workflows/acceptance-orchestrator.yml',
+    event: 'pull_request_target',
+    headSha: 'a'.repeat(40),
+    headBranch: 'fix/example',
+    jobName: 'reconcile-merged-pr',
+    requiredSteps: ['Checkout trusted lifecycle owner', 'Reconcile Issues associated with the merged PR'],
+    closure: {
+      issue: 4949, action: 'closed', reason: 'accepted SCs and merged implementation PRs',
+      prs: [4974, 4951, 4980, 4971],
+    },
+  },
+};
+const reconcileQuery = {
+  repository: 'Example/main', stage: 'post-merge', target_sha: 'b'.repeat(40),
+};
+const reconcileRun = {
+  id: 51, run_attempt: 2, head_sha: 'a'.repeat(40), head_branch: 'fix/example',
+  event: 'pull_request_target', status: 'completed', conclusion: 'success',
+  path: '.github/workflows/acceptance-orchestrator.yml',
+  repository: {full_name: 'Example/main'}, head_repository: {full_name: 'Example/main'},
+};
+const reconcileJob = {
+  id: 61, run_id: 51, run_attempt: 2, head_sha: 'a'.repeat(40), name: 'reconcile-merged-pr',
+  status: 'completed', conclusion: 'success',
+  steps: reconcileBinding.observation.requiredSteps.map((name) => ({
+    name, status: 'completed', conclusion: 'success',
+  })),
+};
+const reconcileLog = [
+  '2026-12-04T12:20:18.7820000Z [command]/usr/bin/git log -1 --format=%H',
+  '2026-12-04T12:20:18.7820000Z ' + 'b'.repeat(40),
+  '2026-12-04T12:20:39.7160000Z ' + JSON.stringify([reconcileBinding.observation.closure]),
+].join('\n');
+async function collectReconcileClosure(run, job, log) {
+  const responses = new Map([
+    ['/repos/Example/main/actions/runs/51/attempts/2', run],
+    ['/repos/Example/main/actions/jobs/61', job],
+  ]);
+  const reader = createTrustedReadContext({
+    requestJson: async (apiPath) => {
+      assert.ok(responses.has(apiPath), apiPath);
+      return responses.get(apiPath);
+    },
+    requestText: async (apiPath) => {
+      assert.equal(apiPath, '/repos/Example/main/actions/jobs/61/logs');
+      return log;
+    },
+  });
+  return executeBindings('ci.actions', reconcileQuery,
+    {get: reader.getJson, getText: reader.getText}, [reconcileBinding]);
+}
+const reconcileProof = await collectReconcileClosure(reconcileRun, reconcileJob, reconcileLog);
+assert.deepEqual(reconcileProof.errors, []);
+assert.equal(reconcileProof.fields.verified_closure_readback?.checked_out_sha, 'b'.repeat(40));
+assert.equal(reconcileProof.fields.verified_closure_readback?.workflow_head_branch, 'fix/example');
+assert.equal(reconcileProof.fields.verified_closure_readback?.projected, null);
+assert.deepEqual(reconcileProof.fields.verified_closure_readback?.closure,
+  reconcileBinding.observation.closure);
+assert.deepEqual((await collectReconcileClosure(reconcileRun,
+  {...reconcileJob, steps: reconcileJob.steps.slice(0, 1)}, reconcileLog)).fields, {});
+assert.deepEqual((await collectReconcileClosure(reconcileRun, reconcileJob,
+  reconcileLog.replace('"action":"closed"', '"action":"pending"'))).fields, {});
+const reconcileLines = reconcileLog.split('\n');
+assert.deepEqual((await collectReconcileClosure(reconcileRun, reconcileJob,
+  [reconcileLines[2], reconcileLines[0], reconcileLines[1]].join('\n'))).fields,
+  {}, 'a reconcile closure line before the verified checkout is not a closure');
 
 const REPO = 'BestNathan/nession';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
