@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "954a75be565d0779ee93b1b33b9c4ddc91b7f0c8d1b33bc636e4b3b3bb2a4d3e",
+  "run_id": 48719195645,
+  "run_attempt": 1,
+  "issue": 5029,
+  "criterion": "SC-05",
+  "criterion_text": "A controlled Issue delivery flow demonstrates pre-merge failure repair on its PR, post-merge failure continuation in the same Issue with new main-based PR, closure only after required acceptance, and environment release through #5028; legacy proof remains readable, old dual-trunk writes are disabled.",
+  "stage": "post-merge",
+  "target_sha": "0a9bdd2be519b6187788b90675d3c40a46eb14a4",
+  "contract_sha256": "cfe23aacdfb775abe115b9bd0ffed8c6829bb594ebd23fd1e199d53ade346088",
+  "case_revision": "0a9bdd2be519b6187788b90675d3c40a46eb14a4",
+  "case_tree_sha": "1bf9b03ac9d9569c8bfe65de76ba192198e1cdf6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-11T05:18:29.681Z",
+  "finished_at": "2026-12-11T05:18:35.620Z",
+  "duration_ms": 5939,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "The controlled single-trunk canary delivery has not executed; docs/engineering/single-trunk-canary-issue.md owns the sequence and the exact record constants",
+      "evidence": [],
+      "duration_ms": 35,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 48719195645,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "0a9bdd2be519b6187788b90675d3c40a46eb14a4",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/48719195645",
+    "record_path": "runs/2026-12-11/48719195645-1/5029/SC-05.json",
+    "source_result_sha256": "e43a4d7ccfac14ea6f335bfca898d124cf04d71d58eccf6b77d7b732c8963b99"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-48719195645-1",
+    "sha256": "e43a4d7ccfac14ea6f335bfca898d124cf04d71d58eccf6b77d7b732c8963b99",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48719195645",
+    "durability": "time-limited; object archival not configured"
+  }
+}
