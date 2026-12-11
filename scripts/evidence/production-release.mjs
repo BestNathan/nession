@@ -2,10 +2,87 @@
 const RELEASE_WORKFLOW = '.github/workflows/release-production.yml';
 const SHA = /^[0-9a-f]{40}$/;
 const RELEASE_TAG = /^v[0-9]+\.[0-9]+\.[0-9]+$/;
+const RELEASE_TITLE = /^chore\(release\): bump version to ([0-9]+\.[0-9]+\.[0-9]+)(?: \((#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\))?$/;
+const RELEASE_REF_LINE = /^\s*(?:[-*+]\s+)?(?:refs?|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(.+?)\s*$/i;
 
-export function parseReleaseLink(title) {
-  const match = /^chore\(release\): bump version to ([0-9]+\.[0-9]+\.[0-9]+) \((#[1-9][0-9]*(?:, #[1-9][0-9]*)*)\)$/.exec(title ?? '');
-  return match ? {tag:'v' + match[1], issues:match[2].split(', ').map(ref => Number(ref.slice(1)))} : null;
+function dedupeSortedIssues(numbers) {
+  return [...new Set(numbers.filter(n => Number.isSafeInteger(n) && n > 0))].sort((a, b) => a - b);
+}
+
+function sameIssueSet(left, right) {
+  return left.length === right.length && left.every((n, index) => n === right[index]);
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function parseReleaseTitle(title) {
+  const match = RELEASE_TITLE.exec(String(title ?? '').trim());
+  if (!match) return null;
+  const issues = match[2]
+    ? dedupeSortedIssues(match[2].split(', ').map(ref => Number(ref.slice(1))))
+    : [];
+  return { tag: 'v' + match[1], issues };
+}
+
+function parseReleaseRefToken(token, repository = '') {
+  const trimmed = String(token ?? '').trim();
+  if (!trimmed) return null;
+  const bare = /^#([1-9][0-9]*)$/.exec(trimmed);
+  if (bare) return Number(bare[1]);
+  const repoMatch = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(String(repository ?? '').trim());
+  if (!repoMatch) return null;
+  const repoPattern = escapeRegExp(repoMatch[1]) + '\\/' + escapeRegExp(repoMatch[2]);
+  const qualified = new RegExp('^' + repoPattern + '#([1-9][0-9]*)$', 'i').exec(trimmed);
+  if (qualified) return Number(qualified[1]);
+  const url = new RegExp('^https:\\/\\/github\\.com\\/' + repoPattern + '\\/issues\\/([1-9][0-9]*)$', 'i').exec(trimmed);
+  if (url) return Number(url[1]);
+  return null;
+}
+
+// Parse only canonical explicit Issue provenance lines from a release PR body
+// (e.g. `Refs #5095`, `Refs #5095, #5096`, `Fixes #5095`). Ignores code fences,
+// HTML comments, blockquotes, prose mentions, PR references, and cross-repo refs.
+export function parseReleaseBodyIssues(body, repository = '') {
+  const text = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '');
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const numbers = [];
+  let fence = null;
+  for (const rawLine of lines) {
+    const fenceMatch = rawLine.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (fence === marker) fence = null;
+      else if (fence == null) fence = marker;
+      continue;
+    }
+    if (fence || /^\s*>/.test(rawLine)) continue;
+    const lineMatch = RELEASE_REF_LINE.exec(rawLine);
+    if (!lineMatch) continue;
+    const tokens = lineMatch[1]
+      .split(/(?:\s*,\s*|\s*&\s*|\s+and\s+|\s+)/i)
+      .flatMap(token => /^#[1-9][0-9]*(?:\/#[1-9][0-9]*)+$/.test(token) ? token.split('/') : [token])
+      .filter(Boolean);
+    if (tokens.length === 0) continue;
+    const parsedLine = tokens.map(token => parseReleaseRefToken(token, repository));
+    if (parsedLine.some(n => n == null)) continue;
+    numbers.push(...parsedLine);
+  }
+  return dedupeSortedIssues(numbers);
+}
+
+export function parseReleaseLink(title, body = '', repository = '') {
+  const titleLink = parseReleaseTitle(title);
+  if (!titleLink) return null;
+  const bodyIssues = parseReleaseBodyIssues(body, repository);
+  if (titleLink.issues.length > 0 && bodyIssues.length > 0 &&
+      !sameIssueSet(titleLink.issues, bodyIssues)) {
+    return null;
+  }
+  const issues = titleLink.issues.length > 0 ? titleLink.issues : bodyIssues;
+  if (issues.length === 0) return null;
+  return { tag: titleLink.tag, issues };
 }
 
 export async function readIssueReleaseMerge({ repository, sha, get, pulls }) {
@@ -23,15 +100,21 @@ export async function readIssueReleaseMerge({ repository, sha, get, pulls }) {
       !Array.isArray(associated) || associated.length >= 10) return null;
   const lines = String(merge.message ?? '').split(/\r?\n/);
   const prNumber = Number(/^Merge pull request #([1-9][0-9]*) from /.exec(lines[0])?.[1]);
-  const link = parseReleaseLink(lines[2]);
-  if (!link || !Number.isSafeInteger(prNumber)) return null;
+  const commitTitle = parseReleaseTitle(lines[2]);
+  if (!commitTitle || !Number.isSafeInteger(prNumber)) return null;
   const candidates = associated.filter(pr => pr.number === prNumber && pr.merged_at &&
     pr.merge_commit_sha === sha && pr.head?.sha === merge.parents[1].sha &&
     pr.head?.repo?.full_name === repository && pr.base?.ref === 'main' &&
     pr.base?.repo?.full_name === repository);
-  return candidates.length === 1
-    ? {...link, pr_number:prNumber, merge_sha:sha, source_sha:merge.parents[1].sha}
-    : null;
+  if (candidates.length !== 1) return null;
+  const pr = candidates[0];
+  const hasPrProvenance = pr.title !== undefined || pr.body !== undefined;
+  const link = hasPrProvenance
+    ? parseReleaseLink(pr.title ?? lines[2], pr.body ?? '', repository)
+    : parseReleaseLink(lines[2], '', repository);
+  if (!link || link.tag !== commitTitle.tag) return null;
+  if (commitTitle.issues.length > 0 && !sameIssueSet(commitTitle.issues, link.issues)) return null;
+  return { ...link, pr_number: prNumber, merge_sha: sha, source_sha: merge.parents[1].sha };
 }
 
 // Publication is a fact about the exact source revision, independent of any

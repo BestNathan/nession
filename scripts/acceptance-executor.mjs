@@ -1215,6 +1215,82 @@ function isSupersededRunError(error) {
   return error instanceof Error && /^SC-\d{2,} has newer acceptance run \d+; refusing stale run \d+$/.test(error.message);
 }
 
+// Legitimate zero-pending runs never project SC updates, but they must still
+// prove exact-attempt contract/plan integrity before invoking the canonical
+// close guard. Absent/invalid plans, stale digests, non-empty/forged payloads,
+// and stages with remaining unaccepted agent criteria fail closed.
+export function verifyZeroPendingResult(issue, normalized) {
+  if (!issue || typeof issue !== 'object') throw new Error('issue is required for zero-pending reconciliation');
+  if (!isOpenAcceptanceIssue(issue)) {
+    return { action: 'skip', reason: 'requirement #' + issue.number + ' is closed; skipping stale zero-pending reconciliation' };
+  }
+  if (!isAcceptanceIssue(issue)) {
+    throw new Error('issue #' + issue.number + ' must be labeled bug or requirement');
+  }
+  if (!normalized || typeof normalized !== 'object') {
+    throw new Error('zero-pending acceptance result must be an object');
+  }
+  if (Number(normalized.issue) !== Number(issue.number)) {
+    throw new Error('result targets issue #' + normalized.issue + ', not #' + issue.number);
+  }
+  const stage = stageOf(normalized.stage);
+  const runId = runIdOf(normalized.run_id);
+  if (String(normalized.source ?? '') !== 'no-criteria') {
+    throw new Error('zero-pending reconciliation requires source=no-criteria');
+  }
+  if (!Array.isArray(normalized.selected_criteria) || normalized.selected_criteria.length !== 0) {
+    throw new Error('zero-pending reconciliation requires empty selected_criteria');
+  }
+  if (!Array.isArray(normalized.criteria) || normalized.criteria.length !== 0) {
+    throw new Error('zero-pending reconciliation requires empty criteria');
+  }
+  const contract = parseContract(issue.body);
+  if (!contract.plan) {
+    throw new Error('zero-pending reconciliation requires an explicit Acceptance Plan');
+  }
+  if (contract.criteria.size === 0) {
+    throw new Error('zero-pending reconciliation requires at least one Success Criterion');
+  }
+  const digest = contractDigest(contract);
+  if (digest !== normalized.contract_sha256) {
+    throw new Error('requirement contract changed after acceptance started; refusing stale zero-pending reconciliation');
+  }
+  const unacceptedInStage = [...contract.criteria.values()]
+    .filter((criterion) => canonicalAcceptanceStage(contract.rows.get(criterion.id).stage) === stage)
+    .filter((criterion) => {
+      const entry = contract.plan.get(criterion.id);
+      if (!entry || entry.when === 'deployed') return false;
+      return isProofEligible(entry, stage, 'agent');
+    })
+    .filter((criterion) => !acceptedPrSourceRef(criterion, contract.rows.get(criterion.id)));
+  if (unacceptedInStage.length > 0) {
+    throw new Error(
+      'zero-pending reconciliation rejected: stage ' + stage + ' still has unaccepted criteria: ' +
+      unacceptedInStage.map((criterion) => criterion.id).join(', ')
+    );
+  }
+  return {
+    action: 'reconcile',
+    issue: Number(issue.number),
+    stage,
+    run_id: runId,
+    contract_sha256: digest,
+  };
+}
+
+function verifyZeroPendingCommand(issueNumber, resultFile) {
+  const issue = fetchIssue(issueNumber);
+  const candidate = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  const verdict = verifyZeroPendingResult(issue, candidate);
+  console.log(
+    verdict.action === 'skip'
+      ? verdict.reason
+      : 'verified zero-pending Acceptance result for #' + verdict.issue +
+        ' stage=' + verdict.stage + ' run=' + verdict.run_id + '; proceeding to close-guard reconciliation'
+  );
+  return verdict;
+}
+
 async function applyCommand(issueNumber, resultFile) {
   const issue = fetchIssue(issueNumber);
   // A prepared Acceptance result is not authority to rewrite an Issue that
@@ -1945,6 +2021,133 @@ async function selfTest() {
   assert.equal(renderReceipt(2),'acceptance-result-1702-post-merge-38516094498-2');
   assert.notEqual(renderReceipt(1),renderReceipt(2));
 
+  // #5284: legitimate zero-pending runs must verify exact-attempt contract/plan
+  // integrity and still run the canonical close guard, without mutating SC rows
+  // or reconciling failed/skipped/invalid-plan runs.
+  const updateJob = workflow.slice(workflow.indexOf('  update-issue:'));
+  assert.match(updateJob, /needs\.execute\.result == 'success'/,
+    'update-issue must fail closed on failed or skipped execute runs');
+  assert.match(updateJob, /needs\.execute\.outputs\.criteria_count != '0' \|\| needs\.execute\.outputs\.source == 'no-criteria'/,
+    'update-issue must allow legitimate zero-pending no-criteria reconciliation only');
+  assert.match(updateJob, /verify-zero-pending "\$\{ISSUE_NUMBER\}" "\$\{result_file\}"/,
+    'zero-pending path must validate contract without invoking SC projector');
+  assert.match(updateJob, /node scripts\/issue-lifecycle-reconcile\.mjs issue "\$\{ISSUE_NUMBER\}"/,
+    'update-issue must run canonical close guard after zero-pending verification');
+  const zeroPrBody = [
+    '## Success Criteria',
+    '- [x] SC-01 exact PR head verified',
+    '',
+    '## Acceptance Plan',
+    '```yaml',
+    'acceptance:',
+    '  SC-01:',
+    '    when: pr',
+    '    method: agent',
+    '```',
+    '',
+    '## Acceptance Report',
+    '| Criterion | Result | Evidence |',
+    '|---|---|---|',
+    '| SC-01 | Pass | run 101; ref ' + 'a'.repeat(40) + '; source agent-qwen; test: green |',
+  ].join('\n');
+  const zeroIssue = { number: 5284, state: 'OPEN', labels: [{ name: 'bug' }], body: zeroPrBody };
+  const zeroPostMergeCtx = buildAcceptanceContext(zeroIssue, 'post-merge', {
+    targetRef: 'b'.repeat(40), runId: 202, method: 'agent', skipAcceptedMergedCriteria: true,
+  });
+  assert.deepEqual(zeroPostMergeCtx.criteria, []);
+  const zeroPostMergeResult = normalizeAcceptanceResult(zeroPostMergeCtx, { criteria: [] }, 'no-criteria');
+  assert.deepEqual(verifyZeroPendingResult(zeroIssue, zeroPostMergeResult), {
+    action: 'reconcile', issue: 5284, stage: 'post-merge', run_id: 202,
+    contract_sha256: zeroPostMergeCtx.contract_sha256,
+  });
+  const zeroPrCtx = buildAcceptanceContext(zeroIssue, 'pr', {
+    targetRef: 'a'.repeat(40), runId: 203, method: 'agent', skipAcceptedPrCriteria: true,
+  });
+  assert.deepEqual(zeroPrCtx.criteria, []);
+  const zeroPrResult = normalizeAcceptanceResult(zeroPrCtx, { criteria: [] }, 'no-criteria');
+  assert.equal(verifyZeroPendingResult(zeroIssue, zeroPrResult).action, 'reconcile');
+  assert.equal(
+    verifyZeroPendingResult({ ...zeroIssue, state: 'CLOSED' }, zeroPrResult).action,
+    'skip',
+    'already-closed Issue must be an idempotent no-op'
+  );
+  // Projector itself must still reject empty results.
+  assert.throws(
+    () => applyAcceptanceResultToBody(zeroPrBody, zeroPrResult),
+    /selects no criteria/
+  );
+  // Negative fixtures: absent plan, invalid plan, stale digest, unaccepted SC,
+  // wrong source, non-empty payload, wrong issue, non-acceptance label.
+  const noPlanBody = [
+    '## Success Criteria',
+    '- [x] SC-01 legacy without plan',
+    '',
+    '## Acceptance Report',
+    '| Criterion | Stage | Result | Evidence |',
+    '|---|---|---|---|',
+    '| SC-01 | pr | Pass | run 101; ref ' + 'a'.repeat(40) + '; source agent-qwen; test: green |',
+  ].join('\n');
+  const noPlanIssue = { ...zeroIssue, body: noPlanBody };
+  const noPlanCtx = buildAcceptanceContext(noPlanIssue, 'post-merge', {
+    targetRef: 'b'.repeat(40), runId: 204, method: 'agent', skipAcceptedMergedCriteria: true,
+  });
+  const noPlanResult = normalizeAcceptanceResult(noPlanCtx, { criteria: [] }, 'no-criteria');
+  assert.throws(
+    () => verifyZeroPendingResult(noPlanIssue, noPlanResult),
+    /requires an explicit Acceptance Plan/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(
+      { ...zeroIssue, body: zeroPrBody.replace('when: pr', 'when: invalid-stage') },
+      zeroPrResult
+    ),
+    /invalid acceptance contract/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(
+      { ...zeroIssue, body: zeroPrBody.replace('exact PR head verified', 'contract edited later') },
+      zeroPrResult
+    ),
+    /refusing stale zero-pending reconciliation/
+  );
+  const stillPendingBody = zeroPrBody
+    .replace('- [x] SC-01', '- [ ] SC-01')
+    .replace('| Pass | run 101; ref ' + 'a'.repeat(40) + '; source agent-qwen; test: green |', '| Pending | awaiting proof |');
+  const stillPendingIssue = { ...zeroIssue, body: stillPendingBody };
+  const forgedDigestCtx = buildAcceptanceContext(stillPendingIssue, 'pr', {
+    targetRef: 'a'.repeat(40), runId: 205, method: 'agent', skipAcceptedPrCriteria: true,
+  });
+  assert.throws(
+    () => verifyZeroPendingResult(stillPendingIssue, {
+      ...zeroPrResult, contract_sha256: forgedDigestCtx.contract_sha256,
+    }),
+    /still has unaccepted criteria: SC-01/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(zeroIssue, { ...zeroPrResult, source: 'deterministic-caller' }),
+    /requires source=no-criteria/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(zeroIssue, { ...zeroPrResult, source: 'agent-qwen' }),
+    /requires source=no-criteria/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(zeroIssue, { ...zeroPrResult, selected_criteria: ['SC-01'] }),
+    /requires empty selected_criteria/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(zeroIssue, { ...zeroPrResult, criteria: [{ criterion: 'SC-01', result: 'Pass' }] }),
+    /requires empty criteria/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult(zeroIssue, { ...zeroPrResult, issue: 9999 }),
+    /result targets issue #9999, not #5284/
+  );
+  assert.throws(
+    () => verifyZeroPendingResult({ ...zeroIssue, labels: [{ name: 'ci' }] }, zeroPrResult),
+    /must be labeled bug or requirement/
+  );
+
   assert.throws(
     () => normalizeAcceptanceResult(staging, { criteria: [{ criterion: 'SC-99', result: 'Pass', evidence: 'ghost' }] }),
     /unknown or wrong-stage/
@@ -2454,7 +2657,7 @@ async function selfTest() {
 }
 
 function usage() {
-  return 'usage: acceptance-executor.mjs <self-test|prepare ISSUE STAGE TARGET_REF OUT [DEPLOYMENT] [CI_EVIDENCE_JSON]|normalize-result CONTEXT RAW OUT SOURCE|apply ISSUE RESULT>';
+  return 'usage: acceptance-executor.mjs <self-test|prepare ISSUE STAGE TARGET_REF OUT [DEPLOYMENT] [CI_EVIDENCE_JSON]|normalize-result CONTEXT RAW OUT SOURCE|apply ISSUE RESULT|verify-zero-pending ISSUE RESULT>';
 }
 
 async function main() {
@@ -2471,6 +2674,10 @@ async function main() {
   if (command === 'apply') {
     if (args.length < 2) throw new Error(usage());
     return applyCommand(Number(args[0]), args[1]);
+  }
+  if (command === 'verify-zero-pending') {
+    if (args.length < 2) throw new Error(usage());
+    return verifyZeroPendingCommand(Number(args[0]), args[1]);
   }
   throw new Error(usage());
 }
