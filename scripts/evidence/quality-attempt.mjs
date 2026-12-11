@@ -1,5 +1,6 @@
 // Authenticated GitHub source, job and step observations for atomic Quality attempts.
 import assert from 'node:assert/strict';
+import {digest} from '../../gates/lib/impact.mjs';
 import {producerFiles,workflow} from '../ci/quality-impact.mjs';
 import {HISTORICAL_QUALITY_PR_SOURCES} from './bindings.mjs';
 import {readAttemptJobs} from './reader.mjs';
@@ -148,7 +149,7 @@ export function workflowSources(run) {
   return [run.head_sha,pr.base.sha];
 }
 
-function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical) {
+function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical, alwaysRecover = false) {
   const repo = run.repository.full_name;
   const source = only(reviewed.filter(entry=>entry.repo===repo && entry.runId===run.id &&
     entry.attempt===run.run_attempt && entry.head===run.head_sha),'reviewed historical Quality source');
@@ -198,13 +199,70 @@ function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical
       assert.equal(branch.protected,true,'historical PR target is unprotected');
       return then(ancestor(merge.sha,branch.commit.sha), merged=>{
         assert.ok(merged,'historical PR merge is outside the protected target');
-        return source.preflightRun && recoverHistorical ? recoverHistorical(pr,source) : [source.head,source.base];
+        return recoverHistorical && (alwaysRecover || source.preflightRun) ?
+          recoverHistorical(pr,source) : [source.head,source.base];
       });
     });
   });
 }
 
 const verifiedJobLists = new WeakMap();
+// GitHub clears a run's live pull_requests association after the PR head
+// advances or merges, while the merged PR stays associated with the run's
+// exact commit. Derive the reviewed historical locator from that immutable
+// association and the run's own sealed plan artifact instead of requiring a
+// per-occurrence data row. Reviewed rows still take precedence; zero or
+// multiple candidate PRs fail closed.
+function associatedMergedPulls(run, read, exact) {
+  const repo = run.repository.full_name, head = run.head_sha;
+  return then(read('commits/'+head+'/pulls?per_page=100'), associated => {
+    assert.ok(Array.isArray(associated) && associated.length<100,'incomplete merged PR associations');
+    return associated.filter(pr=>pr?.state==='closed' && pr.merged_at &&
+      pr.head?.repo?.full_name===repo && pr.base?.repo?.full_name===repo &&
+      pr.head?.ref===run.head_branch && ['main','staging'].includes(pr.base?.ref) &&
+      (!exact || pr.head?.sha===head));
+  });
+}
+
+// A pull_request Quality plan seals the event base in the authenticated
+// attempt artifact. The live PR object can expose only a later base after the
+// target branch advanced, so recover the exact event base from the seal.
+async function readSealedPlanBase(run, identity, read, readArtifact) {
+  const artifacts = await read('actions/runs/'+run.id+'/artifacts?per_page=100');
+  const artifact = verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
+    identity.scope,run,{head:run.head_sha});
+  const report = await readArtifact(artifact,'quality-impact.json');
+  assert.equal(report.reportDigest,identity.digest,'historical Quality plan digest differs');
+  const {reportDigest,...payload} = report;
+  assert.equal(digest(payload),reportDigest,'corrupt historical Quality plan');
+  assert.equal(report.repo,run.repository.full_name,'historical Quality plan repository differs');
+  assert.equal(report.event,run.event,'historical Quality plan event differs');
+  assert.equal(String(report.runId),String(run.id),'historical Quality plan run differs');
+  assert.equal(String(report.attempt),String(run.run_attempt),'historical Quality plan attempt differs');
+  assert.equal(report.head,run.head_sha,'historical Quality plan head differs');
+  assert.equal(report.policySha,identity.policySha,'historical Quality policy pin differs');
+  assert.match(report.base,sha);
+  return report.base;
+}
+
+// Derive the historical locator for an intermediate accepted head. The
+// derived source is not trusted by itself: readHistoricalPrSources re-reads
+// the merged PR and every lineage fact, then the caller's full attempt
+// verifier authenticates the plan, policy, artifact and jobs.
+async function readDerivedHistoricalPrSources(run, identity, read, readArtifact, recoverHistorical) {
+  assert.equal(run.event,'pull_request');
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  assert.equal(run.head_repository?.full_name,run.repository.full_name);
+  const match = only(await associatedMergedPulls(run,read,false),'exact merged PR association');
+  assert.ok(positive(match.number));
+  const base = await readSealedPlanBase(run,identity,read,readArtifact);
+  const source = {repo:run.repository.full_name, target:match.base.ref, prNumber:match.number,
+    runId:run.id, attempt:run.run_attempt, head:run.head_sha, base,
+    policySha:identity.policySha, digest:identity.digest};
+  return readHistoricalPrSources(run,identity,read,[source],recoverHistorical,true);
+}
+
 function scopeIdentity(jobs) {
   const scope = jobs.find(job => job.name === 'scope');
   const sealed = scope?.steps?.filter(s => s.name.startsWith('Preserve exact-source Quality plan [')) ?? [];
@@ -357,21 +415,33 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
   });
 }
 
-export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifact=readQualityArtifact) {
+export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifact=readQualityArtifact,
+  reviewed=HISTORICAL_QUALITY_PR_SOURCES) {
   const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
   let mergedPr, historicalPreflight;
   const readMergedPr=()=>mergedPr??=readCurrentMergedPr(run,read);
-  return readQualityAttemptJobs(request,run,firstUrl,HISTORICAL_QUALITY_PR_SOURCES,{
+  const recoverHistorical=async (jobs,identity,pr,source)=>{
+    // Reconstruct the reviewed old event only after checking the actual merged PR lineage.
+    const snapshot={...pr,head:{...pr.head,sha:source.head},base:{...pr.base,sha:source.base}};
+    const sources=await verifyMergedQualityAttempt(run,jobs,identity,snapshot,read,readArtifact);
+    mergedPr=snapshot;
+    historicalPreflight=source.preflightRun;
+    return sources;
+  };
+  return readQualityAttemptJobs(request,run,firstUrl,reviewed,{
     approveWorkflow:approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr,()=>historicalPreflight),
-    recoverMerged:async (jobs,identity)=>verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(),read,readArtifact),
-    recoverHistorical:async (jobs,identity,pr,source)=>{
-      // Reconstruct the reviewed old event only after checking the actual merged PR lineage.
-      const snapshot={...pr,head:{...pr.head,sha:source.head},base:{...pr.base,sha:source.base}};
-      const sources=await verifyMergedQualityAttempt(run,jobs,identity,snapshot,read,readArtifact);
-      mergedPr=snapshot;
-      historicalPreflight=source.preflightRun;
-      return sources;
+    recoverMerged:async (jobs,identity)=>{
+      // Keep the strict #4984 recovery while the run head is the PR's current
+      // head. Only an intermediate accepted head uses the derived historical
+      // locator, which still runs the full attempt verifier.
+      let exact;
+      try { exact=await associatedMergedPulls(run,read,true); }
+      catch { exact=[]; }
+      if (exact.length) return verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(),read,readArtifact);
+      return readDerivedHistoricalPrSources(run,identity,read,readArtifact,
+        (pr,source)=>recoverHistorical(jobs,identity,pr,source));
     },
+    recoverHistorical,
   });
 }
 

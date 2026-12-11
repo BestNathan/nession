@@ -449,6 +449,112 @@ test('historical PR readback authenticates only the reviewed exact attempt and m
   assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[advancedReview]),/historical PR base lineage/);
 });
 
+test('a derived merged-PR association recovers an intermediate accepted head and rejects ambiguous lineage', async () => {
+  const f=fixture();
+  const {roots,read:readObjects}=sourceReads(f);
+  const {repo,base,head,policySha}=f.expected;
+  const finalHead=id('4'), finalBase=id('5'), merge=id('6'), tip=id('b');
+  const route='actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository={full_name:repo};
+  roots.set(base,roots.get(policySha));
+  const pr={number:42,state:'closed',created_at:'2026-12-01T11:00:00Z',merged_at:'2026-12-01T12:03:00Z',
+    merge_commit_sha:merge,head:{sha:finalHead,ref:'fix/fixture',repo:repository},
+    base:{sha:finalBase,ref:'main',repo:repository}};
+  Object.assign(f.run,{status:'completed',conclusion:'success',head_repository:repository,
+    head_branch:pr.head.ref,created_at:'2026-12-01T12:00:00Z',pull_requests:[]});
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+policySha+']'});
+  const artifact={id:46,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:head}};
+  const committed={sha:merge,tree:{sha:id('c')},parents:[{sha:finalBase},{sha:finalHead}]};
+  const compare=(left,right)=>'compare/'+left+'...'+right+'?per_page=1&page=2';
+  const associations=()=>[pr];
+  const reads={
+    [route]:{total_count:f.jobs.length,jobs:f.jobs},
+    ['pulls/'+pr.number]:pr,
+    ['commits/'+head+'/pulls?per_page=100']:associations(),
+    ['git/commits/'+merge]:committed,
+    'branches/main':{name:'main',protected:true,commit:{sha:tip}},
+    [compare(head,finalHead)]:{merge_base_commit:{sha:head}},
+    [compare(base,finalBase)]:{merge_base_commit:{sha:base}},
+    [compare(merge,tip)]:{merge_base_commit:{sha:merge}},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+  };
+  const prefix='/repos/'+repo+'/';
+  const request=async url=>{
+    assert.ok(url.startsWith(prefix));
+    const resource=url.slice(prefix.length);
+    return reads[resource]??readObjects(repo,resource);
+  };
+  const loadPlan=(item,filename)=>{
+    assert.equal(item.id,artifact.id);
+    assert.equal(filename,'quality-impact.json');
+    return f.report;
+  };
+  const observe=(bindings=[])=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,loadPlan,bindings);
+
+  // No reviewed row is required. A reviewed row still takes precedence.
+  const checked=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,checked.jobs).gates.map(g=>g.id),['alpha','beta']);
+  const wrongReview={repo,target:'main',prNumber:pr.number,runId:100,attempt:2,head,
+    base,policySha:finalHead,digest:f.expected.reportDigest};
+  await assert.rejects(observe([wrongReview]),/historical Quality policy pin differs/);
+  await assert.rejects(observe([{...wrongReview,policySha,digest:'a'.repeat(64)}]),
+    /historical Quality plan digest differs/);
+
+  // Missing, ambiguous, unmerged, wrong-branch and wrong-target associations fail closed.
+  const setAssociation=value=>{reads['commits/'+head+'/pulls?per_page=100']=value;};
+  setAssociation([]);
+  await assert.rejects(observe(),/exact merged PR association/);
+  setAssociation([pr,{...pr,number:43}]);
+  await assert.rejects(observe(),/exact merged PR association/);
+  setAssociation([{...pr,state:'open',merged_at:null}]);
+  await assert.rejects(observe(),/exact merged PR association/);
+  setAssociation([{...pr,head:{...pr.head,ref:'other'}}]);
+  await assert.rejects(observe(),/exact merged PR association/);
+  setAssociation([{...pr,base:{...pr.base,ref:'feature'}}]);
+  await assert.rejects(observe(),/exact merged PR association/);
+  setAssociation([pr]);
+
+  // The run must be inside the merged PR lifetime.
+  const createdAt=f.run.created_at;
+  f.run.created_at='2026-12-01T13:00:00Z';
+  await assert.rejects(observe(),/outside the PR lifetime/);
+  f.run.created_at=createdAt;
+
+  // Merge parents, event-base ancestry, source-head ancestry and protection.
+  committed.parents[1]={sha:finalBase};
+  await assert.rejects(observe(),/historical PR merge parents differ/);
+  committed.parents[1]={sha:finalHead};
+  reads[compare(base,finalBase)]={merge_base_commit:{sha:finalBase}};
+  await assert.rejects(observe(),/historical event base is outside the merged target/);
+  reads[compare(base,finalBase)]={merge_base_commit:{sha:base}};
+  reads[compare(head,finalHead)]={merge_base_commit:{sha:finalHead}};
+  await assert.rejects(observe(),/historical Quality head is outside the merged PR/);
+  reads[compare(head,finalHead)]={merge_base_commit:{sha:head}};
+  reads['branches/main'].protected=false;
+  await assert.rejects(observe(),/historical PR target is unprotected/);
+  reads['branches/main'].protected=true;
+  reads[compare(merge,tip)]={merge_base_commit:{sha:tip}};
+  await assert.rejects(observe(),/historical PR merge is outside the protected target/);
+  reads[compare(merge,tip)]={merge_base_commit:{sha:merge}};
+
+  // The sealed plan artifact authenticates the event base, policy and digest.
+  artifact.expired=true;
+  await assert.rejects(observe(),/artifact/);
+  artifact.expired=false;
+  const tampered=async()=>({...f.report,base:tip});
+  await assert.rejects(readQualifiedQualityAttemptJobs(request,f.run,prefix+route,tampered,[]),
+    /corrupt historical Quality plan/);
+  const wrongDigest=async()=>({...f.report,reportDigest:'a'.repeat(64)});
+  await assert.rejects(readQualifiedQualityAttemptJobs(request,f.run,prefix+route,wrongDigest,[]),
+    /historical Quality plan digest differs/);
+
+  // Every restored input recovers again.
+  const restored=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,restored.jobs).gates.map(g=>g.id),['alpha','beta']);
+});
+
 test('a grouped receipt proves its exact positive steps; unplanned conditional steps stay skipped', () => {
   const f = fixture();
   const ids = ['alpha','beta'];
