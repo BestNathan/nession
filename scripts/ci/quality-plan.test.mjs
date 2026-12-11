@@ -1014,6 +1014,27 @@ test('hosted qualification requires every isolated Gate job on the same protecte
   assert.throws(()=>verifyQualificationJobs(record,run,failed),/unsuccessful step/);
   assert.throws(()=>verifyQualificationJobs(record,{...run,head_sha:source},jobs),/control revision/);
   assert.throws(()=>verifyQualificationJobs({...record,selected:2},run,jobs),/unsealed/);
+
+  const macMatrix={include:[
+    ...matrix.include,
+    {kind:'gate',id:'native-macos-compile',ids:['native-macos-compile'],requires:['cargo','native-macos'],runsOn:'macos-latest'},
+  ]};
+  const macPayload={...payload,matrix:macMatrix,selected:4,selectedIds:[...payload.selectedIds,'native-macos-compile']};
+  const macRecord={...macPayload,qualificationDigest:digest(macPayload)};
+  const macJob=(id,name,labels,steps)=>({id,name,run_id:11,run_attempt:1,head_sha:control,
+    status:'completed',conclusion:'success',labels,
+    steps:steps.map(name=>({name,status:'completed',conclusion:'success'}))});
+  const macJobs=[
+    macJob(10,'inspect',['ubuntu-24.04'],['Authenticate observed planner outputs','Preserve authenticated planner exercise']),
+    macJob(20,'Qualify Gate group light-1 ['+macRecord.qualificationDigest+']',['ubuntu-24.04'],['Verify source and protected runner','Execute planned Gates']),
+    macJob(21,'Qualify Gate heavy ['+macRecord.qualificationDigest+']',['ubuntu-24.04'],['Verify source and protected runner','Execute planned Gates']),
+    macJob(22,'Qualify Gate native-macos-compile ['+macRecord.qualificationDigest+']',['macos-latest'],['Verify source and protected runner','Execute planned Gates']),
+  ];
+  const macProof=verifyQualificationJobs(macRecord,run,macJobs);
+  assert.deepEqual(macProof.executedIds,['alpha','beta','heavy','native-macos-compile']);
+  assert.throws(()=>verifyQualificationJobs(macRecord,run,[...macJobs.slice(0,3),{...macJobs[3],labels:['ubuntu-24.04']}]),/wrong qualification runner/);
+  const badRunnerPayload={...macPayload,matrix:{include:[{kind:'gate',id:'bad',ids:['bad'],requires:['bash'],runsOn:'ubuntu-latest'}]},selected:1,selectedIds:['bad']};
+  assert.throws(()=>verifyQualificationJobs({...badRunnerPayload,qualificationDigest:digest(badRunnerPayload)},run,macJobs),/unsupported isolated workload runner/);
 });
 
 test('automatic policy stays staged until an exact protected merge and preserves prior pins',async t=>{

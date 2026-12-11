@@ -66,6 +66,7 @@ function readOutputs(contents) {
 const qualificationWorkflow = '.github/workflows/ci-quality-policy-preflight.yml';
 const jobPrefix = 'Qualify Gate ';
 const gateName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const supportedWorkloadRunners = new Set(['ubuntu-24.04', 'macos-latest']);
 
 export function verifyQualificationJobs(record, run, jobs) {
   const {qualificationDigest,...payload} = record;
@@ -107,7 +108,7 @@ export function verifyQualificationWorkloads(record, run, jobs, prefix) {
     assert.match(entry.id,gateName);
     assert.ok(['gate','group'].includes(entry.kind),'unknown qualification job kind');
     assert.ok(entry.ids.length && entry.ids.every(id=>gateName.test(id)));
-    assert.equal(entry.runsOn,'ubuntu-24.04','unsupported isolated workload runner');
+    assert.ok(supportedWorkloadRunners.has(entry.runsOn),'unsupported isolated workload runner');
     if (entry.kind==='gate') assert.deepEqual(entry.ids,[entry.id]);
     const name = prefix+(entry.kind==='group'?'group ':'')+entry.id+' ['+qualificationDigest+']';
     assert.ok(!expected.has(name),'duplicate expected job');
@@ -149,7 +150,7 @@ function qualify([root, preflightPath, observationPath, outputPath]) {
     workloadRequested:env.EXECUTE_GATES==='true',selectedIds:reference.selectedIds,matrix:reference.matrix,
     inline:reference.inline};
   if (record.workloadRequested) {
-    assert.ok(reference.matrix.include.every(entry=>entry.runsOn==='ubuntu-24.04'),
+    assert.ok(reference.matrix.include.every(entry=>supportedWorkloadRunners.has(entry.runsOn)),
       'unsupported isolated workload runner');
   }
   const qualificationDigest = digest(record);
