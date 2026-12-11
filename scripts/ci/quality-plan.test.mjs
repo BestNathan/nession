@@ -1097,6 +1097,15 @@ test('automatic policy stays staged until an exact protected merge and preserves
   assert.throws(()=>pinQualityRun(repository,{...squashRun,squashLookup:{readPr:number=>({
     ...lookup.readPr(number),head:{repo:{full_name:'BestNathan/nession'},sha:competing.revision}})}}),/candidate mismatch/);
   assert.deepEqual(pinQualityRun(repository,{...squashRun,identity:{...squashRun.identity,source:wrong}}).policy,active);
+  const {assertSquashHealthSource}=await import('./quality-policy-registry.mjs');
+  const recovery=git(repository,'commit-tree','HEAD^{tree}','-p',squash,'-m','Fresh squash health observation');
+  assertSquashHealthSource(repository,squash,recovery);
+  assert.throws(()=>assertSquashHealthSource(repository,squash,wrong),/outside staged Main lineage/);
+  const foreignTree=git(repository,'rev-parse','HEAD:gates');
+  const changedSquash=git(repository,'commit-tree',foreignTree,'-p',control,'-m','Changed squash tree');
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    identity:{...squashRun.identity,source:changedSquash},
+    squashLookup:{readPr:number=>({...lookup.readPr(number),merge_commit_sha:changedSquash})}}),/squash tree mismatch/);
   const reversed=git(repository,'commit-tree','HEAD^{tree}','-p',candidate.revision,'-p',control,'-m','Reversed parents');
   assert.deepEqual(pinQualityRun(repository,{...push,identity:{...push.identity,source:reversed}}).policy,active);
   const extra=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-p',wrong,'-m','Extra parent');
@@ -1133,6 +1142,32 @@ test('automatic policy stays staged until an exact protected merge and preserves
     {...activation,health:{...activation.health,executed:1}}),/incomplete bootstrap Gate execution/);
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,
     {...activation,merge:wrong,health:{...activation.health,source:wrong}}),/requires its exact staged merge/);
+  // Separate registry clone for the squash activation: old two-parent record
+  // and exact historic pins must continue to behave as before.
+  const squashRepo=fs.mkdtempSync(path.join(os.tmpdir(),'quality-squash-activation-'));
+  t.after(()=>fs.rmSync(squashRepo,{recursive:true,force:true}));
+  git(repository,'update-ref','refs/heads/fixture-squash',recovery);
+  git(repository,'update-ref','refs/heads/fixture-candidate',candidate.revision);
+  git(squashRepo,'init','--bare','-q');
+  git(squashRepo,'fetch','--no-tags',pathToFileURL(repository).href,
+    'refs/heads/fixture-squash:refs/heads/fixture-squash',
+    'refs/heads/quality-policy-state:refs/heads/quality-policy-state');
+  git(squashRepo,'config','user.name','Registry Fixture');
+  git(squashRepo,'config','user.email','fixture@example.invalid');
+  const fetchLookup={...lookup,fetchCandidate:(repo,revision)=>
+    git(repo,'fetch','--no-tags',pathToFileURL(repository).href,revision)};
+  const recoveryRun={...squashRun,identity:{...squashRun.identity,source:recovery},squashLookup:fetchLookup};
+  const recoveredPin=pinQualityRun(squashRepo,recoveryRun);
+  assert.deepEqual(recoveredPin.policy,policyAt(squash));
+  assert.equal(recoveredPin.control,recovery);
+  const squashActivation={...activation,policy:policyAt(squash),qualifiedPolicy:candidate,merge:squash,
+    healthSource:recovery,health:{...activation.health,source:recovery}};
+  assert.throws(()=>appendAutomaticRecord(squashRepo,bootstrap,staged.commit,
+    {...squashActivation,healthSource:wrong,health:{...squashActivation.health,source:wrong}},fetchLookup),/outside staged Main lineage/);
+  const squashPublished=appendAutomaticRecord(squashRepo,bootstrap,staged.commit,squashActivation,fetchLookup);
+  assert.deepEqual(loadRegistry(squashRepo,bootstrap).active,policyAt(squash));
+  assert.deepEqual(pinQualityRun(squashRepo,{...recoveryRun,branch:branchAt(squashPublished.commit),
+    attempt:'2',previous:recoveredPin}),recoveredPin);
   const published=appendAutomaticRecord(repository,bootstrap,staged.commit,activation);
   const final=loadRegistry(repository,bootstrap);
   assert.deepEqual(final.active,candidate);

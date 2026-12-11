@@ -103,7 +103,12 @@ function nextState(state, record, parent) {
       assert.notEqual(record.policy.revision,record.qualifiedPolicy.revision,'invalid squash policy mapping');
     }
     assert.deepEqual(stage.expectedActive,state.active,'stale automatic activation baseline');
-    validateBootstrapHealth(record.health,{revision:record.merge});
+    if (record.healthSource!==undefined) {
+      assert.ok(record.qualifiedPolicy,'only a squash recovery can use a later health source');
+      assert.match(record.healthSource,sha);
+      assert.notEqual(record.healthSource,record.merge,'redundant squash health source');
+    }
+    validateBootstrapHealth(record.health,{revision:record.healthSource??record.merge});
     assert.match(record.merge,sha);
     assert.equal(record.health.registry.commit,parent,'activation must bind the qualified Registry pin');
     return {...state,active:record.policy,lastKnownGood:state.healthy?state.active:state.lastKnownGood,
@@ -269,6 +274,8 @@ export function stagedPolicyOnMain(root,state,control,{readPr,fetchCandidate}={}
       fetchCandidate(root,stage.policy.revision);
       readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']);
     }
+    assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
+      readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged squash tree mismatch');
     const candidate=inspectBundle(root,stage.policy.revision), actual=inspectBundle(root,merge);
     assert.equal(candidate.manifestDigest,stage.policy.manifest,'staged manifest mismatch');
     assert.equal(actual.tree,candidate.tree,'staged squash tree mismatch');
@@ -276,6 +283,17 @@ export function stagedPolicyOnMain(root,state,control,{readPr,fetchCandidate}={}
     return {stage,merge,policy:{revision:merge,manifest:actual.manifestDigest}};
   }
   return null;
+}
+
+// A failed initial push must never be relabelled or replayed with a different
+// pin. A fresh Main push may qualify the staged squash only if it is on the
+// same first-parent history and all protected bundle objects are unchanged.
+export function assertSquashHealthSource(root,merge,source) {
+  for (const revision of [merge,source]) assert.match(revision,sha);
+  const lineage=readGit(root,['rev-list','--first-parent',source]).split('\n');
+  assert.ok(lineage.includes(merge),'health source is outside staged Main lineage');
+  assert.deepEqual(inspectBundle(root,source).objects,inspectBundle(root,merge).objects,
+    'later health source changes the staged policy components');
 }
 
 // Only protected callers use the network adapter. Tests inject an exact
@@ -326,6 +344,7 @@ function appendRecord(root, bootstrap, expectedCommit, record, squashLookup) {
     assert.equal(selected?.merge,record.merge,'activation requires its exact staged merge');
     assert.deepEqual(selected.policy,record.policy,'activation differs from the staged merge policy');
     assert.deepEqual(selected.stage.policy,record.qualifiedPolicy??record.policy,'activation differs from the approved candidate');
+    if (record.healthSource!==undefined) assertSquashHealthSource(root,record.merge,record.healthSource);
   }
   const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};

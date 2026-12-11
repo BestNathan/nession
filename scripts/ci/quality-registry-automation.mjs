@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {automaticPolicyClasses,classifyPolicyCandidate,classifyProtectedPolicy,protectedMaintenanceClass} from './quality-policy-eligibility.mjs';
-import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain,protectedSquashLookup} from './quality-policy-registry.mjs';
+import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain,protectedSquashLookup,assertSquashHealthSource} from './quality-policy-registry.mjs';
 import {producerFiles} from './quality-impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
 import {prepareRegistryTransition,readOwnerStageReview,readPinnedMainQuality,readRegistryPublicationRequest,reviewedPreflight} from './quality-plan-review.mjs';
@@ -267,10 +267,18 @@ async function prepareHealth(root,state,event,control,read) {
   const activeHealth=!staged && !state.healthy;
   if (!staged && !activeHealth) return null;
   let observed=event.workflow_run;
+  const squash=staged && staged.policy.revision!==staged.stage.policy.revision;
   if (staged && observed?.head_sha!==staged.merge) {
-    const {workflow_runs:runs}=await read('actions/workflows/ci-quality.yml/runs?event=push&branch=main&head_sha='+staged.merge);
-    if (!runs.length || runs.some(run=>run.status!=='completed')) return null;
-    observed=only(runs,'exact automatic merge Quality run');
+    // For an already merged squash with an immutable failed original attempt,
+    // a successful first-attempt protected Main observation may be used. Never
+    // accept a changed policy bundle or a run from outside Main.
+    if (squash && observed?.conclusion==='success' && observed.event==='push') {
+      assertSquashHealthSource(root,staged.merge,observed.head_sha);
+    } else {
+      const {workflow_runs:runs}=await read('actions/workflows/ci-quality.yml/runs?event=push&branch=main&head_sha='+staged.merge);
+      if (!runs.length || runs.some(run=>run.status!=='completed')) return null;
+      observed=only(runs,'exact automatic merge Quality run');
+    }
   }
   if (!observed || observed.conclusion!=='success') return null;
   const runId=String(observed.id);
@@ -280,23 +288,27 @@ async function prepareHealth(root,state,event,control,read) {
     path:'.github/workflows/ci-quality.yml',status:'completed',conclusion:'success'});
   assert.match(run.head_sha,sha);
   const {stage,merge}=staged??{};
-  if (stage) assert.equal(run.head_sha,merge,'ordinary Quality does not belong to the exact merge');
+  if (stage && run.head_sha!==merge) {
+    assert.ok(squash,'ordinary Quality does not belong to the exact merge');
+    assertSquashHealthSource(root,merge,run.head_sha);
+  }
   const artifacts=await read('actions/runs/'+runId+'/artifacts?per_page=100');
   const hint=readQualityArtifact(only(artifacts.artifacts.filter(item=>item.name==='quality-policy-'+runId),
     'automatic pin artifact'),'registry.json');
   const pinnedState=loadRegistry(root,state.bootstrap,hint.registryCommit);
-  if (stage) assert.deepEqual(stagedPolicyOnMain(root,pinnedState,merge,protectedSquashLookup)?.stage,stage,'Main run skipped staged policy');
+  if (stage) assert.deepEqual(stagedPolicyOnMain(root,pinnedState,run.head_sha,protectedSquashLookup)?.stage,stage,'Main run skipped staged policy');
   assert.equal(state.commit,hint.registryCommit,'Registry advanced after the Main pin');
   const active=staged?.policy??state.active;
   const publishedAt=stage?.qualifiedAt??git(root,'show','-s','--format=%cI',state.commit);
-  const publication={commit:hint.registryCommit,active,publishedAt,...(stage && {control:merge})};
+  const publication={commit:hint.registryCommit,active,publishedAt,...(stage && {control:run.head_sha})};
   const health=await readPinnedMainQuality({head:run.head_sha,runId,attempt:'1',publication},route=>scoped(read,route));
   if (activeHealth) {
     const receipt={publicationCommit:state.commit,policy:active,source:run.head_sha,quality:health};
     return {operation:'health',policy:active,source:run.head_sha,digest:digest(receipt),receipt};
   }
   return {operation:'activate-automatic',policy:active,control:stage.control,merge,
-    ...(active.revision!==stage.policy.revision && {qualifiedPolicy:stage.policy}),health:{...health,source:merge}};
+    ...(active.revision!==stage.policy.revision && {qualifiedPolicy:stage.policy}),
+    ...(run.head_sha!==merge && {healthSource:run.head_sha}),health:{...health,source:run.head_sha}};
 }
 
 async function main([operation,root,bootstrap]) {
