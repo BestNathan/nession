@@ -26,8 +26,11 @@ Every PR that touches a Quality policy file is admitted by
    reference plan, requires every baseline selected Gate and inline obligation
    to survive, and executes the resulting workload in isolated containers.
 3. `prepareStage` in `scripts/ci/quality-registry-automation.mjs` requires an
-   owner review unless the diff matches `receipt-order` or
-   `strict-input-expansion`. It appends `stage-automatic` to
+   owner review unless the diff matches an automatic class
+   (`strict-input-expansion`, `isolated-test-addition` or
+   `protected-maintenance`). `receipt-order` survives only as a historical
+   Registry record classification; #5231 retired the native receipt dependency
+   it used to admit. It appends `stage-automatic` to
    `quality-policy-state` only after `protectedStageProof` authenticates the
    same preflight.
 4. `finish_quality_preflight` publishes success only when both the preflight
