@@ -1816,7 +1816,7 @@ fn untrusted_state_observed(error: &anyhow::Error) -> SessionEnvObservedState {
 /// The policy is one place so the same key cannot be reserved on one path and
 /// accepted on another. A profile that collides is warned about and skipped;
 /// the base value wins.
-fn reserved_key_reason(key: &str) -> Option<&'static str> {
+pub(crate) fn reserved_key_reason(key: &str) -> Option<&'static str> {
     match key {
         "TMUX" | "TMUX_PANE" => Some("tmux would stop addressing Nession's own server"),
         "TMUX_TMPDIR" => Some("tmux isolation is the explicit socket, never this variable"),
@@ -6218,7 +6218,8 @@ export ZDOTDIR
             &[("IMAGE_ONLY", "from-profile"), ("PATH", "/profile/bin")],
         );
         let overlay1 = EnvManager::merge_snapshots(std::slice::from_ref(&snap1)).unwrap();
-        let assembled = assemble_session_environment(&baseline, &image, &overlay1.vars, &[], &[]);
+        let assembled =
+            assemble_session_environment(&baseline, &image, &[], &overlay1.vars, &[], &[], &[]);
         assert_eq!(
             assembled.effective_home.as_deref(),
             Some(target_home.to_string_lossy().as_ref())

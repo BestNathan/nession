@@ -1078,26 +1078,30 @@ pub(crate) struct AssembledSessionEnvironment {
 }
 
 /// Compose the pre-binding environment and final Session environment in one
-/// deterministic pass (#4800).
+/// deterministic pass (#4800, #5238).
 ///
 /// Precedence (lowest to highest):
 /// 1. Forced terminal/locale defaults (`TERM`, `LANG`)
 /// 2. Immutable sanitized [`AgentEnvironmentBaseline`]
 /// 3. Prepared image bounded Config Env defaults (excluding reserved controls)
 /// 4. Image `path.prepend` composed before the base `PATH` (unless overlay sets `PATH`)
+/// 5. Extension declarative native tool defaults (excluding reserved controls)
 ///    --- `pre_binding_baseline` is captured at this exact boundary ---
-/// 5. Explicit Session Binding overlay
-/// 6. Reserved RuntimeControls (adapter, tmux/Session identity, creation fence,
+/// 6. Explicit Session Binding overlay (can override ordinary plugin defaults)
+/// 7. Typed pre-start extension derived ENV (validated against final selection)
+/// 8. Reserved RuntimeControls (adapter, tmux/Session identity, creation fence,
 ///    Claude binding, Sandbox prepared env) — always last, never overridable.
 pub(crate) fn assemble_session_environment(
     baseline: &AgentEnvironmentBaseline,
     image: &nession_sandbox::ImageRuntimeEnvironment,
+    plugin_defaults: &[(String, String)],
     overlay: &[(String, String)],
+    plugin_derived: &[(String, String)],
     runtime_controls: &[(String, String)],
     extra_masks: &[String],
 ) -> AssembledSessionEnvironment {
     // 1. Pre-binding view: sanitized Agent baseline + forced defaults + image
-    //    defaults + composed PATH.
+    //    defaults + composed PATH + extension native defaults.
     let mut pre_binding: BTreeMap<String, String> = baseline.sanitized_env().clone();
     pre_binding.insert("TERM".to_string(), "xterm-256color".to_string());
     pre_binding.insert("LANG".to_string(), "C.UTF-8".to_string());
@@ -1116,8 +1120,16 @@ pub(crate) fn assemble_session_environment(
         pre_binding.insert("PATH".to_string(), composed_path);
     }
 
+    for (key, value) in plugin_defaults {
+        if is_reserved_runtime_control(key) {
+            continue;
+        }
+        pre_binding.insert(key.clone(), value.clone());
+    }
+
     // 2. Capture exact restoration baseline for every overlay key from the
-    //    pre-binding view (never a second `std::env` read).
+    //    pre-binding view (never a second `std::env` read), so unbinding
+    //    restores the actual creation-time plugin/image/baseline default.
     let pre_binding_baseline: BTreeMap<String, Option<String>> = overlay
         .iter()
         .map(|(key, _)| (key.clone(), pre_binding.get(key).cloned()))
@@ -1126,6 +1138,16 @@ pub(crate) fn assemble_session_environment(
     // 3. Apply explicit Session Binding overlay on top of pre-binding view.
     let mut effective = pre_binding;
     for (key, value) in overlay {
+        effective.insert(key.clone(), value.clone());
+    }
+
+    // 3b. Apply typed pre-start extension derived ENV (excluding protected
+    //     runtime controls; caller already verified no silent override of
+    //     unrelated user overlay keys).
+    for (key, value) in plugin_derived {
+        if is_reserved_runtime_control(key) {
+            continue;
+        }
         effective.insert(key.clone(), value.clone());
     }
 
@@ -1575,8 +1597,15 @@ mod tests {
             ),
         ];
 
-        let assembled =
-            assemble_session_environment(&baseline, &image, &overlay, &runtime_controls, &[]);
+        let assembled = assemble_session_environment(
+            &baseline,
+            &image,
+            &[],
+            &overlay,
+            &[],
+            &runtime_controls,
+            &[],
+        );
 
         // Restoration baseline reflects exact pre-binding view (including image default & composed PATH!).
         assert_eq!(
@@ -1692,7 +1721,9 @@ mod tests {
         let assembled = assemble_session_environment(
             &baseline,
             &nession_sandbox::ImageRuntimeEnvironment::default(),
+            &[],
             &[("NESSION_MCP_TOKEN".to_string(), "bound-token".to_string())],
+            &[],
             &[],
             &[],
         );

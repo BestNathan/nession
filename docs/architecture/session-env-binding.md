@@ -418,16 +418,29 @@ Resolution precedence (evaluated once per Agent startup generation):
 5. `Unknown` with safe `$HOME` fallback and one bounded, value-free Agent-start
    diagnostic per generation.
 
-**Single environment assembly and restoration boundary.**
+**Single environment assembly and restoration boundary (#4800, #5238).**
 `assemble_session_environment` composes:
 
 ```text
 forced TERM/LANG < immutable sanitized AgentEnvironmentBaseline
   < image defaults & composed PATH prepend
+  < extension declarative native defaults (excluding protected controls)
   --- exact pre_binding_baseline captured here (no second std::env read) ---
-  < explicit Session Binding overlay
+  < explicit Session Binding overlay (can override ordinary plugin defaults)
+  < optional pre-start extension derived ENV (validated against final selection)
   < RuntimeControls (adapter, identity, fence, Claude, Sandbox — always last)
 ```
+
+Extension defaults are resolved once at Session creation from the attached
+`ExtensionRegistry` (`crates/nession-agent/src/extension.rs`) for both P2P and
+Server-relayed create entrypoints (including unbound Sessions). Explicit user
+overlays can override ordinary plugin defaults; unbinding restores the
+creation-time `pre_binding_baseline` (preserving the creation-time plugin
+default snapshot rather than falling back to stale global/daemon ENV). Attach
+never re-resolves extension contributions or mutates an existing Session, and
+plugin upgrades/disables apply to new Session generations only. See
+[extension-context-and-env.md](extension-context-and-env.md) for the extension
+data root and contribution ownership contract.
 
 `AgentSessionEnvironment::agent_variable` (#4080) reads from the same immutable
 baseline. Final effective target `HOME` is resolved after image defaults and

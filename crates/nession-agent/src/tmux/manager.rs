@@ -463,6 +463,10 @@ pub struct SessionManager {
     /// the Session's own context (#4729). Empty until the runtime configures
     /// it; the address then falls back to the bare Session name.
     agent_id: String,
+    /// Composed extension registry for declarative Session ENV contributions
+    /// and pre-start preparation (#5238). Set once at Agent startup; read-only
+    /// on Session creation and never consulted on attach.
+    extensions: Arc<std::sync::OnceLock<Arc<crate::extension::ExtensionRegistry>>>,
 }
 
 /// The result of one Session create.
@@ -519,7 +523,20 @@ impl SessionManager {
             server_url: String::new(),
             server_auth_token: nession_common::SecretString::new(String::new()),
             agent_id: String::new(),
+            extensions: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Attach the Agent's composed [`crate::extension::ExtensionRegistry`] once
+    /// at startup so every newly created Session resolves declarative extension
+    /// ENV defaults and pre-start preparation (#5238).
+    pub fn attach_extension_registry(&self, registry: Arc<crate::extension::ExtensionRegistry>) {
+        let _ = self.extensions.set(registry);
+    }
+
+    /// The attached extension registry, when composed by the Agent runtime.
+    pub fn extension_registry(&self) -> Option<&Arc<crate::extension::ExtensionRegistry>> {
+        self.extensions.get()
     }
 
     /// Create a `SessionManager` with a custom base directory for env binding
@@ -1434,20 +1451,71 @@ impl SessionManager {
             runtime_controls.extend(prepared.env().iter().cloned());
         }
 
-        // Single deterministic environment assembler (#4800):
+        // Single deterministic environment assembler (#4800, #5238):
         // immutable Agent baseline < image defaults & composed PATH <
-        // explicit Session overlay < RuntimeControls.
+        // extension native defaults < explicit Session overlay <
+        // extension pre-start derived ENV < RuntimeControls.
         // Captures exact pre-binding restoration values before overlay.
+        let (plugin_defaults, required_plugin_default_keys) = self
+            .extension_registry()
+            .map(|registry| {
+                let catalog = registry.session_env_catalog();
+                (
+                    catalog.native_default_pairs(),
+                    catalog.required_prestart_keys(),
+                )
+            })
+            .unwrap_or_default();
+
         let mut extra_masks: Vec<String> = Vec::new();
         if adapter.shell.as_deref() != Some("zsh") {
             // Non-zsh / unbound Session must never inherit a stale managed
             // ZDOTDIR from tmux's global environment.
             extra_masks.push("ZDOTDIR".to_string());
         }
+
+        // Pre-pass to compute the pre-RuntimeControls effective environment so
+        // optional extension pre-start preparation sees the final resolved
+        // selection (baseline < image < plugin defaults < explicit overlay).
+        let prepare_outcome = if let Some(registry) = self.extension_registry() {
+            let preview = crate::tmux::env_baseline::assemble_session_environment(
+                self.env.baseline(),
+                &image_environment,
+                &plugin_defaults,
+                &overlay.vars,
+                &[],
+                &[],
+                &extra_masks,
+            );
+            let prepare_request = nession_common::extension::SessionEnvPrepareRequest {
+                session_name: name.to_string(),
+                session_instance_id: instance_id.clone(),
+                working_dir: working_dir.to_string(),
+                is_sandbox: sandbox_prepared.is_some(),
+                effective_env: preview.env.into_iter().collect(),
+                user_overlay_keys: overlay.vars.iter().map(|(k, _)| k.clone()).collect(),
+            };
+            match registry.prepare_session_env(&prepare_request) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    if let Some(prepared) = sandbox_prepared.take() {
+                        let _ = prepared.abort();
+                    }
+                    return Err(error).with_context(|| {
+                        format!("extension pre-start environment preparation for session {name}")
+                    });
+                }
+            }
+        } else {
+            nession_common::extension::SessionEnvPrepareOutcome::default()
+        };
+
         let mut assembled = crate::tmux::env_baseline::assemble_session_environment(
             self.env.baseline(),
             &image_environment,
+            &plugin_defaults,
             &overlay.vars,
+            &prepare_outcome.derived_env,
             &runtime_controls,
             &extra_masks,
         );
@@ -1481,17 +1549,20 @@ impl SessionManager {
             Vec::new()
         };
 
-        // Required shell bootstrap, Sandbox, and Profile/overlay delivery must
-        // never fall back to post-start `send-keys export` (#4800). Bare
-        // unbound generic creates retain the SDK's proven legacy compatibility
-        // path (which still refuses retry on ambiguous stage-1 outcomes).
+        // Required shell bootstrap, Sandbox, Profile/overlay delivery, and
+        // required extension defaults/derived keys must never fall back to
+        // post-start `send-keys export` (#4800, #5238). Bare unbound generic
+        // creates without required plugin defaults retain the SDK's proven
+        // legacy compatibility path.
         let require_prestart_env = binding.is_some()
             || sandbox_prepared.is_some()
             || adapter.supported
-            || !overlay.vars.is_empty();
+            || !overlay.vars.is_empty()
+            || !required_plugin_default_keys.is_empty()
+            || !prepare_outcome.required_keys.is_empty();
 
         // Required future-pane Session environment keys when pre-start
-        // contract is required (#4800).
+        // contract is required (#4800, #5238).
         let mut required_session_env_keys: Vec<String> = Vec::new();
         if require_prestart_env {
             required_session_env_keys.extend([
@@ -1508,6 +1579,12 @@ impl SessionManager {
                 required_session_env_keys.push(key.clone());
             }
             for (key, _) in &overlay.vars {
+                required_session_env_keys.push(key.clone());
+            }
+            for key in &required_plugin_default_keys {
+                required_session_env_keys.push(key.clone());
+            }
+            for key in &prepare_outcome.required_keys {
                 required_session_env_keys.push(key.clone());
             }
         }
@@ -4620,5 +4697,169 @@ mod parent_create_tests {
             );
         }
         assert!(!live(&mgr, name).await, "no Session may be created");
+    }
+}
+
+/// #5238 SC-03: real isolated tmux Sessions receive declarative extension ENV
+/// defaults before the first shell (including unbound Sessions), allow explicit
+/// user overlay overrides, restore the creation-time plugin default on unbind,
+/// and isolate generations without cross-Session contamination.
+#[cfg(test)]
+mod extension_env_create_tests {
+    use super::*;
+    use crate::extension::ExtensionRegistry;
+    use crate::test_support::TestSession;
+    use nession_agy::agent::{
+        AgyAgentExtension, AGY_ACCOUNT_ENV_KEY, AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT,
+        AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY,
+    };
+    use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSnapshot, EnvSource};
+
+    async fn tmux_available() -> bool {
+        !crate::tmux::util::tmux_version().await.is_empty()
+    }
+
+    fn manager_with_agy_registry(dir: &std::path::Path) -> Arc<SessionManager> {
+        let mgr = Arc::new(SessionManager::new().with_env_state_dir(dir.join("env-bindings")));
+        let mut alloc = nession_common::paths::ExtensionDataRootAllocator::with_plugins_root(
+            dir.join("plugins"),
+        );
+        let ctx = alloc.allocate("agy").expect("allocate agy plugin root");
+        let agy = Arc::new(AgyAgentExtension::with_extension_context(
+            Arc::new(crate::agy_session_context::TmuxAgySessionContext::new(
+                Arc::clone(&mgr),
+            )),
+            ctx,
+        ));
+        let registry = Arc::new(
+            ExtensionRegistry::new("test-agent", vec![Box::new(agy)], vec![])
+                .expect("compose AGY extension registry"),
+        );
+        // Verify AGY catalog declarations are registered without requiring the `agy` binary.
+        let catalog = registry.session_env_catalog();
+        assert!(catalog
+            .native_defaults
+            .iter()
+            .any(|d| d.key == AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY
+                && d.value == AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT
+                && d.required_prestart));
+        assert!(catalog
+            .user_configs
+            .iter()
+            .any(|c| c.key == AGY_ACCOUNT_ENV_KEY && c.owner == "agy"));
+        mgr.attach_extension_registry(registry);
+        mgr
+    }
+
+    #[tokio::test]
+    async fn sc03_unbound_override_unbind_restore_and_generation_isolation() {
+        if !tmux_available().await {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = manager_with_agy_registry(dir.path());
+
+        // 1. Unbound new Session receives AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 pre-start.
+        let s_unbound = TestSession::new("ext-unbound");
+        mgr.create_session(s_unbound.name(), 80, 24, "/tmp", &[])
+            .await
+            .expect("create unbound session with AGY default");
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_environment(s_unbound.name(), AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT),
+            "unbound session must inherit extension native default"
+        );
+
+        // 2. Bound Session with explicit user override overrides plugin default,
+        //    and unbinding restores the creation-time plugin default (`1`), not absent.
+        let s_bound = TestSession::new("ext-bound");
+        let profile_ref = SessionEnvProfile {
+            profile: EnvFileRef {
+                name: "override.env".to_string(),
+                source: EnvSource::Server,
+                agent_id: None,
+            },
+            phase: "create".to_string(),
+            content_hash: None,
+        };
+        let snapshot = EnvSnapshot {
+            name: "override.env".to_string(),
+            source: EnvSource::Server,
+            agent_id: None,
+            vars: vec![(
+                AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY.to_string(),
+                "0".to_string(),
+            )],
+            warnings: vec![],
+        };
+        mgr.create_session_with_binding(
+            s_bound.name(),
+            80,
+            24,
+            "/tmp",
+            SessionBindingInput {
+                revision: 1,
+                profiles: &[profile_ref],
+                snapshots: &[snapshot],
+            },
+        )
+        .await
+        .expect("create bound session overriding plugin default");
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_environment(s_bound.name(), AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("0"),
+            "explicit user overlay must override ordinary plugin default"
+        );
+
+        // Unbind (apply empty binding rev 2): must restore creation-time plugin default `1`!
+        mgr.env()
+            .apply_binding(s_bound.name(), 2, &[], &[])
+            .await
+            .expect("unbind session");
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_environment(s_bound.name(), AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT),
+            "unbinding must restore creation-time plugin default, not unset"
+        );
+
+        // 3. Another manager without the AGY extension creates a separate generation
+        //    without cross-Session contamination.
+        let mgr_plain = SessionManager::new().with_env_state_dir(dir.path().join("plain-bindings"));
+        let s_plain = TestSession::new("ext-plain");
+        mgr_plain
+            .create_session(s_plain.name(), 80, 24, "/tmp", &[])
+            .await
+            .expect("create plain session without extension");
+        assert_eq!(
+            mgr_plain
+                .sdk_ops()
+                .show_environment(s_plain.name(), AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY)
+                .await
+                .unwrap(),
+            None,
+            "session without extension must not receive plugin default"
+        );
+        // Existing unbound session still keeps its creation-time default untouched.
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_environment(s_unbound.name(), AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT)
+        );
     }
 }
