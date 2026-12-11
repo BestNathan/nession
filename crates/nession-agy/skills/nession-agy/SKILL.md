@@ -19,21 +19,22 @@ owning Agent          the Nession Agent node that executes every call
 ```
 
 - **Owning Agent**: Every Tool requires explicit `agent_id` and `session_id` (`agent_id:session_name`). Foreign targets are rejected immediately; nothing falls back to another Agent.
-- **User-owned authentication**: Authentication and credential storage are exclusively AGY/user-owned. Nession has no AGY auth module, login/logout Tool, credential store probe, or Profile registry.
+- **User-owned local OAuth credentials (#5239)**: Native OAuth and token refresh remain exclusively AGY-owned. The AGY extension injects `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for new Sessions via `#5238`, manages explicit local user-owned account roots under `$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`, and resolves `NESSION_AGY_ACCOUNT` fail-closed only when native directory ENV isolation is empirically proven. No OAuth reimplementation, login/token-export Tool, wrapper, alias, HOME rewrite, or cross-Agent credential sync exists.
 - **Session execution context**: Discovery and read-only queries run in the Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context — never falling back to the Agent daemon's `PATH` or `HOME`.
 - **Conversation & binding**: A `cwd`, latest transcript file, or native `active` status column never proves live binding. Live binding requires authoritative Hook evidence correlated to the Session's immutable `instance_id` and live process.
 
 ## Capability boundary
 
-The AGY capability currently exposes exactly three read-only MCP Tools. Read the advertised schema; do not assume unadvertised control or authentication Tools exist.
+The AGY capability currently exposes four typed MCP Tools. Read the advertised schema; do not assume unadvertised control, login, or token-export Tools exist.
 
 | Tool | What it actually does |
 |---|---|
 | `nession_agy_status` | Observe Session-scoped `agy` availability, probed CLI capabilities, live process state, activity, and fail-closed binding |
+| `nession_agy_accounts` | List, explicitly enroll, reconcile, or remove local user-owned AGY accounts on this Agent (bounded non-secret metadata only; refuses removing in-use accounts) |
 | `nession_agy_list_conversations` | List native AGY conversations (via `agy conversations list` or auxiliary `history.jsonl`) with explicit completeness and binding state |
 | `nession_agy_get_conversation` | Read semantic conversation messages for one explicitly addressed `conversation_id` with cursor pagination, provenance, and completeness |
 
-No credential, OAuth, Profile, or generic terminal-scraping Tools exist. Conditional ACP write/control operations are gated on proven TUI/ACP co-presence ownership and are not exposed as unverified Tools.
+No OAuth, login, token-export, or generic terminal-scraping Tools exist. Conditional ACP write/control operations are gated on proven TUI/ACP co-presence ownership and are not exposed as unverified Tools.
 
 ## References
 

@@ -1,15 +1,17 @@
-//! Typed MCP Tools contributed by the Antigravity CLI (`agy`) Extension (#4873 P2 / SC-06).
+//! Typed MCP Tools contributed by the Antigravity CLI (`agy`) Extension (#4873, #5239).
 //!
 //! One flat file per Tool, named identically to the MCP Tool:
 //! - `nession_agy_status`
+//! - `nession_agy_accounts`
 //! - `nession_agy_list_conversations`
 //! - `nession_agy_get_conversation`
 //!
 //! Every Tool delegates to the Agent's existing `AgyAgentExtension` Protocol Unit
 //! handlers (zero duplicate parsers, zero ACP launch, zero stdio MCP execution,
-//! zero credential/auth mutation Tools). Catalog membership is completely
+//! zero OAuth/login/token-export Tools). Catalog membership is completely
 //! independent of live Session/process activity.
 
+pub mod nession_agy_accounts;
 pub mod nession_agy_get_conversation;
 pub mod nession_agy_list_conversations;
 pub mod nession_agy_status;
@@ -88,6 +90,10 @@ impl McpToolProvider for AgyToolProvider {
                 self.local_agent_id.clone(),
                 Arc::clone(&self.extension),
             )),
+            Arc::new(nession_agy_accounts::NessionAgyAccounts::new(
+                self.local_agent_id.clone(),
+                Arc::clone(&self.extension),
+            )),
             Arc::new(
                 nession_agy_list_conversations::NessionAgyListConversations::new(
                     self.local_agent_id.clone(),
@@ -132,6 +138,7 @@ mod tests {
             names,
             BTreeSet::from([
                 nession_agy_status::NAME.to_string(),
+                nession_agy_accounts::NAME.to_string(),
                 nession_agy_list_conversations::NAME.to_string(),
                 nession_agy_get_conversation::NAME.to_string(),
             ])
@@ -160,6 +167,7 @@ mod tests {
     fn shipped_skill_mentions_only_advertised_agy_tools() {
         let advertised: BTreeSet<&str> = BTreeSet::from([
             nession_agy_status::NAME,
+            nession_agy_accounts::NAME,
             nession_agy_list_conversations::NAME,
             nession_agy_get_conversation::NAME,
         ]);
