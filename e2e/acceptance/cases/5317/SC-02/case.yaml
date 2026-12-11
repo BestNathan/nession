@@ -5,5 +5,5 @@ stage: post-merge
 runtime: full-stack-local
 verifiers:
   - type: runtime
-    entry: verify-missing.cjs
+    entry: verify.cjs
 result_policy: all-pass
