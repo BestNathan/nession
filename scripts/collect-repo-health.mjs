@@ -107,11 +107,21 @@ const hash = data => createHash('sha256').update(data).digest('hex');
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const timestamp = s => typeof s === 'string' && Number.isFinite(Date.parse(s));
 
+// A failed observation is not a failed Gate. Preserve only bounded numeric
+// diagnostics in the short-lived producer artifact, never raw test stdout.
+export function cargoReportDiagnostics(text, inventory) {
+  const matches = [...stripAnsi(text).matchAll(
+    /^test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;\s+\d+ measured;\s+(\d+) filtered out/gm)];
+  return {matches, diagnostic:{
+    expected_targets:positive(inventory?.target_count)?inventory.target_count:null,
+    observed_summaries:matches.length,
+    filtered_targets:matches.filter(m=>Number(m[4])!==0).length,
+  }};
+}
 export function parseCargoReport(text, inventory, rc) {
   assert.equal(inventory?.schema, 'nession.rust-test-route.v1');
   assert.ok(positive(inventory.target_count));
-  const matches = [...stripAnsi(text).matchAll(
-    /^test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;\s+\d+ measured;\s+(\d+) filtered out/gm)];
+  const {matches}=cargoReportDiagnostics(text,inventory);
   assert.equal(matches.length, inventory.target_count, 'incomplete Rust target execution');
   assert.ok(matches.every(m => Number(m[4]) === 0), 'filtered Rust execution');
   const sums = [1,2,3].map(i => matches.reduce((n,m) => n+Number(m[i]),0));
@@ -148,12 +158,15 @@ function emit(key,report,inventory,rc,out) {
   const result={schema_version:1,repository:REPO,gate_id:key,scope:'full',source_sha,run_id,run_attempt,
     measured_at:new Date().toISOString(),outcome:rc===0?'success':'failure',
     completeness:'unavailable',report_digest:null,value:null};
+  let rustDiagnostic;
   try {
     const bytes=bounded(report);
     if(key.startsWith('rust-test-')){
       const inv=JSON.parse(bounded(inventory,1024*1024));
       assert.equal(inv.mode,key==='rust-test-unit'?'unit':'integration');
-      result.value=parseCargoReport(bytes.toString('utf8'),inv,rc);
+      const output=bytes.toString('utf8');
+      rustDiagnostic=cargoReportDiagnostics(output,inv).diagnostic;
+      result.value=parseCargoReport(output,inv,rc);
     }else if(key.startsWith('web-test-')){
       result.value=parseVitestReport(JSON.parse(bytes),rc);
     }else if(key==='rust-coverage'){
@@ -170,6 +183,7 @@ function emit(key,report,inventory,rc,out) {
     assert.ok(validSample(result,key),'invalid normalized measurement');
   }catch(error){
     result.value=null;result.report_digest=null;result.completeness='unavailable';
+    if(rustDiagnostic)result.diagnostic={kind:'rust_route_summary',...rustDiagnostic};
     console.warn('Repository health report unavailable for '+key+': '+error.message.slice(0,180));
   }
   mkdirSync(dirname(resolve(out)),{recursive:true});
@@ -258,6 +272,9 @@ function selfTest(){
   const row='test result: ok. 10 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out';
   assert.deepEqual(parseCargoReport(row+'\n'+row,inv,0),execution(20,0,4));
   assert.throws(()=>parseCargoReport(row,inv,0),/incomplete/);
+  assert.deepEqual(cargoReportDiagnostics(row,inv).diagnostic,{expected_targets:2,observed_summaries:1,filtered_targets:0});
+  assert.deepEqual(cargoReportDiagnostics(row.replace('0 filtered','1 filtered')+'\n'+row,inv).diagnostic,
+    {expected_targets:2,observed_summaries:2,filtered_targets:1});
   assert.throws(()=>parseCargoReport(row.replace('0 filtered','1 filtered')+'\n'+row,inv,0),/filtered/);
   assert.deepEqual(parseCargoReport(row+'\n'+row.replace('ok. 10 passed; 0 failed','FAILED. 9 passed; 1 failed'),inv,101),execution(19,1,4));
   const web={numTotalTests:2,numPassedTests:1,numFailedTests:1,success:false,testResults:[{assertionResults:[{},{}]}]};
