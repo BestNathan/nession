@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 function fail(message, fix) {
@@ -26,35 +26,8 @@ export function execution(passed, failed, skipped) {
   };
 }
 
-function unavailableCoverage(reason, includeCrates = false) {
-  return {
-    status: 'unavailable',
-    reason,
-    lines: { covered: null, total: null, rate: null },
-    ...(includeCrates ? { crates: {} } : {}),
-  };
-}
-
 function stripAnsi(text) {
   return text.replace(/\u001b\[[0-9;]*m/g, '');
-}
-
-function parseCargoSummaries(text) {
-  text = stripAnsi(text);
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
-  let matches = 0;
-  for (const match of text.matchAll(
-    /test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;/g,
-  )) {
-    passed += Number(match[1]);
-    failed += Number(match[2]);
-    skipped += Number(match[3]);
-    matches += 1;
-  }
-  if (matches === 0) return null;
-  return execution(passed, failed, skipped);
 }
 
 function rustThresholds() {
@@ -230,6 +203,21 @@ export function validSample(s,key){
     return true;
   }catch{return false;}
 }
+// Strip all undeclared fields from persisted measurements. Artifacts are
+// data-only and must never become a channel for arbitrary public text.
+export function canonicalSample(s,key){
+  const v=s.value;
+  const value=key.endsWith('coverage')?{
+    lines:lineCounts(v.lines.covered,v.lines.total),definition:v.definition,
+    ...(key==='rust-coverage'?{crates:Object.fromEntries(Object.entries(v.crates).map(([id,c])=>[id,{
+      lines:lineCounts(c.lines.covered,c.lines.total),threshold:c.threshold
+    }]))}:{})
+  }:execution(v.passed,v.failed,v.skipped);
+  return {schema_version:1,repository:REPO,gate_id:key,scope:'full',source_sha:s.source_sha,
+    workflow_id:s.workflow_id,run_id:s.run_id,run_attempt:s.run_attempt,job_id:s.job_id,
+    ...(positive(s.artifact_id)?{artifact_id:s.artifact_id}:{}),measured_at:s.measured_at,
+    outcome:s.outcome,completeness:'complete',report_digest:s.report_digest,value};
+}
 export function ancestor(a,b){
   if(!SHA.test(a??'')||!SHA.test(b??''))return false;
   try{execFileSync('git',['merge-base','--is-ancestor',a,b],{stdio:'ignore'});return true;}
@@ -249,14 +237,17 @@ export function mergeHealth(previous,candidates,main,isAncestor=ancestor){
   for(const key of KEYS){
     const old=previous?.[key]?.sample,next=candidates?.[key]?.sample;
     const valid=x=>validSample(x,key)&&positive(x.workflow_id)&&positive(x.job_id)&&isAncestor(x.source_sha,main);
-    let sample=valid(old)?old:null;
-    if(valid(next)&&newer(next,sample,isAncestor))sample=next;
+    let sample=valid(old)?canonicalSample(old,key):null;
+    if(valid(next)&&newer(next,sample,isAncestor))sample=canonicalSample(next,key);
     const oldAttempt=previous?.[key]?.latest_attempt,nextAttempt=candidates?.[key]?.latest_attempt;
     const validAttempt=x=>x&&SHA.test(x.source_sha??'')&&isAncestor(x.source_sha,main)&&
       positive(x.run_id)&&positive(x.run_attempt)&&timestamp(x.measured_at)&&
       ['success','failure','cancelled','timed_out','skipped','neutral','action_required','startup_failure'].includes(x.outcome);
     let latest_attempt=validAttempt(oldAttempt)?oldAttempt:null;
     if(validAttempt(nextAttempt)&&newer(nextAttempt,latest_attempt,isAncestor))latest_attempt=nextAttempt;
+    if(latest_attempt)latest_attempt={source_sha:latest_attempt.source_sha,run_id:latest_attempt.run_id,run_attempt:latest_attempt.run_attempt,
+      workflow_id:positive(latest_attempt.workflow_id)?latest_attempt.workflow_id:null,job_id:positive(latest_attempt.job_id)?latest_attempt.job_id:null,
+      measured_at:latest_attempt.measured_at,outcome:latest_attempt.outcome};
     result[key]={status:sample?(sample.source_sha===main?'fresh':'stale'):'unavailable',sample,latest_attempt,
       discovery:candidates?.[key]?.discovery==='complete'?'complete':'incomplete'};
   }
@@ -284,6 +275,7 @@ function selfTest(){
   assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,source_sha:b,run_id:2}}},b,isAncestor)['rust-test-unit'].status,'fresh');
   assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,repository:'foreign/repo'}}},b,isAncestor)['rust-test-unit'].sample.run_id,1);
   assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,source_sha:'f'.repeat(40)}}},b,isAncestor)['rust-test-unit'].sample.source_sha,a);
+  assert.equal(mergeHealth({}, {'rust-test-unit':{sample:{...sample,secret:'do not publish'}}},a,isAncestor)['rust-test-unit'].sample.secret,undefined);
   console.log('Repository health report and latest snapshot self-tests passed');
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){

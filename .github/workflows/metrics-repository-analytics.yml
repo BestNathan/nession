@@ -48,35 +48,8 @@ jobs:
         run: node scripts/metrics-replay-source.mjs authorize
       - name: Install locked parser dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
-      - name: Verify native grammar and collector fixtures
-        run: |
-          ./gates/run repo-metrics-selftest
-          node --test scripts/repository-analytics/native-parser-check.mjs
-      # Benchmark evidence belongs to the periodic scheduled lane. An owner
-      # replay exists to recover a dropped publication wake, not to repeat the
-      # expensive multi-run benchmark.
-      - name: Isolated performance and determinism benchmark
-        if: github.event_name == 'schedule'
-        run: |
-          set -euo pipefail
-          # The benchmark day is deterministic for the source SHA, never the
-          # workflow clock: the committer day in the records timezone minus one.
-          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
-          bench_to="$(date -u -d "$day -1 day" +%F)"
-          node scripts/repository-analytics/benchmark.mjs \
-            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
-            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
-            --to "$bench_to" --runs 3 \
-            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
-            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
-      - name: Preserve benchmark evidence
-        if: always() && github.event_name == 'schedule'
-        uses: actions/upload-artifact@v4
-        with:
-          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/repository-analytics-benchmark.json
-          if-no-files-found: ignore
-          retention-days: 14
+      # Native grammar fixtures and benchmarks are owned by the impacted CI
+      # validation path, never by the scheduled analytics projection.
       - name: Prepare missing closed days from pinned Git objects
         id: prepare
         run: |
