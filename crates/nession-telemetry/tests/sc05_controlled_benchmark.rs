@@ -10,7 +10,7 @@
 //!   4. `candidate_stalled_otlp` (loopback stalled OTLP receiver -> bounded drops)
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
@@ -482,8 +482,19 @@ async fn sc05_controlled_baseline_and_candidate_benchmark() {
         Ok(json) => json,
         Err(err) => panic!("serialize benchmark report: {err}"),
     };
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target").to_owned());
+    // `CARGO_MANIFEST_DIR` is `<workspace>/crates/nession-telemetry`; the
+    // workspace target directory is the child of its second ancestor. This is
+    // a build output, never a checked-in test input.
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+            manifest_dir
+                .ancestors()
+                .nth(2)
+                .unwrap_or(manifest_dir)
+                .join("target")
+        });
     let report_path = Path::new(&target_dir).join("telemetry-sc05-benchmark.json");
     if let Some(parent) = report_path.parent() {
         let _ = std::fs::create_dir_all(parent);
