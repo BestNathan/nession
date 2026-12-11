@@ -137,6 +137,25 @@ export async function evaluateTrustedIssueEnvironmentAdmission({ sourceRoot, pul
   return decision;
 }
 
+// The live admission Gate succeeds only when the evaluated decision accepts
+// the exact head. `pending`/`fail` describe a denial, so the adapter must
+// exit non-zero for them (and for any unknown decision) or a denial would be
+// indistinguishable from acceptance to the workflow, branch protection and
+// credential-free readbacks.
+export function admissionExitCode(decision) {
+  return decision?.status === 'pass' || decision?.status === 'not_required' ? 0 : 1;
+}
+
+export async function runAdmissionCli({
+  sourceRoot, number, expectedHead, get,
+  log = line => console.log(line),
+  evaluate = evaluateTrustedIssueEnvironmentAdmission,
+}) {
+  const decision = await evaluate({ sourceRoot, pullNumber: Number(number), expectedHead, get });
+  log(JSON.stringify(decision));
+  return admissionExitCode(decision);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [sourceRoot, number, expectedHead, ...extra] = process.argv.slice(2);
@@ -145,10 +164,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     check(process.env.GITHUB_REPOSITORY === REPOSITORY && process.env.GITHUB_REF === 'refs/heads/main',
       'Issue deployment proof requires the trusted canonical main workflow');
     const get = githubFetcher(process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN, { repository: REPOSITORY });
-    const decision = await evaluateTrustedIssueEnvironmentAdmission({
-      sourceRoot, pullNumber: Number(number), expectedHead, get,
-    });
-    console.log(JSON.stringify(decision));
+    process.exitCode = await runAdmissionCli({ sourceRoot, number, expectedHead, get });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
