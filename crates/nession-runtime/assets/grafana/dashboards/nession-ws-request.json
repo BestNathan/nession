@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 39,
+  "uid": "nession-ws-request",
+  "title": "Nession WS Runtime — Request",
+  "tags": ["nession", "ws-runtime", "request"],
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Accepted admissions",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_admission_accepted_total{domain=\"request\"}[5m]))", "legendFormat": "accepted/s" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Refused admissions",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_admission_refused_total{domain=\"request\"}[5m]))", "legendFormat": "refused/s" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Admissions that waited",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_admission_waited_total[5m]))", "legendFormat": "waited/s" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Request duration p95",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ms", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "histogram_quantile(0.95, sum by (le) (rate(ws_request_duration_milliseconds_bucket[5m])))", "legendFormat": "p95 ms" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Active tasks",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(ws_task_active)", "legendFormat": "active" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Retained task records",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "max(ws_task_retained)", "legendFormat": "retained" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Task panics",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_task_panicked_total[5m]))", "legendFormat": "panics/s" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Pending outcomes",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_pending_outcome_total[5m]))", "legendFormat": "outcomes/s" }
+      ]
+    }
+  ]
+}

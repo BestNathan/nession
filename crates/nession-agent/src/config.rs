@@ -740,6 +740,10 @@ pub struct AgentConfig {
     /// Git capability execution budget (#4456).
     #[serde(default)]
     pub git: GitConfig,
+    /// Optional shared OpenTelemetry runtime telemetry (`#4505`).
+    /// Disabled by default (`enabled = false`): zero background tasks or egress.
+    #[serde(default)]
+    pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
 }
 
 impl Default for AgentConfig {
@@ -781,6 +785,7 @@ impl Default for AgentConfig {
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
             git: GitConfig::default(),
+            telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
         }
     }
 }
@@ -820,6 +825,9 @@ impl AgentConfig {
                 }
             }
         }
+        self.telemetry
+            .apply_env_overrides_with(&get)
+            .map_err(|e| anyhow::anyhow!("invalid telemetry environment override: {e}"))?;
         Ok(())
     }
 
@@ -830,6 +838,13 @@ impl AgentConfig {
         self.tmux.discovery.validate()?;
         self.git.validate()?;
         self.session_env.validate()?;
+        self.telemetry
+            .validate(
+                nession_telemetry::ServiceRole::Agent,
+                env!("CARGO_PKG_VERSION"),
+                &[],
+            )
+            .map_err(|e| anyhow::anyhow!("invalid [telemetry] configuration: {e}"))?;
         if let Some(raw) = &self.server_ca_path {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {

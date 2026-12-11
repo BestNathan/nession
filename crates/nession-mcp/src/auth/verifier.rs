@@ -303,6 +303,8 @@ pub struct OAuthResourceAuthorizer {
     pub expected_resource: String,
     /// Public RFC 9728 Protected Resource Metadata URL for `WWW-Authenticate`.
     pub resource_metadata_url: String,
+    /// Optional bounded OAuth telemetry handle (`#4505` SC-05).
+    pub telemetry: crate::oauth::OAuthTelemetry,
 }
 
 /// `WWW-Authenticate` header value to emit on 401/403 responses.
@@ -473,6 +475,10 @@ impl RequestAuthorizer {
                     &oauth.expected_resource,
                     now_unix,
                 ) else {
+                    oauth.telemetry.record_mcp_verify(
+                        crate::oauth::OAuthTokenResult::Error,
+                        crate::oauth::OAuthErrorClass::InvalidToken,
+                    );
                     return AccessAuthOutcome::Unauthorized(invalid_challenge());
                 };
                 match authorize_mcp_access(
@@ -482,6 +488,10 @@ impl RequestAuthorizer {
                     AuthMethod::OAuthJwt,
                 ) {
                     PolicyDecision::Allow(effective_permissions) => {
+                        oauth.telemetry.record_mcp_verify(
+                            crate::oauth::OAuthTokenResult::Success,
+                            crate::oauth::OAuthErrorClass::None,
+                        );
                         AccessAuthOutcome::Authorized(AuthContext {
                             principal_id: verified.principal_id,
                             principal_kind: verified.principal_kind,
@@ -493,12 +503,22 @@ impl RequestAuthorizer {
                             effective_permissions,
                         })
                     }
-                    PolicyDecision::DenyInsufficientScope => AccessAuthOutcome::Forbidden(
-                        WwwAuthenticateChallenge::oauth_insufficient_scope(
-                            &oauth.resource_metadata_url,
-                        ),
-                    ),
+                    PolicyDecision::DenyInsufficientScope => {
+                        oauth.telemetry.record_mcp_verify(
+                            crate::oauth::OAuthTokenResult::Error,
+                            crate::oauth::OAuthErrorClass::InsufficientScope,
+                        );
+                        AccessAuthOutcome::Forbidden(
+                            WwwAuthenticateChallenge::oauth_insufficient_scope(
+                                &oauth.resource_metadata_url,
+                            ),
+                        )
+                    }
                     PolicyDecision::DenyUnauthorized => {
+                        oauth.telemetry.record_mcp_verify(
+                            crate::oauth::OAuthTokenResult::Error,
+                            crate::oauth::OAuthErrorClass::InvalidToken,
+                        );
                         AccessAuthOutcome::Unauthorized(invalid_challenge())
                     }
                 }

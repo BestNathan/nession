@@ -1,11 +1,12 @@
 //! The Agent's adapter from provider telemetry events to the canonical metric
-//! contract (#4459).
+//! contract (`#4459` / `#4505`).
 //!
 //! `nession-git` and `nession-github` deliberately do not link
-//! `nession-runtime`. They emit closed-enum events through their own observer
-//! traits; this adapter — composed by the Agent, which already links both the
-//! providers and the runtime — translates them into [`Labels`] and records them
-//! through the existing optional sink.
+//! `nession-runtime` or `nession-telemetry`. They emit closed-enum events
+//! through their own observer traits; this adapter — composed by the Agent —
+//! translates them into bounded attributes and records them through the shared
+//! native [`nession_telemetry::Telemetry`] SDK (`nession.git.capability` scope)
+//! with zero duplicate emission.
 //!
 //! Every translation is an exhaustive `match` on the provider enum, so adding a
 //! provider operation without a metric label is a compile error rather than a
@@ -26,6 +27,186 @@ use nession_runtime::metrics::{
     self, CommandClass as MetricCommandClass, Labels, LayerKind, OperationKind, ReasonKind,
     ResultKind,
 };
+use nession_telemetry::{
+    ClassSet, Counter, Gauge, Histogram, InstrumentDecl, InstrumentKind, InstrumentUnit, KeyValue,
+    ScopeSpec, SignalSet, Telemetry, TelemetryClass, TelemetryError,
+};
+
+/// Canonical OpenTelemetry instrumentation scope name for Git/GitHub Capability V2 (`#4459` / `#4505`).
+pub const GIT_CAPABILITY_SCOPE_NAME: &str = "nession.git.capability";
+
+/// Build the canonical [`ScopeSpec`] for `nession.git.capability` (`ClassSet = [business]`).
+pub fn git_capability_scope_spec() -> ScopeSpec {
+    ScopeSpec::new(
+        GIT_CAPABILITY_SCOPE_NAME,
+        env!("CARGO_PKG_VERSION"),
+        ClassSet::single(TelemetryClass::business()),
+        SignalSet::ALL,
+    )
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_requests_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "Git business requests answered, by bounded operation and result",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_request_duration_seconds",
+        InstrumentKind::Histogram,
+        InstrumentUnit::Second,
+        "Git business request duration, in seconds",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_subprocess_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "actual git child invocations, by bounded command class and result",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_subprocess_active",
+        InstrumentKind::Gauge,
+        InstrumentUnit::Count,
+        "git children currently running, reported at each start and finish",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_subprocess_duration_seconds",
+        InstrumentKind::Histogram,
+        InstrumentUnit::Second,
+        "git child invocation duration, in seconds",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_admission_rejected_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "Git requests rejected before execution, by bounded reason",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_query_coalesced_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "Git queries served by an in-flight coalescing layer, by layer",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_mutation_conflicts_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "Git mutations refused by a precondition or external-change conflict, by reason",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_github_cache_requests_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "GitHub read cache outcomes, by bounded result (hit/miss)",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_github_api_requests_total",
+        InstrumentKind::Counter,
+        InstrumentUnit::Count,
+        "GitHub API requests, by bounded operation and result",
+    ))
+    .with_instrument(InstrumentDecl::new(
+        "nession_git_github_api_duration_seconds",
+        InstrumentKind::Histogram,
+        InstrumentUnit::Second,
+        "GitHub API request duration, in seconds",
+    ))
+}
+
+#[derive(Debug)]
+struct NativeGitInstruments {
+    requests_total: Counter<u64>,
+    request_duration_seconds: Histogram<f64>,
+    subprocess_total: Counter<u64>,
+    subprocess_active: Gauge<f64>,
+    subprocess_duration_seconds: Histogram<f64>,
+    admission_rejected_total: Counter<u64>,
+    query_coalesced_total: Counter<u64>,
+    mutation_conflicts_total: Counter<u64>,
+    github_cache_requests_total: Counter<u64>,
+    github_api_requests_total: Counter<u64>,
+    github_api_duration_seconds: Histogram<f64>,
+}
+
+impl NativeGitInstruments {
+    fn new(telemetry: &Telemetry) -> Result<Self, TelemetryError> {
+        let meter = telemetry.meter(GIT_CAPABILITY_SCOPE_NAME)?;
+        Ok(Self {
+            requests_total: meter
+                .u64_counter("nession_git_requests_total")
+                .with_unit("1")
+                .with_description("Git business requests answered, by bounded operation and result")
+                .build(),
+            request_duration_seconds: meter
+                .f64_histogram("nession_git_request_duration_seconds")
+                .with_unit("s")
+                .with_description("Git business request duration, in seconds")
+                .build(),
+            subprocess_total: meter
+                .u64_counter("nession_git_subprocess_total")
+                .with_unit("1")
+                .with_description(
+                    "actual git child invocations, by bounded command class and result",
+                )
+                .build(),
+            subprocess_active: meter
+                .f64_gauge("nession_git_subprocess_active")
+                .with_unit("1")
+                .with_description(
+                    "git children currently running, reported at each start and finish",
+                )
+                .build(),
+            subprocess_duration_seconds: meter
+                .f64_histogram("nession_git_subprocess_duration_seconds")
+                .with_unit("s")
+                .with_description("git child invocation duration, in seconds")
+                .build(),
+            admission_rejected_total: meter
+                .u64_counter("nession_git_admission_rejected_total")
+                .with_unit("1")
+                .with_description("Git requests rejected before execution, by bounded reason")
+                .build(),
+            query_coalesced_total: meter
+                .u64_counter("nession_git_query_coalesced_total")
+                .with_unit("1")
+                .with_description(
+                    "Git queries served by an in-flight coalescing layer, by layer",
+                )
+                .build(),
+            mutation_conflicts_total: meter
+                .u64_counter("nession_git_mutation_conflicts_total")
+                .with_unit("1")
+                .with_description(
+                    "Git mutations refused by a precondition or external-change conflict, by reason",
+                )
+                .build(),
+            github_cache_requests_total: meter
+                .u64_counter("nession_git_github_cache_requests_total")
+                .with_unit("1")
+                .with_description("GitHub read cache outcomes, by bounded result (hit/miss)")
+                .build(),
+            github_api_requests_total: meter
+                .u64_counter("nession_git_github_api_requests_total")
+                .with_unit("1")
+                .with_description("GitHub API requests, by bounded operation and result")
+                .build(),
+            github_api_duration_seconds: meter
+                .f64_histogram("nession_git_github_api_duration_seconds")
+                .with_unit("s")
+                .with_description("GitHub API request duration, in seconds")
+                .build(),
+        })
+    }
+}
+
+#[derive(Debug)]
+enum GitTelemetryBackend {
+    /// Production path (`#4505`): records exclusively through the shared native
+    /// OpenTelemetry SDK (`nession.git.capability` scope).
+    Native(NativeGitInstruments),
+    /// Disabled telemetry path: zero-cost no-op.
+    Noop,
+    /// Legacy fallback for pre-#4505 `nession_runtime::metrics::MetricSink` fixtures.
+    LegacyRuntimeSink,
+}
 
 /// One adapter instance per Agent. The active-child gauge is a process fact,
 /// so the adapter owns its count; `record` emits the current value at each
@@ -36,15 +217,48 @@ use nession_runtime::metrics::{
 /// emitted sample stale (a start records 1 after another operation already
 /// recorded 0). The lock is held only for an atomic update and one
 /// non-blocking sink call; it is not on any Git command's critical path.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RuntimeGitTelemetry {
     active_children: AtomicI64,
     gauge_order: Mutex<()>,
+    backend: GitTelemetryBackend,
+}
+
+impl Default for RuntimeGitTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RuntimeGitTelemetry {
+    /// Construct a legacy `nession_runtime::metrics` sink adapter (used by
+    /// historical `#4459` baseline fixtures). Production Agent composition uses
+    /// [`Self::with_telemetry`].
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            active_children: AtomicI64::new(0),
+            gauge_order: Mutex::new(()),
+            backend: GitTelemetryBackend::LegacyRuntimeSink,
+        }
+    }
+
+    /// Construct the production adapter backed by the shared [`Telemetry`] SDK.
+    ///
+    /// When `telemetry` is disabled, returns a true no-op adapter. When enabled,
+    /// caches native OTel instruments once for the adapter lifetime and never
+    /// emits to the legacy `nession_runtime::metrics` sink (preventing duplicate
+    /// measurements).
+    pub fn with_telemetry(telemetry: &Telemetry) -> Result<Self, TelemetryError> {
+        let backend = if telemetry.is_enabled() {
+            GitTelemetryBackend::Native(NativeGitInstruments::new(telemetry)?)
+        } else {
+            GitTelemetryBackend::Noop
+        };
+        Ok(Self {
+            active_children: AtomicI64::new(0),
+            gauge_order: Mutex::new(()),
+            backend,
+        })
     }
 
     fn active(&self, delta: i64) {
@@ -54,11 +268,19 @@ impl RuntimeGitTelemetry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = self.active_children.fetch_add(delta, Ordering::SeqCst);
         let current = previous.saturating_add(delta).max(0);
-        metrics::gauge(
-            "nession_git_subprocess_active",
-            Labels::new(),
-            current as f64,
-        );
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native.subprocess_active.record(current as f64, &[]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::gauge(
+                    "nession_git_subprocess_active",
+                    Labels::new(),
+                    current as f64,
+                );
+            }
+        }
     }
 }
 
@@ -147,15 +369,30 @@ impl GitTelemetry for RuntimeGitTelemetry {
         result: ProviderOutcome,
         duration: std::time::Duration,
     ) {
-        let labels = Labels::new()
-            .operation(operation(op))
-            .result(outcome(result));
-        metrics::counter("nession_git_requests_total", labels);
-        metrics::record(
-            "nession_git_request_duration_seconds",
-            labels,
-            duration.as_secs_f64(),
-        );
+        let op_kind = operation(op);
+        let res_kind = outcome(result);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                let attrs = [
+                    KeyValue::new("operation", op_kind.as_str()),
+                    KeyValue::new("result", res_kind.as_str()),
+                ];
+                native.requests_total.add(1, &attrs);
+                native
+                    .request_duration_seconds
+                    .record(duration.as_secs_f64(), &attrs);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                let labels = Labels::new().operation(op_kind).result(res_kind);
+                metrics::counter("nession_git_requests_total", labels);
+                metrics::record(
+                    "nession_git_request_duration_seconds",
+                    labels,
+                    duration.as_secs_f64(),
+                );
+            }
+        }
     }
 
     fn subprocess_started(&self, _class: ProviderCommandClass) {
@@ -168,37 +405,85 @@ impl GitTelemetry for RuntimeGitTelemetry {
         result: ProviderOutcome,
         duration: std::time::Duration,
     ) {
-        let labels = Labels::new()
-            .command_class(command_class(class))
-            .result(outcome(result));
-        metrics::counter("nession_git_subprocess_total", labels);
-        metrics::record(
-            "nession_git_subprocess_duration_seconds",
-            labels,
-            duration.as_secs_f64(),
-        );
+        let class_kind = command_class(class);
+        let res_kind = outcome(result);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                let attrs = [
+                    KeyValue::new("command_class", class_kind.as_str()),
+                    KeyValue::new("result", res_kind.as_str()),
+                ];
+                native.subprocess_total.add(1, &attrs);
+                native
+                    .subprocess_duration_seconds
+                    .record(duration.as_secs_f64(), &attrs);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                let labels = Labels::new().command_class(class_kind).result(res_kind);
+                metrics::counter("nession_git_subprocess_total", labels);
+                metrics::record(
+                    "nession_git_subprocess_duration_seconds",
+                    labels,
+                    duration.as_secs_f64(),
+                );
+            }
+        }
         self.active(-1);
     }
 
     fn admission_rejected(&self, why: ProviderReason) {
-        metrics::counter(
-            "nession_git_admission_rejected_total",
-            Labels::new().reason(reason(why)),
-        );
+        let reason_kind = reason(why);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native
+                    .admission_rejected_total
+                    .add(1, &[KeyValue::new("reason", reason_kind.as_str())]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::counter(
+                    "nession_git_admission_rejected_total",
+                    Labels::new().reason(reason_kind),
+                );
+            }
+        }
     }
 
     fn mutation_conflict(&self, why: ProviderReason) {
-        metrics::counter(
-            "nession_git_mutation_conflicts_total",
-            Labels::new().reason(reason(why)),
-        );
+        let reason_kind = reason(why);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native
+                    .mutation_conflicts_total
+                    .add(1, &[KeyValue::new("reason", reason_kind.as_str())]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::counter(
+                    "nession_git_mutation_conflicts_total",
+                    Labels::new().reason(reason_kind),
+                );
+            }
+        }
     }
 
     fn query_coalesced(&self, at: ProviderLayer) {
-        metrics::counter(
-            "nession_git_query_coalesced_total",
-            Labels::new().layer(layer(at)),
-        );
+        let layer_kind = layer(at);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native
+                    .query_coalesced_total
+                    .add(1, &[KeyValue::new("layer", layer_kind.as_str())]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::counter(
+                    "nession_git_query_coalesced_total",
+                    Labels::new().layer(layer_kind),
+                );
+            }
+        }
     }
 }
 
@@ -209,26 +494,51 @@ impl GithubTelemetry for RuntimeGitTelemetry {
         result: ProviderOutcome,
         duration: std::time::Duration,
     ) {
-        let labels = Labels::new()
-            .operation(github_operation(op))
-            .result(outcome(result));
-        metrics::counter("nession_git_requests_total", labels);
-        metrics::record(
-            "nession_git_request_duration_seconds",
-            labels,
-            duration.as_secs_f64(),
-        );
+        let op_kind = github_operation(op);
+        let res_kind = outcome(result);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                let attrs = [
+                    KeyValue::new("operation", op_kind.as_str()),
+                    KeyValue::new("result", res_kind.as_str()),
+                ];
+                native.requests_total.add(1, &attrs);
+                native
+                    .request_duration_seconds
+                    .record(duration.as_secs_f64(), &attrs);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                let labels = Labels::new().operation(op_kind).result(res_kind);
+                metrics::counter("nession_git_requests_total", labels);
+                metrics::record(
+                    "nession_git_request_duration_seconds",
+                    labels,
+                    duration.as_secs_f64(),
+                );
+            }
+        }
     }
 
     fn cache_request(&self, result: CacheOutcome) {
-        let result = match result {
+        let res_kind = match result {
             CacheOutcome::Hit => ResultKind::Hit,
             CacheOutcome::Miss => ResultKind::Miss,
         };
-        metrics::counter(
-            "nession_git_github_cache_requests_total",
-            Labels::new().result(result),
-        );
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native
+                    .github_cache_requests_total
+                    .add(1, &[KeyValue::new("result", res_kind.as_str())]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::counter(
+                    "nession_git_github_cache_requests_total",
+                    Labels::new().result(res_kind),
+                );
+            }
+        }
     }
 
     fn api_request(
@@ -237,22 +547,48 @@ impl GithubTelemetry for RuntimeGitTelemetry {
         result: ProviderOutcome,
         duration: std::time::Duration,
     ) {
-        let labels = Labels::new()
-            .operation(github_operation(op))
-            .result(outcome(result));
-        metrics::counter("nession_git_github_api_requests_total", labels);
-        metrics::record(
-            "nession_git_github_api_duration_seconds",
-            labels,
-            duration.as_secs_f64(),
-        );
+        let op_kind = github_operation(op);
+        let res_kind = outcome(result);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                let attrs = [
+                    KeyValue::new("operation", op_kind.as_str()),
+                    KeyValue::new("result", res_kind.as_str()),
+                ];
+                native.github_api_requests_total.add(1, &attrs);
+                native
+                    .github_api_duration_seconds
+                    .record(duration.as_secs_f64(), &attrs);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                let labels = Labels::new().operation(op_kind).result(res_kind);
+                metrics::counter("nession_git_github_api_requests_total", labels);
+                metrics::record(
+                    "nession_git_github_api_duration_seconds",
+                    labels,
+                    duration.as_secs_f64(),
+                );
+            }
+        }
     }
 
     fn query_coalesced(&self, at: ProviderLayer) {
-        metrics::counter(
-            "nession_git_query_coalesced_total",
-            Labels::new().layer(layer(at)),
-        );
+        let layer_kind = layer(at);
+        match &self.backend {
+            GitTelemetryBackend::Native(native) => {
+                native
+                    .query_coalesced_total
+                    .add(1, &[KeyValue::new("layer", layer_kind.as_str())]);
+            }
+            GitTelemetryBackend::Noop => {}
+            GitTelemetryBackend::LegacyRuntimeSink => {
+                metrics::counter(
+                    "nession_git_query_coalesced_total",
+                    Labels::new().layer(layer_kind),
+                );
+            }
+        }
     }
 }
 

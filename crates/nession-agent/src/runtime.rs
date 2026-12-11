@@ -34,8 +34,68 @@ use nession_git::GitAgentExtension;
 use nession_github::{GithubAgentExtension, GithubClient};
 use nession_mcp::provider::McpToolProvider;
 use nession_protocol::contracts::agent::v1::AgentMetadata;
+use nession_runtime::telemetry_sink::{
+    install_telemetry, ws_runtime_scope_spec, TelemetrySinkGuard,
+};
+use nession_telemetry::{ServiceRole, ShutdownDisposition, Telemetry};
 use std::sync::Arc;
 use tracing::{error, info, warn};
+
+/// Process-owned telemetry handle composed once by the Agent runtime (`#4505`).
+pub struct AgentTelemetry {
+    telemetry: Telemetry,
+    _ws_sink: Option<TelemetrySinkGuard>,
+    shutdown_deadline: std::time::Duration,
+}
+
+impl AgentTelemetry {
+    /// Initialize the shared native OpenTelemetry SDK once for the Agent process.
+    ///
+    /// Registers `nession.ws.runtime` (`runtime`) and `nession.git.capability`
+    /// (`business`). When `config.telemetry.enabled == false` (default), zero
+    /// readers, background tasks, or network egress are created.
+    pub fn init(config: &AgentConfig, agent_id: Option<String>) -> Result<Self> {
+        let scopes = vec![
+            ws_runtime_scope_spec(),
+            crate::git_telemetry::git_capability_scope_spec(),
+        ];
+        let telemetry = config
+            .telemetry
+            .build(
+                ServiceRole::Agent,
+                env!("CARGO_PKG_VERSION"),
+                agent_id,
+                scopes,
+            )
+            .context("failed to initialize Agent telemetry SDK")?;
+        let ws_sink =
+            install_telemetry(&telemetry).context("failed to install Agent WS telemetry sink")?;
+        Ok(Self {
+            telemetry,
+            _ws_sink: ws_sink,
+            shutdown_deadline: config.telemetry.shutdown_deadline(),
+        })
+    }
+
+    pub fn handle(&self) -> &Telemetry {
+        &self.telemetry
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.telemetry.is_enabled()
+    }
+
+    /// Flush and shut down the telemetry SDK within its configured bounded deadline.
+    pub async fn shutdown(self) -> ShutdownDisposition {
+        let Self {
+            telemetry,
+            _ws_sink,
+            shutdown_deadline,
+        } = self;
+        drop(_ws_sink);
+        telemetry.shutdown(shutdown_deadline).await
+    }
+}
 
 use crate::claude_control::AgentClaudeControl;
 use crate::claude_session_context::TmuxSessionContext;
@@ -149,6 +209,15 @@ pub async fn run(
     let identity_path = nession_common::paths::agent_identity_path()?;
     let agent_id = identity::resolve_agent_id(&config.agent_id, &identity_path)?;
     info!("Agent ID: {agent_id}");
+
+    let agent_telemetry = AgentTelemetry::init(&config, Some(agent_id.clone()))?;
+    let telemetry_summary = config.telemetry.redacted_summary();
+    info!(
+        telemetry_enabled = telemetry_summary.enabled,
+        telemetry_endpoint = ?telemetry_summary.endpoint,
+        telemetry_auth_configured = telemetry_summary.auth_configured,
+        "Agent telemetry initialized"
+    );
 
     let file_root = config
         .file_root
@@ -607,6 +676,7 @@ pub async fn run(
         &config.git,
         Some(coding_agent),
         Arc::clone(&agy_extension),
+        Some(agent_telemetry.handle()),
     )?;
     tmux_for_client.attach_extension_registry(Arc::clone(&ext_registry));
 
@@ -895,6 +965,9 @@ pub async fn run(
         let _ = handle.send(true);
     }
 
+    let disposition = agent_telemetry.shutdown().await;
+    info!(?disposition, "Agent telemetry shut down");
+
     info!("nession-agent stopped");
     Ok(())
 }
@@ -931,9 +1004,11 @@ fn compose_providers(
         git_config,
         coding_agent,
         agy_extension,
+        None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compose_providers_with_agy(
     agent_id: &str,
     tmux: Arc<SessionManager>,
@@ -942,6 +1017,7 @@ fn compose_providers_with_agy(
     git_config: &crate::config::GitConfig,
     coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
     agy_extension: Arc<AgyAgentExtension>,
+    sdk_telemetry: Option<&Telemetry>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -958,10 +1034,16 @@ fn compose_providers_with_agy(
             Arc::clone(&tmux),
             Arc::clone(&session_env),
         ));
-    // #4459. Providers emit closed-enum events; this Agent maps them onto the
-    // canonical metric catalog and optional sink. One adapter for both Git
-    // providers, because both children and requests belong to one capability.
-    let telemetry = Arc::new(crate::git_telemetry::RuntimeGitTelemetry::new());
+    // #4459/#4505. Providers emit closed-enum events; this Agent maps them onto
+    // the shared native OpenTelemetry SDK (`nession.git.capability` scope) when
+    // process telemetry is wired, with zero duplicate emission.
+    let telemetry = match sdk_telemetry {
+        Some(handle) => Arc::new(
+            crate::git_telemetry::RuntimeGitTelemetry::with_telemetry(handle)
+                .context("failed to initialize Git/GitHub telemetry adapter")?,
+        ),
+        None => Arc::new(crate::git_telemetry::RuntimeGitTelemetry::new()),
+    };
     let git_telemetry: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry.clone();
     let github_telemetry: Arc<dyn nession_github::telemetry::GithubTelemetry> = telemetry.clone();
     let git_for_github: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry;

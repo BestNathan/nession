@@ -236,6 +236,11 @@ impl Telemetry {
         TelemetryBuilder::new(resource, TelemetryConfig::disabled()).build()
     }
 
+    /// Whether telemetry collection/export is enabled for this process handle.
+    pub fn is_enabled(&self) -> bool {
+        self.inner.plan.enabled
+    }
+
     /// Acquire the native OpenTelemetry [`Meter`] for a registered scope.
     pub fn meter(&self, scope_name: &str) -> Result<Meter, TelemetryError> {
         let scope = self

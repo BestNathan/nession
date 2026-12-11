@@ -15,6 +15,7 @@ use super::authorize::{self, full_body, plain_error, OAuthBody};
 use super::client::ClientMetadataFetcher;
 use super::metadata::{AuthorizationServerMetadata, ProtectedResourceMetadata};
 use super::state::OAuthState;
+use super::telemetry::OAuthTelemetry;
 use super::token;
 use super::types::OAuthServerConfig;
 
@@ -26,6 +27,7 @@ pub struct OAuthServer {
     fetcher: Arc<dyn ClientMetadataFetcher>,
     signer: AccessTokenSigner,
     state: Arc<OAuthState>,
+    telemetry: OAuthTelemetry,
 }
 
 impl OAuthServer {
@@ -43,7 +45,14 @@ impl OAuthServer {
             fetcher,
             signer,
             state: Arc::new(state),
+            telemetry: OAuthTelemetry::disabled(),
         }
+    }
+
+    /// Attach process-owned [`OAuthTelemetry`] (`#4505` SC-05).
+    pub fn with_telemetry(mut self, telemetry: OAuthTelemetry) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     /// Build the corresponding stateless resource-server verifier for MCP.
@@ -57,6 +66,7 @@ impl OAuthServer {
                 self.config.issuer.as_str(),
                 self.config.paths.protected_resource_metadata
             ),
+            telemetry: self.telemetry.clone(),
         }
     }
 
@@ -106,8 +116,14 @@ impl OAuthServer {
         if path == self.config.paths.authorize {
             return match method {
                 Method::GET => {
-                    authorize::handle_get(request, &self.config, self.fetcher.as_ref(), &self.state)
-                        .await
+                    authorize::handle_get(
+                        request,
+                        &self.config,
+                        self.fetcher.as_ref(),
+                        &self.state,
+                        &self.telemetry,
+                    )
+                    .await
                 }
                 Method::POST => {
                     authorize::handle_post(
@@ -115,6 +131,7 @@ impl OAuthServer {
                         &self.config,
                         self.resolver.as_ref(),
                         &self.state,
+                        &self.telemetry,
                     )
                     .await
                 }
@@ -124,12 +141,26 @@ impl OAuthServer {
 
         if path == self.config.paths.token {
             if !self.origin_allowed_for_api(&request) {
+                self.telemetry.record_token_outcome(
+                    super::telemetry::OAuthGrantType::Missing,
+                    super::telemetry::OAuthTokenResult::Error,
+                    super::telemetry::OAuthErrorClass::OriginRejected,
+                    super::telemetry::OAuthClientFamily::Unknown,
+                    std::time::Duration::ZERO,
+                );
                 return plain_error(StatusCode::FORBIDDEN, "origin not allowed");
             }
             if method != Method::POST {
                 return method_not_allowed("POST");
             }
-            return token::handle_post(request, &self.config, &self.signer, &self.state).await;
+            return token::handle_post(
+                request,
+                &self.config,
+                &self.signer,
+                &self.state,
+                &self.telemetry,
+            )
+            .await;
         }
 
         plain_error(StatusCode::NOT_FOUND, "not found")
