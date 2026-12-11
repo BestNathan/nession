@@ -10,6 +10,7 @@ pub mod client;
 pub mod metadata;
 pub mod server;
 pub mod state;
+pub mod telemetry;
 pub mod token;
 pub mod types;
 
@@ -20,4 +21,11 @@ pub use client::{
 pub use metadata::{AuthorizationServerMetadata, ProtectedResourceMetadata};
 pub use server::OAuthServer;
 pub use state::{OAuthState, OAuthStateConfig};
+pub use telemetry::{
+    oauth_scope_spec, OAuthAuthorizeOperation, OAuthAuthorizeResult, OAuthClientFamily,
+    OAuthErrorClass, OAuthGrantType, OAuthTelemetry, OAuthTokenResult,
+    METRIC_OAUTH_AUTHORIZATION_REQUESTS, METRIC_OAUTH_MCP_VERIFY_REQUESTS,
+    METRIC_OAUTH_REFRESH_REPLAY, METRIC_OAUTH_TOKEN_DURATION, METRIC_OAUTH_TOKEN_REQUESTS,
+    OAUTH_SCOPE_NAME,
+};
 pub use types::{IssuerUri, OAuthConfigError, OAuthPaths, OAuthServerConfig, ResourceUri};

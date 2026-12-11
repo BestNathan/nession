@@ -36,7 +36,17 @@ async fn main() -> anyhow::Result<()> {
     init_logging();
     let path = config_path();
     let config = StandaloneConfig::load(&path)?;
-    let service = config.build_http_service().await?;
+    let telemetry = config.init_telemetry()?;
+    let telemetry_summary = config.telemetry.redacted_summary();
+    info!(
+        telemetry_enabled = telemetry_summary.enabled,
+        telemetry_endpoint = ?telemetry_summary.endpoint,
+        telemetry_auth_configured = telemetry_summary.auth_configured,
+        "Standalone MCP telemetry initialized"
+    );
+    let service = config
+        .build_http_service_with_telemetry(Some(telemetry.handle()))
+        .await?;
     let tls = match config.tls_material()? {
         Some((cert, key)) => Some(build_tls_acceptor(&cert, &key)?),
         None => None,
@@ -67,7 +77,10 @@ async fn main() -> anyhow::Result<()> {
         let _ = std::io::stdout().flush();
     }
 
-    run(listener, tls, service).await
+    let run_result = run(listener, tls, service).await;
+    let disposition = telemetry.shutdown().await;
+    info!(?disposition, "Standalone MCP telemetry shut down");
+    run_result
 }
 
 fn init_logging() {

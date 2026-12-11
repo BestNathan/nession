@@ -5,6 +5,8 @@
 //! (with atomic rotation and replay family revocation). Never logs secrets,
 //! codes, verifiers, or tokens.
 
+use std::time::Instant;
+
 use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, PRAGMA};
 use http::{Request, Response, StatusCode};
 use http_body::Body as HttpBody;
@@ -17,6 +19,9 @@ use crate::auth::{AccessTokenClaims, AccessTokenSigner};
 
 use super::authorize::{full_body, parse_urlencoded, read_bounded_body, OAuthBody};
 use super::state::{ConsumedGrant, OAuthState, StateError};
+use super::telemetry::{
+    OAuthClientFamily, OAuthErrorClass, OAuthGrantType, OAuthTelemetry, OAuthTokenResult,
+};
 use super::types::OAuthServerConfig;
 
 /// Maximum POST token request body (16 KiB).
@@ -37,20 +42,74 @@ struct TokenErrorResponse {
     error_description: &'static str,
 }
 
+struct TokenOutcome {
+    response: Response<OAuthBody>,
+    grant_type: OAuthGrantType,
+    result: OAuthTokenResult,
+    error_class: OAuthErrorClass,
+    client_family: OAuthClientFamily,
+}
+
+impl TokenOutcome {
+    fn error(
+        grant_type: OAuthGrantType,
+        error_class: OAuthErrorClass,
+        client_family: OAuthClientFamily,
+        status: StatusCode,
+        error: &'static str,
+        error_description: &'static str,
+    ) -> Self {
+        Self {
+            response: oauth_error(status, error, error_description),
+            grant_type,
+            result: OAuthTokenResult::Error,
+            error_class,
+            client_family,
+        }
+    }
+}
+
 /// Handle `POST /oauth/token`.
 pub async fn handle_post<B>(
     request: Request<B>,
     config: &OAuthServerConfig,
     signer: &AccessTokenSigner,
     state: &OAuthState,
+    telemetry: &OAuthTelemetry,
 ) -> Response<OAuthBody>
 where
     B: HttpBody + Send + 'static,
     B::Data: Send + 'static,
     B::Error: std::fmt::Display,
 {
+    let started = Instant::now();
+    let outcome = handle_post_inner(request, config, signer, state).await;
+    telemetry.record_token_outcome(
+        outcome.grant_type,
+        outcome.result,
+        outcome.error_class,
+        outcome.client_family,
+        started.elapsed(),
+    );
+    outcome.response
+}
+
+async fn handle_post_inner<B>(
+    request: Request<B>,
+    config: &OAuthServerConfig,
+    signer: &AccessTokenSigner,
+    state: &OAuthState,
+) -> TokenOutcome
+where
+    B: HttpBody + Send + 'static,
+    B::Data: Send + 'static,
+    B::Error: std::fmt::Display,
+{
     if state.check_token_rate_limit().is_err() {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::RateLimited,
+            OAuthClientFamily::Unknown,
             StatusCode::TOO_MANY_REQUESTS,
             "temporarily_unavailable",
             "rate limit exceeded",
@@ -58,7 +117,10 @@ where
     }
 
     if request.headers().contains_key(AUTHORIZATION) {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::InvalidClient,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_client",
             "Authorization header is not accepted for token_endpoint_auth_method none",
@@ -77,7 +139,10 @@ where
             })
         });
     if !content_type_ok {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "Content-Type must be application/x-www-form-urlencoded",
@@ -87,14 +152,20 @@ where
     let body = match read_bounded_body(request.into_body(), MAX_TOKEN_BODY_BYTES).await {
         Ok(body) => body,
         Err(StatusCode::PAYLOAD_TOO_LARGE) => {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::Missing,
+                OAuthErrorClass::InvalidRequest,
+                OAuthClientFamily::Unknown,
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "invalid_request",
                 "request body too large",
             );
         }
         Err(_) => {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::Missing,
+                OAuthErrorClass::InvalidRequest,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
                 "failed to read request body",
@@ -103,7 +174,10 @@ where
     };
 
     let Ok(body_str) = std::str::from_utf8(&body) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "request body must be UTF-8",
@@ -115,7 +189,10 @@ where
         || form.contains_key("client_assertion")
         || form.contains_key("client_assertion_type")
     {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::InvalidClient,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_client",
             "client credentials or assertions are not accepted for token_endpoint_auth_method none",
@@ -123,7 +200,10 @@ where
     }
 
     let Some(grant_type) = form.get("grant_type").map(String::as_str) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::Missing,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "grant_type is required",
@@ -133,7 +213,10 @@ where
     match grant_type {
         "authorization_code" => handle_authorization_code(&form, config, signer, state),
         "refresh_token" => handle_refresh_token(&form, config, signer, state),
-        _ => oauth_error(
+        _ => TokenOutcome::error(
+            OAuthGrantType::Unsupported,
+            OAuthErrorClass::UnsupportedGrantType,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
             "supported grant types are authorization_code and refresh_token",
@@ -146,44 +229,62 @@ fn handle_authorization_code(
     config: &OAuthServerConfig,
     signer: &AccessTokenSigner,
     state: &OAuthState,
-) -> Response<OAuthBody> {
+) -> TokenOutcome {
     let Some(code) = form.get("code").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "code is required",
         );
     };
     let Some(client_id) = form.get("client_id").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "client_id is required",
         );
     };
     let Some(redirect_uri) = form.get("redirect_uri").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "redirect_uri is required",
         );
     };
     let Some(code_verifier) = form.get("code_verifier").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "code_verifier is required",
         );
     };
     let Some(resource) = form.get("resource").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidTarget,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_target",
             "resource is required",
         );
     };
     if resource != config.resource.as_str() {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::AuthorizationCode,
+            OAuthErrorClass::InvalidTarget,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_target",
             "resource does not match this MCP server",
@@ -199,7 +300,10 @@ fn handle_authorization_code(
     ) {
         Ok(grant) => grant,
         Err(StateError::CapacityExceeded) => {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::AuthorizationCode,
+                OAuthErrorClass::CapacityExceeded,
+                OAuthClientFamily::Unknown,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "temporarily_unavailable",
                 "authorization server is at capacity",
@@ -207,7 +311,10 @@ fn handle_authorization_code(
         }
         Err(_) => {
             warn!("OAuth token exchange rejected: invalid_grant");
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::AuthorizationCode,
+                OAuthErrorClass::InvalidGrant,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",
                 "invalid, expired, or already used authorization code",
@@ -215,7 +322,14 @@ fn handle_authorization_code(
         }
     };
 
-    mint_token_response(grant, config, signer)
+    let client_family = OAuthClientFamily::from_validated_client_id(&grant.client_id);
+    mint_token_response(
+        OAuthGrantType::AuthorizationCode,
+        client_family,
+        grant,
+        config,
+        signer,
+    )
 }
 
 fn handle_refresh_token(
@@ -223,9 +337,12 @@ fn handle_refresh_token(
     config: &OAuthServerConfig,
     signer: &AccessTokenSigner,
     state: &OAuthState,
-) -> Response<OAuthBody> {
+) -> TokenOutcome {
     let Some(refresh_token) = form.get("refresh_token").filter(|v| !v.is_empty()) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            OAuthGrantType::RefreshToken,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
             StatusCode::BAD_REQUEST,
             "invalid_request",
             "refresh_token is required",
@@ -246,7 +363,10 @@ fn handle_refresh_token(
 
     if let Some(res) = resource {
         if res != config.resource.as_str() {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::RefreshToken,
+                OAuthErrorClass::InvalidTarget,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_target",
                 "resource does not match this MCP server",
@@ -258,21 +378,30 @@ fn handle_refresh_token(
         Ok(grant) => grant,
         Err(StateError::RefreshReplayDetected) => {
             warn!("OAuth refresh token replay detected; revoked refresh token family");
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::RefreshToken,
+                OAuthErrorClass::RefreshReplay,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",
                 "refresh token replay detected; reauthorization required",
             );
         }
         Err(StateError::InvalidScope) => {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::RefreshToken,
+                OAuthErrorClass::InvalidScope,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_scope",
                 "requested scope exceeds granted scope",
             );
         }
         Err(StateError::CapacityExceeded) => {
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::RefreshToken,
+                OAuthErrorClass::CapacityExceeded,
+                OAuthClientFamily::Unknown,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "temporarily_unavailable",
                 "authorization server is at capacity",
@@ -280,7 +409,10 @@ fn handle_refresh_token(
         }
         Err(_) => {
             warn!("OAuth refresh token exchange rejected: invalid_grant");
-            return oauth_error(
+            return TokenOutcome::error(
+                OAuthGrantType::RefreshToken,
+                OAuthErrorClass::InvalidGrant,
+                OAuthClientFamily::Unknown,
                 StatusCode::BAD_REQUEST,
                 "invalid_grant",
                 "invalid or expired refresh token",
@@ -288,14 +420,23 @@ fn handle_refresh_token(
         }
     };
 
-    mint_token_response(grant, config, signer)
+    let client_family = OAuthClientFamily::from_validated_client_id(&grant.client_id);
+    mint_token_response(
+        OAuthGrantType::RefreshToken,
+        client_family,
+        grant,
+        config,
+        signer,
+    )
 }
 
 fn mint_token_response(
+    grant_type: OAuthGrantType,
+    client_family: OAuthClientFamily,
     grant: ConsumedGrant,
     config: &OAuthServerConfig,
     signer: &AccessTokenSigner,
-) -> Response<OAuthBody> {
+) -> TokenOutcome {
     let now = current_unix_secs();
     let expires_in = config.access_token_ttl.as_secs();
     let scope_str = grant.scopes.join(" ");
@@ -315,7 +456,10 @@ fn mint_token_response(
     };
 
     let Ok(access_token) = signer.sign(&claims) else {
-        return oauth_error(
+        return TokenOutcome::error(
+            grant_type,
+            OAuthErrorClass::ServerError,
+            client_family,
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",
             "failed to sign access token",
@@ -330,14 +474,40 @@ fn mint_token_response(
         refresh_token: grant.refresh_token,
     };
 
-    let body = serde_json::to_vec(&payload).unwrap_or_default();
-    Response::builder()
+    let Ok(body) = serde_json::to_vec(&payload) else {
+        return TokenOutcome::error(
+            grant_type,
+            OAuthErrorClass::ServerError,
+            client_family,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "failed to encode token response",
+        );
+    };
+    let Ok(response) = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, "application/json")
         .header(CACHE_CONTROL, "no-store")
         .header(PRAGMA, "no-cache")
         .body(full_body(body))
-        .unwrap_or_else(|_| Response::new(full_body("")))
+    else {
+        return TokenOutcome::error(
+            grant_type,
+            OAuthErrorClass::ServerError,
+            client_family,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "failed to build token response",
+        );
+    };
+
+    TokenOutcome {
+        response,
+        grant_type,
+        result: OAuthTokenResult::Success,
+        error_class: OAuthErrorClass::None,
+        client_family,
+    }
 }
 
 fn oauth_error(

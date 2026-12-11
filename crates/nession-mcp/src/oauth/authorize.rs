@@ -24,6 +24,10 @@ use crate::auth::{LoginCredentialResolver, SCOPE_MCP};
 
 use super::client::ClientMetadataFetcher;
 use super::state::{is_valid_pkce_s256_challenge, OAuthState, PendingAuthorization, StateError};
+use super::telemetry::{
+    OAuthAuthorizeOperation, OAuthAuthorizeResult, OAuthClientFamily, OAuthErrorClass,
+    OAuthTelemetry,
+};
 use super::types::OAuthServerConfig;
 
 /// Embedded local HTML template (no external scripts, stylesheets, or assets).
@@ -97,17 +101,36 @@ pub async fn handle_get<B>(
     config: &OAuthServerConfig,
     fetcher: &dyn ClientMetadataFetcher,
     state: &OAuthState,
+    telemetry: &OAuthTelemetry,
 ) -> Response<OAuthBody> {
     if state.check_authorize_rate_limit().is_err() {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::RateLimited,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
     }
 
     let params = parse_urlencoded(request.uri().query().unwrap_or_default());
 
     let Some(client_id) = params.get("client_id").filter(|value| !value.is_empty()) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "missing client_id");
     };
     let Some(redirect_uri) = params.get("redirect_uri").filter(|value| !value.is_empty()) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "missing redirect_uri");
     };
 
@@ -116,14 +139,27 @@ pub async fn handle_get<B>(
         Ok(client) => client,
         Err(error) => {
             warn!(reason = %error, "OAuth authorize rejected invalid CIMD client");
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizeGet,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::InvalidClient,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(
                 StatusCode::BAD_REQUEST,
                 "invalid client_id or client metadata",
             );
         }
     };
+    let client_family = OAuthClientFamily::from_validated_client_id(&client.client_id);
     if !client.allows_redirect_uri(redirect_uri) {
         warn!("OAuth authorize rejected unregistered redirect_uri");
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            client_family,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "invalid redirect_uri");
     }
 
@@ -131,6 +167,12 @@ pub async fn handle_get<B>(
 
     // From this point on, redirect_uri is verified and protocol errors redirect with `iss` (RFC 9207).
     if params.get("response_type").map(String::as_str) != Some("code") {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::UnsupportedResponseType,
+            client_family,
+        );
         return redirect_error(
             redirect_uri,
             "unsupported_response_type",
@@ -141,6 +183,12 @@ pub async fn handle_get<B>(
     }
 
     if params.get("code_challenge_method").map(String::as_str) != Some("S256") {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            client_family,
+        );
         return redirect_error(
             redirect_uri,
             "invalid_request",
@@ -154,6 +202,12 @@ pub async fn handle_get<B>(
         .get("code_challenge")
         .filter(|value| is_valid_pkce_s256_challenge(value))
     else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            client_family,
+        );
         return redirect_error(
             redirect_uri,
             "invalid_request",
@@ -164,6 +218,12 @@ pub async fn handle_get<B>(
     };
 
     let Some(resource) = params.get("resource").filter(|value| !value.is_empty()) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidTarget,
+            client_family,
+        );
         return redirect_error(
             redirect_uri,
             "invalid_target",
@@ -173,6 +233,12 @@ pub async fn handle_get<B>(
         );
     };
     if resource != config.resource.as_str() {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizeGet,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidTarget,
+            client_family,
+        );
         return redirect_error(
             redirect_uri,
             "invalid_target",
@@ -185,6 +251,12 @@ pub async fn handle_get<B>(
     let scopes = match parse_and_validate_scopes(params.get("scope").map(String::as_str)) {
         Ok(scopes) => scopes,
         Err(description) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizeGet,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::InvalidScope,
+                client_family,
+            );
             return redirect_error(
                 redirect_uri,
                 "invalid_scope",
@@ -207,6 +279,12 @@ pub async fn handle_get<B>(
     ) {
         Ok(pending) => pending,
         Err(StateError::CapacityExceeded) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizeGet,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::CapacityExceeded,
+                client_family,
+            );
             return redirect_error(
                 redirect_uri,
                 "temporarily_unavailable",
@@ -216,6 +294,12 @@ pub async fn handle_get<B>(
             );
         }
         Err(_) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizeGet,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::ServerError,
+                client_family,
+            );
             return redirect_error(
                 redirect_uri,
                 "server_error",
@@ -235,6 +319,7 @@ pub async fn handle_post<B>(
     config: &OAuthServerConfig,
     resolver: &dyn LoginCredentialResolver,
     state: &OAuthState,
+    telemetry: &OAuthTelemetry,
 ) -> Response<OAuthBody>
 where
     B: HttpBody + Send + 'static,
@@ -242,15 +327,33 @@ where
     B::Error: std::fmt::Display,
 {
     if state.check_authorize_rate_limit().is_err() {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::RateLimited,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded");
     }
 
     // Same-origin CSRF defense: if Origin is present, it MUST equal the configured issuer origin.
     if let Some(origin) = request.headers().get(ORIGIN) {
         let Ok(origin_str) = origin.to_str() else {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::OriginRejected,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(StatusCode::FORBIDDEN, "invalid origin");
         };
         if origin_str != config.issuer.as_str() {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::OriginRejected,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(
                 StatusCode::FORBIDDEN,
                 "cross-origin form submission rejected",
@@ -259,9 +362,21 @@ where
     }
     if let Some(fetch_site) = request.headers().get("sec-fetch-site") {
         let Ok(site_str) = fetch_site.to_str() else {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::OriginRejected,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(StatusCode::FORBIDDEN, "invalid Sec-Fetch-Site header");
         };
         if site_str != "same-origin" {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::OriginRejected,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(StatusCode::FORBIDDEN, "cross-site form submission rejected");
         }
     }
@@ -278,6 +393,12 @@ where
             })
         });
     if !content_type_ok {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Content-Type must be application/x-www-form-urlencoded",
@@ -286,14 +407,34 @@ where
 
     let Some(cookie_csrf) = extract_cookie(request.headers().get_all(COOKIE), CSRF_COOKIE_NAME)
     else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::CsrfRejected,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::FORBIDDEN, "missing CSRF cookie");
     };
 
     let body = match read_bounded_body(request.into_body(), MAX_FORM_BODY_BYTES).await {
         Ok(body) => body,
-        Err(status) => return plain_error(status, "invalid or oversized request body"),
+        Err(status) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::InvalidRequest,
+                OAuthClientFamily::Unknown,
+            );
+            return plain_error(status, "invalid or oversized request body");
+        }
     };
     let Ok(body_str) = std::str::from_utf8(&body) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "request body must be UTF-8");
     };
 
@@ -301,9 +442,21 @@ where
     // Never allow POST to override client_id, redirect_uri, resource, scope, or challenge.
     let form = parse_urlencoded(body_str);
     let Some(transaction_id) = form.get("transaction_id").filter(|value| !value.is_empty()) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "missing transaction_id");
     };
     let Some(form_csrf) = form.get("csrf_token").filter(|value| !value.is_empty()) else {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::CsrfRejected,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::FORBIDDEN, "missing csrf_token");
     };
     let action = form.get("action").map(String::as_str).unwrap_or("approve");
@@ -312,25 +465,51 @@ where
         let pending = match state.consume_pending_request(transaction_id, form_csrf, &cookie_csrf) {
             Ok(pending) => pending,
             Err(StateError::InvalidCsrf) => {
+                telemetry.record_authorization(
+                    OAuthAuthorizeOperation::AuthorizePost,
+                    OAuthAuthorizeResult::Error,
+                    OAuthErrorClass::CsrfRejected,
+                    OAuthClientFamily::Unknown,
+                );
                 return plain_error(StatusCode::FORBIDDEN, "invalid CSRF token");
             }
             Err(_) => {
+                telemetry.record_authorization(
+                    OAuthAuthorizeOperation::AuthorizePost,
+                    OAuthAuthorizeResult::Error,
+                    OAuthErrorClass::ExpiredTransaction,
+                    OAuthClientFamily::Unknown,
+                );
                 return plain_error(
                     StatusCode::BAD_REQUEST,
                     "authorization transaction expired or unknown",
                 );
             }
         };
-        return redirect_with_clear_cookie(redirect_error(
+        let client_family = OAuthClientFamily::from_validated_client_id(&pending.client_id);
+        let response = redirect_with_clear_cookie(redirect_error(
             &pending.redirect_uri,
             "access_denied",
             "user cancelled authorization",
             pending.state.as_deref(),
             config.issuer.as_str(),
         ));
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Denied,
+            OAuthErrorClass::None,
+            client_family,
+        );
+        return response;
     }
 
     if action != "approve" {
+        telemetry.record_authorization(
+            OAuthAuthorizeOperation::AuthorizePost,
+            OAuthAuthorizeResult::Error,
+            OAuthErrorClass::InvalidRequest,
+            OAuthClientFamily::Unknown,
+        );
         return plain_error(StatusCode::BAD_REQUEST, "invalid action");
     }
 
@@ -338,21 +517,40 @@ where
     let pending = match state.verify_pending_csrf(transaction_id, form_csrf, &cookie_csrf) {
         Ok(pending) => pending,
         Err(StateError::InvalidCsrf) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::CsrfRejected,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(StatusCode::FORBIDDEN, "invalid CSRF token");
         }
         Err(_) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::ExpiredTransaction,
+                OAuthClientFamily::Unknown,
+            );
             return plain_error(
                 StatusCode::BAD_REQUEST,
                 "authorization transaction expired or unknown",
             );
         }
     };
+    let client_family = OAuthClientFamily::from_validated_client_id(&pending.client_id);
 
     let presented_token = form.get("token").map(String::as_str).unwrap_or("");
     let identity = match resolver.resolve_login(presented_token) {
         Ok(identity) => identity,
         Err(_) => {
             warn!("OAuth authorize login rejected: invalid credential");
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::InvalidCredentials,
+                client_family,
+            );
             return render_authorize_page(
                 &pending,
                 Some("Invalid token. Check your Nession Standalone inbound token and try again."),
@@ -366,9 +564,21 @@ where
     let consumed = match state.consume_pending_request(transaction_id, form_csrf, &cookie_csrf) {
         Ok(pending) => pending,
         Err(StateError::InvalidCsrf) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::CsrfRejected,
+                client_family,
+            );
             return plain_error(StatusCode::FORBIDDEN, "invalid CSRF token");
         }
         Err(_) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::ExpiredTransaction,
+                client_family,
+            );
             return plain_error(
                 StatusCode::BAD_REQUEST,
                 "authorization transaction already used or expired",
@@ -379,6 +589,12 @@ where
     let code = match state.issue_authorization_code(&consumed, &identity) {
         Ok(code) => code,
         Err(StateError::CapacityExceeded) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::CapacityExceeded,
+                client_family,
+            );
             return redirect_with_clear_cookie(redirect_error(
                 &consumed.redirect_uri,
                 "temporarily_unavailable",
@@ -388,6 +604,12 @@ where
             ));
         }
         Err(_) => {
+            telemetry.record_authorization(
+                OAuthAuthorizeOperation::AuthorizePost,
+                OAuthAuthorizeResult::Error,
+                OAuthErrorClass::ServerError,
+                client_family,
+            );
             return redirect_with_clear_cookie(redirect_error(
                 &consumed.redirect_uri,
                 "server_error",
@@ -398,12 +620,19 @@ where
         }
     };
 
-    redirect_with_clear_cookie(redirect_code(
+    let response = redirect_with_clear_cookie(redirect_code(
         &consumed.redirect_uri,
         &code,
         consumed.state.as_deref(),
         config.issuer.as_str(),
-    ))
+    ));
+    telemetry.record_authorization(
+        OAuthAuthorizeOperation::AuthorizePost,
+        OAuthAuthorizeResult::Approved,
+        OAuthErrorClass::None,
+        client_family,
+    );
+    response
 }
 
 fn parse_and_validate_scopes(raw: Option<&str>) -> Result<Vec<String>, &'static str> {

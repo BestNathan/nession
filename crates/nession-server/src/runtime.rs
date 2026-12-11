@@ -14,8 +14,60 @@ use tracing::{error, info};
 
 use nession_common::config::ServerConfig;
 use nession_common::readiness::Readiness;
+use nession_runtime::telemetry_sink::{
+    install_telemetry, ws_runtime_scope_spec, TelemetrySinkGuard,
+};
+use nession_telemetry::{ServiceRole, ShutdownDisposition, Telemetry};
 
 use crate::server::WebSocketServer;
+
+/// Process-owned telemetry handle composed once by the Server runtime (`#4505`).
+pub struct ServerTelemetry {
+    telemetry: Telemetry,
+    _ws_sink: Option<TelemetrySinkGuard>,
+    shutdown_deadline: std::time::Duration,
+}
+
+impl ServerTelemetry {
+    /// Initialize the shared native OpenTelemetry SDK once for the Server process.
+    ///
+    /// When `config.telemetry.enabled == false` (the default), zero readers,
+    /// zero background tasks, and zero network egress are created, and the
+    /// process-wide WS metric sink stays uninstalled (`metrics::enabled() == false`).
+    pub fn init(config: &ServerConfig) -> anyhow::Result<Self> {
+        let scopes = vec![ws_runtime_scope_spec()];
+        let telemetry = config
+            .telemetry
+            .build(ServiceRole::Server, env!("CARGO_PKG_VERSION"), None, scopes)
+            .context("failed to initialize Server telemetry SDK")?;
+        let ws_sink =
+            install_telemetry(&telemetry).context("failed to install Server WS telemetry sink")?;
+        Ok(Self {
+            telemetry,
+            _ws_sink: ws_sink,
+            shutdown_deadline: config.telemetry.shutdown_deadline(),
+        })
+    }
+
+    pub fn handle(&self) -> &Telemetry {
+        &self.telemetry
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.telemetry.is_enabled()
+    }
+
+    /// Flush and shut down the telemetry SDK within its configured bounded deadline.
+    pub async fn shutdown(self) -> ShutdownDisposition {
+        let Self {
+            telemetry,
+            _ws_sink,
+            shutdown_deadline,
+        } = self;
+        drop(_ws_sink);
+        telemetry.shutdown(shutdown_deadline).await
+    }
+}
 
 /// Start the Server runtime and run it until it stops.
 ///
@@ -63,22 +115,40 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
         config.listen_address, config.db_path
     );
 
+    let telemetry = ServerTelemetry::init(&config)?;
+    let telemetry_summary = config.telemetry.redacted_summary();
+    info!(
+        telemetry_enabled = telemetry_summary.enabled,
+        telemetry_endpoint = ?telemetry_summary.endpoint,
+        telemetry_auth_configured = telemetry_summary.auth_configured,
+        "Server telemetry initialized"
+    );
+
     // Ensure component directories exist
     nession_common::paths::ensure_component_dirs()
         .context("failed to create nession component directories")?;
 
     let shutdown = shutdown_signal()?;
-    if let Some(handoff) = &config.runtime_handoff {
+    let run_result = if let Some(handoff) = &config.runtime_handoff {
         if let Some(ingress) = &handoff.agent_ingress {
             let ingress =
                 crate::agent_ingress::AgentIngress::new(&config, handoff, ingress).await?;
-            return ingress.run(config, ready, shutdown).await;
+            ingress.run(config, ready, shutdown).await
+        } else {
+            let mut server = WebSocketServer::open(config).await?;
+            info!("Starting WebSocket server");
+            server.run_until(ready, shutdown).await
         }
-    }
-    let mut server = WebSocketServer::open(config).await?;
+    } else {
+        let mut server = WebSocketServer::open(config).await?;
+        info!("Starting WebSocket server");
+        server.run_until(ready, shutdown).await
+    };
 
-    info!("Starting WebSocket server");
-    if let Err(e) = server.run_until(ready, shutdown).await {
+    let disposition = telemetry.shutdown().await;
+    info!(?disposition, "Server telemetry shut down");
+
+    if let Err(e) = run_result {
         error!("Server error: {}", e);
         return Err(e);
     }

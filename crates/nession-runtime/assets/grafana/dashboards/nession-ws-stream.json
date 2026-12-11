@@ -1,0 +1,165 @@
+{
+  "schemaVersion": 39,
+  "uid": "nession-ws-stream",
+  "title": "Nession WS Runtime — Stream",
+  "tags": ["nession", "ws-runtime", "stream"],
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Queued outbound bytes",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(ws_outbound_queued_bytes)", "legendFormat": "queued bytes" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Outbound accepted",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_outbound_accepted_total[5m]))", "legendFormat": "accepted/s" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Outbound refused",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_outbound_refused_total[5m]))", "legendFormat": "refused/s" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Oversized frame bytes refused",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "Bps", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_outbound_too_large_bytes_total[5m]))", "legendFormat": "bytes/s" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Write deadline misses",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_outbound_write_timeout_total[5m]))", "legendFormat": "timeouts/s" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Subscriber credit lag",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": {
+        "defaults": { "unit": "bytes", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "max(ws_stream_credit_lag_bytes)", "legendFormat": "credit lag bytes" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Parser progress lag",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "max(ws_stream_progress_lag)", "legendFormat": "progress lag" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Input gaps",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_stream_gap_total{direction=\"inbound\"}[5m]))", "legendFormat": "inbound gaps/s" }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Output gaps",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_stream_gap_total{direction=\"outbound\"}[5m]))", "legendFormat": "outbound gaps/s" }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Replay windows",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_stream_replay_total[5m]))", "legendFormat": "replays/s" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Coalesced levels",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_stream_coalesced_total[5m]))", "legendFormat": "coalesced/s" }
+      ]
+    }
+  ]
+}

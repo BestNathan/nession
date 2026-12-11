@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 39,
+  "uid": "nession-ws-lifecycle",
+  "title": "Nession WS Runtime — Lifecycle",
+  "tags": ["nession", "ws-runtime", "lifecycle"],
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Closes by bounded reason",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_connection_closed_total{domain=\"lifecycle\"}[5m]))", "legendFormat": "closed/s" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Write deadline misses",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_outbound_write_timeout_total[5m]))", "legendFormat": "timeouts/s" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Reaped records",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_task_reaped_total[5m]))", "legendFormat": "reaped/s" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Exporter drops",
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "fieldConfig": {
+        "defaults": { "unit": "ops", "noValue": "No data", "custom": { "spanNulls": false } },
+        "overrides": []
+      },
+      "targets": [
+        { "refId": "A", "expr": "sum(rate(ws_exporter_dropped_total[5m]))", "legendFormat": "drops/s" }
+      ]
+    }
+  ]
+}

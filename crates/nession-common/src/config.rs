@@ -245,6 +245,10 @@ pub struct ServerConfig {
     /// Explicit cooperative handoff mode for a private, shared build root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_handoff: Option<RuntimeHandoffConfig>,
+    /// Optional shared OpenTelemetry runtime telemetry (`#4505`).
+    /// Disabled by default (`enabled = false`): zero background tasks or egress.
+    #[serde(default)]
+    pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
 }
 
 /// Cooperative runtime ownership configuration supplied for one instance.
@@ -421,6 +425,9 @@ impl ServerConfig {
             self.terminal_web_font_size =
                 parse_terminal_web_font_size(&raw).map_err(anyhow::Error::msg)?;
         }
+        self.telemetry
+            .apply_env_overrides_with(&get)
+            .map_err(|e| anyhow::anyhow!("invalid telemetry environment override: {e}"))?;
         Ok(())
     }
 
@@ -464,6 +471,13 @@ impl ServerConfig {
         if self.mcp.enabled && self.mcp.path.trim_end_matches('/') == SERVER_READINESS_PATH {
             anyhow::bail!("[mcp] path is reserved for Server readiness: {SERVER_READINESS_PATH}");
         }
+        self.telemetry
+            .validate(
+                nession_telemetry::ServiceRole::Server,
+                env!("CARGO_PKG_VERSION"),
+                &[],
+            )
+            .map_err(|e| anyhow::anyhow!("invalid [telemetry] configuration: {e}"))?;
         Ok(())
     }
 
@@ -601,6 +615,7 @@ impl Default for ServerConfig {
             logging: LoggingConfig::default(),
             mcp: McpConfig::default(),
             runtime_handoff: None,
+            telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
         }
     }
 }
