@@ -407,6 +407,20 @@
         "updated_at": "2026-11-30T19:49:58Z"
       },
       {
+        "title": "Shared Rust telemetry SDK foundation",
+        "description": "Canonical optional Rust telemetry substrate: pinned OpenTelemetry, static class routing, bounded best-effort delivery, diagnostics and the #4505 migration boundary",
+        "path": "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "telemetry",
+          "observability",
+          "runtime",
+          "sdk"
+        ],
+        "updated_at": "2026-12-11T08:38:20Z"
+      },
+      {
         "title": "WebSocket execution budgets and backpressure",
         "description": "Non-blocking ingress admission with explicit overload and steady-state task reaping, plus classified outbound queues with reserved capacity, exact unclamped accounting, bounded fairness and finite write deadlines",
         "path": "topics/engineering/websocket-execution-budgets-and-backpressure.md",
@@ -435,7 +449,7 @@
           "runtime",
           "reliability"
         ],
-        "updated_at": "2026-11-24T12:48:00Z"
+        "updated_at": "2026-12-11T08:38:20Z"
       },
       {
         "title": "WebSocket stream delivery and recovery",
@@ -784,6 +798,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
@@ -930,6 +945,7 @@
     ],
     "observability": [
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
+      "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md"
     ],
     "orchestration": [
@@ -1045,6 +1061,7 @@
     "runtime": [
       "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
+      "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
@@ -1057,6 +1074,9 @@
     "sandbox": [
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md"
+    ],
+    "sdk": [
+      "topics/engineering/shared-rust-telemetry-sdk-foundation.md"
     ],
     "security": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
@@ -1111,6 +1131,7 @@
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
     ],
     "telemetry": [
+      "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],

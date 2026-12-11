@@ -1527,3 +1527,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record two verified dormant slots and clarify the bounded operator release proof
 - Source: https://github.com/BestNathan/nession/issues/5028
+
+## 2026-12-11T08:38:20Z | create | Shared Rust telemetry SDK foundation
+- Path: topics/engineering/shared-rust-telemetry-sdk-foundation.md
+- Topic: engineering
+- Categories: architecture, telemetry, observability, runtime, sdk
+- Reason: Record the accepted shared telemetry SDK foundation, its bounds and the #4505/#4851 migration boundary
+- Source: https://github.com/BestNathan/nession/issues/5291
+
+## 2026-12-11T08:38:20Z | update | WebSocket runtime observability and reliability
+- Path: topics/engineering/websocket-runtime-observability-and-reliability.md
+- Topic: engineering
+- Categories: architecture, websocket, observability, telemetry, runtime, reliability
+- Reason: Link the landed shared telemetry SDK foundation and clarify that WS process wiring remains #4505
+- Source: https://github.com/BestNathan/nession/issues/5291

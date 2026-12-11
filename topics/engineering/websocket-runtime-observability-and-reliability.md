@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "websocket", "observability", "telemetry", "runtime", "reliability"]
 status: candidate
 created_at: 2026-11-24T12:48:00Z
-updated_at: 2026-11-24T12:48:00Z
+updated_at: 2026-12-11T08:38:20Z
 sources: ["https://github.com/BestNathan/nession/issues/4437", "https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/lane.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/outbound.rs"]
 ---
 
@@ -47,6 +47,7 @@ second SDK or an on-path dependency.
 
 ## Related knowledge
 
+- [Shared Rust telemetry SDK foundation](shared-rust-telemetry-sdk-foundation.md)
 - [Nession WebSocket runtime architecture and message dispatch](nession-websocket-runtime-architecture-and-message-dispatch.md)
 - [WebSocket execution budgets and backpressure](websocket-execution-budgets-and-backpressure.md)
 - [WebSocket stream delivery and recovery](websocket-stream-delivery-and-recovery.md)
@@ -54,9 +55,10 @@ second SDK or an on-path dependency.
 
 ## Limits / when to revisit
 
-- This article records the approved target; the instrumentation package was in
-  review when it was written. The current snapshots/log lines remain the
-  delivered observability until it lands.
+- This article records the approved target. The shared substrate now exists as
+  [Shared Rust telemetry SDK foundation](shared-rust-telemetry-sdk-foundation.md);
+  the WS runtime still emits only its existing snapshots/log lines until #4505
+  wires it to that SDK.
 - A metric absent from the collector is not zero; dashboards and the baseline
   must distinguish missing data from a zero value.
 - No production probe and no production SLO are claimed.
