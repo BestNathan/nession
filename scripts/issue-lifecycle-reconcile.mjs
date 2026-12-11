@@ -584,9 +584,30 @@ function repoParts(repository) {
   return { owner: match[1], name: match[2], prefix: '/repos/' + repository };
 }
 
-function releaseIssueLink(pr, issueNumber) {
-  const link = parseReleaseLink(pr?.title);
+export function releaseIssueLink(pr, issueNumber, repository = '') {
+  const link = parseReleaseLink(pr?.title, pr?.body, repository);
   return link?.issues.includes(issueNumber) ? link.tag : null;
+}
+
+export function selectIssueReleasePr(releases, targetMainSha = null) {
+  if (!Array.isArray(releases) || releases.length === 0) {
+    return { status: 'none', pr: null };
+  }
+  if (targetMainSha) {
+    const matches = releases.filter(pr => pr.merge_commit_sha === targetMainSha);
+    if (matches.length === 1) return { status: 'selected', pr: matches[0] };
+    if (matches.length > 1) {
+      return { status: 'ambiguous', pr: null,
+        reason: 'ambiguous release provenance for requested main SHA' };
+    }
+    return { status: 'missing', pr: null,
+      reason: 'requested Issue release has no verified exact publication' };
+  }
+  if (releases.length > 1) {
+    return { status: 'ambiguous', pr: null,
+      reason: 'multiple release PRs reference this Issue; specify exact release main SHA' };
+  }
+  return { status: 'selected', pr: releases[0] };
 }
 
 async function relatedPulls(repository, issueNumber, token, includePr = null, request = githubRequest, includeReleases = false) {
@@ -613,7 +634,7 @@ async function relatedPulls(repository, issueNumber, token, includePr = null, re
     // completion. A `Refs #N` catalog/fixture PR is evidence, not an
     // implementation relation; it must not block closure by target branch.
     if (explicitlyImplementsIssue(pr, issueNumber, owner, name) ||
-        (includeReleases && releaseIssueLink(pr, issueNumber))) {
+        (includeReleases && releaseIssueLink(pr, issueNumber, repository))) {
       prs.push(pr);
     }
   }
@@ -704,7 +725,7 @@ export async function verifyManualPostMergeTarget(repository, targetSha, prs,
 // and its second parent before reading settled exact-source publication.
 export async function verifyIssueReleaseTarget(repository, issueNumber, pr, token,
   request = githubRequest) {
-  const tag = releaseIssueLink(pr, issueNumber);
+  const tag = releaseIssueLink(pr, issueNumber, repository);
   const sha = pr?.merge_commit_sha;
   if (!tag || !SHA.test(String(sha || '')) || !pr.merged_at ||
       pr.base?.ref !== 'main' || pr.base?.repo?.full_name !== repository ||
@@ -1333,15 +1354,17 @@ async function handleManual(event, repository, actor, token, request = githubReq
   const sourcePrs = await verifiedManualSourcePulls(repository, command.issueNumber,
     prs, token, request);
   const releases = prs.filter(pr => pr.merged_at && pr.base?.ref === 'main' &&
-    releaseIssueLink(pr, command.issueNumber))
+    releaseIssueLink(pr, command.issueNumber, repository))
     .sort((a,b) => String(b.merged_at).localeCompare(String(a.merged_at)) || b.number-a.number);
-  const releasePr = command.targetMainSha
-    ? releases.find(pr => pr.merge_commit_sha === command.targetMainSha)
-    : releases[0];
+  const releaseSelection = selectIssueReleasePr(releases, command.targetMainSha);
+  if (releaseSelection.status === 'ambiguous' || releaseSelection.status === 'missing') {
+    return {action:'pending',reason:releaseSelection.reason,agent_runs:[]};
+  }
+  const releasePr = releaseSelection.pr;
   const release = releasePr
     ? await verifyIssueReleaseTarget(repository, command.issueNumber, releasePr, token, request)
     : null;
-  if ((releasePr && !release) || (command.targetMainSha && releases.length && !releasePr)) {
+  if (releasePr && !release) {
     return {action:'pending',reason:'requested Issue release has no verified exact publication',
       agent_runs:[]};
   }
@@ -2175,12 +2198,261 @@ async function selfTest() {
   const mainPr = { ...pr, base: { ref: 'main' } };
   const releasePr = {title:'chore(release): bump version to 1.4.3 (#5095, #5096)',
     body:'Refs #5095, #5096'};
-  assert.equal(releaseIssueLink(releasePr,5095),'v1.4.3');
-  assert.equal(releaseIssueLink(releasePr,5096),'v1.4.3');
+  assert.equal(releaseIssueLink(releasePr,5095,'BestNathan/nession'),'v1.4.3');
+  assert.equal(releaseIssueLink(releasePr,5096,'BestNathan/nession'),'v1.4.3');
   assert.equal(releaseIssueLink({...releasePr,
-    title:'chore: related items (#5095, #5096)'},5096),null);
+    title:'chore: related items (#5095, #5096)'},5096,'BestNathan/nession'),null);
   assert.equal(releaseIssueLink({...releasePr,
-    title:'chore(release): bump version to 1.4.3 (see #5096)'},5096),null);
+    title:'chore(release): bump version to 1.4.3 (see #5096)'},5096,'BestNathan/nession'),null);
+  // #5284: body-linked release PRs (#5202/#5223) carry canonical `Refs #N`
+  // lines in body without repeating issue IDs in the PR title.
+  const release5202 = {
+    number: 5202,
+    title: 'chore(release): bump version to 1.4.5',
+    body: 'Refs #5095\nRefs #5096\n\n## Summary\nShips PR #5191 using PR #5201.',
+    merged_at: '2026-12-09T11:06:31Z',
+    merge_commit_sha: 'e39a30f5d6a5452110d7321d4beb03249e5b445f',
+    base: { ref: 'main', repo: { full_name: 'BestNathan/nession' } },
+    head: { sha: '1'.repeat(40), repo: { full_name: 'BestNathan/nession' } },
+  };
+  const release5223 = {
+    number: 5223,
+    title: 'chore(release): bump version to 1.4.6',
+    body: 'Refs #5095\nRefs #5096\n\n## Summary\nShips PR #5220.',
+    merged_at: '2026-12-10T07:43:41Z',
+    merge_commit_sha: '940497dca5217169455c67f2b9566d743986266a',
+    base: { ref: 'main', repo: { full_name: 'BestNathan/nession' } },
+    head: { sha: '2'.repeat(40), repo: { full_name: 'BestNathan/nession' } },
+  };
+  const release5194 = {
+    number: 5194,
+    title: 'chore(release): bump version to 1.4.4 (#5095, #5096)',
+    body: 'Corrective release.\n\nRefs #5095, #5096',
+    merged_at: '2026-12-09T07:31:56Z',
+    merge_commit_sha: '77816d62b5e25f5f2249f91793816c7d97922d0d',
+    base: { ref: 'main', repo: { full_name: 'BestNathan/nession' } },
+    head: { sha: '3'.repeat(40), repo: { full_name: 'BestNathan/nession' } },
+  };
+  assert.equal(releaseIssueLink(release5202, 5095, 'BestNathan/nession'), 'v1.4.5');
+  assert.equal(releaseIssueLink(release5202, 5096, 'BestNathan/nession'), 'v1.4.5');
+  assert.equal(releaseIssueLink(release5202, 5191, 'BestNathan/nession'), null,
+    'PR prose mentions in release body must never become Issue provenance');
+  assert.equal(releaseIssueLink(release5223, 5095, 'BestNathan/nession'), 'v1.4.6');
+  assert.equal(releaseIssueLink(release5223, 5096, 'BestNathan/nession'), 'v1.4.6');
+  assert.equal(releaseIssueLink({
+    title: 'chore(release): bump version to 1.4.7',
+    body: 'Refs BestNathan/nession#5095\nFixes https://github.com/BestNathan/nession/issues/5096',
+  }, 5096, 'BestNathan/nession'), 'v1.4.7');
+  // Wrong, missing, or conflicting/ambiguous provenance must fail closed.
+  for (const badRelease of [
+    { title: 'chore(release): bump version to 1.4.7', body: 'No issue refs here.' },
+    { title: 'chore(release): bump version to 1.4.7', body: 'See #5095\nDepends on #5096' },
+    { title: 'chore(release): bump version to 1.4.7', body: 'Refs PR #5095' },
+    { title: 'chore(release): bump version to 1.4.7', body: 'Refs other/repo#5095' },
+    { title: 'chore(release): bump version to 1.4.7', body: '> Refs #5095\n<!-- Refs #5095 -->\n```\nRefs #5095\n```' },
+    { title: 'chore(release): bump version to 1.4.7 (#5095)', body: 'Refs #5096' },
+    { title: 'chore(release): bump version to 1.4.7 (#5095)', body: 'Refs #5095, #5096' },
+  ]) {
+    assert.equal(releaseIssueLink(badRelease, 5095, 'BestNathan/nession'), null);
+    assert.equal(releaseIssueLink(badRelease, 5096, 'BestNathan/nession'), null);
+  }
+  // Multiple release PRs must never be guessed without an explicit release SHA.
+  assert.equal(selectIssueReleasePr([release5223, release5202, release5194], null).status, 'ambiguous');
+  assert.equal(
+    selectIssueReleasePr([release5223, release5202, release5194], release5223.merge_commit_sha).pr?.number,
+    5223
+  );
+  assert.equal(
+    selectIssueReleasePr([release5223, release5202, release5194], release5202.merge_commit_sha).pr?.number,
+    5202
+  );
+  assert.equal(
+    selectIssueReleasePr([release5223, release5202, release5194], '0'.repeat(40)).status,
+    'missing'
+  );
+  assert.equal(selectIssueReleasePr([release5223], null).pr?.number, 5223);
+  assert.equal(selectIssueReleasePr([], null).status, 'none');
+  // Historical replay: readIssueReleaseMerge & handleManual authenticate
+  // body-linked #5202/#5223 by exact SHA and refuse ambiguous / wrong / failed #5194.
+  const releaseIssueBody = [
+    '## Success Criteria',
+    '- [ ] SC-01 production release published',
+    '',
+    '## Acceptance Plan',
+    '```yaml',
+    'acceptance:',
+    '  SC-01:',
+    '    when: merged',
+    '    branch: main',
+    '    method: agent',
+    '```',
+    '',
+    '## Acceptance Report',
+    '| Criterion | Result | Evidence |',
+    '|---|---|---|',
+    '| SC-01 | Pending | awaiting exact release proof |',
+  ].join('\n');
+  const releaseTestIssue = {
+    number: 5095, state: 'open', labels: [{ name: 'requirement' }],
+    body: releaseIssueBody, updated_at: '2026-12-10T08:00:00Z',
+  };
+  const impl5095 = {
+    number: 5191, state: 'closed', title: 'fix: oauth consent (#5095)', body: 'Fixes #5095',
+    merged_at: '2026-12-09T06:00:00Z', merge_commit_sha: '4'.repeat(40),
+    head: { sha: '5'.repeat(40), repo: { full_name: 'BestNathan/nession' } },
+    base: { ref: 'main', repo: { full_name: 'BestNathan/nession' } },
+  };
+  const releaseBySha = new Map([
+    [release5202.merge_commit_sha, { pr: release5202, tag: 'v1.4.5', published: true, runId: 9202 }],
+    [release5223.merge_commit_sha, { pr: release5223, tag: 'v1.4.6', published: true, runId: 9223 }],
+    [release5194.merge_commit_sha, { pr: release5194, tag: 'v1.4.4', published: false, runId: 9194 }],
+  ]);
+  let releaseDispatches = [];
+  const makeReleaseMock = (includedPrs) => async (path, options = {}) => {
+    if (path.endsWith('/issues/5095/comments?per_page=100&sort=created&direction=desc')) {
+      return [{
+        user: { login: 'github-actions[bot]', type: 'Bot' },
+        body: 'Comment command `/accept` accepted for Issue #5095.\n\n<!-- nession-command-comment:77 -->',
+      }];
+    }
+    if (path.endsWith('/issues/5095/events?per_page=100')) return [];
+    if (path.endsWith('/issues/5095')) return releaseTestIssue;
+    if (path.startsWith('/search/issues?')) {
+      return {
+        incomplete_results: false,
+        total_count: includedPrs.length,
+        items: includedPrs.map(p => ({ number: p.number, pull_request: {} })),
+      };
+    }
+    for (const p of includedPrs) {
+      if (path.endsWith('/pulls/' + p.number)) return p;
+      if (path.endsWith('/commits/' + p.head.sha + '/pulls?per_page=100')) {
+        return [{ number: p.number, head: p.head, base: p.base }];
+      }
+    }
+    for (const [mSha, info] of releaseBySha) {
+      if (path.endsWith('/git/commits/' + mSha)) {
+        return {
+          sha: mSha,
+          parents: [{ sha: '9'.repeat(40) }, { sha: info.pr.head.sha }],
+          message: 'Merge pull request #' + info.pr.number + ' from BestNathan/chore/release\n\n' + info.pr.title,
+        };
+      }
+      if (path.endsWith('/compare/' + mSha + '...main?per_page=1')) {
+        return { base_commit: { sha: mSha }, merge_base_commit: { sha: mSha }, behind_by: 0, ahead_by: 1, status: 'ahead' };
+      }
+      if (path.endsWith('/commits/' + mSha + '/pulls?per_page=10')) return [info.pr];
+      if (path.endsWith('/git/ref/tags/' + info.tag)) {
+        return { ref: 'refs/tags/' + info.tag, object: { type: 'commit', sha: mSha } };
+      }
+      if (path.endsWith('/releases/tags/' + info.tag)) {
+        if (!info.published) throw Error('404 Not Found');
+        return { tag_name: info.tag, draft: false, prerelease: false, assets: [] };
+      }
+      if (path.includes('/workflows/release-production.yml/runs?head_sha=' + mSha)) {
+        return {
+          workflow_runs: info.published ? [{
+            id: info.runId, run_attempt: 1, repository: { full_name: 'BestNathan/nession' },
+            head_repository: { full_name: 'BestNathan/nession' },
+            path: '.github/workflows/release-production.yml', event: 'push', head_branch: 'main',
+            head_sha: mSha, status: 'completed', conclusion: 'success',
+          }] : [],
+        };
+      }
+      if (path.endsWith('/actions/runs/' + info.runId + '/attempts/1')) {
+        return {
+          id: info.runId, run_attempt: 1, repository: { full_name: 'BestNathan/nession' },
+          head_repository: { full_name: 'BestNathan/nession' },
+          path: '.github/workflows/release-production.yml', event: 'push', head_branch: 'main',
+          head_sha: mSha, status: 'completed', conclusion: 'success',
+        };
+      }
+      if (path.endsWith('/actions/runs/' + info.runId + '/attempts/1/jobs?per_page=100')) {
+        const jobs = ['reserve-release-source', 'promote-production', 'create-release'].map(name => ({
+          run_id: info.runId, run_attempt: 1, head_sha: mSha, name,
+          status: 'completed', conclusion: 'success',
+        }));
+        return { total_count: jobs.length, jobs };
+      }
+    }
+    if (path.endsWith('/branches/staging')) return { commit: { sha: '8'.repeat(40) } };
+    if (path.endsWith('/compare/' + impl5095.merge_commit_sha + '...' + '8'.repeat(40))) {
+      return {
+        status: 'diverged', behind_by: 1, ahead_by: 1,
+        base_commit: { sha: impl5095.merge_commit_sha },
+        merge_base_commit: { sha: '0'.repeat(40) },
+      };
+    }
+    if (path.endsWith('/actions/workflows/agent-sc-acceptance.yml/dispatches')) {
+      releaseDispatches.push(options.body.inputs);
+      return null;
+    }
+    throw Error('unexpected release fixture path: ' + path);
+  };
+  const releaseCmdEvent = (bodyText) => ({
+    action: 'created',
+    repository: { full_name: 'BestNathan/nession' },
+    sender: { login: 'owner' },
+    issue: { number: 5095, state: 'open' },
+    comment: {
+      id: 77, body: bodyText, author_association: 'OWNER',
+      user: { type: 'User', login: 'owner' },
+    },
+  });
+  const allThreeMock = makeReleaseMock([impl5095, release5194, release5202, release5223]);
+  // Without explicit SHA, multiple release PRs must fail closed (never guess #5194).
+  const ambiguousManual = await handleManual(
+    releaseCmdEvent('/accept'), 'BestNathan/nession', 'owner', 'fixture-token', allThreeMock
+  );
+  assert.equal(ambiguousManual.action, 'pending');
+  assert.match(ambiguousManual.reason, /multiple release PRs/);
+  assert.equal(releaseDispatches.length, 0);
+  // Explicit #5223 exact release SHA dispatches post-merge at #5223 SHA.
+  const exact5223 = await handleManual(
+    releaseCmdEvent('/accept post-merge ' + release5223.merge_commit_sha),
+    'BestNathan/nession', 'owner', 'fixture-token', allThreeMock
+  );
+  assert.equal(exact5223.action, 'dispatched');
+  assert.deepEqual(exact5223.agent_runs, [{ stage: 'post-merge', target_ref: release5223.merge_commit_sha }]);
+  // Historical replay of #5202 exact release SHA dispatches post-merge at #5202 SHA.
+  const replay5202 = await handleManual(
+    releaseCmdEvent('/accept post-merge ' + release5202.merge_commit_sha),
+    'BestNathan/nession', 'owner', 'fixture-token', allThreeMock
+  );
+  assert.equal(replay5202.action, 'dispatched');
+  assert.deepEqual(replay5202.agent_runs, [{ stage: 'post-merge', target_ref: release5202.merge_commit_sha }]);
+  // Failed release #5194 (no published GitHub Release) fails closed.
+  const failed5194 = await handleManual(
+    releaseCmdEvent('/accept post-merge ' + release5194.merge_commit_sha),
+    'BestNathan/nession', 'owner', 'fixture-token', allThreeMock
+  );
+  assert.equal(failed5194.action, 'pending');
+  assert.equal(failed5194.agent_runs.length, 0);
+  // Wrong SHA not matching any release PR fails closed.
+  const wrongSha = await handleManual(
+    releaseCmdEvent('/accept post-merge ' + '0'.repeat(40)),
+    'BestNathan/nession', 'owner', 'fixture-token', allThreeMock
+  );
+  assert.equal(wrongSha.action, 'pending');
+  assert.equal(wrongSha.agent_runs.length, 0);
+  // Single unambiguous body-linked release PR works without explicit SHA.
+  const singleReleaseMock = makeReleaseMock([impl5095, release5223]);
+  const singleRelease = await handleManual(
+    releaseCmdEvent('/accept'), 'BestNathan/nession', 'owner', 'fixture-token', singleReleaseMock
+  );
+  assert.equal(singleRelease.action, 'dispatched');
+  assert.deepEqual(singleRelease.agent_runs, [{ stage: 'post-merge', target_ref: release5223.merge_commit_sha }]);
+  // Merge commit / PR provenance conflict in readIssueReleaseMerge fails closed.
+  assert.equal(await readIssueReleaseMerge({
+    repository: 'BestNathan/nession',
+    sha: release5223.merge_commit_sha,
+    get: async (path) => {
+      if (path.endsWith('/commits/' + release5223.merge_commit_sha + '/pulls?per_page=10')) {
+        return [{ ...release5223, title: 'chore(release): bump version to 1.4.6 (#5095)', body: 'Refs #5096' }];
+      }
+      return allThreeMock(path);
+    },
+  }), null, 'conflicting PR title/body provenance must fail closed in readIssueReleaseMerge');
   const stagingSha = 'b'.repeat(40);
   assert.deepEqual(selectManualAgentRuns({ ...issue, body: stagedBody }, [mainPr]), [],
     'main-only PR cannot authorize staging without GitHub ancestry');
