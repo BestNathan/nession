@@ -15,7 +15,9 @@ import {
 import { issueEnvironmentFeedback, readIssueEnvironmentFeedback, readIssueEnvironmentReallocation } from './issue-environment-feedback.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { selectFreshDeploymentBinding } from './deployment-binding-lookup.mjs';
-import { evaluateTrustedIssueEnvironmentAdmission, readTrustedIssueDeployments } from './issue-environment-proof.mjs';
+import {
+  admissionExitCode, evaluateTrustedIssueEnvironmentAdmission, readTrustedIssueDeployments, runAdmissionCli,
+} from './issue-environment-proof.mjs';
 
 const repository = 'BestNathan/nession';
 const environment = 'staging-01';
@@ -460,4 +462,38 @@ test('deployed reuse binds closed ownership, native proof, exact archive and ret
     assert.equal(await readIssueEnvironmentReallocation(prior, current, get), null);
     target[field] = correct;
   }
+});
+
+test('admission CLI fails closed for denied or unknown decisions and emits the exact decision', async () => {
+  const emitted = [];
+  const log = line => emitted.push(JSON.parse(line));
+  const base = {
+    sourceRoot: '/fixture', number: '5319', expectedHead: 'a'.repeat(40), get: () => {
+      throw new Error('the injected evaluator must replace the real read');
+    },
+  };
+  for (const [decision, exitCode] of [
+    [{ status: 'pass' }, 0],
+    [{ status: 'not_required' }, 0],
+    [{ status: 'pending', reason: 'deployment_proof_missing' }, 1],
+    [{ status: 'fail', reason: 'deployment_proof_mismatch' }, 1],
+    [{ status: 'unexpected' }, 1],
+    [{}, 1],
+  ]) {
+    emitted.length = 0;
+    const code = await runAdmissionCli({ ...base, log, evaluate: async () => decision });
+    assert.equal(code, exitCode, 'wrong exit code for ' + JSON.stringify(decision));
+    assert.deepEqual(emitted, [decision], 'the decision must be emitted unchanged');
+  }
+});
+
+test('admission CLI exit policy accepts only pass and not_required', () => {
+  assert.equal(admissionExitCode({ status: 'pass' }), 0);
+  assert.equal(admissionExitCode({ status: 'not_required' }), 0);
+  assert.equal(admissionExitCode({ status: 'pending' }), 1);
+  assert.equal(admissionExitCode({ status: 'fail' }), 1);
+  assert.equal(admissionExitCode({ status: 'PASS' }), 1);
+  assert.equal(admissionExitCode({}), 1);
+  assert.equal(admissionExitCode(null), 1);
+  assert.equal(admissionExitCode(undefined), 1);
 });
