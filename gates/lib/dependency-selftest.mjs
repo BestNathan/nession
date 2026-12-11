@@ -174,3 +174,42 @@ test('tunnel ownership fixtures require Bash and Linux procfs', () => {
     assert.ok(check.requires.includes('linux') && check.requires.includes('bash'), id);
   }
 });
+
+test('migrated native macOS, actionlint, analytics and WS baseline Gates declare audited strict boundaries', () => {
+  const nativeAll = ['native-macos-compile', 'native-macos-process-discovery', 'native-macos-process-stress', 'native-macos-runtime'];
+  for (const id of nativeAll) {
+    const check = gate(id);
+    assert.equal(check.mode, 'strict', id);
+    assert.ok(check.requires.includes('native-macos') && check.requires.includes('cargo'), id);
+    registered(check, ['Cargo.toml', 'Cargo.lock', 'crates/nession-agent/src/lib.rs', 'skills/nession/SKILL.md']);
+    assert.ok(!check.inputs.some(pattern => matchesPattern(pattern, 'docs/README.md')), id + ' must exclude docs');
+    assert.ok(!check.inputs.some(pattern => matchesPattern(pattern, 'web/src/App.tsx')), id + ' must exclude pure web');
+  }
+  for (const id of ['native-macos-compile', 'native-macos-runtime']) {
+    registered(gate(id), ['crates/nession-cli/src/main.rs']);
+  }
+  for (const id of ['native-macos-process-discovery', 'native-macos-process-stress']) {
+    const check = gate(id);
+    assert.ok(!check.inputs.some(pattern => matchesPattern(pattern, 'crates/nession-cli/src/main.rs')),
+      id + ' excludes nession-cli outside its Cargo test closure');
+  }
+  const ws = gate('ws-runtime-baseline');
+  assert.equal(ws.mode, 'strict');
+  assert.ok(ws.requires.includes('cargo'));
+  registered(ws, ['Cargo.toml', 'Cargo.lock', 'crates/nession-runtime/src/lib.rs', 'scripts/check-ws-runtime-baseline.sh']);
+  assert.ok(!ws.inputs.some(pattern => matchesPattern(pattern, 'crates/nession-cli/src/main.rs')));
+
+  const lint = gate('workflow-actionlint');
+  assert.equal(lint.mode, 'strict');
+  assert.ok(lint.requires.includes('actionlint'));
+  registered(lint, ['.github/workflows/ci-quality.yml', 'scripts/check-workflow-actionlint.sh']);
+  assert.ok(!lint.inputs.some(pattern => matchesPattern(pattern, 'crates/nession-cli/src/main.rs')));
+
+  for (const id of ['repository-analytics-grammar', 'repository-analytics-verification']) {
+    const check = gate(id);
+    assert.equal(check.mode, 'strict', id);
+    assert.ok(check.requires.includes('analytics-deps'), id);
+    registered(check, ['scripts/repository-analytics/verify-real.mjs', '.github/workflows/metrics-repository-analytics.yml']);
+    assert.ok(!check.inputs.some(pattern => matchesPattern(pattern, 'web/src/App.tsx')), id);
+  }
+});

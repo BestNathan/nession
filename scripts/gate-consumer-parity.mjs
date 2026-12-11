@@ -40,7 +40,8 @@ const required = [
     [
       "./gates/run release-version-consistency",
       "./gates/run --suite quality-rust",
-      "./gates/run web-eslint web-typecheck web-test-unit web-test-integration"
+      "./gates/run web-eslint web-typecheck web-test-unit web-test-integration",
+      "./gates/run --suite quality-native"
     ]
   ],
   [
@@ -114,6 +115,14 @@ const required = [
   ]
 ];
 const legacy = /(?:^|\n)\s*(?:-\s*)?(?:run:\s*)?(?:node|bash)\s+(?:scripts|e2e)\/[^\n]*(?:\s(?:self-test|--self-test))(?:\s|$)/m;
+// Bounded transitional allowlist for #5230: ci-quality.yml retains legacy inline
+// producers until #5231 retires them after accepted activation; metrics-repository-analytics.yml
+// retains its independent scheduled parser check until migrated.
+const rawBlockingAllowlist = new Set([
+  wf('ci-quality'),
+  wf('metrics-repository-analytics'),
+]);
+const rawBlockingCheck = /(?:^|\n)\s*(?:-\s*)?(?:run:\s*)?(?:(?:bash\s+)?\.?\/?scripts\/native-macos-runtime-check\.sh|cargo\s+test\s+-p\s+nession-runtime\s+--test\s+ws_runtime_baseline|node\s+--test\s+scripts\/repository-analytics\/native-parser-check\.mjs|node\s+scripts\/repository-analytics\/verify-real\.mjs|(?:"\$RUNNER_TEMP\/actionlint"|actionlint)\s+-shellcheck=)(?:\s|$)/m;
 
 function verify(load) {
   const problems = [];
@@ -127,6 +136,9 @@ function verify(load) {
     }
     if (file.startsWith('.github/workflows/') && legacy.test(content)) {
       problems.push(file + ': legacy raw Node/Bash self-test command remains outside the Gate runner');
+    }
+    if (file.startsWith('.github/workflows/') && !rawBlockingAllowlist.has(file) && rawBlockingCheck.test(content)) {
+      problems.push(file + ': raw blocking check command outside canonical Gate runner');
     }
   }
   const suite = load('gates/suites/quality-tooling.gates');
@@ -161,6 +173,12 @@ const fixture = new Map(source);
 fixture.set(first, fixture.get(first) + '\n      - run: node scripts/issue-contract.mjs self-test\n');
 assert.ok(verify(p => fixture.get(p) ?? null).some(p => p.includes('legacy raw Node/Bash')),
   'raw self-test reintroduction escaped detection');
+cases++;
+const rawShadow = new Map(source);
+const releaseProd = wf('release-production');
+rawShadow.set(releaseProd, rawShadow.get(releaseProd) + '\n      - run: ./scripts/native-macos-runtime-check.sh target/release\n');
+assert.ok(verify(p => rawShadow.get(p) ?? null).some(p => p.includes('raw blocking check command outside canonical Gate runner')),
+  'raw native blocking check reintroduction escaped detection');
 cases++;
 const missing = new Map(source);
 missing.set('gates/suites/quality-tooling.gates',

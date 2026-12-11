@@ -1,0 +1,5 @@
+# Native macOS ARM64 qualification Gates (#5230).
+native-macos-compile
+native-macos-process-discovery
+native-macos-process-stress
+native-macos-runtime

@@ -207,3 +207,46 @@ test('product plugin inputs select package and native Gates without Web fan-out'
   }
   assert.ok(selectImpact(declared, ['web/src/App.tsx']).every(gate => gate.decision !== 'required'));
 });
+
+test('migrated #5230 Gates select dependency-aware native, actionlint, analytics and WS obligations', () => {
+  const catalog = readCatalog(root).gates;
+  const byIds = ids => catalog.filter(gate => ids.includes(gate.id));
+  const requiredIds = (ids, paths, opts) => selectImpact(byIds(ids), paths, opts)
+    .filter(decision => decision.decision === 'required').map(decision => decision.id).sort();
+  const nativeIds = ['native-macos-compile', 'native-macos-process-discovery', 'native-macos-process-stress', 'native-macos-runtime'];
+  const migratedIds = [...nativeIds, 'workflow-actionlint', 'repository-analytics-grammar',
+    'repository-analytics-verification', 'ws-runtime-baseline'];
+
+  // Docs and pure Web avoid native, actionlint, analytics and WS baseline.
+  assert.deepEqual(requiredIds(migratedIds, ['docs/README.md']), []);
+  assert.deepEqual(requiredIds(migratedIds, ['web/src/App.tsx']), []);
+
+  // CLI-only change selects compile + runtime, excluding agent process_discovery tests.
+  assert.deepEqual(requiredIds(nativeIds, ['crates/nession-cli/src/main.rs']),
+    ['native-macos-compile', 'native-macos-runtime']);
+
+  // Process discovery change selects all 4 native Gates.
+  assert.deepEqual(requiredIds(nativeIds, ['crates/nession-agent/src/session/process_discovery.rs']),
+    nativeIds);
+
+  // Runtime change selects WS baseline and native closure.
+  assert.deepEqual(requiredIds(migratedIds, ['crates/nession-runtime/src/lib.rs']),
+    [...nativeIds, 'ws-runtime-baseline'].sort());
+
+  // Cargo lockfile/toolchain conservatively selects native + WS baseline.
+  assert.deepEqual(requiredIds(migratedIds, ['Cargo.lock']),
+    [...nativeIds, 'ws-runtime-baseline'].sort());
+
+  // Workflow change selects workflow-actionlint without native/analytics/WS.
+  assert.deepEqual(requiredIds(migratedIds, ['.github/workflows/ci-pages.yml']),
+    ['workflow-actionlint']);
+
+  // Analytics change selects both analytics Gates without native/WS/actionlint.
+  assert.deepEqual(requiredIds(migratedIds, ['scripts/repository-analytics/semantic.mjs']),
+    ['repository-analytics-grammar', 'repository-analytics-verification']);
+
+  // Unverified diff (null) and empty integration fail closed to all migrated Gates.
+  assert.deepEqual(requiredIds(migratedIds, null), [...migratedIds].sort());
+  assert.deepEqual(requiredIds(migratedIds, [], {emptyIntegration: true}), [...migratedIds].sort());
+  assert.deepEqual(requiredIds(migratedIds, [], {emptyIntegration: false}), []);
+});

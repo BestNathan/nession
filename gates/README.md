@@ -158,9 +158,12 @@ a required capability or suite obligation raises a planning error. A verified
 empty two-parent diff runs the full candidate profile. The immutable plan
 records the selected IDs, reasons, profile membership and required capabilities.
 
-Quality includes the Rust and Tooling suites and the three CI profiles for
-Web, Workflow and Instruction. These preserve the original directly invoked
-Web negative fixtures and Acceptance checks. The workflow uses the plan to
+Quality includes the Rust and Tooling suites and the three CI profiles for Web,
+Workflow and Instruction. Native macOS qualification is owned by the
+`quality-native` suite, consumed by the release lane and exercised by the
+protected preflight; the legacy `ci-quality.yml` inline native lane remains
+until the #5231 cutover. These preserve the original directly invoked
+Web negative fixtures, Acceptance checks, pinned Actionlint, controller/Store negatives, repository analytics, WS runtime baseline and Darwin arm64 native qualification (`native-macos-compile`, `native-macos-process-discovery`, `native-macos-process-stress`, `native-macos-runtime`). The workflow uses the plan to
 prepare execution environments and the running Gate uses its usual exit
 contract. The artifact records the base, head, policy SHA, run, attempt and
 digest. The receipt verifier checks GitHub job and step outcomes against each

@@ -94,3 +94,5 @@ staging-promotion-source-selftest
 merge-conflict-resolution-probe
 agent-plugin-package
 agent-plugin-install-smoke
+repository-analytics-grammar
+repository-analytics-verification
