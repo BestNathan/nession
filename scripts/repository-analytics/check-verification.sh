@@ -6,6 +6,12 @@ set -euo pipefail
 
 command -v git >/dev/null 2>&1 || { echo "repository-analytics: git is required" >&2; exit 2; }
 command -v node >/dev/null 2>&1 || { echo "repository-analytics: node is required" >&2; exit 2; }
+# The verifier walks first-parent history; a shallow checkout cannot prove the
+# closed-day range. Missing context is ERROR (2), never an invariant FAIL.
+if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" != "false" ]; then
+  echo "repository-analytics: full Git history is required (shallow repository); run git fetch --unshallow" >&2
+  exit 2
+fi
 cloc_bin="$(command -v cloc 2>/dev/null || true)"
 scc_bin="$(command -v scc 2>/dev/null || true)"
 [ -n "$cloc_bin" ] || { echo "repository-analytics: cloc is required" >&2; exit 2; }
