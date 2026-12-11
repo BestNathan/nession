@@ -2,21 +2,21 @@
   "apiVersion": "bitnami.com/v1alpha1",
   "kind": "SealedSecret",
   "metadata": {
-    "name": "n-auth-9f89378a7f8f40efb1130c078658286f",
+    "name": "n-auth-d33cb977a4c7477fbea940f4bd9800b2",
     "namespace": "nession"
   },
   "spec": {
     "encryptedData": {
-      "auth-token": "AgCIF9I0hmIzTjEMnhNtCLLypJe3+PwEJYTdwzfvLQw3I9n/r6r1F9Q+gO8c3crpWDWPMWvhInCAFojJOVR8UVNjk3Ejs1NiTIOcjOxsJK4oi+5Qp/Ub0rbJBmBH7DEwT/WWcj7tpi1jlaKXIOI5hjzjE1Ih7Ww5byUfizvyfGVIJlG9sol4vYrN6sxmB1s7dn31a8XrPf+gXhxIOCCOSFm2MqIFsXrDoLUH2HmbdBrsfvxS/E1sqaa0fwd/SFotRZTVkJE1BSy8V9rv/EZmtZlDdMLV3F2xi1CsMTodolN0mOAial73EAUHHMO/KthUYsdScFvAouV3ltqc8Ai1MtGDmdQcRheO2HKLS3/PzhRVUb8fC9RYR6NQoh9esOHj767sLFtERFYoFoPTqpshI8f4GPMqZOPne9GEHtcXf7ZIpbFEEvMuB3h1iHzol6sa7S5uQtG1AvO447nT72+U73UDV4Jy0k+VWCB5ayEvOqddCr7EcEFLaudkO8BjRId6/6z3MEjA24UFQCi5Sqi+o7kDZIxT3A7qtke0N9V3TfoSV52Fg3synA6YtiCVESiFItEma21BUSD3UxbgBUDHT1BPCV/cCVCAaZy5Q8Z2NXDDTnZ54Emr3LJhIao4t6amz/VxZYU47dABsmeHoK1VO4U8NkSWb+gptMd27RtFpSQTLoRsHLxNjL7uHI/ND27YDprV23H4WeIjym4qtqDuRMHwrPc8aC5E8Q55srRrlPswzF7KLLSpF4GGnf+iMIK8JNaCCDIHko/Qrqby4vHkWavT"
+      "auth-token": "AgA5sBFf6M0jAf4AqXAibx1VtGIKYstAvfJSZgEMhWO4gNoYqvUJBMvJ3X3TRXeqnF8yrGhaf1DJWA3IChd6W+ZYsr5+HJdvdH72JggIc70Rdp6IrC4H3lWaPWs0fQtWUHiF60i3ienm8C5IN71r2hNpUdbTg746detPB4o/5YTI0eoSnHsJkNNv1zhSVbVx81lcs4H1QVN162LDtZfGi0iQSynDBVgUvLhSokgb5Q6ZKPSU0PFd/RoT/33guxUy4pNNOqfq4E31GhfqzYlDD/3ukwxGu1lTNWW36twvTQtppPpfLnxQc21Io6LoAmwXiK4JBaH1hXp9pQhYscSYu91DEF6un3HCTcMaXsAnPnLNvgpl4oqpqI564PIrxN6qlt6eusgALQjliiLB/FmSCLUo939tVoKVm3j/Cf7EJZBmfRMHJBamRwBMEA+RJuMY5d79t1r76Ad3sGiQag4+hUaFg671XqeGAorRd1yMF1+d2VED9O6AUf3dWd2busJO5iWctdM9h0nk3cUBBO++knce/cTvAZL9jBqwWsobKSwvWe4WlSvdYhkqTieabKEMC1l0NdK1K/B0OjqI+9wLlyW0xXLXgOdYqjEqeKj042Ft3q1AJBDZO7iVK4wa05dh2rqDDlXe1KIhu5p59R2e9s0C1Sd168mxutXCHRdWo40npwnXpQpJgBCqb038bXAnOPusFBnY3Bu6WuB9E/TCH6IZ7WfkCbCMoDN8XBcUTKal064TBDUTUN7W0sbPef9lU3Pkg6T4vMsJEew5QLcLxasg"
     },
     "template": {
       "type": "Opaque",
       "metadata": {
-        "name": "n-auth-9f89378a7f8f40efb1130c078658286f-staging-01-isolated",
+        "name": "n-auth-d33cb977a4c7477fbea940f4bd9800b2-staging-01-isolated",
         "namespace": "nession",
         "annotations": {
-          "nession.dev/allocation-id": "9f89378a-7f8f-40ef-b113-0c078658286f",
-          "nession.dev/credential-digest": "sha256:07a79f9aaee87c7f9b8d8414cd1ca38d1506e7a89fe78e15faf26264fe7f6be5"
+          "nession.dev/allocation-id": "d33cb977-a4c7-477f-bea9-40f4bd9800b2",
+          "nession.dev/credential-digest": "sha256:09563a6b81369a8854498a515a75cd8020add6b46290c76a523258b0a0e4d442"
         }
       }
     }
