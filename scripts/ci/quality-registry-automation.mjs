@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {automaticPolicyClasses,classifyPolicyCandidate,classifyProtectedPolicy,protectedMaintenanceClass} from './quality-policy-eligibility.mjs';
-import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain} from './quality-policy-registry.mjs';
+import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain,protectedSquashLookup} from './quality-policy-registry.mjs';
 import {producerFiles} from './quality-impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
 import {prepareRegistryTransition,readOwnerStageReview,readPinnedMainQuality,readRegistryPublicationRequest,reviewedPreflight} from './quality-plan-review.mjs';
@@ -161,7 +161,7 @@ async function prepareStage(root,state,event,current,env,read) {
   if (maintenance.maintenance) {
     // The protected preflight already owns the merge decision for this class.
     // A busy or unhealthy Registry only defers the audit record.
-    if (!state.healthy || stagedPolicyOnMain(root,state,env.GITHUB_SHA)) return null;
+    if (!state.healthy || stagedPolicyOnMain(root,state,env.GITHUB_SHA,protectedSquashLookup)) return null;
     if (state.stages.some(item=>item.control===env.GITHUB_SHA && item.policy.revision===pr.head.sha)) return null;
     const manifest=inspectBundle(root,pr.head.sha).manifestDigest;
     const proof=await protectedStageProof({pr,event,control:env.GITHUB_SHA,
@@ -171,7 +171,7 @@ async function prepareStage(root,state,event,current,env,read) {
       run:Number(env.GITHUB_RUN_ID),attempt:Number(env.GITHUB_RUN_ATTEMPT),...proof};
   }
   assert.equal(state.healthy,true,'the active Quality policy needs ordinary Main health');
-  if (stagedPolicyOnMain(root,state,env.GITHUB_SHA)) {
+  if (stagedPolicyOnMain(root,state,env.GITHUB_SHA,protectedSquashLookup)) {
     throw new Error('a merged automatic policy still needs Main health');
   }
   const {classification,reason}=classifyPolicyCandidate(root,state.active.revision,env.GITHUB_SHA,pr.head.sha);
@@ -263,7 +263,7 @@ async function prepareEnrollment(root,state,event,env,read) {
 }
 
 async function prepareHealth(root,state,event,control,read) {
-  const staged=stagedPolicyOnMain(root,state,control);
+  const staged=stagedPolicyOnMain(root,state,control,protectedSquashLookup);
   const activeHealth=!staged && !state.healthy;
   if (!staged && !activeHealth) return null;
   let observed=event.workflow_run;
@@ -285,9 +285,9 @@ async function prepareHealth(root,state,event,control,read) {
   const hint=readQualityArtifact(only(artifacts.artifacts.filter(item=>item.name==='quality-policy-'+runId),
     'automatic pin artifact'),'registry.json');
   const pinnedState=loadRegistry(root,state.bootstrap,hint.registryCommit);
-  if (stage) assert.deepEqual(stagedPolicyOnMain(root,pinnedState,merge)?.stage,stage,'Main run skipped staged policy');
+  if (stage) assert.deepEqual(stagedPolicyOnMain(root,pinnedState,merge,protectedSquashLookup)?.stage,stage,'Main run skipped staged policy');
   assert.equal(state.commit,hint.registryCommit,'Registry advanced after the Main pin');
-  const active=stage?.policy??state.active;
+  const active=staged?.policy??state.active;
   const publishedAt=stage?.qualifiedAt??git(root,'show','-s','--format=%cI',state.commit);
   const publication={commit:hint.registryCommit,active,publishedAt,...(stage && {control:merge})};
   const health=await readPinnedMainQuality({head:run.head_sha,runId,attempt:'1',publication},route=>scoped(read,route));
@@ -295,7 +295,8 @@ async function prepareHealth(root,state,event,control,read) {
     const receipt={publicationCommit:state.commit,policy:active,source:run.head_sha,quality:health};
     return {operation:'health',policy:active,source:run.head_sha,digest:digest(receipt),receipt};
   }
-  return {operation:'activate-automatic',policy:stage.policy,control:stage.control,merge,health:{...health,source:merge}};
+  return {operation:'activate-automatic',policy:active,control:stage.control,merge,
+    ...(active.revision!==stage.policy.revision && {qualifiedPolicy:stage.policy}),health:{...health,source:merge}};
 }
 
 async function main([operation,root,bootstrap]) {
@@ -325,7 +326,7 @@ async function main([operation,root,bootstrap]) {
     await ownerOperation(env,read);
     assert.equal(event.inputs.rollback_registry,state.commit,'owner rollback Registry pin is stale');
     assert.equal(event.inputs.policy_control,env.GITHUB_SHA,'owner rollback Main control is stale');
-    const effective=stagedPolicyOnMain(root,state,env.GITHUB_SHA);
+    const effective=stagedPolicyOnMain(root,state,env.GITHUB_SHA,protectedSquashLookup);
     assert.ok(effective,'no staged policy is effective on protected Main');
     assert.equal(event.inputs.rollback_candidate,effective.stage.policy.revision,'owner rollback points to a different policy');
     record={operation:'discard-automatic',control:env.GITHUB_SHA,
@@ -354,7 +355,7 @@ async function main([operation,root,bootstrap]) {
   // The actual writer independently checks Main and Registry again and uses
   // a normal fast-forward push after minting its scoped token.
   const next=record.operation==='health' ? appendPolicyHealth(root,bootstrap,state.commit,record)
-    : appendAutomaticRecord(root,bootstrap,state.commit,record);
+    : appendAutomaticRecord(root,bootstrap,state.commit,record,protectedSquashLookup);
   console.log(JSON.stringify({operation:record.operation,previous:state.commit,commit:next.commit,
     policy:record.policy,control:record.control,pr:record.pr}));
 }

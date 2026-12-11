@@ -2,6 +2,7 @@
 // evidence before submitting records. This store owns replay and Git ref CAS.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {execFileSync} from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest as sealPayload, repositoryGit } from '../../gates/lib/impact.mjs';
@@ -93,9 +94,14 @@ function nextState(state, record, parent) {
   if (record.operation === 'activate-automatic') {
     assert.equal(record.previous,parent,'automatic activation does not bind Registry parent');
     const stage=state.stages.find(item=>item.control===record.control &&
-      item.policy.revision===record.policy.revision);
+      item.policy.revision===(record.qualifiedPolicy??record.policy).revision);
     assert.ok(stage,'automatic activation has no prepared qualification');
-    assert.deepEqual(record.policy,stage.policy,'automatic activation manifest differs from qualification');
+    assert.deepEqual(record.qualifiedPolicy??record.policy,stage.policy,'automatic activation manifest differs from qualification');
+    if (record.qualifiedPolicy) {
+      validatePolicy(record.policy);
+      assert.equal(record.policy.revision,record.merge,'squash policy must name protected Main');
+      assert.notEqual(record.policy.revision,record.qualifiedPolicy.revision,'invalid squash policy mapping');
+    }
     assert.deepEqual(stage.expectedActive,state.active,'stale automatic activation baseline');
     validateBootstrapHealth(record.health,{revision:record.merge});
     assert.match(record.merge,sha);
@@ -216,26 +222,74 @@ export function readProtectedRegistry(root, bootstrap, branch, pinned) {
   return {registryCommit:commit,active,lastKnownGood,healthy,bootstrapHealth};
 }
 
-// A staged policy applies only to its exact two-parent merge on protected Main.
-export function stagedPolicyOnMain(root,state,control) {
+// The protected Registry stage already authenticates the candidate and its
+// owner/preflight receipt. For squash, additionally authenticate GitHub's exact
+// merged PR mapping, first-parent base and full Git tree. The effective policy
+// is the protected Main commit, not the now-unreachable PR head.
+export function readMergedQualityPr(prNumber) {
+  assert.ok(Number.isSafeInteger(prNumber)&&prNumber>0);
+  return JSON.parse(execFileSync('gh',['api','--method','GET','repos/BestNathan/nession/pulls/'+prNumber],
+    {encoding:'utf8',timeout:30000,maxBuffer:2*1024*1024}));
+}
+
+export function stagedPolicyOnMain(root,state,control,{readPr,fetchCandidate}={}) {
   if (!state.stages.length) return null;
   assert.match(control,sha);
-  const byParents=new Map(state.stages.map(stage=>[stage.control+' '+stage.policy.revision,stage]));
-  const merges=readGit(root,['log','--first-parent','--merges','--format=%H %P',state.enrollment.control+'..'+control]);
+  const merges=readGit(root,['log','--first-parent','--format=%H %P',state.enrollment.control+'..'+control]);
   for (const line of merges.split('\n')) {
     const [merge,...parents]=line.split(' ');
-    const stage=byParents.get(parents.join(' '));
-    if (stage) {
+    const direct=state.stages.filter(stage=>parents.length===2&&parents[0]===stage.control&&parents[1]===stage.policy.revision);
+    assert.ok(direct.length<=1,'ambiguous staged merge');
+    if (direct.length) {
+      const [stage]=direct;
       assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
         readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged merge tree mismatch');
       assert.equal(inspectBundle(root,stage.policy.revision).manifestDigest,stage.policy.manifest,'staged manifest mismatch');
-      return {stage,merge};
+      return {stage,merge,policy:stage.policy};
     }
+    if (parents.length!==1 || !readPr) continue;
+    const candidates=state.stages.filter(stage=>stage.control===parents[0]);
+    const matched=candidates.filter(stage=>{
+      const pr=readPr(stage.pr);
+      if (pr.merged!==true || pr.merge_commit_sha!==merge) return false;
+      assert.equal(pr.number,stage.pr,'staged squash PR mismatch');
+      assert.equal(pr.base?.repo?.full_name,'BestNathan/nession');
+      assert.equal(pr.head?.repo?.full_name,'BestNathan/nession');
+      assert.equal(pr.base.ref,'main');
+      assert.equal(pr.base.sha,stage.control,'staged squash base mismatch');
+      assert.equal(pr.head.sha,stage.policy.revision,'staged squash candidate mismatch');
+      return true;
+    });
+    assert.ok(matched.length<=1,'ambiguous staged squash');
+    if (!matched.length) continue;
+    const [stage]=matched;
+    try { readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']); }
+    catch (error) {
+      if (!fetchCandidate) throw error;
+      fetchCandidate(root,stage.policy.revision);
+      readGit(root,['cat-file','-e',stage.policy.revision+'^{commit}']);
+    }
+    const candidate=inspectBundle(root,stage.policy.revision), actual=inspectBundle(root,merge);
+    assert.equal(candidate.manifestDigest,stage.policy.manifest,'staged manifest mismatch');
+    assert.equal(actual.tree,candidate.tree,'staged squash tree mismatch');
+    assert.deepEqual(actual.objects,candidate.objects,'staged squash policy objects mismatch');
+    return {stage,merge,policy:{revision:merge,manifest:actual.manifestDigest}};
   }
   return null;
 }
 
-export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous,control}) {
+// Only protected callers use the network adapter. Tests inject an exact
+// GitHub response instead. No candidate-controlled ref or remote is accepted.
+export const protectedSquashLookup={
+  readPr:readMergedQualityPr,
+  fetchCandidate(root,revision) {
+    assert.match(revision,sha);
+    readGit(root,['fetch','--no-tags','https://github.com/BestNathan/nession.git',revision]);
+    assert.equal(readGit(root,['rev-parse','FETCH_HEAD']),revision,'fetched candidate mismatch');
+  },
+};
+
+export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous,control,squashLookup}) {
   const {repository,event,source,runId} = identity;
   assert.equal(repository,'BestNathan/nession','unexpected Quality registry repository');
   assert.ok(['pull_request','push'].includes(event),'unexpected Quality registry event');
@@ -255,22 +309,23 @@ export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous,
   const {registryCommit,active} = readProtectedRegistry(root,anchor,branch,previous?.registryCommit);
   const state=loadRegistry(root,anchor,registryCommit);
   const protectedControl=previous?.control ?? (!previous && state.stages.length ? (event==='push'?source:control) : undefined);
-  const selected=protectedControl ? stagedPolicyOnMain(root,state,protectedControl) : null;
+  const selected=protectedControl ? stagedPolicyOnMain(root,state,protectedControl,squashLookup) : null;
   const payload = {schemaVersion:1,kind:'quality-registry-pin',identity:sourceIdentity,
-    bootstrap:anchor,registryCommit,policy:selected?.stage.policy ?? active,
+    bootstrap:anchor,registryCommit,policy:selected?.policy ?? active,
     ...(selected && {control:protectedControl})};
   const pin = {...payload,pinDigest:sealPayload(payload)};
   if (previous) assert.deepEqual(pin,previous,'registry policy differs from original pin');
   return pin;
 }
 
-function appendRecord(root, bootstrap, expectedCommit, record) {
+function appendRecord(root, bootstrap, expectedCommit, record, squashLookup) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
   if (record.operation==='activate-automatic') {
-    const selected=stagedPolicyOnMain(root,state,record.merge);
+    const selected=stagedPolicyOnMain(root,state,record.merge,squashLookup);
     assert.equal(selected?.merge,record.merge,'activation requires its exact staged merge');
-    assert.deepEqual(selected.stage.policy,record.policy,'activation differs from the staged merge policy');
+    assert.deepEqual(selected.policy,record.policy,'activation differs from the staged merge policy');
+    assert.deepEqual(selected.stage.policy,record.qualifiedPolicy??record.policy,'activation differs from the approved candidate');
   }
   const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};
@@ -283,9 +338,9 @@ export function appendPolicyTransition(root, bootstrap, expectedCommit, evidence
   });
 }
 
-export function appendAutomaticRecord(root,bootstrap,expectedCommit,record) {
+export function appendAutomaticRecord(root,bootstrap,expectedCommit,record,squashLookup) {
   assert.ok(['enroll-automatic','stage-automatic','activate-automatic','discard-automatic'].includes(record.operation));
-  return appendRecord(root,bootstrap,expectedCommit,{...record,schemaVersion:1,previous:expectedCommit});
+  return appendRecord(root,bootstrap,expectedCommit,{...record,schemaVersion:1,previous:expectedCommit},squashLookup);
 }
 
 export function appendPolicyHealth(root, bootstrap, expectedCommit, health) {
@@ -303,7 +358,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const previous = previousPath ? JSON.parse(fs.readFileSync(previousPath,'utf8')) : undefined;
     const {GITHUB_REPOSITORY:repository,GITHUB_EVENT_NAME:event,QUALITY_REGISTRY_SOURCE:source,REGISTRY_CONTROL:control,
       GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt} = process.env;
-    console.log(JSON.stringify(pinQualityRun(root,{bootstrap,branch,identity:{repository,event,source,runId},attempt,previous,control})));
+    console.log(JSON.stringify(pinQualityRun(root,{bootstrap,branch,identity:{repository,event,source,runId},attempt,previous,control,squashLookup:protectedSquashLookup})));
   } else if (process.argv[2] === 'read-protected') {
     const [, root, bootstrap, branchPath, pinned] = process.argv.slice(2);
     assert.ok([6,7].includes(process.argv.length),

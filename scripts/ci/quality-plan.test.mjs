@@ -1083,6 +1083,20 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const wrong=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','A different merge');
   const push={...first,identity:{...first.identity,event:'push',source:wrong,runId:'101'}};
   assert.deepEqual(pinQualityRun(repository,push).policy,active);
+  // A same-tree single-parent commit is not enough: GitHub must attest the
+  // exact staged PR mapping. The policy revision is the actual Main commit.
+  const squash=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Qualified squash');
+  const lookup={readPr:number=>({number,merged:number===1,merge_commit_sha:squash,
+    base:{repo:{full_name:'BestNathan/nession'},ref:'main',sha:control},
+    head:{repo:{full_name:'BestNathan/nession'},sha:candidate.revision}})};
+  const squashRun={...push,identity:{...push.identity,source:squash},squashLookup:lookup};
+  const squashPin=pinQualityRun(repository,squashRun);
+  assert.deepEqual(squashPin.policy,policyAt(squash));
+  assert.equal(squashPin.control,squash);
+  assert.deepEqual(pinQualityRun(repository,{...squashRun,squashLookup:{readPr:()=>({merged:false})}}).policy,active);
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,squashLookup:{readPr:number=>({
+    ...lookup.readPr(number),head:{repo:{full_name:'BestNathan/nession'},sha:competing.revision}})}}),/candidate mismatch/);
+  assert.deepEqual(pinQualityRun(repository,{...squashRun,identity:{...squashRun.identity,source:wrong}}).policy,active);
   const reversed=git(repository,'commit-tree','HEAD^{tree}','-p',candidate.revision,'-p',control,'-m','Reversed parents');
   assert.deepEqual(pinQualityRun(repository,{...push,identity:{...push.identity,source:reversed}}).policy,active);
   const extra=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-p',wrong,'-m','Extra parent');

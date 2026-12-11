@@ -124,7 +124,8 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
     const pr = await api('pulls/'+locator.pr);
     assert.equal(pr.merged,true,'inline Quality fallback requires a merged PR');
     const merge = await api('git/commits/'+pr.merge_commit_sha);
-    verifyHistoricalSource({prNumber:Number(locator.pr),head,base},repo,pr,run,merge,{allowFailedAttempt:true});
+    verifyHistoricalSource({prNumber:Number(locator.pr),head,base},repo,pr,run,merge,{allowFailedAttempt:true,
+      candidate:merge.parents.length===1?await api('git/commits/'+head):undefined});
     const lineage = await api('compare/'+merge.sha+'...main?per_page=1');
     assert.equal(lineage.merge_base_commit?.sha,merge.sha,'inline Quality PR merge is outside protected main');
     sources = [head,base,merge.sha];

@@ -8,7 +8,7 @@ import {authenticatePolicy, only, workflowSources} from './quality-attempt.mjs';
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
 
-export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge,{allowFailedAttempt=false}={}) {
+export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge,{allowFailedAttempt=false,candidate}={}) {
   assert.equal(pr.number,prNumber);
   assert.equal(pr.base.repo.full_name,repository);
   assert.equal(pr.head.repo.full_name,repository);
@@ -20,7 +20,14 @@ export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,me
   assert.ok(run.conclusion==='success' || (allowFailedAttempt && run.conclusion==='failure'),
     'historical Quality attempt did not succeed');
   assert.equal(merge.sha,pr.merge_commit_sha);
-  assert.deepEqual(merge.parents.map(parent=>parent.sha),[base,head]);
+  const parents=merge.parents.map(parent=>parent.sha);
+  if (parents.length===1) {
+    assert.equal(pr.merged,true,'squash must be an authenticated merged PR');
+    assert.deepEqual(parents,[base],'squash parent differs from reviewed base');
+    assert.equal(candidate?.sha,head,'missing exact squash candidate');
+    assert.match(candidate.tree?.sha??'',/^[a-f0-9]{40}$/);
+    assert.equal(merge.tree?.sha,candidate.tree.sha,'squash tree differs from reviewed candidate');
+  } else assert.deepEqual(parents,[base,head]);
   assert.ok(Array.isArray(run.pull_requests),'missing GitHub association field');
   if (run.pull_requests.length) {
     assert.deepEqual(workflowSources(run),[head,base]);
@@ -38,7 +45,7 @@ export async function collectQualityHistory({repository,sha,get,binding}, loadPl
   ]);
   if (lineage.merge_base_commit?.sha !== policySha) return null;
   const merge = await api('git/commits/'+pr.merge_commit_sha);
-  verifyHistoricalSource(binding.observation,repository,pr,run,merge);
+  verifyHistoricalSource(binding.observation,repository,pr,run,merge,{candidate:merge.parents.length===1?await api('git/commits/'+head):undefined});
   const expected = {repo:repository,event:'pull_request',head,base,policySha,runId,attempt,reportDigest};
   await authenticatePolicy(expected,[head,base,merge.sha],(_,resource)=>api(resource));
   const [{jobs},artifacts] = await Promise.all([
