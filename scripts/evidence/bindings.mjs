@@ -232,6 +232,18 @@ export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
     policySha:'4b0792178ce3eaed705c7602bd2fb2107711db7a',
     digest:'aec9edf3abbbb1333946f0d9754b5107d123888a2e57b129b80ede85c02930d8',
   }),
+  // #5291 accepted PR-stage source on merged PR #5298. GitHub cleared the
+  // merged run live Actions pull_requests mapping after the PR head advanced
+  // from the accepted source to the reviewed Main-sync merge; the original
+  // attempt plan is artifact 16492328981 (quality-impact-48727114479-1) with
+  // scope markers Bind protected Quality policy [bb1d0b81…] and Preserve
+  // exact-source Quality plan [eb924d75…].
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5298, runId:48727114479, attempt:1,
+    head:'9547d8337db90ee1aa1689ac438fc6f1e88c0698', base:'0a9bdd2be519b6187788b90675d3c40a46eb14a4',
+    policySha:'bb1d0b818164155d2eb4344def1ff5437ac856fa',
+    digest:'eb924d753da281e0f02b8ab77cff070bbccf9f0b926b34749eb856ffba4bf8c6',
+  }),
 
 ]);
 
