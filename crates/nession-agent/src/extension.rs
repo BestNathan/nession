@@ -26,7 +26,10 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use nession_common::extension::{AgentExtension, ExtensionUnitPolicy};
+use nession_common::extension::{
+    AgentExtension, ExtensionEnvSensitivity, ExtensionEnvValueType, ExtensionUnitPolicy,
+    SessionEnvPrepareOutcome, SessionEnvPrepareRequest,
+};
 use nession_common::session_activity::SessionActivityProvider;
 use nession_protocol::{
     ContractVersion, DescriptorError, IdentityError, ProtocolDescriptor, ProtocolId,
@@ -55,6 +58,62 @@ struct Route {
     versions: Vec<ContractVersion>,
 }
 
+/// One compiled native tool default environment contribution with owner
+/// provenance (#5238).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledNativeEnvDefault {
+    pub key: String,
+    pub value: String,
+    pub description: String,
+    pub required_prestart: bool,
+    /// Stable extension name(s) that declared this identical default.
+    pub owners: Vec<&'static str>,
+}
+
+/// One compiled user-configurable plugin ENV variable with owner provenance
+/// (#5238).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledUserEnvConfig {
+    pub key: String,
+    pub owner: &'static str,
+    pub namespace: String,
+    pub value_type: ExtensionEnvValueType,
+    pub sensitivity: ExtensionEnvSensitivity,
+    pub description: String,
+}
+
+/// Immutable compiled Session ENV contribution catalog owned by
+/// [`ExtensionRegistry`] (#5238).
+///
+/// Built once at Agent composition with zero async I/O or process-global
+/// environment mutation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompiledExtensionEnvCatalog {
+    pub native_defaults: Vec<CompiledNativeEnvDefault>,
+    pub user_configs: Vec<CompiledUserEnvConfig>,
+    pub namespaces: BTreeMap<String, &'static str>,
+}
+
+impl CompiledExtensionEnvCatalog {
+    /// Ordered `(KEY, VALUE)` defaults contributed to newly created Sessions.
+    pub fn native_default_pairs(&self) -> Vec<(String, String)> {
+        self.native_defaults
+            .iter()
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
+    }
+
+    /// Keys among `native_defaults` that require pre-start & future-pane
+    /// delivery (no legacy post-start `export` fallback).
+    pub fn required_prestart_keys(&self) -> Vec<String> {
+        self.native_defaults
+            .iter()
+            .filter(|entry| entry.required_prestart)
+            .map(|entry| entry.key.clone())
+            .collect()
+    }
+}
+
 /// Dispatches server-relayed commands to registered extensions, and describes
 /// what this runtime offers.
 ///
@@ -66,6 +125,7 @@ pub struct ExtensionRegistry {
     /// data (#974).
     policies: HashMap<String, ExtensionUnitPolicy>,
     manifest: ProtocolManifest,
+    env_catalog: CompiledExtensionEnvCatalog,
     extensions: Vec<Box<dyn AgentExtension>>,
 }
 
@@ -131,6 +191,55 @@ pub enum RegistryError {
 
     #[error("`{owner}` declares an execution policy for `{wire}`, which it does not serve")]
     PolicyForUnknownWire { owner: &'static str, wire: String },
+
+    #[error("`{owner}` declares an invalid or reserved ENV config namespace `{namespace}`")]
+    InvalidEnvNamespace {
+        owner: &'static str,
+        namespace: String,
+    },
+
+    #[error("ENV config namespace `{namespace}` is claimed by both `{first}` and `{second}`")]
+    DuplicateEnvNamespace {
+        namespace: String,
+        first: &'static str,
+        second: &'static str,
+    },
+
+    #[error("`{owner}` declares an invalid ENV key `{key}`")]
+    InvalidEnvKey { owner: &'static str, key: String },
+
+    #[error("`{owner}` cannot claim protected runtime control ENV key `{key}`: {reason}")]
+    ProtectedRuntimeEnvKey {
+        owner: &'static str,
+        key: String,
+        reason: &'static str,
+    },
+
+    #[error("`{owner}` cannot declare Nession-prefixed key `{key}` as a native tool default")]
+    MislabelledNativeEnvDefault { owner: &'static str, key: String },
+
+    #[error(
+        "`{owner}` declares user config key `{key}` outside its namespace `NESSION_{namespace}_*`"
+    )]
+    ConfigKeyOutsideNamespace {
+        owner: &'static str,
+        key: String,
+        namespace: String,
+    },
+
+    #[error("user ENV config key `{key}` is claimed by both `{first}` and `{second}`")]
+    DuplicateEnvConfig {
+        key: String,
+        first: &'static str,
+        second: &'static str,
+    },
+
+    #[error("native ENV default `{key}` has conflicting values from `{first}` and `{second}`")]
+    ConflictingNativeEnvDefault {
+        key: String,
+        first: &'static str,
+        second: &'static str,
+    },
 }
 
 impl ExtensionRegistry {
@@ -307,6 +416,8 @@ impl ExtensionRegistry {
             declared.push(descriptor);
         }
 
+        let env_catalog = compile_extension_env_catalog(&extensions)?;
+
         Ok(Self {
             routes,
             policies,
@@ -314,7 +425,72 @@ impl ExtensionRegistry {
             // a crate but is declared by no extension is absent here, which is
             // the whole point of deriving rather than listing.
             manifest: ProtocolManifest::from_descriptors(provider, &declared),
+            env_catalog,
             extensions,
+        })
+    }
+
+    /// Compiled declarative Session ENV contributions owned by this registry
+    /// (#5238). Pure in-memory read; performs no async I/O or mutation.
+    pub fn session_env_catalog(&self) -> &CompiledExtensionEnvCatalog {
+        &self.env_catalog
+    }
+
+    /// Run each registered extension's optional pre-start Session preparation
+    /// hook (#5238), validating that derived keys never claim protected runtime
+    /// controls or silently override unrelated user-owned overlay keys.
+    pub fn prepare_session_env(
+        &self,
+        request: &SessionEnvPrepareRequest,
+    ) -> anyhow::Result<SessionEnvPrepareOutcome> {
+        let user_overlay: BTreeSet<&str> = request
+            .user_overlay_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut combined_env: BTreeMap<String, (String, &'static str)> = BTreeMap::new();
+        let mut combined_required: BTreeSet<String> = BTreeSet::new();
+
+        for ext in &self.extensions {
+            let owner = ext.name();
+            let outcome = ext.prepare_session_env(request)?;
+            for (key, value) in outcome.derived_env {
+                if !is_valid_portable_env_key(&key) {
+                    anyhow::bail!("extension `{owner}` produced invalid derived ENV key `{key}`");
+                }
+                if let Some(reason) = protected_extension_env_key_reason(&key) {
+                    anyhow::bail!(
+                        "extension `{owner}` cannot derive protected runtime control `{key}`: {reason}"
+                    );
+                }
+                if user_overlay.contains(key.as_str()) {
+                    anyhow::bail!(
+                        "extension `{owner}` cannot silently override user-configured ENV key `{key}`"
+                    );
+                }
+                if let Some((existing_val, existing_owner)) = combined_env.get(&key) {
+                    if existing_val != &value {
+                        anyhow::bail!(
+                            "derived ENV key `{key}` has conflicting values from `{existing_owner}` and `{owner}`"
+                        );
+                    }
+                } else {
+                    combined_env.insert(key, (value, owner));
+                }
+            }
+            for req_key in outcome.required_keys {
+                if !combined_env.contains_key(&req_key) {
+                    anyhow::bail!(
+                        "extension `{owner}` marked undeclared derived key `{req_key}` as required"
+                    );
+                }
+                combined_required.insert(req_key);
+            }
+        }
+
+        Ok(SessionEnvPrepareOutcome {
+            derived_env: combined_env.into_iter().map(|(k, (v, _))| (k, v)).collect(),
+            required_keys: combined_required.into_iter().collect(),
         })
     }
 
@@ -412,6 +588,181 @@ impl ExtensionRegistry {
             route.id
         ))
     }
+}
+
+fn is_valid_portable_env_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn is_valid_env_namespace(ns: &str) -> bool {
+    if ns.is_empty() || ns.len() > 32 {
+        return false;
+    }
+    let reserved = matches!(
+        ns,
+        "RUNTIME" | "SESSION" | "PARENT" | "PARENT_SESSION" | "MCP" | "HOME" | "TMUX"
+    );
+    if reserved {
+        return false;
+    }
+    let mut chars = ns.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_uppercase()
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Shared protected runtime-control key check for extension ENV declarations
+/// and derived variables (#5238). Delegates to the canonical reserved-key
+/// owner in `crate::tmux::env::reserved_key_reason` plus `NESSION_MCP_TOKEN`.
+fn protected_extension_env_key_reason(key: &str) -> Option<&'static str> {
+    if let Some(reason) = crate::tmux::env::reserved_key_reason(key) {
+        return Some(reason);
+    }
+    if key == "NESSION_MCP_TOKEN" {
+        return Some("MCP session token is owned by explicit Session credentials, not extensions");
+    }
+    None
+}
+
+fn compile_extension_env_catalog(
+    extensions: &[Box<dyn AgentExtension>],
+) -> Result<CompiledExtensionEnvCatalog, RegistryError> {
+    let mut namespaces: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut native_defaults: BTreeMap<String, CompiledNativeEnvDefault> = BTreeMap::new();
+    let mut user_configs: BTreeMap<String, CompiledUserEnvConfig> = BTreeMap::new();
+
+    for ext in extensions {
+        let owner = ext.name();
+        let contribution = ext.session_env_contribution();
+
+        if let Some(ns) = &contribution.config_namespace {
+            if !is_valid_env_namespace(ns) {
+                return Err(RegistryError::InvalidEnvNamespace {
+                    owner,
+                    namespace: ns.clone(),
+                });
+            }
+            if let Some(&first) = namespaces.get(ns) {
+                if first != owner {
+                    return Err(RegistryError::DuplicateEnvNamespace {
+                        namespace: ns.clone(),
+                        first,
+                        second: owner,
+                    });
+                }
+            } else {
+                namespaces.insert(ns.clone(), owner);
+            }
+        } else if !contribution.user_configs.is_empty() {
+            return Err(RegistryError::InvalidEnvNamespace {
+                owner,
+                namespace: String::new(),
+            });
+        }
+
+        for cfg in contribution.user_configs {
+            if !is_valid_portable_env_key(&cfg.key) {
+                return Err(RegistryError::InvalidEnvKey {
+                    owner,
+                    key: cfg.key,
+                });
+            }
+            if let Some(reason) = protected_extension_env_key_reason(&cfg.key) {
+                return Err(RegistryError::ProtectedRuntimeEnvKey {
+                    owner,
+                    key: cfg.key,
+                    reason,
+                });
+            }
+            let ns = contribution.config_namespace.as_deref().unwrap_or_default();
+            let expected_prefix = format!("NESSION_{ns}_");
+            if !cfg.key.starts_with(&expected_prefix) || cfg.key.len() <= expected_prefix.len() {
+                return Err(RegistryError::ConfigKeyOutsideNamespace {
+                    owner,
+                    key: cfg.key,
+                    namespace: ns.to_string(),
+                });
+            }
+            if let Some(existing) = user_configs.get(&cfg.key) {
+                return Err(RegistryError::DuplicateEnvConfig {
+                    key: cfg.key,
+                    first: existing.owner,
+                    second: owner,
+                });
+            }
+            user_configs.insert(
+                cfg.key.clone(),
+                CompiledUserEnvConfig {
+                    key: cfg.key,
+                    owner,
+                    namespace: ns.to_string(),
+                    value_type: cfg.value_type,
+                    sensitivity: cfg.sensitivity,
+                    description: cfg.description,
+                },
+            );
+        }
+
+        for def in contribution.native_defaults {
+            if !is_valid_portable_env_key(&def.key) {
+                return Err(RegistryError::InvalidEnvKey {
+                    owner,
+                    key: def.key,
+                });
+            }
+            if let Some(reason) = protected_extension_env_key_reason(&def.key) {
+                return Err(RegistryError::ProtectedRuntimeEnvKey {
+                    owner,
+                    key: def.key,
+                    reason,
+                });
+            }
+            if def.key.starts_with("NESSION_") {
+                return Err(RegistryError::MislabelledNativeEnvDefault {
+                    owner,
+                    key: def.key,
+                });
+            }
+            if let Some(existing) = native_defaults.get_mut(&def.key) {
+                if existing.value != def.value {
+                    let first = existing.owners.first().copied().unwrap_or("unknown");
+                    return Err(RegistryError::ConflictingNativeEnvDefault {
+                        key: def.key,
+                        first,
+                        second: owner,
+                    });
+                }
+                existing.required_prestart |= def.required_prestart;
+                if !existing.owners.contains(&owner) {
+                    existing.owners.push(owner);
+                }
+            } else {
+                native_defaults.insert(
+                    def.key.clone(),
+                    CompiledNativeEnvDefault {
+                        key: def.key,
+                        value: def.value,
+                        description: def.description,
+                        required_prestart: def.required_prestart,
+                        owners: vec![owner],
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(CompiledExtensionEnvCatalog {
+        native_defaults: native_defaults.into_values().collect(),
+        user_configs: user_configs.into_values().collect(),
+        namespaces,
+    })
 }
 
 #[cfg(test)]
@@ -1228,5 +1579,212 @@ mod tests {
         assert!(manifest.offers(&ProtocolId::new("agent.session.env.binding.get").unwrap()));
         assert!(manifest.offers(&ProtocolId::new("agent.session.env.binding.set").unwrap()));
         assert!(manifest.offers(&ProtocolId::new("agent.session.env.effective.get").unwrap()));
+    }
+
+    struct EnvContribFake {
+        name: &'static str,
+        unit: &'static str,
+        wire: &'static str,
+        contribution: nession_common::extension::ExtensionSessionEnvContribution,
+    }
+
+    #[async_trait]
+    impl AgentExtension for EnvContribFake {
+        fn name(&self) -> &'static str {
+            self.name
+        }
+
+        fn descriptors(&self) -> Result<Vec<ProtocolDescriptor>, IdentityError> {
+            Ok(vec![ProtocolDescriptor {
+                id: ProtocolId::new(self.unit)?,
+                owner: self.name,
+                lifecycle: nession_protocol::Lifecycle::Active,
+                contracts: vec![ContractDescriptor {
+                    version: ContractVersion::new(1)?,
+                    wire: vec![self.wire.to_string()],
+                }],
+            }])
+        }
+
+        async fn handle_command(&self, _command: &str, _payload: Value) -> anyhow::Result<Value> {
+            Ok(serde_json::json!({}))
+        }
+
+        fn session_env_contribution(
+            &self,
+        ) -> nession_common::extension::ExtensionSessionEnvContribution {
+            self.contribution.clone()
+        }
+    }
+
+    #[test]
+    fn sc02_extension_env_contributions_compile_coalesce_and_reject_conflicts() {
+        use nession_common::extension::{
+            ExtensionNativeEnvDefault, ExtensionSessionEnvContribution, ExtensionUserEnvConfig,
+        };
+
+        let ext_a = EnvContribFake {
+            name: "ext_a",
+            unit: "agent.ext-a.ping",
+            wire: "agent.ext-a.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: Some("EXTA".to_string()),
+                native_defaults: vec![
+                    ExtensionNativeEnvDefault {
+                        key: "SHARED_NATIVE_FLAG".to_string(),
+                        value: "1".to_string(),
+                        description: "shared default".to_string(),
+                        required_prestart: true,
+                    },
+                    ExtensionNativeEnvDefault {
+                        key: "EXTA_ONLY_FLAG".to_string(),
+                        value: "yes".to_string(),
+                        description: "ext_a default".to_string(),
+                        required_prestart: false,
+                    },
+                ],
+                user_configs: vec![ExtensionUserEnvConfig {
+                    key: "NESSION_EXTA_PROFILE".to_string(),
+                    value_type: ExtensionEnvValueType::OpaqueString,
+                    sensitivity: ExtensionEnvSensitivity::NonSecret,
+                    description: "profile selector".to_string(),
+                }],
+            },
+        };
+        let ext_b = EnvContribFake {
+            name: "ext_b",
+            unit: "agent.ext-b.ping",
+            wire: "agent.ext-b.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: Some("EXTB".to_string()),
+                native_defaults: vec![ExtensionNativeEnvDefault {
+                    key: "SHARED_NATIVE_FLAG".to_string(),
+                    value: "1".to_string(),
+                    description: "identical shared default".to_string(),
+                    required_prestart: false,
+                }],
+                user_configs: vec![],
+            },
+        };
+
+        let reg =
+            ExtensionRegistry::new("test-agent", vec![Box::new(ext_a), Box::new(ext_b)], vec![])
+                .expect("valid non-conflicting contributions must compose");
+        let catalog = reg.session_env_catalog();
+        assert_eq!(catalog.namespaces.get("EXTA"), Some(&"ext_a"));
+        assert_eq!(catalog.namespaces.get("EXTB"), Some(&"ext_b"));
+        let shared = catalog
+            .native_defaults
+            .iter()
+            .find(|d| d.key == "SHARED_NATIVE_FLAG")
+            .expect("coalesced shared default");
+        assert_eq!(shared.owners, vec!["ext_a", "ext_b"]);
+        assert!(shared.required_prestart);
+        assert!(
+            std::env::var("SHARED_NATIVE_FLAG").is_err(),
+            "compiling contributions must never mutate process-global env"
+        );
+
+        // Conflicting native default value from two extensions must reject deterministically.
+        let conflict_a = EnvContribFake {
+            name: "ext_a",
+            unit: "agent.ext-a.ping",
+            wire: "agent.ext-a.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: None,
+                native_defaults: vec![ExtensionNativeEnvDefault {
+                    key: "CONFLICT_TOOL_FLAG".to_string(),
+                    value: "1".to_string(),
+                    description: "a".to_string(),
+                    required_prestart: true,
+                }],
+                user_configs: vec![],
+            },
+        };
+        let conflict_b = EnvContribFake {
+            name: "ext_b",
+            unit: "agent.ext-b.ping",
+            wire: "agent.ext-b.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: None,
+                native_defaults: vec![ExtensionNativeEnvDefault {
+                    key: "CONFLICT_TOOL_FLAG".to_string(),
+                    value: "0".to_string(),
+                    description: "b".to_string(),
+                    required_prestart: true,
+                }],
+                user_configs: vec![],
+            },
+        };
+        let err = ExtensionRegistry::new(
+            "test-agent",
+            vec![Box::new(conflict_a), Box::new(conflict_b)],
+            vec![],
+        )
+        .expect_err("conflicting native defaults must fail composition");
+        assert!(matches!(
+            err,
+            RegistryError::ConflictingNativeEnvDefault { .. }
+        ));
+
+        // Protected runtime keys and mislabelled NESSION_* native defaults must reject.
+        for bad_key in [
+            "TMUX",
+            "ZDOTDIR",
+            "NESSION_RUNTIME_FOO",
+            "NESSION_MCP_TOKEN",
+            "TERM",
+        ] {
+            let bad = EnvContribFake {
+                name: "bad_ext",
+                unit: "agent.bad.ping",
+                wire: "agent.bad.ping",
+                contribution: ExtensionSessionEnvContribution {
+                    config_namespace: None,
+                    native_defaults: vec![ExtensionNativeEnvDefault {
+                        key: bad_key.to_string(),
+                        value: "x".to_string(),
+                        description: "bad".to_string(),
+                        required_prestart: false,
+                    }],
+                    user_configs: vec![],
+                },
+            };
+            let err = ExtensionRegistry::new("test-agent", vec![Box::new(bad)], vec![])
+                .expect_err("protected key must be rejected");
+            assert!(
+                matches!(err, RegistryError::ProtectedRuntimeEnvKey { .. }),
+                "expected ProtectedRuntimeEnvKey for {bad_key}, got {err:?}"
+            );
+        }
+
+        // Duplicate namespace across two extensions must reject.
+        let ns_a = EnvContribFake {
+            name: "ext_a",
+            unit: "agent.ext-a.ping",
+            wire: "agent.ext-a.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: Some("AGY".to_string()),
+                native_defaults: vec![],
+                user_configs: vec![],
+            },
+        };
+        let ns_b = EnvContribFake {
+            name: "ext_b",
+            unit: "agent.ext-b.ping",
+            wire: "agent.ext-b.ping",
+            contribution: ExtensionSessionEnvContribution {
+                config_namespace: Some("AGY".to_string()),
+                native_defaults: vec![],
+                user_configs: vec![],
+            },
+        };
+        let ns_err =
+            ExtensionRegistry::new("test-agent", vec![Box::new(ns_a), Box::new(ns_b)], vec![])
+                .expect_err("duplicate namespace must be rejected");
+        assert!(matches!(
+            ns_err,
+            RegistryError::DuplicateEnvNamespace { .. }
+        ));
     }
 }

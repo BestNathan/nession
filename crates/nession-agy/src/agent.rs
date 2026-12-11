@@ -17,7 +17,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use nession_common::extension::AgentExtension;
+use nession_common::extension::{
+    AgentExtension, ExtensionContext, ExtensionEnvSensitivity, ExtensionEnvValueType,
+    ExtensionNativeEnvDefault, ExtensionSessionEnvContribution, ExtensionUserEnvConfig,
+};
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde_json::Value;
 
@@ -65,14 +68,44 @@ use crate::transcript::{
     resolve_transcript_by_id, AgyCompleteness, TranscriptPageRead, TranscriptRecordChunkRead,
 };
 
+/// Stable uppercase ENV config namespace owned by the AGY extension (#5238).
+pub const AGY_CONFIG_NAMESPACE: &str = "AGY";
+/// Non-secret opaque account selector variable owned by the AGY extension (#5238/#5239).
+pub const AGY_ACCOUNT_ENV_KEY: &str = "NESSION_AGY_ACCOUNT";
+/// Native Antigravity CLI variable enabling file-backed OAuth token storage (#5238/#5239).
+pub const AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+/// Default value contributed by the AGY extension for new Sessions.
+pub const AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT: &str = "1";
+
 /// The native Antigravity CLI (`agy`) Agent extension.
 pub struct AgyAgentExtension {
     context: Arc<dyn AgySessionContext>,
+    extension_context: Option<ExtensionContext>,
 }
 
 impl AgyAgentExtension {
     pub fn new(context: Arc<dyn AgySessionContext>) -> Self {
-        Self { context }
+        Self {
+            context,
+            extension_context: None,
+        }
+    }
+
+    /// Construct the AGY extension with its host-injected durable data root
+    /// (`$NESSION_HOME/agent/plugins/agy/`) (#5238).
+    pub fn with_extension_context(
+        context: Arc<dyn AgySessionContext>,
+        extension_context: ExtensionContext,
+    ) -> Self {
+        Self {
+            context,
+            extension_context: Some(extension_context),
+        }
+    }
+
+    /// Host-injected durable extension context, when composed by the Agent host.
+    pub fn extension_context(&self) -> Option<&ExtensionContext> {
+        self.extension_context.as_ref()
     }
 
     fn hook_paths_for_conversation(
@@ -1016,6 +1049,27 @@ impl AgentExtension for AgyAgentExtension {
 
     fn descriptors(&self) -> Result<Vec<ProtocolDescriptor>, IdentityError> {
         crate::protocol::descriptors()
+    }
+
+    fn session_env_contribution(&self) -> ExtensionSessionEnvContribution {
+        ExtensionSessionEnvContribution {
+            config_namespace: Some(AGY_CONFIG_NAMESPACE.to_string()),
+            native_defaults: vec![ExtensionNativeEnvDefault {
+                key: AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY.to_string(),
+                value: AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT.to_string(),
+                description:
+                    "Enable Antigravity CLI file-backed OAuth token storage for Nession Sessions"
+                        .to_string(),
+                required_prestart: true,
+            }],
+            user_configs: vec![ExtensionUserEnvConfig {
+                key: AGY_ACCOUNT_ENV_KEY.to_string(),
+                value_type: ExtensionEnvValueType::OpaqueString,
+                sensitivity: ExtensionEnvSensitivity::NonSecret,
+                description: "Non-secret opaque AGY account alias/id selected for this Session"
+                    .to_string(),
+            }],
+        }
     }
 
     async fn handle_command(&self, command: &str, payload: Value) -> anyhow::Result<Value> {
