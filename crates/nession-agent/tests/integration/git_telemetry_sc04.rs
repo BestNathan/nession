@@ -33,8 +33,18 @@ use nession_telemetry::{
 struct CountingLegacySink(Arc<AtomicUsize>);
 
 impl MetricSink for CountingLegacySink {
-    fn record(&self, _metric: Metric) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+    fn record(&self, metric: Metric) {
+        if metric.name.starts_with("nession_git_") {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+struct InstalledLegacySink;
+
+impl Drop for InstalledLegacySink {
+    fn drop(&mut self) {
+        metrics::set_sink(None);
     }
 }
 
@@ -90,12 +100,16 @@ fn gauge_value(snap: &nession_telemetry::TelemetrySnapshot, name: &str) -> Optio
 
 #[tokio::test]
 async fn sc04_git_github_typed_guards_single_observation_units_and_cancellation() {
+    // Serialize process-global `nession_runtime::metrics` sink installation with
+    // sibling integration tests (`git_telemetry`) and always restore on drop.
+    let _sink_lock = crate::METRIC_SINK_LOCK.lock().await;
     // Install a legacy sink to prove RuntimeGitTelemetry::with_telemetry NEVER
     // double-emits into nession_runtime::metrics.
     let legacy_count = Arc::new(AtomicUsize::new(0));
     metrics::set_sink(Some(Arc::new(CountingLegacySink(Arc::clone(
         &legacy_count,
     )))));
+    let installed_sink = InstalledLegacySink;
 
     let cfg = TelemetryRuntimeConfig {
         enabled: true,
@@ -191,7 +205,7 @@ async fn sc04_git_github_typed_guards_single_observation_units_and_cancellation(
     assert_eq!(snap.quality, SnapshotQuality::Available);
 
     // Zero duplicate emission into legacy sink!
-    metrics::set_sink(None);
+    drop(installed_sink);
     assert_eq!(
         legacy_count.load(Ordering::SeqCst),
         0,
