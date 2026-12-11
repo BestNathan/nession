@@ -1,4 +1,11 @@
 import {
+  PROTOCOL as ACCOUNTS_PROTOCOL,
+  VERSION as ACCOUNTS_VERSION,
+  WIRE as ACCOUNTS_WIRE,
+  type AgyAccountsRequest,
+  type AgyAccountsResponse,
+} from '@/generated/protocol/agy/accounts/v1';
+import {
   PROTOCOL as ARTIFACT_READ_PROTOCOL,
   VERSION as ARTIFACT_READ_VERSION,
   WIRE as ARTIFACT_READ_WIRE,
@@ -61,6 +68,7 @@ export type AddressedAgyRequest<T> = T & { agent_id: string };
 
 const CONSUMER_REQUIREMENTS = {
   [STATUS_PROTOCOL]: [STATUS_VERSION],
+  [ACCOUNTS_PROTOCOL]: [ACCOUNTS_VERSION],
   [CONVERSATIONS_PROTOCOL]: [CONVERSATIONS_VERSION],
   [MESSAGES_PROTOCOL]: [MESSAGES_VERSION],
   [TRANSCRIPTS_PROTOCOL]: [TRANSCRIPTS_VERSION],
@@ -97,6 +105,13 @@ export class AgyPlugin implements TransportPlugin {
     return this.requireConnection().request<AgyStatusResponse>(
       STATUS_WIRE,
       this.addressed(STATUS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async accounts(req: AddressedAgyRequest<AgyAccountsRequest>): Promise<AgyAccountsResponse> {
+    return this.requireConnection().request<AgyAccountsResponse>(
+      ACCOUNTS_WIRE,
+      this.addressed(ACCOUNTS_PROTOCOL, req.agent_id, req),
     );
   }
 

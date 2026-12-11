@@ -1156,6 +1156,31 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         },
         Unit {
             owner: "agy",
+            id: "agy.accounts",
+            version: 1,
+            wires: &["agy.accounts"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::accounts::v1::AgyAccountsRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::accounts::v1::AgyAccountsResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::accounts::v1::AgyAccountsStateV1>(cfg),
+                decl_of::<nession_agy::protocol::accounts::v1::AgyAccountsActionV1>(cfg),
+                decl_of::<nession_agy::accounts::AgyAccountSummary>(cfg),
+                decl_of::<nession_agy::accounts::AccountAuthKind>(cfg),
+                decl_of::<nession_agy::accounts::AccountState>(cfg),
+            ],
+            request: Some((
+                "AgyAccountsRequest",
+                nession_agy::protocol::accounts::v1::AgyAccountsRequestV1::inline,
+                schema_of::<nession_agy::protocol::accounts::v1::AgyAccountsRequestV1>,
+            )),
+            response: Some((
+                "AgyAccountsResponse",
+                nession_agy::protocol::accounts::v1::AgyAccountsResponseV1::inline,
+                schema_of::<nession_agy::protocol::accounts::v1::AgyAccountsResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
             id: "agy.conversations",
             version: 1,
             wires: &["agy.conversations"],

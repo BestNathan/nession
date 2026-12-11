@@ -13,17 +13,23 @@
 //! Never launches ACP, never probes or reads credentials, and never falls back
 //! to Agent daemon `PATH`/`HOME`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use nession_common::extension::{
     AgentExtension, ExtensionContext, ExtensionEnvSensitivity, ExtensionEnvValueType,
     ExtensionNativeEnvDefault, ExtensionSessionEnvContribution, ExtensionUserEnvConfig,
+    SessionEnvPrepareOutcome, SessionEnvPrepareRequest,
 };
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde_json::Value;
 
+use crate::accounts::{
+    detect_vendor_auth_conflict, validate_account_alias, AccountStoreError, AgyAccountStore,
+    IsolationProbeCache, NativeIsolationSupport,
+};
 use crate::artifacts::{list_artifacts, read_artifact_chunk, resolve_artifact_root};
 use crate::binding::{resolve_binding_and_activity, AgyBindingState};
 use crate::compat::{find_agy_in_path, probe_session_runtime, AvailabilityState};
@@ -34,6 +40,9 @@ use crate::conversations::{
 use crate::process::{filter_session_agy_processes, AgyRuntimeSummary};
 use crate::projection::{
     project_conversation_page, select_preferred_transcript, ConversationProjectionRead,
+};
+use crate::protocol::accounts::v1::{
+    AgyAccountsActionV1, AgyAccountsRequestV1, AgyAccountsResponseV1, AgyAccountsStateV1,
 };
 use crate::protocol::artifact_read::v1::{
     AgyArtifactReadRequestV1, AgyArtifactReadResponseV1, AgyArtifactReadStateV1,
@@ -58,7 +67,7 @@ use crate::protocol::transcripts::v1::{
     AgyTranscriptsRequestV1, AgyTranscriptsResponseV1, AgyTranscriptsStateV1,
 };
 use crate::protocol::{
-    artifact_read, artifacts, conversations, messages, status, transcript_record,
+    accounts, artifact_read, artifacts, conversations, messages, status, transcript_record,
     transcript_records, transcripts,
 };
 use crate::security::{agy_app_data_root, is_full_conversation_id, sanitize_error_message};
@@ -81,6 +90,8 @@ pub const AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT: &str = "1";
 pub struct AgyAgentExtension {
     context: Arc<dyn AgySessionContext>,
     extension_context: Option<ExtensionContext>,
+    isolation_probe_cache: IsolationProbeCache,
+    selected_sessions: Mutex<BTreeMap<String, String>>,
 }
 
 impl AgyAgentExtension {
@@ -88,6 +99,8 @@ impl AgyAgentExtension {
         Self {
             context,
             extension_context: None,
+            isolation_probe_cache: IsolationProbeCache::default(),
+            selected_sessions: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -100,12 +113,171 @@ impl AgyAgentExtension {
         Self {
             context,
             extension_context: Some(extension_context),
+            isolation_probe_cache: IsolationProbeCache::default(),
+            selected_sessions: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// Host-injected durable extension context, when composed by the Agent host.
     pub fn extension_context(&self) -> Option<&ExtensionContext> {
         self.extension_context.as_ref()
+    }
+
+    /// Open the plugin-owned AGY account store under the host-injected
+    /// `ExtensionContext.data_dir` (#5239).
+    pub fn account_store(&self) -> Result<AgyAccountStore, AccountStoreError> {
+        let Some(ctx) = self.extension_context.as_ref() else {
+            return Err(AccountStoreError::StorageError(
+                "extension_data_root_unavailable".to_string(),
+            ));
+        };
+        AgyAccountStore::new(ctx.data_dir().to_path_buf())
+    }
+
+    /// Record a Session instance as actively using `alias` (also populated
+    /// automatically by `prepare_session_env`).
+    pub fn mark_session_account_in_use(
+        &self,
+        session_instance_id: impl Into<String>,
+        alias: impl Into<String>,
+    ) {
+        if let Ok(mut guard) = self.selected_sessions.lock() {
+            guard.insert(session_instance_id.into(), alias.into());
+        }
+    }
+
+    /// Clear a Session instance's in-use account tracking when the Session
+    /// terminates.
+    pub fn release_session_account(&self, session_instance_id: &str) {
+        if let Ok(mut guard) = self.selected_sessions.lock() {
+            guard.remove(session_instance_id);
+        }
+    }
+
+    async fn active_selected_aliases(&self) -> BTreeSet<String> {
+        let mut active = self.context.active_selected_agy_accounts().await;
+        if let Ok(guard) = self.selected_sessions.lock() {
+            for alias in guard.values() {
+                active.insert(alias.clone());
+            }
+        }
+        active
+    }
+
+    async fn handle_accounts(&self, payload: Value) -> anyhow::Result<Value> {
+        let req: AgyAccountsRequestV1 = match serde_json::from_value(payload) {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(serde_json::to_value(AgyAccountsResponseV1 {
+                    state: AgyAccountsStateV1::Error,
+                    accounts: Vec::new(),
+                    account: None,
+                    error: Some(format!("bad_request: {e}")),
+                })?);
+            }
+        };
+
+        let store = match self.account_store() {
+            Ok(s) => s,
+            Err(e) => {
+                return Ok(serde_json::to_value(AgyAccountsResponseV1 {
+                    state: AgyAccountsStateV1::Unavailable,
+                    accounts: Vec::new(),
+                    account: None,
+                    error: Some(e.to_string()),
+                })?);
+            }
+        };
+
+        let active_aliases = self.active_selected_aliases().await;
+        let map_err = |e: AccountStoreError| -> AgyAccountsResponseV1 {
+            let state = match e {
+                AccountStoreError::NotFound => AgyAccountsStateV1::NotFound,
+                AccountStoreError::AccountInUse
+                | AccountStoreError::SymlinkDenied
+                | AccountStoreError::OwnerMismatch
+                | AccountStoreError::PermissionDenied
+                | AccountStoreError::ConflictingIdentity
+                | AccountStoreError::AccountRevoked => AgyAccountsStateV1::Denied,
+                _ => AgyAccountsStateV1::Error,
+            };
+            AgyAccountsResponseV1 {
+                state,
+                accounts: Vec::new(),
+                account: None,
+                error: Some(e.to_string()),
+            }
+        };
+
+        let resp = match req.action {
+            AgyAccountsActionV1::List => match store.list_accounts(&active_aliases) {
+                Ok(accounts) => AgyAccountsResponseV1 {
+                    state: AgyAccountsStateV1::Ready,
+                    accounts,
+                    account: None,
+                    error: None,
+                },
+                Err(e) => map_err(e),
+            },
+            AgyAccountsActionV1::Reconcile => {
+                match store.reconcile_all_persisted(&active_aliases) {
+                    Ok(accounts) => AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Ready,
+                        accounts,
+                        account: None,
+                        error: None,
+                    },
+                    Err(e) => map_err(e),
+                }
+            }
+            AgyAccountsActionV1::Enroll => {
+                let Some(alias) = req.alias.as_deref() else {
+                    return Ok(serde_json::to_value(AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Error,
+                        accounts: Vec::new(),
+                        account: None,
+                        error: Some("bad_request: alias is required for enroll".to_string()),
+                    })?);
+                };
+                match store.enroll_account(
+                    alias,
+                    req.display_identity.as_deref(),
+                    req.observed_cli_version.as_deref(),
+                ) {
+                    Ok(mut summary) => {
+                        summary.in_use = active_aliases.contains(&summary.alias);
+                        AgyAccountsResponseV1 {
+                            state: AgyAccountsStateV1::Ready,
+                            accounts: Vec::new(),
+                            account: Some(summary),
+                            error: None,
+                        }
+                    }
+                    Err(e) => map_err(e),
+                }
+            }
+            AgyAccountsActionV1::Remove => {
+                let Some(alias) = req.alias.as_deref() else {
+                    return Ok(serde_json::to_value(AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Error,
+                        accounts: Vec::new(),
+                        account: None,
+                        error: Some("bad_request: alias is required for remove".to_string()),
+                    })?);
+                };
+                match store.remove_account(alias, &active_aliases) {
+                    Ok(()) => AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Ready,
+                        accounts: Vec::new(),
+                        account: None,
+                        error: None,
+                    },
+                    Err(e) => map_err(e),
+                }
+            }
+        };
+
+        Ok(serde_json::to_value(resp)?)
     }
 
     fn hook_paths_for_conversation(
@@ -1072,9 +1244,76 @@ impl AgentExtension for AgyAgentExtension {
         }
     }
 
+    fn prepare_session_env(
+        &self,
+        request: &SessionEnvPrepareRequest,
+    ) -> anyhow::Result<SessionEnvPrepareOutcome> {
+        let Some(raw_alias) = request.effective_env.get(AGY_ACCOUNT_ENV_KEY) else {
+            return Ok(SessionEnvPrepareOutcome::default());
+        };
+
+        let alias = validate_account_alias(raw_alias.trim()).map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        detect_vendor_auth_conflict(&request.effective_env, &request.user_overlay_keys)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let store = self.account_store().map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        let native_dir = store
+            .account_native_dir(&alias)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+        if request.is_sandbox {
+            // Do not invent a new Sandbox subsystem: fail closed if a sandboxed
+            // Session requests a host-only plugin account root.
+            return Err(anyhow::anyhow!("{}", AccountStoreError::SandboxUnavailable));
+        }
+
+        let Some(path_env) = request.effective_env.get("PATH").map(String::as_str) else {
+            return Err(anyhow::anyhow!(
+                "{}",
+                AccountStoreError::IsolationUnsupported(
+                    "session PATH is unavailable; cannot verify native AGY directory isolation"
+                        .to_string()
+                )
+            ));
+        };
+
+        let Some(binary_path) = find_agy_in_path(path_env) else {
+            return Err(anyhow::anyhow!(
+                "{}",
+                AccountStoreError::IsolationUnsupported(
+                    "agy binary not found in Session PATH; cannot verify native directory isolation"
+                        .to_string()
+                )
+            ));
+        };
+
+        match self.isolation_probe_cache.probe(&binary_path) {
+            NativeIsolationSupport::Supported { env_var, .. } => {
+                self.mark_session_account_in_use(request.session_instance_id.clone(), alias);
+                let dir_str = native_dir.to_string_lossy().to_string();
+                Ok(SessionEnvPrepareOutcome {
+                    derived_env: vec![(env_var.to_string(), dir_str)],
+                    required_keys: vec![env_var.to_string()],
+                })
+            }
+            NativeIsolationSupport::Unsupported { version, reason } => {
+                let ver_label = version.as_deref().unwrap_or("unknown");
+                Err(anyhow::anyhow!(
+                    "{}",
+                    AccountStoreError::IsolationUnsupported(format!(
+                        "agy version {ver_label} does not prove native directory ENV isolation ({reason}); refusing shared-home fallback"
+                    ))
+                ))
+            }
+        }
+    }
+
     async fn handle_command(&self, command: &str, payload: Value) -> anyhow::Result<Value> {
         match command {
             status::v1::WIRE => self.handle_status(payload).await,
+            accounts::v1::WIRE => self.handle_accounts(payload).await,
             conversations::v1::WIRE => self.handle_conversations(payload).await,
             messages::v1::WIRE => self.handle_messages(payload).await,
             transcripts::v1::WIRE => self.handle_transcripts(payload).await,
