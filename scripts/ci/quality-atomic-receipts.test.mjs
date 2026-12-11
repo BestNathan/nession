@@ -296,6 +296,15 @@ test('a missing Actions mapping is recoverable from the exact protected merge an
   committed.parents[0].sha=policySha;
   await assert.rejects(observe(),/parents differ/);
   committed.parents[0].sha=base;
+  // Post-cutover squash: one parent equal to the PR base and the same tree.
+  committed.parents=[{sha:base}];
+  assert.equal(observedAtomicGateJobs(f.run,(await observe()).jobs).verifierId,999);
+  committed.tree.sha=tip;
+  await assert.rejects(observe(),/merge tree differs/);
+  committed.tree.sha=tree;
+  committed.parents=[{sha:policySha}];
+  await assert.rejects(observe(),/parents differ/);
+  committed.parents=[{sha:base},{sha:head}];
   reads['branches/main'].protected=false;
   await assert.rejects(observe(),/unprotected merged Quality target/);
   reads['branches/main'].protected=true;
@@ -394,6 +403,7 @@ test('historical PR readback authenticates only the reviewed exact attempt and m
   const replies=new Map([
     ['pulls/42',pr],
     ['git/commits/'+merge,{sha:merge,parents:[{sha:finalBase},{sha:finalHead}]}],
+    ['git/commits/'+finalHead,{sha:finalHead,tree:{sha:id('c')}}],
     ['commits/'+review.head+'/pulls?per_page=100',[pr]],
     [compare(review.head,finalHead),{merge_base_commit:{sha:review.head}}],
     [compare(review.base,finalBase),{merge_base_commit:{sha:review.base}}],
@@ -447,6 +457,16 @@ test('historical PR readback authenticates only the reviewed exact attempt and m
   assert.deepEqual(observedAtomicGateJobs(f.run,payload.jobs).gates.map(g=>g.id),['alpha','beta']);
   replies.set(compare(finalBase,advancedBase),{merge_base_commit:{sha:advancedBase}});
   assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[advancedReview]),/historical PR base lineage/);
+
+  // Post-cutover squash: one parent equal to the PR base and the same tree.
+  replies.set('git/commits/'+merge,{sha:merge,tree:{sha:id('c')},parents:[{sha:finalBase}]});
+  const squash=await readQualityAttemptJobs(get,f.run,route,[review]);
+  assert.deepEqual(observedAtomicGateJobs(f.run,squash.jobs).gates.map(g=>g.id),['alpha','beta']);
+  replies.set('git/commits/'+merge,{sha:merge,tree:{sha:id('7')},parents:[{sha:finalBase}]});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical PR merge tree/);
+  replies.set('git/commits/'+merge,{sha:merge,tree:{sha:id('c')},parents:[{sha:id('8')}]});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical PR merge parents/);
+  replies.set('git/commits/'+merge,{sha:merge,parents:[{sha:finalBase},{sha:finalHead}]});
 });
 
 test('a derived merged-PR association recovers an intermediate accepted head and rejects ambiguous lineage', async () => {
@@ -467,6 +487,7 @@ test('a derived merged-PR association recovers an intermediate accepted head and
     created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
     workflow_run:{id:100,head_sha:head}};
   const committed={sha:merge,tree:{sha:id('c')},parents:[{sha:finalBase},{sha:finalHead}]};
+  const headCommit={sha:finalHead,tree:{sha:id('c')}};
   const compare=(left,right)=>'compare/'+left+'...'+right+'?per_page=1&page=2';
   const associations=()=>[pr];
   const reads={
@@ -474,6 +495,7 @@ test('a derived merged-PR association recovers an intermediate accepted head and
     ['pulls/'+pr.number]:pr,
     ['commits/'+head+'/pulls?per_page=100']:associations(),
     ['git/commits/'+merge]:committed,
+    ['git/commits/'+finalHead]:headCommit,
     'branches/main':{name:'main',protected:true,commit:{sha:tip}},
     [compare(head,finalHead)]:{merge_base_commit:{sha:head}},
     [compare(base,finalBase)]:{merge_base_commit:{sha:base}},
@@ -538,6 +560,17 @@ test('a derived merged-PR association recovers an intermediate accepted head and
   reads[compare(merge,tip)]={merge_base_commit:{sha:tip}};
   await assert.rejects(observe(),/historical PR merge is outside the protected target/);
   reads[compare(merge,tip)]={merge_base_commit:{sha:merge}};
+
+  // Post-cutover squash: one parent equal to the merged base and the same tree.
+  committed.parents=[{sha:finalBase}];
+  const squashed=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,squashed.jobs).gates.map(g=>g.id),['alpha','beta']);
+  committed.tree.sha=id('7');
+  await assert.rejects(observe(),/historical PR merge tree differs/);
+  committed.tree.sha=id('c');
+  committed.parents=[{sha:id('8')}];
+  await assert.rejects(observe(),/historical PR merge parents differ/);
+  committed.parents=[{sha:finalBase},{sha:finalHead}];
 
   // The sealed plan artifact authenticates the event base, policy and digest.
   artifact.expired=true;

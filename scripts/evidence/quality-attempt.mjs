@@ -178,15 +178,25 @@ function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical
     const ancestor = (base,head)=>base===head || hasExactMergeBase(get,base,head);
     return all([
       get('git/commits/'+pr.merge_commit_sha),
+      get('git/commits/'+pr.head.sha),
       get('commits/'+source.head+'/pulls?per_page=100'),
       get('branches/'+source.target),
       ancestor(source.head,pr.head.sha),
       ancestor(source.base,pr.base.sha),
       ancestor(pr.base.sha,mergeParent),
-    ], ([merge,associated,branch,headOnPr,baseOnTarget,baseOnMerge])=>{
+    ], ([merge,headCommit,associated,branch,headOnPr,baseOnTarget,baseOnMerge])=>{
       assert.equal(merge.sha,pr.merge_commit_sha);
-      assert.deepEqual(merge.parents.map(parent=>parent.sha),[mergeParent,pr.head.sha],
-        'historical PR merge parents differ');
+      assert.equal(headCommit.sha,pr.head.sha);
+      assert.match(headCommit.tree.sha,sha);
+      const parents=merge.parents.map(parent=>parent.sha);
+      const merged=parents.length===2 && parents[0]===mergeParent && parents[1]===pr.head.sha;
+      // A post-cutover ordinary PR squashes into one commit on the protected
+      // base whose tree is the reviewed head tree. Keep the two-parent merge
+      // contract unchanged and require content identity for the squash shape.
+      const squashed=parents.length===1 && parents[0]===mergeParent;
+      assert.ok(merged||squashed,'historical PR merge parents differ');
+      if (squashed) assert.equal(merge.tree.sha,headCommit.tree.sha,
+        'historical PR merge tree differs');
       assert.ok(Array.isArray(associated) && associated.length<100 && associated.some(p=>
         p.number===pr.number && p.merged_at===pr.merged_at && p.merge_commit_sha===merge.sha &&
         p.head?.sha===pr.head.sha && p.base?.sha===pr.base.sha && p.base.ref===source.target &&
@@ -363,7 +373,12 @@ async function readCurrentMergedPr(run,read) {
   assert.equal(source.sha,head);
   assert.match(source.tree.sha,sha);
   assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
-  assert.deepEqual(merge.parents.map(parent=>parent.sha),[base,head],'merged Quality parents differ');
+  const parents=merge.parents.map(parent=>parent.sha);
+  const merged=parents.length===2 && parents[0]===base && parents[1]===head;
+  // Post-cutover ordinary PRs squash into one commit on the protected base
+  // whose tree is identical to the reviewed head.
+  const squashed=parents.length===1 && parents[0]===base;
+  assert.ok(merged||squashed,'merged Quality parents differ');
   assert.equal(branch.name,pr.base.ref);
   assert.equal(branch.protected,true,'unprotected merged Quality target');
   assert.ok(headIncludesBase && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
