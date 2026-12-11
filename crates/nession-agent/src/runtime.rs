@@ -469,15 +469,36 @@ pub async fn run(
         )),
     );
     agent_server = agent_server.with_session_created_hook(Arc::clone(&session_created));
-    // Mount MCP on the P2P listener when `[mcp] enabled = true` (#565). A
-    // fail-closed configuration error stops the start here, before `ready`.
-    let mut tool_providers = compose_mcp_tool_providers(
-        &agent_id,
-        Arc::clone(&tmux_for_client),
-        Arc::new(ClaudeActivityProvider::new(
-            &agent_id,
+    // #5238: allocate extension-owned durable data roots once at Agent
+    // composition (`$NESSION_HOME/agent/plugins/<identity>/`) and construct
+    // one shared `AgyAgentExtension` instance for both `ExtensionRegistry` and
+    // `AgyToolProvider` (never duplicate AGY instances).
+    let mut ext_data_allocator = nession_common::paths::ExtensionDataRootAllocator::for_agent()
+        .context("resolve durable Agent extension plugins root")?;
+    let agy_ext_context = ext_data_allocator
+        .allocate("agy")
+        .context("allocate durable data root for AGY extension")?;
+    let agy_extension = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(crate::agy_session_context::TmuxAgySessionContext::new(
             Arc::clone(&tmux_for_client),
         )),
+        agy_ext_context,
+    ));
+
+    // One Claude Activity adapter instance (#4664 D6): shared by MCP tools,
+    // the coordinator, and the Claude session context.
+    let claude_activity = Arc::new(ClaudeActivityProvider::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+    ));
+
+    // Mount MCP on the P2P listener when `[mcp] enabled = true` (#565). A
+    // fail-closed configuration error stops the start here, before `ready`.
+    let mut tool_providers = compose_mcp_tool_providers_with_agy(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::clone(&claude_activity),
+        Arc::clone(&agy_extension),
     );
     tool_providers.push(Arc::new(nession_coding_agent::tools::CodingAgentTools(
         coding_agent.clone(),
@@ -574,6 +595,21 @@ pub async fn run(
     // standalone agent installs it too.
     install_claude_integration().await;
 
+    // Compose the Agent's extension registry once for BOTH standalone P2P and
+    // Server-connected modes (#5238) and attach it to `SessionManager` so
+    // every newly created Session resolves declarative extension ENV defaults
+    // through the single #4800 assembler.
+    let ext_registry = compose_providers_with_agy(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        claude_mcp_host(&config, listen_addr),
+        Arc::clone(&claude_activity),
+        &config.git,
+        Some(coding_agent),
+        Arc::clone(&agy_extension),
+    )?;
+    tmux_for_client.attach_extension_registry(Arc::clone(&ext_registry));
+
     // Skip server connection if server_url is empty (standalone mode).
     // The supervisor reconnects on its own, so we capture the handle and the
     // server-advertised heartbeat interval (falling back to the local config).
@@ -581,26 +617,9 @@ pub async fn run(
     {
         info!("No server_url configured — running in standalone mode");
         // Serving: the P2P socket is bound and the tmux socket is pinned.
-        // There is no provider set to compose on this path, and no remote
-        // to reach.
         ready.announce();
         (None, config.heartbeat_interval_secs, None)
     } else {
-        // One Claude Activity adapter instance (#4664 D6): the coordinator
-        // polls it, and the Claude session context reads its verified cache —
-        // one observation engine, not two.
-        let claude_activity = Arc::new(ClaudeActivityProvider::new(
-            &agent_id,
-            Arc::clone(&tmux_for_client),
-        ));
-        let ext_registry = compose_providers(
-            &agent_id,
-            Arc::clone(&tmux_for_client),
-            claude_mcp_host(&config, listen_addr),
-            Arc::clone(&claude_activity),
-            &config.git,
-            Some(coding_agent),
-        )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
         // observations without being part of this Agent's provider set.
@@ -892,6 +911,7 @@ pub async fn run(
 /// Composition is a boundary, so it is allowed to fail, and this is where the
 /// process says so rather than starting with a registry that silently dropped a
 /// provider.
+#[cfg(test)]
 fn compose_providers(
     agent_id: &str,
     tmux: Arc<SessionManager>,
@@ -899,6 +919,29 @@ fn compose_providers(
     claude_activity: Arc<ClaudeActivityProvider>,
     git_config: &crate::config::GitConfig,
     coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
+) -> Result<Arc<ExtensionRegistry>> {
+    let agy_extension = Arc::new(AgyAgentExtension::new(Arc::new(
+        crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+    )));
+    compose_providers_with_agy(
+        agent_id,
+        tmux,
+        claude_mcp_host,
+        claude_activity,
+        git_config,
+        coding_agent,
+        agy_extension,
+    )
+}
+
+fn compose_providers_with_agy(
+    agent_id: &str,
+    tmux: Arc<SessionManager>,
+    claude_mcp_host: McpHostContext,
+    claude_activity: Arc<ClaudeActivityProvider>,
+    git_config: &crate::config::GitConfig,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
+    agy_extension: Arc<AgyAgentExtension>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -935,9 +978,7 @@ fn compose_providers(
         // and whether Claude is running in it — the agent owns session
         // lifecycle, so it is the only thing that can answer, and the provider
         // must not depend back on it to ask.
-        Box::new(AgyAgentExtension::new(Arc::new(
-            crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
-        ))),
+        Box::new(agy_extension),
         Box::new(ClaudeCodeAgentExtension::new(Arc::new(
             TmuxSessionContext::new(Arc::clone(&tmux))
                 .with_mcp_host(claude_mcp_host)
@@ -1024,6 +1065,18 @@ pub fn compose_mcp_tool_providers(
     tmux: Arc<SessionManager>,
     claude_activity: Arc<ClaudeActivityProvider>,
 ) -> Vec<Arc<dyn McpToolProvider>> {
+    let agy_extension = Arc::new(AgyAgentExtension::new(Arc::new(
+        crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+    )));
+    compose_mcp_tool_providers_with_agy(agent_id, tmux, claude_activity, agy_extension)
+}
+
+fn compose_mcp_tool_providers_with_agy(
+    agent_id: &str,
+    tmux: Arc<SessionManager>,
+    claude_activity: Arc<ClaudeActivityProvider>,
+    agy_extension: Arc<AgyAgentExtension>,
+) -> Vec<Arc<dyn McpToolProvider>> {
     // The read Tools execute this Agent's **existing** conversation/transcript
     // Protocol Units through the same stateless extension the protocol routes
     // use, over the same tmux Session truth (`#3779` P3). There is no second
@@ -1038,9 +1091,6 @@ pub fn compose_mcp_tool_providers(
     // read Tools use — one transcript authority, not a second parser.
     let submit_reader: Arc<dyn nession_claude_code::conversation_reader::ClaudeConversationReader> =
         reader.clone();
-    let agy_extension = Arc::new(AgyAgentExtension::new(Arc::new(
-        crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
-    )));
     vec![
         Arc::new(ClaudeCodeToolProvider::new(
             agent_id,
