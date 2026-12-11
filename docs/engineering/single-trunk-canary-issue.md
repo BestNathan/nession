@@ -93,15 +93,21 @@ acceptance:
 ````
 
 The pre-merge failure is produced deterministically on the first PR HEAD: the
-first commit adds the canary document with `canary-value: 1` **and** appends a
-nonexistent gate id (`canary-nonexistent-gate`) to
-`gates/suites/quality-tooling.gates`. Quality planning fails closed on the
-unregistered suite entry and the required qualification/Quality contexts fail
-on that HEAD; the repair commit on the same PR removes the bad line and sets
-`canary-value: 2`, after which the checks pass. The PR-stage Agent acceptance
-additionally records a Fail for `canary-value: 1` at that HEAD and a Pass after
-the repair, but the durable public proof SC-05 reads is the failed required
-context, not the model verdict.
+first commit adds the canary document with `canary-value: 1` **and** points the
+SC-02 Case verifier entry at a missing file (`verify-missing.cjs`). The
+CI-selected `acceptance-runtime-contract` Gate runs `./e2e/run --validate`,
+which fails closed on the missing verifier entry; a failing CI Gate makes the
+Quality `gate` job fail, which fails `atomic-receipts` and therefore the
+required `rust-check` and `web-check` contexts on that HEAD. The repair commit
+on the same PR fixes the verifier entry and sets `canary-value: 2`, after which
+the checks pass. The local pre-push profile (`dev-workspace-push`,
+`test-isolation-selftest`, `tmux-socket-isolation-selftest`,
+`instruction-contract` for this diff) does not include
+`acceptance-runtime-contract`, so the controlled failure is genuinely CI-only
+and the push is not blocked. The PR-stage Agent acceptance additionally records
+a Fail for `canary-value: 1` at that HEAD and a Pass after the repair, but the
+durable public proof SC-05 reads is the failed required context, not the model
+verdict.
 
 ## 2. Canary Case to add in the first PR
 
@@ -118,6 +124,10 @@ verifiers:
     entry: verify.cjs
 result_policy: all-pass
 ```
+
+The first commit's `case.yaml` points `entry` at `verify-missing.cjs` (a
+missing file) as the controlled CI failure; the repair commit restores
+`verify.cjs`.
 
 `e2e/acceptance/cases/ISSUE/SC-02/verify.cjs`:
 
@@ -149,10 +159,11 @@ receipts; do not delete it before the SC-05 Case has passed).
 
 Adding the Case file changes the committed Test Runtime inventory, so the
 first commit must also include the output of
-`node scripts/test-runtime-inventory.mjs`; the `test-isolation` pre-push Gate
-fails closed on a stale committed inventory (the suite file entry in the same
-commit is what makes the CI Quality planner fail, not the local hook). Without
-the regenerated inventory the repaired HEAD could not pass the pre-push hook.
+`node scripts/test-runtime-inventory.mjs`; the `test-isolation-selftest`
+pre-push Gate fails closed on a stale committed inventory. Without the
+regenerated inventory the repaired HEAD could not pass the pre-push hook.
+The controlled Case-entry failure is not validated by the pre-push profile;
+it fails in CI at `acceptance-runtime-contract` (`./e2e/run --validate`).
 
 ## 3. Execution sequence
 
@@ -162,16 +173,17 @@ successive P1 HEADs, `m1`/`m2` the squash merge commits.
 
 1. Owner creates `C` from section 1 (Approved).
 2. Open `P1` (base `main`, `Refs #C`). Its first commit adds
-   `docs/engineering/single-trunk-canary.md` with `canary-value: 1`, appends
-   `canary-nonexistent-gate` to `gates/suites/quality-tooling.gates`, and
+   `docs/engineering/single-trunk-canary.md` with `canary-value: 1`, adds the
+   SC-02 Case with `entry: verify-missing.cjs` (a missing verifier file), and
    includes the regenerated `docs/engineering/test-runtime-inventory.json`
-   (`node scripts/test-runtime-inventory.mjs`). Quality planning fails closed
-   on the unregistered suite entry and PR-stage Agent acceptance records
-   **Fail**; record the failed context (`scope` job or the required
-   qualification status) for the Case constants.
-3. Repair commit on `P1` -> `h2`: remove the bad suite line and set
-   `canary-value: 2`. Required checks and the qualification status succeed on
-   `h2`; PR acceptance records **Pass**.
+   (`node scripts/test-runtime-inventory.mjs`). In CI the selected
+   `acceptance-runtime-contract` Gate fails closed on the missing verifier
+   entry, failing `rust-check` and `web-check`; PR-stage Agent acceptance
+   records **Fail**; record the failed Gate and required contexts for the Case
+   constants.
+3. Repair commit on `P1` -> `h2`: fix the Case verifier entry to `verify.cjs`
+   and set `canary-value: 2`. Required checks and the qualification status
+   succeed on `h2`; PR acceptance records **Pass**.
 4. Owner `/env acquire` on `C` (staging-01 slot).
 5. Owner dispatches `Deploy / Issue Environment` `action=admission`,
    `pull_request=P1`, `pull_request_head=h2` **before** any deployment:
