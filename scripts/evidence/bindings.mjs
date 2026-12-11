@@ -1010,14 +1010,83 @@ export const SOURCE_BINDINGS = Object.freeze([
     field: 'verified_quality_probe_4672',
     anchor_sha: '0c5aef6a09a23fa228a141409cc0b2aee1363dba',
   }),
-
+  // #5269/#5273 SC-02 closure readback: Case Ingest run 48658972640/4 job
+  // 149589495659 checked out 56479f5c and emitted the real closure action.
+  issueBinding({
+    id: 'closure-readback-5269',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/closure-readback.mjs',
+    stages: POST,
+    issues: [5269],
+    codec: 'closure-readback',
+    field: 'verified_closure_readback',
+    anchor_sha: '56479f5ce8d62dd2e0e9c43ae96eb18d5322cc8b',
+    observation: {
+      repository: 'BestNathan/nession',
+      runId: 48658972640,
+      attempt: 4,
+      jobId: 149589495659,
+      workflowPath: '.github/workflows/acceptance-case-ingest.yml',
+      event: 'workflow_run',
+      headSha: 'd9665320d65757eadb8bb3ee43d60fc7391e112a',
+      headBranch: 'main',
+      jobName: 'ingest',
+      requiredSteps: [
+        'Checkout trusted ingestion tooling',
+        'Self-test trusted ingestion',
+        'Validate and prepare immutable records',
+        'Project only currently eligible results',
+      ],
+      projection: 'runs/2026-12-10/48658226601-1/5169/SC-03.json',
+      closure: {
+        action: 'closed',
+        reason: 'accepted SCs and merged implementation PRs',
+        prs: [5247, 5241, 5180, 5258],
+      },
+    },
+  }),
+  issueBinding({
+    id: 'closure-readback-5273',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/closure-readback.mjs',
+    stages: POST,
+    issues: [5273],
+    codec: 'closure-readback',
+    field: 'verified_closure_readback',
+    anchor_sha: '56479f5ce8d62dd2e0e9c43ae96eb18d5322cc8b',
+    observation: {
+      repository: 'BestNathan/nession',
+      runId: 48658972640,
+      attempt: 4,
+      jobId: 149589495659,
+      workflowPath: '.github/workflows/acceptance-case-ingest.yml',
+      event: 'workflow_run',
+      headSha: 'd9665320d65757eadb8bb3ee43d60fc7391e112a',
+      headBranch: 'main',
+      jobName: 'ingest',
+      requiredSteps: [
+        'Checkout trusted ingestion tooling',
+        'Self-test trusted ingestion',
+        'Validate and prepare immutable records',
+        'Project only currently eligible results',
+      ],
+      projection: 'runs/2026-12-10/48658226601-1/5169/SC-03.json',
+      closure: {
+        action: 'closed',
+        reason: 'accepted SCs and merged implementation PRs',
+        prs: [5247, 5241, 5180, 5258],
+      },
+    },
+  }),
   // ------------------------------------------ Closure / lifecycle readback
   // #4984 SC-01: trusted-main closure replay of #4949 after GitHub removed the
   // live PR association. Acceptance / Orchestrator run 47328794004/2 job
   // 145041993758 checked out the #4987 repair merge 038b0662 from protected
   // main and printed the closed decision for #4949. The generic
-  // closure-readback codec re-authenticates that exact Run/Attempt/Job, the
-  // required successful steps, this checkout and the closure line.
+  // closure-readback codec re-authenticates that exact Run/Attempt/Job plus
+  // the required successful steps plus this checkout and the closure line.
   issueBinding({
     id: 'closure-readback-4984',
     family: 'ci.actions',
