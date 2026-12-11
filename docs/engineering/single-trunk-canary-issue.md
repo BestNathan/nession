@@ -147,6 +147,13 @@ second, new main-based PR adds `continuation: complete` (and may remove the
 temporary canary document in a later cleanup PR once #5029 records the
 receipts; do not delete it before the SC-05 Case has passed).
 
+Adding the Case file changes the committed Test Runtime inventory, so the
+first commit must also include the output of
+`node scripts/test-runtime-inventory.mjs`; the `test-isolation` pre-push Gate
+fails closed on a stale committed inventory (the suite file entry in the same
+commit is what makes the CI Quality planner fail, not the local hook). Without
+the regenerated inventory the repaired HEAD could not pass the pre-push hook.
+
 ## 3. Execution sequence
 
 All GitHub-facing mutations are real and leave public records; nothing is
@@ -155,11 +162,13 @@ successive P1 HEADs, `m1`/`m2` the squash merge commits.
 
 1. Owner creates `C` from section 1 (Approved).
 2. Open `P1` (base `main`, `Refs #C`). Its first commit adds
-   `docs/engineering/single-trunk-canary.md` with `canary-value: 1` and appends
-   `canary-nonexistent-gate` to `gates/suites/quality-tooling.gates`. Quality
-   planning fails closed on the unregistered suite entry and PR-stage Agent
-   acceptance records **Fail**; record the failed context (`scope` job or the
-   required qualification status) for the Case constants.
+   `docs/engineering/single-trunk-canary.md` with `canary-value: 1`, appends
+   `canary-nonexistent-gate` to `gates/suites/quality-tooling.gates`, and
+   includes the regenerated `docs/engineering/test-runtime-inventory.json`
+   (`node scripts/test-runtime-inventory.mjs`). Quality planning fails closed
+   on the unregistered suite entry and PR-stage Agent acceptance records
+   **Fail**; record the failed context (`scope` job or the required
+   qualification status) for the Case constants.
 3. Repair commit on `P1` -> `h2`: remove the bad suite line and set
    `canary-value: 2`. Required checks and the qualification status succeed on
    `h2`; PR acceptance records **Pass**.
