@@ -28,11 +28,12 @@ export function createArtifactProvenanceProvider() {
           const sha = query.target_sha;
           const get = context.get;
           const pulls = await get('/repos/' + repository + '/commits/' + sha + '/pulls?per_page=10');
-          const merge = pulls.some(pull => pull.merge_commit_sha === sha && parseReleaseLink(pull.title))
+          const merge = pulls.some(pull => pull.merge_commit_sha === sha &&
+              parseReleaseLink(pull.title, pull.body, repository))
             ? await readIssueReleaseMerge({repository, sha, get, pulls}) : null;
-          // The PR title is the immutable Issue-lineage link; when a release
-          // PR does not carry Issue refs, the published tag at the exact
-          // commit still authenticates publication facts for this target.
+          // The release PR's canonical title/body link is the Issue-lineage
+          // provenance; when a release PR does not carry Issue refs, the
+          // published tag at the exact commit still authenticates publication.
           const receipt = merge
             ? await readProductionRelease({repository, sha, tag:merge.tag, get})
             : await readReleasePublicationAtSha({repository, sha, get});

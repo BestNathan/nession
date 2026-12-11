@@ -164,14 +164,43 @@ export function deriveActions(ahead, behind) {
   return [];
 }
 
+// #5029: the audited single-trunk cutover switch. The file is absent until an
+// owner-reviewed cutover PR adds it; a malformed switch fails closed (the
+// controller errors) instead of silently disabling or re-enabling writes.
+const CUTOVER_STATE = 'docs/engineering/single-trunk-cutover.json';
+function readCutoverState(root) {
+  const file = path.join(root, CUTOVER_STATE);
+  if (!fs.existsSync(file)) return null;
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    reject('single-trunk cutover state is not valid JSON');
+  }
+  if (!state || typeof state !== 'object' || Array.isArray(state) ||
+      Object.keys(state).sort().join(',') !== 'mode,schema_version') {
+    reject('single-trunk cutover state has unsupported fields');
+  }
+  if (state.schema_version !== 1 || state.mode !== 'read-only') {
+    reject('unsupported single-trunk cutover state');
+  }
+  return state;
+}
+
 function calculatePlan() {
-  const branches = discoverFromTree();
   fetchForComparison('main');
   const mainSha = shell('git', ['rev-parse', 'refs/remotes/origin/main']);
   if (!SHA.test(mainSha)) reject('invalid main SHA');
   if (mainSha !== shell('git', ['rev-parse', 'HEAD'])) {
     reject('checkout main SHA is stale relative to origin/main; reschedule on current trusted source');
   }
+  const cutover = readCutoverState(ROOT);
+  if (cutover) {
+    // The qualification jobs keep running; only the legacy mutating planner
+    // stops proposing branches, so no integration/promotion PR is created.
+    return { schema_version: 1, main_sha: mainSha, branches: [], single_trunk: cutover.mode };
+  }
+  const branches = discoverFromTree();
   const states = branches.map(({ branch, deployment_workflows }) => {
     fetchForComparison(branch);
     const sha = shell('git', ['rev-parse', 'refs/remotes/origin/' + branch]);
@@ -1675,6 +1704,26 @@ function selfTest() {
     } finally {
       if (prevRepo === undefined) delete process.env.GITHUB_REPOSITORY;
       else process.env.GITHUB_REPOSITORY = prevRepo;
+    }
+  }
+  // #5029: the cutover switch is absent until the owner-reviewed cutover PR
+  // adds it; malformed or unknown states must fail closed.
+  {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-cutover-'));
+    try {
+      fs.mkdirSync(path.join(temp, 'docs/engineering'), { recursive: true });
+      const file = path.join(temp, CUTOVER_STATE);
+      assert.equal(readCutoverState(temp), null);
+      fs.writeFileSync(file, JSON.stringify({ schema_version: 1, mode: 'read-only' }));
+      assert.deepEqual(readCutoverState(temp), { schema_version: 1, mode: 'read-only' });
+      fs.writeFileSync(file, JSON.stringify({ schema_version: 1, mode: 'active' }));
+      assert.throws(() => readCutoverState(temp), /unsupported single-trunk cutover state/);
+      fs.writeFileSync(file, JSON.stringify({ schema_version: 1, mode: 'read-only', extra: true }));
+      assert.throws(() => readCutoverState(temp), /unsupported fields/);
+      fs.writeFileSync(file, 'not json');
+      assert.throws(() => readCutoverState(temp), /not valid JSON/);
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true });
     }
   }
   process.stdout.write('staging convergence self-test: PASS\n');
