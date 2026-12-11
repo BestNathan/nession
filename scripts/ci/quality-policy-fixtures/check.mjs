@@ -7,8 +7,6 @@ import {JSON_SCHEMA,load} from 'js-yaml';
 import {digest} from '../../../gates/lib/impact.mjs';
 import {applicabilityFlags,failedQualityPlan,qualityJobOutputs} from '../quality-plan-outputs.mjs';
 
-const yaml=load(fs.readFileSync(process.argv[2],'utf8'),{schema:JSON_SCHEMA});
-const {jobs}=yaml;
 const extensions=[
   {name:'cancelled',minArgs:0,maxArgs:0,call:()=>new data.BooleanData(false)},
   {name:'hashFiles',minArgs:1,maxArgs:255,call:()=>new data.StringData('')},
@@ -21,11 +19,28 @@ function evaluate(raw,context) {
   return JSON.parse(JSON.stringify(new Evaluator(ast,value,functions).evaluate(),data.replacer));
 }
 
-const legacyGroups={
+// Receipt-only compatibility projections for required status names. The Gate
+// matrix owns every execution; these steps only bind the authenticated plan.
+const compatibilitySteps={
+  'instruction-check':'Confirm selected instruction Gate outcomes',
+  'workflow-check':'Confirm selected workflow Gate outcomes',
+  'rust-check':'Confirm selected Rust Gate outcomes',
+  'tooling-check':'Confirm selected tooling Gate outcomes',
+  'web-tests':'Confirm selected Web Gate outcomes',
+};
+// Bounded pre-cutover fixture shape. A retained bootstrap step must be inert
+// and fail closed instead of executing a second check path.
+const legacyBootstrap={
   'instruction-check':['instruction-contract'],'workflow-check':['workflow-conventions'],
   'rust-check':['rust-format'],'tooling-check':['ci-pr-routing-selftest'],
   'web-tests':['web-eslint','web-typecheck','web-test-unit'],
 };
+const unifiedMarker='Assert single live Quality pipeline';
+const obsoleteConsumers=['actionlint','analytics','controller','native','ws_baseline'];
+const artifactTransport=['Publish the WS runtime baseline artifact',
+  'Record the WS runtime baseline in the run summary',
+  'Publish independent repository analytics verification'];
+
 const identity={head:'1'.repeat(40),base:'2'.repeat(40),policy:'3'.repeat(40)};
 function outputsFor(ids,applicable) {
   const flags=Object.fromEntries(applicabilityFlags.map(name=>[name,applicable]));
@@ -46,34 +61,114 @@ function walk(value,visit,key='') {
   } else if (typeof value==='string' && (key==='if' || value.startsWith('${{')) &&
       /(?:needs\.scope\.outputs|steps\.plan\.outputs)/.test(value)) visit(value);
 }
-const empty=outputsFor([],false);
-const atomic=outputsFor(['instruction-contract'],false);
-const conservative=outputsFor(['instruction-contract','rust-format'],true);
-const failure=qualityJobOutputs(failedQualityPlan(identity,new Error('planner failed')));
-const legacy={...conservative,atomic:false,has_gates:false,matrix:'{"include":[]}',bootstrap:JSON.stringify(legacyGroups)};
-for (const [name,outputs] of Object.entries({atomic,empty,conservative,failure,legacy})) {
-  const ctx=contextFor(outputs,name==='failure'?'failure':'success');
-  // Job outputs must originate at their declared producer. Missing boolean
-  // flags are otherwise easy to misread as a successful inapplicable job.
-  for (const [key,expr] of Object.entries(jobs.scope.outputs)) {
-    assert.equal(evaluate(expr,ctx),ctx.needs.scope.outputs[key],name+' scope output '+key);
+
+function inspect(source,{quiet=false}={}) {
+  const yaml=load(source,{schema:JSON_SCHEMA});
+  const {jobs}=yaml;
+
+  // Exactly one live execution pipeline. The scope records the unified marker,
+  // the receipt job waits only on the planned matrix, and no standalone native
+  // or family executor remains.
+  assert.ok(Array.isArray(jobs.scope.steps),'scope steps missing');
+  assert.equal(jobs.scope.steps.filter(step=>step.name===unifiedMarker).length,1,
+    'missing unified Quality pipeline marker');
+  assert.ok(!Object.hasOwn(jobs,'native-macos-check'),'retired standalone native executor present');
+  assert.deepEqual([...jobs['atomic-receipts'].needs].sort(),['gate','scope'],
+    'atomic receipts must depend only on the planned Gate matrix');
+  for (const [job,step] of Object.entries(compatibilitySteps)) {
+    assert.ok(jobs[job],'missing compatibility projection '+job);
+    assert.equal(jobs[job].steps.filter(item=>item.name===step).length,1,job+' confirmation step');
+    for (const item of jobs[job].steps) {
+      if (typeof item.run==='string') assert.ok(!item.run.includes('./gates/run'),
+        job+' must not execute Gate commands');
+    }
   }
-  walk(jobs,expr=>evaluate(expr,ctx));
-  assert.deepEqual(evaluate(jobs.gate.strategy.matrix,ctx),JSON.parse(outputs.matrix));
-  assert.equal(evaluate(jobs.gate.if,ctx),outputs.has_gates);
-  for (const [job,groups] of Object.entries(legacyGroups)) {
-    const steps=jobs[job].steps.filter(step=>step.env?.BOOTSTRAP_IDS);
-    assert.equal(steps.length,groups.length,job+' legacy steps');
-    steps.forEach((step,index)=>{
-      assert.equal(evaluate(step.env.BOOTSTRAP_IDS,ctx),name==='legacy'?groups[index]:null);
-      assert.equal(evaluate(step.if,ctx),name==='legacy');
-    });
+  for (const [name,job] of Object.entries(jobs)) {
+    for (const step of job.steps ?? []) {
+      if (name!=='gate' && step.name!==unifiedMarker && typeof step.run==='string') {
+        assert.ok(!step.run.includes('./gates/run'),'Gate executed outside the matrix in '+name);
+      }
+      if (step.env?.BOOTSTRAP_IDS) {
+        assert.match(String(step.run??''),/exit 1/,
+          'retained bootstrap step must fail closed instead of executing');
+      }
+    }
   }
-  if (name==='failure') {
-    assert.equal(evaluate(jobs['atomic-receipts'].if,ctx),false);
-    assert.equal(evaluate(jobs['rust-check'].if,ctx),true);
+  for (const flag of obsoleteConsumers) {
+    assert.ok(!new RegExp('needs\\.scope\\.outputs\\.'+flag+'\\b').test(source),
+      'obsolete applicability consumer '+flag);
   }
-  console.log(name+' scope, matrix and consumer expressions passed');
+  const gateSteps=jobs.gate.steps.map(step=>step.name);
+  for (const name of artifactTransport) assert.ok(gateSteps.includes(name),'missing artifact transport '+name);
+
+  const empty=outputsFor([],false);
+  const atomic=outputsFor(['instruction-contract'],false);
+  const conservative=outputsFor(['instruction-contract','rust-format'],true);
+  const failure=qualityJobOutputs(failedQualityPlan(identity,new Error('planner failed')));
+  const legacy={...conservative,atomic:false,has_gates:false,matrix:'{"include":[]}',
+    bootstrap:JSON.stringify(legacyBootstrap)};
+  for (const [name,outputs] of Object.entries({atomic,empty,conservative,failure,legacy})) {
+    const ctx=contextFor(outputs,name==='failure'?'failure':'success');
+    // Job outputs must originate at their declared producer. Missing boolean
+    // flags are otherwise easy to misread as a successful inapplicable job.
+    for (const [key,expr] of Object.entries(jobs.scope.outputs)) {
+      assert.equal(evaluate(expr,ctx),ctx.needs.scope.outputs[key],name+' scope output '+key);
+    }
+    walk(jobs,expr=>evaluate(expr,ctx));
+    assert.deepEqual(evaluate(jobs.gate.strategy.matrix,ctx),JSON.parse(outputs.matrix));
+    assert.equal(evaluate(jobs.gate.if,ctx),outputs.has_gates);
+    for (const job of Object.keys(compatibilitySteps)) {
+      for (const step of jobs[job].steps.filter(item=>item.env?.BOOTSTRAP_IDS)) {
+        assert.equal(evaluate(step.if,ctx),name==='legacy',job+' bootstrap branch must stay inert');
+      }
+    }
+    if (name==='failure') {
+      assert.equal(evaluate(jobs['atomic-receipts'].if,ctx),false);
+      assert.equal(evaluate(jobs['rust-check'].if,ctx),true);
+    }
+    if (!quiet) console.log(name+' scope, matrix and consumer expressions passed');
+  }
+  const stub=jobs['rust-check'].steps.find(step=>step.env?.BOOTSTRAP_IDS);
+  if (stub) {
+    const broken=contextFor({...atomic,bootstrap:''});
+    assert.throws(()=>evaluate(stub.env.BOOTSTRAP_IDS,broken));
+  }
 }
-const broken=contextFor({...atomic,bootstrap:''});
-assert.throws(()=>evaluate(jobs['rust-check'].steps.find(step=>step.env?.BOOTSTRAP_IDS).env.BOOTSTRAP_IDS,broken));
+
+const source=fs.readFileSync(process.argv[2],'utf8');
+inspect(source);
+
+// Deterministic negative self-test: each reintroduction must be rejected by
+// the assertions above, so a green preflight cannot mean nothing was checked.
+const mutations=[
+  ['standalone native executor', text=>text.replace('\n  gate:\n',
+    '\n  native-macos-check:\n    runs-on: macos-14\n    steps:\n      - run: echo retired\n  gate:\n'),
+  /retired standalone native executor/],
+  ['missing unified marker', text=>text.replace(unifiedMarker,'Assert something else'),
+    /missing unified Quality pipeline marker/],
+  ['native receipt dependency', text=>text.replace(
+    '    needs: [scope, gate]\n    if:',
+    '    needs: [scope, gate, native-macos-check]\n    if:'),
+  /atomic receipts must depend only on the planned Gate matrix/],
+  ['family Gate execution', text=>text.replace(
+    '      - name: Retire legacy instruction bootstrap execution\n',
+    '      - name: Legacy inline workflow lint\n        run: ./gates/run workflow-actionlint\n'
+      +'      - name: Retire legacy instruction bootstrap execution\n'),
+  /must not execute Gate commands/],
+  ['obsolete applicability consumer', text=>text.replace(
+    '${{ needs.scope.outputs.head }}','${{ needs.scope.outputs.native }}'),
+  /obsolete applicability consumer native/],
+  ['executable bootstrap branch', text=>text.replace(
+    '          echo "::error::atomic=false Quality bootstrap execution is retired"\n          exit 1\n',
+    '          echo ok\n'),
+  /retained bootstrap step must fail closed/],
+  ['missing artifact transport', text=>text.replace(
+    '- name: Publish the WS runtime baseline artifact','- name: Publish nothing'),
+  /missing artifact transport/],
+];
+for (const [label,mutate,pattern] of mutations) {
+  const mutated=mutate(source);
+  if (mutated===source) throw new Error(label+' mutation did not apply');
+  assert.throws(()=>inspect(mutated,{quiet:true}),pattern,label+' mutation was not rejected');
+}
+console.log('negative workflow fixtures rejected: '+mutations.length);

@@ -51,13 +51,14 @@ test('a skipped matrix ancestor does not suppress required Quality lanes or Web 
   assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
 });
 
-test('receipt authentication waits for native scheduling without replacing native qualification',() => {
+test('receipt authentication waits only on the planned matrix and no standalone native executor',() => {
   const receipts = yaml.split('  atomic-receipts:\n')[1].split('    runs-on:')[0];
-  assert.match(receipts, /^    needs: \[scope, gate, native-macos-check\]$/m);
+  assert.match(receipts, /^    needs: \[scope, gate\]$/m);
   assert.ok(receipts.includes("!cancelled() && needs.scope.result == 'success'"));
+  assert.ok(!/^  native-macos-check:/m.test(yaml));
   const aggregate = yaml.split('  web-check:\n')[1].split('  web-dist:\n')[0];
-  assert.match(aggregate, /^    needs: \[.*native-macos-check\]$/m);
-  assert.ok(aggregate.includes('native:"native-macos-check"'));
+  assert.ok(!aggregate.includes('native-macos-check'));
+  assert.ok(aggregate.includes('atomic-receipts'));
 });
 
 test('the protected workload stages native plugin clients before disconnecting its network',() => {
@@ -316,16 +317,40 @@ test('narrowing, removal, capability changes and new gates never subtract truste
   assert.throws(() => qualifyPlans(baseline,candidate,compare,target),/unknown Gate setup/);
 });
 
-test('inline receipts retain actual producer/step identities and job applicability',() => {
+test('retired inline obligations are owned by canonical Gates, not workflow steps',() => {
   const on = {workflow:true,rust:true,native:true,tooling:true,analytics:true,web:true};
   const required = inlineObligations(on,'push',() => true);
-  for (const {job,steps,decision} of required) {
-    assert.equal(decision,'required');
-    const start = yaml.indexOf('  '+job+':\n');
-    assert.ok(start >= 0,job);
-    const body=yaml.slice(start).split(/\n  [a-z0-9-]+:\n/)[0];
-    for (const name of steps) assert.ok(body.includes('- name: '+name+'\n'),job+' / '+name);
+  assert.deepEqual(required.map(item=>item.id),['actionlint','controller-negative-contracts',
+    'ws-runtime-baseline','native-runtime','analytics-grammars','analytics-verification',
+    'web-aggregate','main-web-dist']);
+  const suite = name => readSuite(root,name);
+  for (const id of ['workflow-actionlint','controller-dispatch-selftest','dispatch-intent-selftest',
+    'worker-preflight-selftest','controller-request-selftest','controller-bug-dispatch-selftest']) {
+    assert.ok(suite('quality-workflow-ci').includes(id),'missing workflow Gate owner '+id);
   }
+  assert.ok(suite('quality-rust').includes('ws-runtime-baseline'));
+  assert.ok(suite('quality-tooling').includes('repository-analytics-grammar'));
+  assert.ok(suite('quality-tooling').includes('repository-analytics-verification'));
+  for (const id of ['native-macos-compile','native-macos-process-discovery',
+    'native-macos-process-stress','native-macos-runtime']) {
+    assert.ok(suite('quality-native').includes(id),'missing native Gate owner '+id);
+  }
+  // The pre-cutover planner data stays readable, but the workflow only keeps
+  // genuine aggregate/artifact actions. Gate-owned steps must not reappear in
+  // a family job.
+  const gateOwned = new Set(['actionlint','controller-negative-contracts','native-runtime',
+    'analytics-grammars','analytics-verification','ws-runtime-baseline']);
+  for (const {id,job,steps} of required) {
+    const start = yaml.indexOf('  '+job+':\n');
+    if (start < 0) { assert.equal(job,'native-macos-check','missing producer job '+job); continue; }
+    const body = yaml.slice(start).split(/\n  [a-z0-9-]+:\n/)[0];
+    if (gateOwned.has(id)) {
+      for (const name of steps) assert.ok(!body.includes('- name: '+name+'\n'),id+' / '+name);
+    } else {
+      for (const name of steps) assert.ok(body.includes('- name: '+name+'\n'),id+' / '+name);
+    }
+  }
+  assert.ok(!/^  native-macos-check:/m.test(yaml));
   const onPr = inlineObligations(on,'pull_request',() => false);
   assert.deepEqual(onPr.filter(o => o.decision === 'not_applicable').map(o => o.id),
     ['analytics-grammars','analytics-verification','main-web-dist']);
