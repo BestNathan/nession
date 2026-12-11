@@ -213,14 +213,18 @@ jobs:
     needs: inspect
     if: inputs.execute_gates && needs.inspect.outputs.has_gates == 'true'
     name: ${{ format('Qualify Gate {0}{1} [{2}]', matrix.kind == 'group' && 'group ' || '', matrix.id, needs.inspect.outputs.digest) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    runs-on: ${{ matrix.runsOn }}
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
       REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
       PLANNED_GATES: ${{ join(matrix.ids, ' ') }}
+      EXERCISE_BASE: ${{ inputs.exercise_base }}
       EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+      QUALITY_BASE_SHA: ${{ inputs.exercise_base }}
+      QUALITY_HEAD_SHA: ${{ inputs.exercise_source }}
+      RUSTC_WRAPPER: ""
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.inspect.outputs.matrix || '{"include":[]}') }}
@@ -241,12 +245,15 @@ jobs:
           set -euo pipefail
           test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C objects rev-parse HEAD)" = "$EXERCISE_SOURCE"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            test "$(uname -sm)" = 'Darwin arm64'
+          fi
       - uses: actions/setup-node@v4
-        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser') || contains(matrix.requires, 'analytics-deps')
         with:
           node-version: '24'
       - name: Install the protected Rust toolchain
-        if: contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov')
+        if: matrix.runsOn == 'ubuntu-24.04' && (contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov'))
         working-directory: control
         env:
           COVERAGE: ${{ contains(matrix.requires, 'cargo-llvm-cov') }}
@@ -257,23 +264,73 @@ jobs:
           components=rustfmt,clippy
           if [[ "$COVERAGE" == true ]]; then components+=,llvm-tools-preview; fi
           rustup toolchain install "$version" --profile minimal --component "$components"
+      - name: Set up native macOS Rust toolchain
+        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'cargo')
+        uses: dtolnay/rust-toolchain@stable
+      - name: Restore native macOS Cargo cache
+        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'cargo')
+        uses: Swatinem/rust-cache@v2
+        with: { workspaces: "objects", cache-all-crates: "true" }
+      - name: Ensure native macOS tmux
+        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'tmux')
+        run: command -v tmux >/dev/null || brew install tmux
       - name: Install Cargo coverage tool
-        if: contains(matrix.requires, 'cargo-llvm-cov')
+        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'cargo-llvm-cov')
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
           fallback: none
+      - name: Install pinned actionlint
+        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'actionlint')
+        run: |
+          set -euo pipefail
+          version=1.7.12
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/quality-actionlint"
+          curl --fail --silent --show-error --location --retry 2 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${version}/$archive"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/quality-actionlint" actionlint
+      - name: Install pinned repository analytics LOC tools
+        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'analytics-tools')
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/quality-analytics-tools"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/AlDanial/cloc/465ed6d12883781f59c6e6e34b3c458f7b83a2b1/cloc \
+            -o "$tools/cloc"
+          [[ "$(git hash-object "$tools/cloc")" == 3c730cffaaf7f279efc4e94a6b13c7b93e8eb5b7 ]]
+          chmod 755 "$tools/cloc"
+          GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
       - name: Install Chromium from the protected lockfile
-        if: contains(matrix.requires, 'browser')
+        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'browser')
         working-directory: control/e2e
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --no-audit --no-fund
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/quality-browsers" ./node_modules/.bin/playwright install chromium
       - name: Prepare isolated workload image
+        if: matrix.runsOn == 'ubuntu-24.04'
         run: control/scripts/ci/quality-lightweight.sh prepare-workload
       - name: Execute planned Gates
-        run: control/scripts/ci/quality-lightweight.sh qualify-workload
+        env:
+          MATRIX_RUNS_ON: ${{ matrix.runsOn }}
+        run: |
+          if [[ "$MATRIX_RUNS_ON" == macos-latest ]]; then
+            control/scripts/ci/quality-lightweight.sh qualify-native-workload
+          else
+            control/scripts/ci/quality-lightweight.sh qualify-workload
+          fi
+      - name: Upload native qualification diagnostics on failure
+        if: failure() && matrix.runsOn == 'macos-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-preflight-native-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
+          path: /tmp/nession-native-*/
+          if-no-files-found: warn
+          retention-days: 14
 
 
   automatic_result:
