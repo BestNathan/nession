@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2099,
-    "references": 1273,
+    "entries": 2102,
+    "references": 1274,
     "unresolved": 0
   },
   "crates": [
@@ -7805,6 +7805,21 @@
     },
     {
       "file": "e2e/acceptance/cases/5028/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5029/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5029/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5029/SC-05/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -19298,6 +19313,15 @@
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(work, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5029/SC-02/verify.cjs",
+      "line": 54,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "const output = execFileSync('node', ['--test', 'scripts/issue-environment-admission.test.mjs'], {",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
     },
     {
       "file": "e2e/acceptance/cases/5193/SC-04/verify.cjs",
