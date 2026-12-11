@@ -1,1 +1,7 @@
 workflow-conventions
+workflow-actionlint
+controller-dispatch-selftest
+dispatch-intent-selftest
+worker-preflight-selftest
+controller-request-selftest
+controller-bug-dispatch-selftest
