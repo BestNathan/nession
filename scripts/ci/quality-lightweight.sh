@@ -80,8 +80,12 @@ case "${1:-}" in
           packages+=' tmux'
           tmux_workload=true
           ;;
-        web-deps|e2e-deps)
+        web-deps|e2e-deps|actionlint|analytics-deps)
           [[ "$1" == prepare-workload ]] || exit 2
+          ;;
+        analytics-tools)
+          [[ "$1" == prepare-workload ]] || exit 2
+          packages+=' perl'
           ;;
         browser)
           [[ "$1" == prepare-workload ]] || exit 2
@@ -224,7 +228,23 @@ DOCKERFILE
         ;;
     esac
     case " $REQUIRED_CAPABILITIES " in
-      *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
+      *' actionlint '*)
+        actionlint_tool="${NESSION_ACTIONLINT_BIN:-$RUNNER_TEMP/quality-actionlint/actionlint}"
+        test -x "$actionlint_tool"
+        mounts+=(--mount "type=bind,source=$actionlint_tool,target=/opt/bin/actionlint,readonly")
+        ;;
+    esac
+    analytics_path=''
+    case " $REQUIRED_CAPABILITIES " in
+      *' analytics-tools '*)
+        analytics_dir="${NESSION_ANALYTICS_TOOLS_DIR:-$RUNNER_TEMP/quality-analytics-tools}"
+        test -x "$analytics_dir/cloc" && test -x "$analytics_dir/scc"
+        mounts+=(--mount "type=bind,source=$analytics_dir,target=/opt/analytics-tools,readonly")
+        analytics_path=/opt/analytics-tools:
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
+      *' web-deps '*|*' e2e-deps '*|*' browser '*|*' analytics-deps '*) network=bridge ;;
     esac
 
     client_path=''
@@ -255,8 +275,10 @@ DOCKERFILE
     # Every Docker command runs without the runner's token, command files or home.
     run() {
       docker exec "$container" env -i HOME=/work/home CARGO_HOME=/work/cargo \
-        PATH="${client_path}/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin" \
-        CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers /bin/bash -ceuo pipefail "$@"
+        PATH="${client_path}${analytics_path}/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin" \
+        CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers \
+        QUALITY_BASE_SHA="${QUALITY_BASE_SHA:-}" QUALITY_HEAD_SHA="${QUALITY_HEAD_SHA:-}" \
+        /bin/bash -ceuo pipefail "$@"
     }
 
     # Repository-controlled output never enters the Actions command channel.
@@ -282,6 +304,7 @@ DOCKERFILE
         npm_install() { npm ci --ignore-scripts --no-audit --no-fund --prefix "$1"; }
         if [[ "$required" == *" web-deps "* ]]; then npm_install web; fi
         if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm_install e2e; fi
+        if [[ "$required" == *" analytics-deps "* ]]; then npm_install scripts/repository-analytics/parser-deps; fi
       ' bash "$EXERCISE_SOURCE" "$GITHUB_SHA" "$REQUIRED_CAPABILITIES" >"$job/prepare.log" 2>&1 || result=$?
     fi
     if [[ "$network" == bridge ]]; then docker network disconnect bridge "$container"; fi
@@ -296,7 +319,7 @@ DOCKERFILE
         export CARGO_NET_OFFLINE=true
         for cap in $required; do
           case "$cap" in
-            bash|cargo|cargo-llvm-cov|curl|git|jq|node|npm|python3|rustfmt) command -v "$cap" >/dev/null ;;
+            bash|cargo|cargo-llvm-cov|curl|git|jq|node|npm|python3|rustfmt|actionlint) command -v "$cap" >/dev/null ;;
             tmux)
               command -v tmux >/dev/null
               test "$(getent passwd "$(id -u)" | cut -d: -f7)" = /bin/bash
@@ -304,6 +327,8 @@ DOCKERFILE
             clippy) cargo clippy --version ;;
             web-deps) test -d web/node_modules ;;
             e2e-deps) test -d e2e/node_modules ;;
+            analytics-deps) test -d scripts/repository-analytics/parser-deps/node_modules ;;
+            analytics-tools) command -v cloc >/dev/null && command -v scc >/dev/null ;;
             browser) (cd e2e && node -e "require(\"node:fs\").accessSync(require(\"playwright\").chromium.executablePath(),1)") ;;
             linux) test "$(uname -s)" = Linux ;;
             *) exit 2 ;;
@@ -326,5 +351,45 @@ DOCKERFILE
     printf '\n::%s::\n' "$marker"
     exit "$result"
     ;;
-  *) echo 'usage: quality-lightweight.sh prepare | prepare-workload | execute GATE_ID | qualify-plan OUTPUT | qualify-workload' >&2; exit 2 ;;
+  qualify-native-workload)
+    test "$(uname -sm)" = 'Darwin arm64'
+    [[ "${EXERCISE_SOURCE:?}" =~ ^[a-f0-9]{40}$ && "${GITHUB_SHA:?}" =~ ^[a-f0-9]{40}$ ]]
+    read -r -a gates <<< "${PLANNED_GATES:?}"
+    for gate in "${gates[@]}"; do [[ "$gate" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; done
+    for file in gates/run gates/lib/common.sh; do
+      trusted="$(git -C control ls-tree "$GITHUB_SHA" -- "$file")"
+      source="$(git -C objects ls-tree "$EXERCISE_SOURCE" -- "$file")"
+      if [[ "$trusted" != '100755 blob '* || "$trusted" != "$source" ]]; then
+        echo "untrusted Gate runner file: $file" >&2
+        exit 2
+      fi
+    done
+    runner_blob="$(git -C control rev-parse "$GITHUB_SHA:gates/run")"
+    common_blob="$(git -C control rev-parse "$GITHUB_SHA:gates/lib/common.sh")"
+    job="$(mktemp -d "${RUNNER_TEMP:?}/quality-native-workload.XXXXXX")"
+    trap 'rm -rf "$job"' EXIT
+    git init -q --template= "$job/source"
+    printf '%s\n' "$GITHUB_WORKSPACE/objects/.git/objects" > "$job/source/.git/objects/info/alternates"
+    git -C "$job/source" -c core.hooksPath=/dev/null checkout -q --detach "$EXERCISE_SOURCE"
+    test "$(git -C "$job/source" rev-parse HEAD)" = "$EXERCISE_SOURCE"
+    for cap in ${REQUIRED_CAPABILITIES:?}; do
+      case "$cap" in
+        bash|cargo|curl|git|jq|node|npm|python3|rustfmt|tmux) command -v "$cap" >/dev/null ;;
+        clippy) cargo clippy --version ;;
+        native-macos) test "$(uname -sm)" = 'Darwin arm64' ;;
+        *) echo "unsupported native workload capability: $cap" >&2; exit 2 ;;
+      esac
+    done
+    (
+      cd "$job/source"
+      export CI=true RUSTC_WRAPPER=""
+      for gate in "${gates[@]}"; do
+        test ! -L gates/run && test ! -L gates/lib/common.sh
+        test "$(git hash-object --no-filters gates/run)" = "$runner_blob"
+        test "$(git hash-object --no-filters gates/lib/common.sh)" = "$common_blob"
+        ./gates/run "$gate"
+      done
+    )
+    ;;
+  *) echo 'usage: quality-lightweight.sh prepare | prepare-workload | execute GATE_ID | qualify-plan OUTPUT | qualify-workload | qualify-native-workload' >&2; exit 2 ;;
 esac
