@@ -54,15 +54,19 @@ export const COMMANDS = Object.freeze({
 const CASE_COMMAND = Object.freeze({ kind: 'issue', handler: 'case', workflow: 'acceptance-cases.yml' });
 function parseIssueEnvironment(body) {
   if (/[\r\n]/.test(body)) return null;
-  const match = /^\/env (acquire|status|release|deploy)(?: ([a-f0-9-]+))?$/.exec(body);
+  const match = /^\/env (acquire|status|release|deploy)(?: ([a-f0-9-]+))?(?: roles=([a-z]+(?:,[a-z]+)*))?$/.exec(body);
   if (!match) return null;
-  const [, action, value] = match;
+  const [, action, value, roleList] = match;
   if (action === 'deploy' ? !SHA.test(value ?? '') :
       action === 'release' ? !ISSUE_ALLOCATION_ID.test(value ?? '') : value !== undefined) return null;
+  if (action !== 'deploy' && roleList !== undefined) return null;
+  const roles = roleList === undefined ? undefined : roleList.split(',');
+  if (roles && new Set(roles).size !== roles.length) return null;
   return {
     kind: 'issue', handler: 'issue-environment', workflow: 'deploy-issue-environment.yml', action,
     ...(action === 'deploy' ? { target_sha: value } : {}),
     ...(action === 'release' ? { allocation_id: value } : {}),
+    ...(roles ? { roles } : {}),
   };
 }
 
@@ -180,6 +184,7 @@ export function commandPlan(event, comment, issue, pr, permission) {
   };
   if (def.handler === 'issue-environment') return {
     ...base, kind: 'issue', action: def.action, target_sha: def.target_sha, allocation_id: def.allocation_id,
+    ...(def.roles ? { roles: def.roles } : {}),
   };
   if (!isPr) return { ...base, kind: 'issue', mode: def.mode ?? '',
     ...(def.handler === 'case' ? { criterion: event.comment.body.slice('/case '.length) } : {}),

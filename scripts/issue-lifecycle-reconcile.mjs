@@ -761,10 +761,24 @@ export async function verifyHistoricalPrSourceSuccessor(repository, sourceSha, p
       pr.base?.repo?.full_name !== repository ||
       !Number.isSafeInteger(pr?.number) || !token) return false;
   const {prefix}=repoParts(repository);
-  const [compare,associated]=await Promise.all([
-    request(prefix+'/compare/'+sourceSha+'...'+pr.head.sha, {token}),
-    request(prefix+'/commits/'+sourceSha+'/pulls?per_page=100', {token}),
-  ]);
+  const comparePath=prefix+'/compare/'+sourceSha+'...'+pr.head.sha;
+  let compare;
+  try {
+    compare=await request(comparePath,{token});
+  } catch (error) {
+    // #5269: GitHub answers a comparison between histories with no common
+    // ancestor (for example the orphan `gitops` branch) with 404 "No common
+    // ancestor". For this candidate that is a negative ancestry answer, not
+    // an evidence-infrastructure failure: the candidate loop continues.
+    // Every other rejection - including a 404 for a missing object - still
+    // propagates fail-closed.
+    const message=String(error?.message ?? '');
+    if (message.includes('GET '+comparePath+': 404 ') &&
+        message.includes('No common ancestor')) return false;
+    throw error;
+  }
+  const associated=await request(prefix+'/commits/'+sourceSha+'/pulls?per_page=100',
+    {token});
   if (!Array.isArray(associated) || associated.length >= 100 ||
       compare?.base_commit?.sha !== sourceSha ||
       compare?.merge_base_commit?.sha !== sourceSha ||
@@ -940,8 +954,17 @@ export async function verifyDescendantFixtureSource(repository, sourceSha, imple
     pr.base?.repo?.full_name === repository);
   for (const fixture of fixtures) {
     const fixtureHead = fixture.head.sha;
-    // sourceSha must sit inside this exact merged fixture PR (strict ancestry).
-    if (fixtureHead !== sourceSha) {
+    // Normally sourceSha is the fixture PR head or sits inside its ancestry.
+    // A PR-stage acceptance run may instead pin the merged integration PR's own
+    // two-parent merge commit (for example a staging-sync merge). GitHub's
+    // commits/<sha>/pulls association plus the merged PR's exact
+    // merge_commit_sha authenticates that identity; the within-PR ancestry
+    // compare is then meaningless because the merge commit is a descendant of
+    // the head, not an ancestor. The implementing-head containment check below
+    // still applies to the PR head.
+    const fixtureMerge = String(fixture.merge_commit_sha ?? '').toLowerCase() ===
+      String(sourceSha).toLowerCase();
+    if (fixtureHead !== sourceSha && !fixtureMerge) {
       const within = await request(prefix+'/compare/'+sourceSha+'...'+fixtureHead, {token});
       if (within?.base_commit?.sha !== sourceSha ||
           within?.merge_base_commit?.sha !== sourceSha ||
@@ -1506,6 +1529,48 @@ async function selfTest() {
         base:{ref:'main',repo:sameRepo}}]),false,
     'ancestor source associated with a different PR is not accepted');
 
+  // #5269: an orphan-history candidate (for example the `gitops` deployment
+  // mirror, which shares no commit with product branches) makes GitHub answer
+  // the compare with 404 "No common ancestor". That is a negative ancestry
+  // answer for this candidate, never a crash that aborts the closure proof.
+  const orphanHead='c'.repeat(40);
+  const orphanPr={...assocPr,number:pr.number+9,head:{sha:orphanHead,repo:sameRepo},
+    base:{ref:'gitops',repo:sameRepo}};
+  const orphanCompare='/repos/BestNathan/nession/compare/'+sha+'...'+orphanHead;
+  assert.equal(await verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error('GitHub GET '+orphanCompare+
+      ': 404 {"message":"No common ancestor between '+sha+' and '+orphanHead+'"}');}),
+    false,'an orphan-history candidate is not a same-PR successor');
+  await assert.rejects(verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error(
+      'GitHub GET '+orphanCompare+': 500 upstream unavailable');}),
+    /500 upstream unavailable/,'non-404 compare failures still propagate');
+  await assert.rejects(verifyHistoricalPrSourceSuccessor('BestNathan/nession',
+    sha,orphanPr,'fixture-token',async()=>{throw Error(
+      'GitHub GET '+orphanCompare+': 404 {"message":"Not Found"}');}),
+    /404 \{"message":"Not Found"\}/,
+    'a 404 for a missing object still fails closed');
+  const closureHistory=async path=>{
+    if (path.includes('/compare/'+sha+'...'+orphanHead))
+      throw Error('GitHub GET '+path+': 404 {"message":"No common ancestor"}');
+    if (path.includes('/compare/')) return {base_commit:{sha},merge_base_commit:{sha},
+      status:'ahead',behind_by:0,ahead_by:2};
+    if (path.includes('/commits/')) return [{number:assocPr.number,merged_at:pr.merged_at,
+      head:{repo:sameRepo},base:{ref:'main',repo:sameRepo}}];
+    throw Error('unexpected history evidence path');
+  };
+  const orphanOnly=await qualifyIssuePrSourceForClosure(issue,[orphanPr],
+    fixtureQuality,(oldHead,newPr)=>verifyHistoricalPrSourceSuccessor(
+      'BestNathan/nession',oldHead,newPr,'fixture-token',closureHistory));
+  assert.equal(orphanOnly.qualified,false);
+  assert.match(orphanOnly.reason,/lacks an authenticated merged-PR successor/);
+  const loopQualified=await qualifyIssuePrSourceForClosure(issue,[orphanPr,assocPr],
+    fixtureQuality,(oldHead,newPr)=>verifyHistoricalPrSourceSuccessor(
+      'BestNathan/nession',oldHead,newPr,'fixture-token',closureHistory));
+  assert.equal(loopQualified.qualified,true,
+    'an unrelated-history candidate does not abort the same-PR successor proof');
+  assert.deepEqual(loopQualified.verified_successors,[successorSha]);
+
   // #4669: a same-PR force-push/retarget has no Git ancestry to the accepted
   // source. The positive fixture requires the exact GitHub force-push pair and
   // identical final tree entries for every changed path. Negative fixtures
@@ -1754,6 +1819,34 @@ async function selfTest() {
       throw Error('within-compare must be skipped when source equals the fixture head');
     }),descendantFixtureHead,
     'source equal to the merged fixture head is accepted without a within-compare');
+  // A PR-stage dispatch may pin the merged fixture PR's own merge commit; the
+  // commits/<sha>/pulls association and exact merge_commit_sha authenticate that
+  // source, and containment is proved against the PR head instead.
+  const fixtureMergePr={...fixturePr,number:100,merge_commit_sha:sha};
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [fixtureMergePr];
+      if(path.includes('/compare/'+successorSha+'...'+descendantFixtureHead))return aheadOf(successorSha);
+      throw Error('within-compare must be skipped when the source is the fixture PR merge commit');
+    }),descendantFixtureHead,
+    'source equal to the merged fixture PR merge commit is accepted without a within-compare');
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [{...fixturePr,merge_commit_sha:'d'.repeat(40)}];
+      if(path.includes('/compare/'+sha+'...'))return {base_commit:{sha},
+        merge_base_commit:{sha:descendantFixtureHead},status:'behind',behind_by:1,ahead_by:0};
+      if(path.includes('/compare/'+successorSha+'...'))return aheadOf(successorSha);
+      throw Error('unexpected descendant fixture path '+path);
+    }),null,
+    'a fixture whose merge commit is not the accepted source still requires within-PR ancestry');
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [{...fixtureMergePr,number:101}];
+      if(path.includes('/compare/'+successorSha+'...'))return {base_commit:{sha:successorSha},
+        merge_base_commit:{sha:successorSha},status:'diverged',behind_by:1,ahead_by:2};
+      throw Error('within-compare must be skipped for a fixture merge source');
+    }),null,
+    'the merged fixture merge commit does not bypass implementing-head containment');
   assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,
     [{...implPr,head:{sha:successorSha,repo:{full_name:'Unrelated/repository'}}}],
     'fixture-token',async()=>{throw Error('should not query without a same-repo implementing head');}),

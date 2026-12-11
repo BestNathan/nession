@@ -108,7 +108,13 @@ export function verifyIssueCredentialOverlay(yaml, environmentId, allocationId, 
   const slot = requireIssueEnvironmentTopology(environmentId);
   const target = credentialTarget(slot, allocationId);
   const resources = parseYamlDocuments(yaml);
-  const sealed = resources.filter(item => item.kind === 'SealedSecret');
+  // The staged slot credential is identified by its registered target, not by
+  // being the overlay's only SealedSecret: an overlay may also carry unrelated
+  // sealed material (for example the cooperative-handoff TLS key pair). Each
+  // such secret stays outside this fence; the slot credential itself must
+  // still match the exact target, allocation and digest.
+  const sealed = resources.filter(item => item.kind === 'SealedSecret' &&
+    item.metadata?.name === target.name && item.metadata?.namespace === target.namespace);
   if (sealed.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(digest ?? ''))
     throw new Error('require the staged credential for this allocation');
   validateSealedTarget(sealed[0], target);
