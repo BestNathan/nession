@@ -438,9 +438,13 @@ jobs:
   update-issue:
     name: Deterministic Issue updater
     needs: execute
-    # No eligible SCs in this stage is explicit no-op, not an Acceptance Pass.
-    # Never hand an empty result to the Issue projector. Other stages remain Pending.
-    if: needs.execute.result == 'success' && needs.execute.outputs.criteria_count != '0'
+    # Zero-pending runs never hand an empty result to the Issue SC projector,
+    # but legitimate no-criteria runs still verify exact-attempt contract/plan
+    # integrity and run the canonical close guard idempotently. Failed/skipped
+    # execute runs never reconcile.
+    if: >-
+      needs.execute.result == 'success' &&
+      (needs.execute.outputs.criteria_count != '0' || needs.execute.outputs.source == 'no-criteria')
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -475,8 +479,17 @@ jobs:
           path: ${{ runner.temp }}/acceptance-result
 
       - name: Apply Acceptance Report and checkbox projection
+        env:
+          CRITERIA_COUNT: ${{ needs.execute.outputs.criteria_count }}
         run: |
           set -euo pipefail
-          node scripts/acceptance-executor.mjs apply             "${ISSUE_NUMBER}" "${RUNNER_TEMP}/acceptance-result/acceptance-result.json"
+          result_file="${RUNNER_TEMP}/acceptance-result/acceptance-result.json"
+          if [[ "${CRITERIA_COUNT}" == "0" ]]; then
+            # Zero-pending never mutates SC rows; verify exact contract/plan
+            # integrity before running the deterministic close guard.
+            node scripts/acceptance-executor.mjs verify-zero-pending "${ISSUE_NUMBER}" "${result_file}"
+          else
+            node scripts/acceptance-executor.mjs apply "${ISSUE_NUMBER}" "${result_file}"
+          fi
           # This does not evaluate SCs; only the canonical close-guard decision.
           node scripts/issue-lifecycle-reconcile.mjs issue "${ISSUE_NUMBER}"
