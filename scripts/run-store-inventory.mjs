@@ -45,7 +45,7 @@ export function findDirectGitPushes(workflow){
   return pushes;
 }
 
-function verifyAnalyticsWorkflow(body) {
+function verifyAnalyticsWorkflow(body,quality) {
   const trigger=body.split(/^permissions:\s*$/m)[0];
   // Scheduled reconciliation plus the unprivileged owner replay request are
   // the only admitted wakes. The request run is authenticated below through
@@ -80,15 +80,29 @@ function verifyAnalyticsWorkflow(body) {
     fail('analytics collector must attest the replay source before collection');
   if(!/^    concurrency:\s*\n      group: metrics-writer\s*\n      cancel-in-progress: false\s*$/m.test(publish)||
      !collect.includes('npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps')||
-     !collect.includes('node --test scripts/repository-analytics/native-parser-check.mjs')||
      !collect.includes('node scripts/repository-analytics/reconcile.mjs')||
-     !collect.includes("      - name: Isolated performance and determinism benchmark\n        if: github.event_name == 'schedule'\n")||
-     !collect.includes("      - name: Preserve benchmark evidence\n        if: always() && github.event_name == 'schedule'\n")||
+     /native-parser-check\.mjs|repository-analytics\/benchmark\.mjs|cargo (?:test|build|llvm-cov)|vitest run|playwright test|\.\/gates\/run/.test(body)||
      !publish.includes('node scripts/repository-analytics/stage.mjs')||
      !publish.includes('run-store-integrity.mjs" staged metrics')||
      !publish.includes('run-store-receipt-verify.mjs')||
      /npm (?:ci|install)|node .*native-parser-check/.test(publish))
     fail('analytics publication validation, benchmark or isolation contract drift');
+  // Expensive validation has one owner: impacted Quality on trusted main.
+  // The scheduled projection cannot run these checks or lose their evidence.
+  const qualityJob=String(quality??'').split(/^  tooling-check:\s*$/m)[1]?.split(/^  [a-z-]+:\s*$/m)[0]??'';
+  const benchmark=qualityJob.split('      - name: Isolated performance and determinism benchmark\n')[1]?.split(/^      - /m)[0]??'';
+  const preserve=qualityJob.split('      - name: Preserve benchmark evidence\n')[1]?.split(/^      - /m)[0]??'';
+  const benchmarkGuard="needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  if(!qualityJob.includes('node --test scripts/repository-analytics/native-parser-check.mjs')||
+     !benchmark.includes('        if: '+benchmarkGuard+'\n')||
+     !benchmark.includes('node scripts/repository-analytics/benchmark.mjs')||
+     !benchmark.includes('--runs 3')||
+     !benchmark.includes('--scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day')||
+     !benchmark.includes('--out "$RUNNER_TEMP/repository-analytics-benchmark.json"')||
+     !preserve.includes('!cancelled() && '+benchmarkGuard)||
+     !preserve.includes('uses: actions/upload-artifact@v4')||
+     !preserve.includes('repository-analytics-benchmark.json'))
+    fail('analytics benchmark must remain in impacted trusted-main Quality with evidence');
   const stage=publish.indexOf('node scripts/repository-analytics/stage.mjs'),audit=publish.indexOf('run-store-integrity.mjs" staged metrics'),token=publish.indexOf('actions/create-github-app-token@'),cas=publish.indexOf('run-store-cas-push.mjs'),receipt=publish.indexOf('run-store-receipt-verify.mjs');
   if(!(stage<audit&&audit<token&&token<cas&&cas<receipt))fail('analytics publisher must validate before credentials and verify after CAS');
   for(const job of [collect,publish]){
@@ -513,7 +527,7 @@ export function checkInventory(manifest,workflows){
           ? metricsWriterJob.includes('ref: main') : body.includes('ref: main');
       if(!trustedSource)
         fail('privileged Store writer must checkout trusted main without persisted credentials: '+writer.workflow);
-      if(writer.workflow==='.github/workflows/metrics-repository-analytics.yml')verifyAnalyticsWorkflow(body);
+      if(writer.workflow==='.github/workflows/metrics-repository-analytics.yml')verifyAnalyticsWorkflow(body,workflows.get('.github/workflows/ci-quality.yml'));
       if(writer.workflow==='.github/workflows/metrics-repository.yml'){
         const request=workflows.get('.github/workflows/metrics-replay-request.yml');
         // The manual workflow can execute at an attacker-selected ref, so it
@@ -960,15 +974,30 @@ function selfTest(){
     ['writer permission in analytics collector',x=>x.replace(
       '    permissions:\n      contents: read\n      actions: read\n    outputs:',
       '    permissions:\n      contents: write\n      actions: read\n    outputs:')],
-    ['unconditional analytics benchmark',x=>x.replace(
-      "      - name: Isolated performance and determinism benchmark\n        if: github.event_name == 'schedule'\n",
-      '      - name: Isolated performance and determinism benchmark\n')],
+    ['duplicate analytics benchmark',x=>x.replace(
+      '      - name: Prepare missing closed days from pinned Git objects',
+      '      - run: node scripts/repository-analytics/benchmark.mjs\n      - name: Prepare missing closed days from pinned Git objects')],
+    ['duplicate analytics grammar validation',x=>x.replace(
+      '      - name: Prepare missing closed days from pinned Git objects',
+      '      - run: node --test scripts/repository-analytics/native-parser-check.mjs\n      - name: Prepare missing closed days from pinned Git objects')],
   ]){
     const mutated=modify(analyticsSource);
     assert.notEqual(mutated,analyticsSource,name+' fixture must modify workflow');
     const sourcesCopy=new Map(sources);
     sourcesCopy.set(analyticsPath,mutated);
     assert.throws(()=>checkInventory(manifest,sourcesCopy),/analytics/,name);
+  }
+  const qualityPath='.github/workflows/ci-quality.yml';
+  const qualitySource=sources.get(qualityPath);
+  for(const [name,modify] of [
+    ['unguarded benchmark',x=>x.replace("if: needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'\n", "if: true\n")],
+    ['missing benchmark evidence',x=>x.replace('      - name: Preserve benchmark evidence','      - name: Removed benchmark evidence')],
+    ['missing benchmark budget',x=>x.replace('--runs 3','--runs 1')],
+  ]){
+    const mutated=modify(qualitySource);
+    assert.notEqual(mutated,qualitySource,name+' fixture must modify workflow');
+    const copy=new Map(sources);copy.set(qualityPath,mutated);
+    assert.throws(()=>checkInventory(manifest,copy),/analytics benchmark/,name);
   }
   const downgraded=clone(manifest);
   downgraded.stores.find(x=>x.ref==='metrics').writers[0].app_token.scope='all repositories';
