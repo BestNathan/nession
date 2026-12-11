@@ -17,15 +17,16 @@ tracing.workspace = true
 chrono.workspace = true
 sha2.workspace = true
 base64.workspace = true
+tempfile = "3"
 # Codegen only — see nession-protocol/Cargo.toml.
 ts-rs = { workspace = true, optional = true }
 schemars = { workspace = true, features = ["derive"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 codegen = ["dep:ts-rs", "nession-protocol/codegen"]
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

@@ -567,7 +567,7 @@ async fn sc06_mcp_tool_provider_enforces_target_isolation_and_publishes_one_prod
     let provider = AgyToolProvider::new("agent-1", ext);
 
     let tools = provider.tools().unwrap();
-    assert_eq!(tools.len(), 3);
+    assert_eq!(tools.len(), 4);
     let get_conv = tools
         .iter()
         .find(|t| t.name() == "nession_agy_get_conversation")
