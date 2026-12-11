@@ -15,6 +15,8 @@
 
 ## Catalog
 
+| Chrome Workspace & Local Extension Pairing · page-first remote canvas, managed headful/headless creation, #5308 local pairing/grants/revoke popup, AI observe/takeover/release, App push stack · Web crop / App | [#5310](https://github.com/BestNathan/nession/issues/5310) · [#5308](https://github.com/BestNathan/nession/issues/5308) | [Interactive HTML](chrome-workspace-5310/index.html) · [Scenario & fidelity](chrome-workspace-5310/README.md) |
+
 | Project Agent directory picker · Existing Locations on the selected Agent, autocomplete / browse / paste, offline and stale-reply states · Web/App | [#4869](https://github.com/BestNathan/nession/issues/4869) | [Interactive HTML](project-directory-picker-4869/index.html) · [Scenario & fidelity](project-directory-picker-4869/README.md) |
 
 | Session Image Mounts · OCI Registry Pull · Sandbox / Images · temporary lease and actual consumer observation | [#4887](https://github.com/BestNathan/nession/issues/4887) | [Interactive HTML](session-image-mounts-4887/index.html) · [Scenario & fidelity](session-image-mounts-4887/README.md) |

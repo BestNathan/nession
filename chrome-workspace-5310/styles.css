@@ -1,0 +1,1310 @@
+/* Chrome Workspace (#5310) & Extension Popup (#5308) interactive prototype.
+   Token snapshot from main design/generated/web.css (commit 5914dd56b160).
+   Never override .np-* review-frame selectors from ../prototype-frame-2758/frame.css. */
+
+:root {
+  --nession-background: oklch(1 0 0);
+  --nession-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-card: oklch(1 0 0);
+  --nession-card-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-popover: oklch(1 0 0);
+  --nession-popover-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-primary: oklch(0.2636 0.0063 258.359);
+  --nession-primary-foreground: oklch(1 0 0);
+  --nession-secondary: oklch(0.9519 0.0013 106.424);
+  --nession-secondary-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-muted: oklch(0.9519 0.0013 106.424);
+  --nession-muted-foreground: oklch(0.553 0.0118 261.773);
+  --nession-disabled-foreground: oklch(0.648 0.009 265);
+  --nession-text-secondary: oklch(0.4571 0.01 271.194);
+  --nession-surface: oklch(0.9782 0.0034 247.858);
+  --nession-accent: oklch(0.9519 0.0013 106.424);
+  --nession-accent-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-destructive: oklch(0.572 0.189 25);
+  --nession-destructive-foreground: oklch(1 0 0);
+  --nession-danger: var(--nession-destructive);
+  --nession-warning: oklch(0.553 0.115 80);
+  --nession-warning-foreground: oklch(1 0 0);
+  --nession-action: oklch(0.538 0.1284 157.694);
+  --nession-location-local: oklch(0.5635 0.13 55.15);
+  --nession-location-remote: oklch(0.5541 0.1294 255.04);
+  --nession-border: oklch(0.9274 0.0027 106.451);
+  --nession-input: oklch(0.6488 0.004 106.483);
+  --nession-ring: oklch(0.553 0.0118 261.773);
+  --nession-radius: 0.625rem;
+  --nession-radius-control: 0.625rem;
+  --nession-radius-surface: calc(var(--nession-radius) * 1.6);
+  --nession-radius-capsule: calc(var(--nession-radius) * 2.2);
+  --nession-elevation-floating: 0 0 0 1px oklch(0 0 0 / 6%), 0 1px 2px oklch(0 0 0 / 6%), 0 8px 24px oklch(0 0 0 / 8%);
+  --nession-workspace-background: var(--nession-background);
+  --nession-workspace-surface: var(--nession-card);
+  --nession-workspace-navigation: var(--nession-surface);
+  --nession-terminal-capsule-surface: oklch(1 0 0 / 96%);
+  --nession-control-sm: 28px;
+  --nession-control-md: 32px;
+  --nession-control-lg: 36px;
+  --nession-shell-space-1: 4px;
+  --nession-shell-space-2: 8px;
+  --nession-shell-space-3: 12px;
+  --nession-shell-space-4: 16px;
+  --nession-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --nession-font-mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+/* ---------- External review harness controls (outside #product) ---------- */
+.cw-harness {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.cw-scenario-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cw-scenario-bar button {
+  background: #fff;
+  border: 1px solid var(--np-line);
+  border-radius: 9px;
+  padding: 6px 10px;
+  min-height: 34px;
+  color: var(--np-ink);
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cw-scenario-bar button[aria-pressed="true"] {
+  background: var(--np-ink);
+  color: #fff;
+  border-color: var(--np-ink);
+}
+
+.cw-scenario-bar button:hover:not([aria-pressed="true"]) {
+  background: var(--np-soft);
+}
+
+.cw-scenario-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--np-dim);
+}
+
+.cw-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cw-popup-toggle-btn {
+  background: #fff;
+  border: 1px solid var(--np-line);
+  border-radius: 9px;
+  padding: 6px 11px;
+  min-height: 36px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--np-ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cw-popup-toggle-btn[aria-expanded="true"] {
+  background: var(--np-ink);
+  color: #fff;
+  border-color: var(--np-ink);
+}
+
+/* Separate #5308 Chrome Extension Popup companion surface (strictly outside .np-device) */
+.cw-ext-companion {
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid var(--np-line);
+  border-radius: var(--np-radius);
+  background: var(--np-paper);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  align-items: flex-start;
+}
+
+.cw-ext-companion[hidden] {
+  display: none;
+}
+
+.cw-ext-explain {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+
+.cw-ext-explain h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 640;
+}
+
+.cw-ext-explain p {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  color: var(--np-dim);
+  line-height: 1.55;
+}
+
+.cw-ext-popup {
+  width: 340px;
+  max-width: 100%;
+  border: 1px solid var(--nession-border);
+  border-radius: 12px;
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  box-shadow: var(--nession-elevation-floating);
+  overflow: hidden;
+  font-family: var(--nession-font-sans);
+  font-size: 12.5px;
+}
+
+.cw-ext-head {
+  padding: 10px 12px;
+  background: var(--nession-surface);
+  border-bottom: 1px solid var(--nession-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cw-ext-title {
+  font-weight: 600;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cw-ext-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cw-ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cw-ext-meta {
+  font-size: 11.5px;
+  color: var(--nession-muted-foreground);
+}
+
+.cw-ext-tab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--nession-border);
+  padding-top: 8px;
+}
+
+.cw-ext-tab-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--nession-border);
+  border-radius: 8px;
+  background: var(--nession-surface);
+}
+
+.cw-ext-tab-title {
+  font-weight: 550;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cw-ext-tab-origin {
+  font-family: var(--nession-font-mono);
+  font-size: 11px;
+  color: var(--nession-muted-foreground);
+}
+
+.cw-ext-grant-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.cw-ext-grant-btn {
+  height: 26px;
+  border: 1px solid var(--nession-border);
+  border-radius: 6px;
+  background: var(--nession-background);
+  color: var(--nession-text-secondary);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.cw-ext-grant-btn[aria-pressed="true"] {
+  background: var(--nession-primary);
+  color: var(--nession-primary-foreground);
+  border-color: var(--nession-primary);
+}
+
+.cw-ext-grant-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cw-ext-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--nession-border);
+  padding-top: 8px;
+}
+
+/* ---------- Product viewport (#product inside .np-device) ---------- */
+#product {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--nession-workspace-background);
+  color: var(--nession-foreground);
+  font-family: var(--nession-font-sans);
+  font-size: 13px;
+  line-height: 1.35;
+  position: relative;
+}
+
+#product * {
+  box-sizing: border-box;
+}
+
+#product button,
+#product input,
+#product select {
+  font-family: inherit;
+}
+
+#product button:focus-visible,
+#product input:focus-visible,
+#product select:focus-visible {
+  outline: 2px solid var(--nession-ring);
+  outline-offset: 2px;
+}
+
+/* WorkspacePanel & AppPageHeader (App mode ONLY) */
+.ns-workspace-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--nession-workspace-background);
+}
+
+.ns-app-page-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  min-height: 52px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--nession-border);
+  background: var(--nession-background);
+}
+
+.ns-app-back-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--nession-radius-control);
+  background: transparent;
+  color: var(--nession-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ns-app-back-btn:hover {
+  background: var(--nession-accent);
+}
+
+.ns-app-titleblock {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.ns-app-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ns-app-title.is-mono {
+  font-family: var(--nession-font-mono);
+  font-size: 14px;
+}
+
+.ns-app-subtitle {
+  font-size: 11.5px;
+  color: var(--nession-muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ns-app-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ns-icon-btn {
+  width: 32px;
+  height: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--nession-radius-control);
+  background: transparent;
+  color: var(--nession-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  font-size: 13px;
+}
+
+#product[data-mode="app"] .ns-app-header-actions .ns-icon-btn {
+  width: 40px;
+  height: 40px;
+}
+
+.ns-icon-btn:hover:not(:disabled) {
+  background: var(--nession-accent);
+}
+
+.ns-icon-btn:disabled {
+  color: var(--nession-disabled-foreground);
+  cursor: not-allowed;
+}
+
+.ns-icon-btn[aria-pressed="true"] {
+  background: var(--nession-accent);
+  border-color: var(--nession-border);
+}
+
+/* WorkspaceShell */
+.ns-workspace-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--nession-workspace-background);
+}
+
+.ns-workspace-tool-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* Shared button primitives */
+.ns-btn {
+  height: var(--nession-control-md);
+  padding: 0 10px;
+  border-radius: var(--nession-radius-control);
+  border: 1px solid var(--nession-border);
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  font-size: 12.5px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#product[data-mode="app"] .ns-btn {
+  min-height: 38px;
+}
+
+.ns-btn:hover:not(:disabled) {
+  background: var(--nession-accent);
+}
+
+.ns-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.ns-btn-primary {
+  background: var(--nession-primary);
+  color: var(--nession-primary-foreground);
+  border-color: var(--nession-primary);
+}
+
+.ns-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--nession-primary);
+}
+
+.ns-btn-danger {
+  color: var(--nession-danger);
+  border-color: oklch(0.572 0.189 25 / 35%);
+}
+
+.ns-btn-danger:hover:not(:disabled) {
+  background: oklch(0.572 0.189 25 / 8%);
+}
+
+.ns-btn-sm {
+  height: var(--nession-control-sm);
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Status pills */
+.ns-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 550;
+  background: var(--nession-muted);
+  color: var(--nession-text-secondary);
+  white-space: nowrap;
+}
+
+.ns-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--nession-muted-foreground);
+  flex-shrink: 0;
+}
+
+.ns-pill[data-tone="live"] .ns-pill-dot {
+  background: var(--nession-action);
+}
+
+.ns-pill[data-tone="live"] {
+  background: oklch(0.538 0.1284 157.694 / 12%);
+  color: var(--nession-action);
+}
+
+.ns-pill[data-tone="warn"] .ns-pill-dot {
+  background: var(--nession-warning);
+}
+
+.ns-pill[data-tone="warn"] {
+  background: oklch(0.553 0.115 80 / 12%);
+  color: var(--nession-warning);
+}
+
+.ns-pill[data-tone="danger"] .ns-pill-dot {
+  background: var(--nession-danger);
+}
+
+.ns-pill[data-tone="danger"] {
+  background: oklch(0.572 0.189 25 / 12%);
+  color: var(--nession-danger);
+}
+
+.ns-pill[data-tone="remote"] .ns-pill-dot {
+  background: var(--nession-location-remote);
+}
+
+.ns-pill[data-tone="remote"] {
+  background: oklch(0.5541 0.1294 255.04 / 12%);
+  color: var(--nession-location-remote);
+}
+
+/* ---------- Chrome Capability (Web) ---------- */
+.cw-web-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  background: var(--nession-workspace-background);
+}
+
+.cw-context-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--nession-border);
+  background: var(--nession-surface);
+  flex-shrink: 0;
+}
+
+.cw-context-left,
+.cw-context-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cw-select {
+  height: var(--nession-control-sm);
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--nession-border);
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  font-size: 12px;
+  font-weight: 550;
+  max-width: 240px;
+}
+
+.cw-tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px 0;
+  border-bottom: 1px solid var(--nession-border);
+  background: var(--nession-surface);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.cw-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 220px;
+  padding: 0 8px 0 10px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--nession-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cw-tab[aria-selected="true"] {
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  border-color: var(--nession-border);
+  font-weight: 550;
+  position: relative;
+  top: 1px;
+}
+
+.cw-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cw-tab-close {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--nession-muted-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  padding: 0;
+}
+
+.cw-tab-close:hover {
+  background: var(--nession-muted);
+  color: var(--nession-foreground);
+}
+
+.cw-browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--nession-border);
+  background: var(--nession-background);
+  flex-shrink: 0;
+}
+
+.cw-address-form {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+
+.cw-address-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--nession-control-md);
+  padding: 0 10px;
+  border: 1px solid var(--nession-border);
+  border-radius: 8px;
+  background: var(--nession-surface);
+  color: var(--nession-foreground);
+  font-family: var(--nession-font-mono);
+  font-size: 12px;
+}
+
+.cw-address-input:disabled {
+  color: var(--nession-muted-foreground);
+  cursor: not-allowed;
+}
+
+/* Main workspace body: dominant page viewport + optional collapsible inspector */
+.cw-main-split {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.cw-viewport-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  background: oklch(0.955 0.003 250);
+}
+
+.cw-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--nession-border);
+  background: var(--nession-surface);
+  flex-shrink: 0;
+}
+
+.cw-status-banner[data-tone="warn"] {
+  background: oklch(0.553 0.115 80 / 10%);
+  color: var(--nession-foreground);
+}
+
+.cw-status-banner[data-tone="danger"] {
+  background: oklch(0.572 0.189 25 / 10%);
+  color: var(--nession-foreground);
+}
+
+.cw-canvas-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 12px 68px; /* bottom clearance for floating WorkspaceShell capsule */
+  position: relative;
+  overflow: auto;
+}
+
+#product[data-mode="app"] .cw-canvas-stage {
+  padding: 8px 8px 74px;
+}
+
+.cw-canvas-frame {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--nession-border);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 10px oklch(0 0 0 / 6%);
+  overflow: hidden;
+}
+
+.cw-remote-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  cursor: default;
+}
+
+.cw-remote-canvas[data-interactive="true"] {
+  cursor: pointer;
+}
+
+.cw-frame-footer {
+  width: 100%;
+  padding: 4px 10px;
+  background: var(--nession-surface);
+  border-top: 1px solid var(--nession-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--nession-font-mono);
+  font-size: 10.5px;
+  color: var(--nession-muted-foreground);
+  flex-wrap: wrap;
+}
+
+.cw-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--nession-border);
+  background: var(--nession-background);
+  width: 100%;
+}
+
+.cw-input-bar input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--nession-border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+/* Optional Semantic Inspector (closed by default) */
+.cw-inspector-pane {
+  width: 296px;
+  flex: 0 0 296px;
+  border-left: 1px solid var(--nession-border);
+  background: var(--nession-background);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: 64px;
+}
+
+.cw-inspector-head {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--nession-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cw-inspector-list {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cw-ax-node {
+  border: 1px solid var(--nession-border);
+  border-radius: 7px;
+  padding: 6px 8px;
+  background: var(--nession-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cw-ax-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cw-ax-ref {
+  font-family: var(--nession-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--nession-location-remote);
+}
+
+.cw-ax-role {
+  font-size: 11px;
+  color: var(--nession-muted-foreground);
+}
+
+.cw-ax-label {
+  font-size: 12px;
+  color: var(--nession-foreground);
+}
+
+/* Empty / Error / Offline states inside product viewport */
+.cw-state-card {
+  max-width: 440px;
+  width: 100%;
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--nession-border);
+  border-radius: var(--nession-radius-surface);
+  background: var(--nession-background);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cw-state-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cw-state-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--nession-text-secondary);
+  line-height: 1.5;
+}
+
+.cw-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* ---------- App mode pushed lists (Instances → Tabs → Page) ---------- */
+.cw-app-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 12px 84px; /* bottom clearance for floating App CapabilityCapsule */
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cw-app-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nession-muted-foreground);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0 2px;
+}
+
+.cw-list-group {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--nession-border);
+  border-radius: var(--nession-radius-surface);
+  background: var(--nession-background);
+  overflow: hidden;
+}
+
+.cw-list-row {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--nession-border);
+  background: transparent;
+  color: var(--nession-foreground);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.cw-list-row:last-child {
+  border-bottom: 0;
+}
+
+.cw-list-row:hover {
+  background: var(--nession-surface);
+}
+
+.cw-list-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cw-list-title {
+  font-size: 14px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cw-list-meta {
+  font-size: 11.5px;
+  color: var(--nession-muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------- Modal / Sheet overlays (anchored inside .np-device via contain:paint) ---------- */
+.cw-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: oklch(0 0 0 / 38%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 60;
+}
+
+#product[data-mode="app"] .cw-modal-backdrop {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.cw-modal {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100% - 24px);
+  background: var(--nession-background);
+  border: 1px solid var(--nession-border);
+  border-radius: var(--nession-radius-surface);
+  box-shadow: var(--nession-elevation-floating);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#product[data-mode="app"] .cw-modal {
+  max-width: 100%;
+  border-radius: 16px 16px 0 0;
+  max-height: 85%;
+}
+
+.cw-modal-head {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--nession-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cw-modal-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cw-modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cw-modal-foot {
+  padding: 10px 16px;
+  border-top: 1px solid var(--nession-border);
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  background: var(--nession-surface);
+}
+
+.cw-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cw-field label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--nession-foreground);
+}
+
+.cw-field input[type="text"],
+.cw-field select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--nession-border);
+  border-radius: 8px;
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  font-size: 13px;
+}
+
+.cw-radio-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.cw-choice-card {
+  border: 1px solid var(--nession-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--nession-background);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cw-choice-card[aria-pressed="true"] {
+  border-color: var(--nession-primary);
+  background: var(--nession-surface);
+}
+
+.cw-choice-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cw-choice-card strong {
+  font-size: 12.5px;
+}
+
+.cw-choice-card span {
+  font-size: 11px;
+  color: var(--nession-muted-foreground);
+}
+
+.cw-error-text {
+  font-size: 12px;
+  color: var(--nession-danger);
+  margin: 0;
+}
+
+/* ---------- WorkspaceShell Bottom Capsule Zone ---------- */
+.ns-capsule-zone {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  pointer-events: none;
+  z-index: 40;
+}
+
+#product[data-mode="app"] .ns-capsule-zone {
+  bottom: 10px;
+  padding: 0 12px;
+}
+
+.ns-surface-nav {
+  pointer-events: auto;
+}
+
+.ns-surface-circle {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  border: 1px solid var(--nession-border);
+  background: var(--nession-terminal-capsule-surface);
+  color: var(--nession-foreground);
+  box-shadow: var(--nession-elevation-floating);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-family: var(--nession-font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ns-surface-circle:hover {
+  background: var(--nession-surface);
+}
+
+.ns-capability-capsule {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--nession-border);
+  background: var(--nession-terminal-capsule-surface);
+  box-shadow: var(--nession-elevation-floating);
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+#product[data-mode="app"] .ns-capability-capsule {
+  width: 100%;
+  border-radius: var(--nession-radius-capsule);
+  justify-content: space-around;
+  padding: 4px 6px;
+}
+
+.ns-capability-scroll {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  justify-content: space-around;
+}
+
+.ns-cap-entry {
+  border: 0;
+  background: transparent;
+  color: var(--nession-muted-foreground);
+  border-radius: 9999px;
+  padding: 0 12px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#product[data-mode="app"] .ns-cap-entry {
+  flex-direction: column;
+  gap: 2px;
+  height: 44px;
+  min-width: 64px;
+  border-radius: 12px;
+  font-size: 11px;
+  padding: 4px 8px;
+}
+
+.ns-cap-entry[data-capability-active="true"] {
+  background: var(--nession-accent);
+  color: var(--nession-foreground);
+}
+
+.ns-cap-entry:hover:not([data-capability-active="true"]) {
+  color: var(--nession-foreground);
+}
+
+/* ---------- Mounted Terminal & Sibling Capability views (proving Session continuity) ---------- */
+.ns-terminal-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--nession-background);
+  color: var(--nession-foreground);
+  padding: 18px 18px 80px;
+  font-family: var(--nession-font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-y: auto;
+}
+
+.ns-terminal-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ns-terminal-muted {
+  color: var(--nession-muted-foreground);
+}
+
+.ns-terminal-capsule-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 16px;
+  z-index: 40;
+}
+
+.ns-terminal-input-pill {
+  flex: 0 1 420px;
+  height: 44px;
+  padding: 0 14px;
+  border-radius: 9999px;
+  border: 1px solid var(--nession-border);
+  background: var(--nession-terminal-capsule-surface);
+  box-shadow: var(--nession-elevation-floating);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--nession-muted-foreground);
+  font-size: 13px;
+}
+
+.ns-sibling-placeholder {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 20px 80px;
+  text-align: center;
+  gap: 8px;
+}

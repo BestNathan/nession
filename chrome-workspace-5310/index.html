@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · Chrome Workspace &amp; Extension Pairing · #5310 / #5308</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>·</span><span>Chrome Workspace &amp; Extension Pairing</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENTS #5310 &amp; #5308 · CHROME CAPABILITY · WORKSPACE · EXTENSION POPUP · WEB / APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Chrome Workspace, page-first and shared with AI.</h1>
+        <p class="np-subtitle">
+          Chrome runs as an Agent-local Workspace capability alongside Files and Git — never a global browser dashboard
+          or a target-site iframe. Explore page-first instance/tab selection, managed headful/headless creation,
+          local #5308 extension pairing &amp; per-tab grants, AI observe/takeover/release, failure recovery,
+          mobile push navigation, and strict scope cleanup.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5310" target="_blank" rel="noopener noreferrer">Issue #5310</a>
+        <a href="https://github.com/BestNathan/nession/issues/5308" target="_blank" rel="noopener noreferrer">Issue #5308</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/chrome-workspace-5310" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Web preview <strong>Workspace fixture crop (WorkspaceShell + Capsule)</strong></span>
+      <span>App preview <strong>WorkspacePanel + one AppPageHeader + push stack</strong></span>
+      <span>Token baseline <strong>main 5914dd56b160 (--nession-*)</strong></span>
+      <span>Data <strong>mock only · zero live Chrome/Agent/network</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Chrome Workspace preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>
+            Web shows a <strong>Workspace fixture crop</strong> (<code>WorkspaceShell</code> + reciprocal Terminal-return circle + Capability Capsule).
+            App shows <code>WorkspacePanel</code> with one <code>AppPageHeader</code> and pushed <code>Instances → Tabs → Page</code> navigation.
+            Open the separate <strong>#5308 Extension Popup</strong> below to pair, change per-tab grants, or revoke locally.
+          </p>
+        </div>
+      </div>
+
+      <div class="cw-harness">
+        <div class="cw-scenario-bar" role="group" aria-label="Mock scenario presets (external to product)">
+          <button type="button" data-cw-scenario="healthy-ai" aria-pressed="true">Healthy · AI Observing</button>
+          <button type="button" data-cw-scenario="conflict" aria-pressed="false">AI Lease Conflict</button>
+          <button type="button" data-cw-scenario="stale" aria-pressed="false">Stale Document</button>
+          <button type="button" data-cw-scenario="revoked" aria-pressed="false">Local Revoke</button>
+          <button type="button" data-cw-scenario="offline" aria-pressed="false">Offline / Replaced</button>
+          <button type="button" data-cw-scenario="empty" aria-pressed="false">Empty Agent</button>
+          <button type="button" data-cw-scenario="agent-unreachable" aria-pressed="false">Agent Unreachable</button>
+        </div>
+        <p class="cw-scenario-note">
+          All scenario triggers, viewport controls, the #5308 extension popup companion, and the protocol event log live strictly outside <code>#product</code>.
+        </p>
+
+        <div class="cw-toolbar-row">
+          <div class="np-preview-toolbar" aria-label="Review viewport tools">
+            <strong>Viewport</strong>
+            <button type="button" data-np-size="1180" aria-pressed="true">Web 1180 (crop)</button>
+            <button type="button" data-np-size="430">App 430</button>
+            <button type="button" data-np-size="390">App 390</button>
+            <button type="button" data-np-size="375">App 375</button>
+            <span data-np-current-size></span>
+            <button type="button" data-np-reset>Reset</button>
+          </div>
+          <button type="button" class="cw-popup-toggle-btn" id="cw-ext-toggle" aria-expanded="true" aria-controls="cw-ext-companion">
+            #5308 Local Extension Popup (separate surface)
+          </button>
+        </div>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:740px">
+          <div id="product" data-mode="web" data-surface="workspace" aria-label="Nession Chrome Workspace simulated UI"></div>
+        </div>
+      </div>
+      <p class="np-stage-label">
+        True 1:1 CSS pixel viewport · no zoom or scaling · Web 1180 is a Workspace fixture crop · App 375/390/430 uses one AppPageHeader + push stack
+      </p>
+
+      <section class="cw-ext-companion" id="cw-ext-companion" aria-label="Chrome Extension local pairing and grant popup mock (#5308)">
+        <div class="cw-ext-explain">
+          <h3>#5308 External Chrome Extension Popup (separate local browser surface)</h3>
+          <p>
+            Models the MV3 Chrome extension toolbar popup running inside the user's own Chrome profile.
+            It pairs directly with a selected local Agent over Native Messaging + same-user Unix socket —
+            <strong>no Server URL, no AI chat, no cookie/credential export</strong>.
+          </p>
+          <p>
+            Changes made here (pairing, per-tab <code>Not shared</code> / <code>Read only</code> / <code>Interactive</code>,
+            <code>Revoke all</code>, or simulated service-worker sleep) immediately update the Nession Workspace preview above.
+            Local revocation is final and never closes the user's Chrome process or tabs.
+          </p>
+        </div>
+        <div id="cw-ext-popup-host" class="cw-ext-popup" aria-label="Nession Chrome Extension Popup"></div>
+      </section>
+    </section>
+
+    <section class="np-details" aria-label="Design decisions, IA ownership and verification">
+      <h2>Design &amp; Verification Notes</h2>
+      <p class="np-details-lede">
+        Mock prototype for #5310 (Chrome Workspace) and #5308 (Local Extension Pairing). Not production code or Acceptance evidence.
+      </p>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Information architecture &amp; ownership</h3>
+          <ul class="np-steps">
+            <li><strong>Web (1180 CSS px):</strong> Explicitly a <em>Workspace fixture crop</em> (<code>FixtureWorkspace → WorkspaceShell → Chrome</code>) with reciprocal Terminal-return circle + Capability Capsule. No invented global header or duplicate capsule.</li>
+            <li><strong>App (375 / 390 / 430 CSS px):</strong> <code>WorkspacePanel → ONE AppPageHeader → WorkspaceShell → Chrome</code> with pushed <code>Instances → Tabs → Page</code> depth and single Back owner.</li>
+            <li><strong>Session continuity:</strong> Returning to Terminal or switching to Files/Git preserves the mounted Session, releases active human lease, and stops obsolete <code>chrome.view-subscribe</code> streams.</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Remote capture &amp; control fencing</h3>
+          <ul class="np-steps">
+            <li><strong>Never an iframe:</strong> Page view renders synthetic remote captures onto <code>&lt;canvas&gt;</code> with explicit <code>(chrome_id, instance_id, tab_id, doc_gen, frame_seq)</code> coordinates.</li>
+            <li><strong>Observe by default:</strong> Input is disabled while observing, read-only, stale, offline, or revoked. Explicit <code>Take control</code> negotiates the per-tab mutation lease.</li>
+            <li><strong>External safety:</strong> External Chrome instances never offer Stop/Delete/Purge; closing an external tab requires explicit confirmation; local revoke immediately clears the last frame.</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Fidelity boundaries</h3>
+          <ul class="np-steps">
+            <li><strong>Token baseline:</strong> Local snapshot of <code>design/generated/web.css</code> (main <code>5914dd56b160</code>). Plain HTML/CSS/JS approximation, not compiled React/shadcn.</li>
+            <li><strong>Mock data only:</strong> No real Chrome process, CDP socket, Native Messaging bridge, Agent, Server, or MCP server.</li>
+            <li><strong>Production SCs:</strong> All #5307–#5310 production Success Criteria remain <code>Pending</code> until trusted implementation &amp; CI verification.</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Key interactions to try</h3>
+          <ul class="np-steps">
+            <li>Click <strong>Take control</strong>, then click/type on the remote page canvas or open <strong>Inspector</strong> to click an AX element ref.</li>
+            <li>Click <strong>+ New instance</strong> to test headful/headless + persistent/ephemeral validation (try switching Agent to <code>linux-ci-runner</code> where Headful is unsupported).</li>
+            <li>Use the <strong>#5308 Extension Popup</strong> to switch a tab to <code>Read only</code> or click <strong>Revoke all</strong> and watch the Workspace frame clear immediately.</li>
+            <li>Switch to <strong>App 390 / 375 / 430</strong> to test pushed <code>Instances → Tabs → Page</code> navigation and single-owner Back, then return to <strong>Web 1180</strong>.</li>
+          </ul>
+        </article>
+      </div>
+
+      <details class="np-inspector">
+        <summary>Protocol &amp; lifecycle state inspector (external to product UI)</summary>
+        <pre id="cw-inspector">Initializing…</pre>
+      </details>
+
+      <p class="np-footer">
+        Prototype artifact on shared orphan branch <code>prototype</code> · directory <code>chrome-workspace-5310/</code>.
+      </p>
+    </section>
+  </main>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
