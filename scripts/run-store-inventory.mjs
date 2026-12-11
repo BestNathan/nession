@@ -7,6 +7,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {RUN_STORE_REFS,runStorePathPolicy} from './run-store-integrity.mjs';
+import {verifyRepositoryMetricsTrustedSource} from './lib/metrics-repository-contract.mjs';
 
 const REPO='BestNathan/nession',HEX40=/^[0-9a-f]{40}$/;
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -526,17 +527,8 @@ export function checkInventory(manifest,workflows){
            !request.includes("github.actor == 'BestNathan'")||
            /contents: write|actions: write|repository_dispatch:|RUN_STORE_WRITER_APP_PRIVATE_KEY|actions\/checkout@|actions\/create-github-app-token/.test(request))
           fail('untrusted or privilege-bearing Metrics Replay request workflow');
-        if(!/^  schedule:\s*$/m.test(triggers)||
-           !/^  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]/m.test(triggers)||
-           /^  workflow_dispatch:\s*$/m.test(triggers)||
-           !body.includes("node scripts/metrics-replay-source.mjs authorize")||
-           !body.includes('  authorize-replay:')||
-           !body.includes("github.event_name == 'schedule' || github.event_name == 'workflow_run'")||
-           (body.match(/needs: authorize-replay/g)||[]).length!==3||
-           (body.match(/needs\.authorize-replay\.result == 'success'/g)||[]).length!==4||
-           !body.includes('needs: [authorize-replay, rust-health, web-health, e2e-health]')||
-           !body.includes('        GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}'))
-          fail('Metrics publisher must remain schedule-or-attested-request only, with all jobs gated');
+        try { verifyRepositoryMetricsTrustedSource(body); }
+        catch(error) { fail('Metrics publisher must remain schedule-or-attested-request only, with all jobs gated: '+error.message); }
       }
       // Source check does not prove runtime token possession or GitHub Ruleset
       // enforcement. It fails closed if a writer loses the controlled App path.
@@ -1021,8 +1013,8 @@ function selfTest(){
   const noAuthorization=new Map(sources);
   noAuthorization.set(replayWriter,
     noAuthorization.get(replayWriter).replace(
-      'needs: [authorize-replay, rust-health, web-health, e2e-health]',
-      'needs: [rust-health, web-health, e2e-health]'));
+      'needs: [authorize-replay, collect]',
+      'needs: [collect]'));
   assert.throws(()=>checkInventory(manifest,noAuthorization),
     /schedule-or-attested-request/);
   const bypassAuthorizer=new Map(sources);
