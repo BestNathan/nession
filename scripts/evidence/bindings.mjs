@@ -19,6 +19,26 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  // #5279: accepted #5252 SC-01 source on PR #5253. Original attempt plan:
+  // GitHub Actions artifact 16431475566 (quality-impact-48599250983-1);
+  // scope markers Bind protected Quality policy [30a4034d…] and Preserve
+  // exact-source Quality plan [232250c7…].
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5253, runId:48599250983, attempt:1,
+    head:'40825e87457d23a16e126ab6cdbb6a09de493ee2', base:'e236aa8f912d181423c0fa79333fc1bc9853a871',
+    policySha:'30a4034dc92770e72409a69d8b8990e9f77e1296',
+    digest:'232250c76636d7b4c38c65cd58919b23aedce59c19614d97ea426961e215598d',
+  }),
+  // #5279: same #5252/#5253 verified successor head. Original attempt plan:
+  // GitHub Actions artifact 16437140472 (quality-impact-48611367372-1);
+  // scope markers Bind protected Quality policy [377bb164…] and Preserve
+  // exact-source Quality plan [1cea68af…].
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5253, runId:48611367372, attempt:1,
+    head:'e423f9c88f392583695a595685197583ef3f4b7b', base:'ccd4e3d64939756bc97c38902df5fc4c63d07724',
+    policySha:'377bb164139b473a4816269c67a864f100cf9eed',
+    digest:'1cea68af908c51ee72de0ba55baffa334316f6393f507412813e8c428e1d1245',
+  }),
   // #5273: accepted #5169 SC-01 source on PR #5180. Original attempt plan:
   // GitHub Actions artifact 16261385786 (quality-impact-48255258385-1);
   // scope markers Bind protected Quality policy [2c0373ca…] and Preserve
