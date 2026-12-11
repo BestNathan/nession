@@ -1163,7 +1163,7 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const squashActivation={...activation,policy:policyAt(squash),qualifiedPolicy:candidate,merge:squash,
     healthSource:recovery,health:{...activation.health,source:recovery}};
   assert.throws(()=>appendAutomaticRecord(squashRepo,bootstrap,staged.commit,
-    {...squashActivation,healthSource:wrong,health:{...squashActivation.health,source:wrong}},fetchLookup),/outside staged Main lineage/);
+    {...squashActivation,healthSource:control,health:{...squashActivation.health,source:control}},fetchLookup),/outside staged Main lineage/);
   const squashPublished=appendAutomaticRecord(squashRepo,bootstrap,staged.commit,squashActivation,fetchLookup);
   assert.deepEqual(loadRegistry(squashRepo,bootstrap).active,policyAt(squash));
   assert.deepEqual(pinQualityRun(squashRepo,{...recoveryRun,branch:branchAt(squashPublished.commit),
