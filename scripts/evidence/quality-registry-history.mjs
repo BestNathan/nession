@@ -83,12 +83,8 @@ export async function collectAutomaticRegistryHistory({repository,sha,get,bindin
   assert.equal(enrollment.operation,'enroll-automatic');
   assert.equal(activation.operation,'activate-automatic');
   assert.equal(activation.previous,stage);
-  if (squash) {
-    assert.match(activation.head,shaPattern,'squash activation has no health source');
-    assert.notEqual(activation.head,merge,'squash activation health source is redundant');
-  } else {
-    assert.equal(activation.head,merge);
-  }
+  if (squash) assert.match(activation.head,shaPattern,'squash activation has no health source');
+  else assert.equal(activation.head,merge);
   const [enrolled,activated,ancestry,stagedFile,activeFile]=await Promise.all([
     registryWrite(api,repo,enrollment,readArtifact),registryWrite(api,repo,activation,readArtifact),
     api('compare/'+enrollment.commit+'...'+stage+'?per_page=1'),
@@ -114,15 +110,22 @@ export async function collectAutomaticRegistryHistory({repository,sha,get,bindin
   let healthSource=merge;
   if (squash) {
     // The squash activation preserves the qualified candidate and records the
-    // later protected Main observation that supplied ordinary health.
+    // protected Main observation that supplied ordinary health. That
+    // observation may be the merge's own successful push run, in which case
+    // the producer records no separate health source, or a later run on the
+    // same lineage, which must be named exactly.
     assert.deepEqual(activated.policy,active.policy,'squash receipt policy differs from the Registry record');
     assert.equal(activated.policy.revision,merge,'squash activation names the wrong Main policy');
     assert.deepEqual(activated.qualifiedPolicy,policy,'squash activation lost the qualified policy');
     assert.deepEqual(active.qualifiedPolicy,policy,'squash Registry record lost the qualified policy');
-    assert.equal(activated.healthSource,activation.head,'squash receipt names a different health source');
-    assert.equal(active.healthSource,activation.head,'squash Registry record names a different health source');
+    assert.equal(active.healthSource,activated.healthSource,'squash Registry record names a different health source');
     assert.deepEqual(activated.health,active.health,'squash receipt health differs from the Registry record');
-    healthSource=activation.head;
+    if (activated.healthSource!==undefined) {
+      assert.match(activated.healthSource,shaPattern,'invalid squash activation health source');
+      assert.notEqual(activated.healthSource,merge,'squash activation health source is redundant');
+    }
+    healthSource=activated.healthSource ?? active.health.source;
+    assert.equal(activation.head,healthSource,'squash activation health source differs from the health run head');
   } else {
     assert.deepEqual(activated.policy,policy);
     assert.deepEqual(active.policy,policy);

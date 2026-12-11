@@ -139,11 +139,13 @@ function qualify([root, preflightPath, observationPath, outputPath]) {
   for (const revision of [inputs.base,inputs.head]) assert.match(revision,sha);
   repositoryGit(root,['merge-base','--is-ancestor',inputs.base,inputs.head]);
   const baseline = planFromRevisions({...inputs,policySha:report.baseline.revision});
-  // The candidate exercise compares against the protected policy it would
-  // replace, so a Gate declaration already merged into Main after that
-  // baseline still has to be executed under the candidate.
+  // The protected baseline override belongs to a registry activation exercise
+  // only; the candidate planner receives the same revision as an explicit
+  // environment input. An ordinary exercise compares the candidate against
+  // itself, exactly like the protected control it authenticates.
+  const registry=report.registryCommit!==undefined;
   const reference = planFromRevisions({...inputs,policySha:report.candidate.revision,
-    baselinePolicy:report.baseline.revision});
+    ...(registry && {baselinePolicy:report.baseline.revision})});
   const observation = JSON.parse(fs.readFileSync(observationPath,'utf8'));
   assert.equal(typeof observation.outputs,'string','missing candidate outputs');
   const integrity = verifyPlannerExercise(observation.plan,reference,readOutputs(observation.outputs),baseline);

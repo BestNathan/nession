@@ -290,15 +290,17 @@ export function stagedPolicyOnMain(root,state,control,{readPr,readCommitPulls,fe
     const [stage]=matched;
     // The merged-PR mapping names the stage's PR, but a replayed or foreign
     // association must never stand in for the protected Main commit. The
-    // commit association endpoint must independently name this exact PR, base,
-    // source and merge with no competing association.
+    // commit association endpoint must name exactly this PR, base, source and
+    // merge; any competing association fails closed.
     assert.equal(typeof readCommitPulls,'function','staged squash requires commit PR associations');
     const associated=readCommitPulls(merge);
     assert.ok(Array.isArray(associated),'invalid staged squash PR associations');
-    const exact=associated.filter(item=>item.number===stage.pr && item.merged_at!=null &&
-      item.merge_commit_sha===merge && item.base?.sha===stage.control &&
-      item.head?.sha===stage.policy.revision);
-    assert.equal(exact.length,1,'staged squash commit has no unique merged PR association');
+    assert.equal(associated.length,1,'staged squash commit has no unique merged PR association');
+    const [association]=associated;
+    assert.ok(association.number===stage.pr && association.merged_at!=null &&
+      association.merge_commit_sha===merge && association.base?.sha===stage.control &&
+      association.head?.sha===stage.policy.revision,
+    'staged squash commit has no unique merged PR association');
     squashes.push({stage,merge});
   }
   assert.ok(squashes.length<=1,'ambiguous staged squash');

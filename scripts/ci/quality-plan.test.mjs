@@ -1107,6 +1107,12 @@ test('automatic policy stays staged until an exact protected merge and preserves
   assert.throws(()=>pinQualityRun(repository,{...squashRun,
     squashLookup:{...lookup,readCommitPulls:merge=>association(merge).map(item=>({...item,base:{sha:wrong}}))}}),
   /no unique merged PR association/);
+  // An exact association next to a competing one is still not unique.
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{...lookup,readCommitPulls:merge=>[...association(merge),
+      {number:2,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:merge,
+        base:{sha:control},head:{sha:candidate.revision}}]}}),
+  /no unique merged PR association/);
   assert.throws(()=>pinQualityRun(repository,{...squashRun,
     squashLookup:{readPr:lookup.readPr}}),/requires commit PR associations/);
   assert.deepEqual(pinQualityRun(repository,{...squashRun,squashLookup:{readPr:()=>({merged:false})}}).policy,active);
@@ -1282,6 +1288,13 @@ test('registry activation exercise re-qualifies Gates changed after the protecte
   write(workflow,trustedWorkflow+'\n# Proposed dispatch change\n');
   head=commit();
   exercised(head);
+  // The protected baseline override must exist on both sides or neither: an
+  // observed report that records it against a reference without it is a
+  // planner contract skew, not a qualification.
+  const plain=plan(head,head),skewed=plan(head,head,{baselinePolicy:active});
+  verifyPlannerExercise(plain,plain,outputs(plain),baseline);
+  assert.throws(()=>verifyPlannerExercise(skewed,plain,outputs(skewed),baseline),
+    /planner report differs from trusted reference/);
   // A genuinely dropped protected obligation still fails closed.
   write('gates/suites/quality-web-ci.gates',
     fs.readFileSync(path.join(trusted,'gates/suites/quality-web-ci.gates'),'utf8')

@@ -32,11 +32,14 @@ const file = record => ({type: 'file', encoding: 'base64', size: Buffer.byteLeng
 const health = {run: 900, attempt: 1, job: 9001, artifact: 9002, artifactDigest: 'sha256:' + '9'.repeat(64),
   planDigest: '8'.repeat(64), selected: 7, executed: 7};
 
-function world(squash) {
+function world(mode = 'two-parent') {
+  const squash = mode !== 'two-parent';
+  const freshSource = mode === 'squash';
+  const healthHead = freshSource ? healthSource : merge;
   const activationRecord = {schemaVersion: 1, operation: 'activate-automatic', previous: stage, pr: 5315, merge,
     policy: squash ? squashPolicy : stagedPolicy,
-    ...(squash && {qualifiedPolicy: stagedPolicy, healthSource}),
-    health: {...health, source: squash ? healthSource : merge}};
+    ...(squash && {qualifiedPolicy: stagedPolicy, ...(freshSource && {healthSource})}),
+    health: {...health, source: healthHead}};
   const stagedRecord = {schemaVersion: 1, operation: 'stage-automatic', classification: 'receipt-order', pr: 5315,
     control, policy: stagedPolicy, expectedActive: {revision: control, manifest: digest({gate: 'active'})}};
   const receipt = {
@@ -60,7 +63,7 @@ function world(squash) {
     ['git/commits/' + enrollmentCommit]: {sha: enrollmentCommit, parents: [{sha: enrollmentPrevious}]},
     ['git/commits/' + activationCommit]: {sha: activationCommit, parents: [{sha: stage}]},
   };
-  for (const [runId, head] of [[800, sha('5')], [901, squash ? healthSource : merge]]) {
+  for (const [runId, head] of [[800, sha('5')], [901, healthHead]]) {
     reads['actions/runs/' + runId + '/attempts/1'] = okRun(runId, head);
     reads['actions/runs/' + runId + '/attempts/1/jobs?per_page=100'] = {total_count: 1, jobs: [job(runId * 10, runId, head)]};
     reads['actions/runs/' + runId + '/artifacts?per_page=100'] = {total_count: 1,
@@ -79,22 +82,22 @@ function world(squash) {
     return receipt[item.name];
   };
   const readHealth = async locator => {
-    assert.equal(locator.head, squash ? healthSource : merge, 'health source is not the activation head');
+    assert.equal(locator.head, healthHead, 'health source is not the activation head');
     assert.deepEqual(locator.publication.active, squash ? squashPolicy : stagedPolicy);
     assert.equal(locator.publication.commit, stage);
-    assert.equal(locator.publication.control, squash ? healthSource : merge);
+    assert.equal(locator.publication.control, healthHead);
     return health;
   };
   const binding = {observation: {merge, prNumber: 5315, control, policy: stagedPolicy, stage, qualityRun: '900',
     enrollment: {runId: 800, head: sha('5'), event: 'workflow_dispatch', operation: 'enroll-automatic',
       commit: enrollmentCommit, previous: enrollmentPrevious},
-    activation: {runId: 901, head: squash ? healthSource : merge, event: 'workflow_run',
+    activation: {runId: 901, head: healthHead, event: 'workflow_run',
       operation: 'activate-automatic', commit: activationCommit, previous: stage}}};
   return {binding, get, readArtifact, readHealth};
 }
 
 test('a two-parent automatic activation keeps the historic receipt contract', async () => {
-  const fixture = world(false);
+  const fixture = world('two-parent');
   const result = await collectAutomaticRegistryHistory({repository: repositoryName, sha: merge, get: fixture.get,
     binding: fixture.binding}, {readHealth: fixture.readHealth, readArtifact: fixture.readArtifact});
   assert.equal(result.head_sha, merge);
@@ -103,7 +106,7 @@ test('a two-parent automatic activation keeps the historic receipt contract', as
 });
 
 test('a squash activation binds the merge-resident policy and its later health source', async () => {
-  const fixture = world(true);
+  const fixture = world('squash');
   const result = await collectAutomaticRegistryHistory({repository: repositoryName, sha: merge, get: fixture.get,
     binding: fixture.binding}, {readHealth: fixture.readHealth, readArtifact: fixture.readArtifact});
   assert.equal(result.head_sha, merge);
@@ -112,8 +115,19 @@ test('a squash activation binds the merge-resident policy and its later health s
   assert.equal(result.activation.healthSource, healthSource);
 });
 
+test('a squash activation may take its health from the merge push run itself', async () => {
+  const fixture = world('squash-merge-health');
+  const result = await collectAutomaticRegistryHistory({repository: repositoryName, sha: merge, get: fixture.get,
+    binding: fixture.binding}, {readHealth: fixture.readHealth, readArtifact: fixture.readArtifact});
+  assert.equal(result.head_sha, merge);
+  assert.equal(result.activation.policy.revision, merge);
+  assert.deepEqual(result.activation.qualifiedPolicy, stagedPolicy);
+  assert.equal(result.activation.healthSource, undefined);
+  assert.equal(result.activation.health.source, merge);
+});
+
 test('a squash activation fails closed when the health receipt differs from its record', async () => {
-  const fixture = world(true);
+  const fixture = world('squash');
   await assert.rejects(collectAutomaticRegistryHistory({repository: repositoryName, sha: merge, get: fixture.get,
     binding: fixture.binding}, {readHealth: async () => ({...health, run: 999}), readArtifact: fixture.readArtifact}),
   /strictly deep-equal/);
