@@ -205,6 +205,118 @@ test('completed evidence includes stable aggregate, attempt-bound artifacts and 
   assert.throws(() => verifyCompletedAttempt({...f,artifacts}));
 });
 
+function unifiedFixture() {
+  const marker = 'Assert single live Quality pipeline';
+  const gates = ['workflow-actionlint', 'controller-dispatch-selftest', 'dispatch-intent-selftest',
+    'worker-preflight-selftest', 'controller-request-selftest', 'controller-bug-dispatch-selftest',
+    'ws-runtime-baseline', 'instruction-contract', 'workflow-conventions'];
+  const nested = {repo:identity.repo,base:identity.base,head:identity.head,selectedIds:gates};
+  const inlineSteps = steps => steps;
+  const report = {schemaVersion:1,enforcement:'atomic',...identity,event:'push',selectedIds:gates,
+    baseline:{...nested,policySha:identity.policySha}, candidate:{...nested,policySha:identity.head},
+    comparison:{blockers:[],changes:[]},
+    matrix:{include:gates.map(id=>({kind:'gate',ids:[id],id,runsOn:'ubuntu-24.04'}))},
+    producerDecisions:[
+      {id:'actionlint',decision:'required',mode:'strict',reason:'implicit-input-match',matchedPaths:['.github/workflows/ci-quality.yml'],requires:[]},
+      {id:'controller',decision:'required',mode:'strict',reason:'implicit-input-match',matchedPaths:['.github/workflows/ci-quality.yml'],requires:[]},
+      {id:'ws_baseline',decision:'required',mode:'strict',reason:'implicit-input-match',matchedPaths:['.github/workflows/ci-quality.yml'],requires:[]},
+      {id:'native',decision:'required',mode:'strict',reason:'implicit-input-match',matchedPaths:['.github/workflows/ci-quality.yml'],requires:[]},
+      {id:'analytics',decision:'required',mode:'strict',reason:'implicit-input-match',matchedPaths:['.github/workflows/ci-quality.yml'],requires:[]},
+      {id:'web_build',decision:'not_applicable',mode:'strict',reason:'strict-no-match',matchedPaths:[],requires:[]},
+    ],
+    inline:[
+      {id:'actionlint',job:'workflow-check',steps:inlineSteps(['Validate changed Actions YAML and expressions with pinned actionlint']),decision:'required'},
+      {id:'controller-negative-contracts',job:'workflow-check',steps:inlineSteps(['Validate trusted Controller and Store negative contracts']),decision:'required'},
+      {id:'ws-runtime-baseline',job:'rust-check',steps:inlineSteps(['Capture the WS runtime baseline for this exact head']),decision:'required'},
+      {id:'native-runtime',job:'native-macos-check',steps:inlineSteps(['Native release-mode runtime fixture']),decision:'required'},
+      {id:'analytics-grammars',job:'tooling-check',steps:inlineSteps(['Verify locked native repository analytics grammars']),decision:'required'},
+      {id:'analytics-verification',job:'tooling-check',steps:inlineSteps(['Compare real repository revision with independent LOC tools']),decision:'required'},
+      {id:'web-aggregate',job:'web-check',steps:inlineSteps(['Enforce applicable Quality results at the stable check name']),decision:'required'},
+      {id:'main-web-dist',job:'web-dist',steps:inlineSteps(['Build verified main Web dist']),decision:'not_applicable'},
+    ]};
+  const reportDigest = digest(report);
+  const run = {id:100, run_attempt:2, head_sha:report.head, repository:{full_name:report.repo},
+    path:'.github/workflows/ci-quality.yml', event:'push', head_branch:'main',
+    status:'completed', conclusion:'success'};
+  function job(name, ordinal, steps, conclusion='success') {
+    return {id:ordinal, name, run_id:100, run_attempt:2, head_sha:report.head, status:'completed',
+      conclusion, labels:['ubuntu-24.04'], started_at:'2026-12-01T12:00:00Z', completed_at:'2026-12-01T12:02:00Z',
+      steps:steps.map((step,i)=>({name:step,number:i+1,status:'completed',conclusion,
+        started_at:'2026-12-01T12:00:01Z',completed_at:'2026-12-01T12:01:01Z'}))};
+  }
+  const jobs = [job('scope',10,['Bind protected Quality policy ['+report.policySha+']',
+    'Plan exact-source Quality Gates and producers',
+    'Preserve exact-source Quality plan ['+reportDigest+']',marker])];
+  gates.forEach((gate,i)=>jobs.push(job('Gate '+gate+' ['+reportDigest+']',i+11,
+    ['Verify required execution capabilities','Execute Gate '+gate])));
+  jobs.push(job('atomic-receipts',999,['Authenticate planned Gate jobs']));
+  for (const [name,step] of [['instruction-check','Confirm selected instruction Gate outcomes'],
+    ['workflow-check','Confirm selected workflow Gate outcomes'],['rust-check','Confirm selected Rust Gate outcomes'],
+    ['tooling-check','Confirm selected tooling Gate outcomes'],['web-tests','Confirm selected Web Gate outcomes']]) {
+    jobs.push(job(name,1000+jobs.length,[step]));
+  }
+  jobs.push(job('web-check',1100,['Enforce applicable Quality results at the stable check name']));
+  jobs.push(job('web-dist',1101,[],'skipped'));
+  const impact = {id:45,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:00:30Z',digest:'sha256:'+'b'.repeat(64),workflow_run:{id:100,head_sha:report.head}};
+  const ws = {id:46,name:'ws-runtime-baseline-'+report.head,expired:false,size_in_bytes:16,
+    created_at:'2026-12-01T12:01:30Z',digest:'sha256:'+'c'.repeat(64),workflow_run:{id:100,head_sha:report.head}};
+  return {report:{...report,reportDigest}, expected:{...identity,event:'push',reportDigest}, run, jobs,
+    artifacts:{total_count:2,artifacts:[impact,ws]}};
+}
+
+test('unified receipts map every retired inline executor to planned Gate evidence', () => {
+  const reseal = fx => {
+    const {reportDigest:old, ...payload} = fx.report;
+    fx.report.reportDigest = fx.expected.reportDigest = digest(payload);
+    const scope = fx.jobs.find(job => job.name === 'scope');
+    const preserve = scope.steps.find(step => step.name.startsWith('Preserve exact-source Quality plan ['));
+    preserve.name = 'Preserve exact-source Quality plan [' + fx.report.reportDigest + ']';
+    for (const job of fx.jobs.filter(item => item.name.startsWith('Gate '))) {
+      job.name = job.name.replace(old, fx.report.reportDigest);
+    }
+    return fx;
+  };
+  const f = unifiedFixture();
+  const result = verifyCompletedAttempt(f);
+  assert.equal(result.decision, 'executed');
+  assert.equal(result.artifacts.some(item => item.name === 'ws-runtime-baseline-' + f.report.head), true);
+  assert.deepEqual(verifyInlineEvidence(f, f.report.inline.filter(item => item.decision === 'required'))
+    .obligations.map(item => item.id),
+  ['actionlint','controller-negative-contracts','ws-runtime-baseline','native-runtime','analytics-grammars','analytics-verification','web-aggregate']);
+  // Producer implementation-only applicability retires the inline re-execution;
+  // a real producer input match does not.
+  const explicit = structuredClone(f);
+  explicit.report.producerDecisions.find(d => d.id === 'analytics').reason = 'input-match';
+  assert.throws(() => verifyCompletedAttempt(reseal(explicit)), /no authenticated Gate execution/);
+  // Partial mapped execution is never accepted as retirement.
+  const partial = structuredClone(f);
+  partial.jobs.splice(partial.jobs.findIndex(job => job.name.includes('controller-dispatch-selftest')), 1);
+  partial.report.matrix.include = partial.report.matrix.include.filter(entry => entry.id !== 'controller-dispatch-selftest');
+  partial.report.baseline.selectedIds = partial.report.baseline.selectedIds.filter(id => id !== 'controller-dispatch-selftest');
+  partial.report.candidate.selectedIds = partial.report.candidate.selectedIds.filter(id => id !== 'controller-dispatch-selftest');
+  partial.report.selectedIds = partial.report.selectedIds.filter(id => id !== 'controller-dispatch-selftest');
+  assert.throws(() => verifyCompletedAttempt(reseal(partial)), /partially executed inline obligation/);
+  // A mapped Gate without its source-bound artifact fails closed.
+  const noWs = structuredClone(f);
+  noWs.artifacts = {total_count:1,artifacts:[noWs.artifacts.artifacts[0]]};
+  assert.throws(() => verifyCompletedAttempt(noWs), /missing\/duplicate artifact/);
+  // The retired standalone native executor cannot coexist with the marker.
+  const native = structuredClone(f);
+  native.jobs.push({...native.jobs[1], id:1300, name:'native-macos-check',
+    steps:[{...native.jobs[1].steps[0], name:'Native release-mode runtime fixture'}]});
+  assert.throws(() => verifyCompletedAttempt(native), /retired native executor present/);
+  // An obsolete inline executor in a compatibility job is rejected as well.
+  const inline = structuredClone(f);
+  inline.jobs.find(job => job.name === 'workflow-check').steps.push({...inline.jobs[1].steps[0],
+    name:'Validate changed Actions YAML and expressions with pinned actionlint'});
+  assert.throws(() => verifyCompletedAttempt(inline), /retired inline executor executed/);
+  // An unmapped required obligation is never silently accepted.
+  const unmapped = structuredClone(f);
+  unmapped.report.inline.push({id:'unknown-check',job:'workflow-check',steps:['Other'],decision:'required'});
+  assert.throws(() => verifyCompletedAttempt(reseal(unmapped)), /unmapped inline obligation/);
+});
+
 test('inline qualification requires exact-source positive steps even if an unrelated ordinary Gate failed', () => {
   const f = fixture();
   Object.assign(f.run,{status:'completed',conclusion:'failure'});

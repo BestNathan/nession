@@ -44,16 +44,16 @@ jobs:
       has_gates: ${{ steps.plan.outputs.has_gates }}
       bootstrap: ${{ steps.plan.outputs.bootstrap }}
       receipt_digest: ${{ steps.plan.outputs.receipt_digest }}
-      rust: ${{ steps.plan.outputs.rust }}
-      web: ${{ steps.plan.outputs.web }}
-      tooling: ${{ steps.plan.outputs.tooling }}
-      workflow: ${{ steps.plan.outputs.workflow }}
+      actionlint: ${{ steps.plan.outputs.actionlint }}
+      analytics: ${{ steps.plan.outputs.analytics }}
+      controller: ${{ steps.plan.outputs.controller }}
       instruction: ${{ steps.plan.outputs.instruction }}
       native: ${{ steps.plan.outputs.native }}
-      analytics: ${{ steps.plan.outputs.analytics }}
+      rust: ${{ steps.plan.outputs.rust }}
+      tooling: ${{ steps.plan.outputs.tooling }}
+      web: ${{ steps.plan.outputs.web }}
+      workflow: ${{ steps.plan.outputs.workflow }}
       ws_baseline: ${{ steps.plan.outputs.ws_baseline }}
-      actionlint: ${{ steps.plan.outputs.actionlint }}
-      controller: ${{ steps.plan.outputs.controller }}
     steps:
       - name: Recover this run's immutable Quality policy pin
         if: github.run_attempt != '1'
@@ -207,38 +207,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f scripts/ci/quality-plan.mjs ]]; then
-            node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"
-          else
-            # The activation PR still uses the protected pre-activation policy.
-            node scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
-            node -e 'const fs=require("node:fs");const paths=fs.readFileSync(process.argv[1],"utf8").split("\0");const affected=paths.some(p=>p.startsWith("scripts/repository-analytics/")||p===".github/workflows/metrics-repository-analytics.yml"||p===".github/workflows/ci-quality.yml");fs.appendFileSync(process.env.GITHUB_OUTPUT,"analytics="+affected+"\n")' "$RUNNER_TEMP/quality-changed-paths"
-            node --input-type=module - "$RUNNER_TEMP/quality-impact.json" <<'NODE'
-          import {readFileSync,appendFileSync,writeFileSync} from 'node:fs';
-          import {createHash} from 'node:crypto';
-          import {gateConsumers} from './scripts/ci/quality-impact.mjs';
-          import {readSuite} from './gates/lib/catalog.mjs';
-          const calls = gateConsumers(readFileSync('.github/workflows/ci-quality.yml','utf8'));
-          const bootstrap={};
-          for (const {job,ids,suites} of calls) {
-            const group=[...ids,...suites.flatMap(s=>readSuite('.',s))];
-            if (!group.length || group.some(id=>!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))) throw Error('invalid protected profile '+job);
-            (bootstrap[job]??=[]).push(group.join(' '));
-          }
-          for (const [job,count] of Object.entries({'rust-check':1,'tooling-check':1,'instruction-check':1,'workflow-check':1,'web-tests':3})) {
-            if (bootstrap[job]?.length!==count) throw Error('unsupported protected Quality steps for '+job);
-          }
-          const legacy = Object.fromEntries(readFileSync(process.env.GITHUB_OUTPUT,'utf8').trim().split('\n').map(l=>l.split('=')));
-          const {base,head,policy}=JSON.parse(process.env.QUALITY_SCOPE);
-          const {GITHUB_REPOSITORY:repo,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,GITHUB_EVENT_NAME:event}=process.env;
-          const report={schemaVersion:1,enforcement:'legacy-bootstrap',repo,event,base,head,policySha:policy,runId,attempt,bootstrap};
-          const receipt_digest=createHash('sha256').update(JSON.stringify(report)).digest('hex');
-          writeFileSync(process.argv[2],JSON.stringify({...report,reportDigest:receipt_digest}));
-          const outputs={atomic:false,has_gates:false,bootstrap:JSON.stringify(bootstrap),receipt_digest,
-            ws_baseline:legacy.rust,actionlint:legacy.workflow,controller:legacy.workflow};
-          for (const [k,v] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT,k+'='+v+'\n');
-          NODE
-          fi
+          # The protected policy pin always owns the atomic planner. A missing
+          # planner is an unproven policy bundle, never a legacy fallback.
+          test -f scripts/ci/quality-plan.mjs
+          node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"
       - name: ${{ steps.plan.outputs.atomic == 'true' && format('Preserve exact-source Quality plan [{0}]', steps.plan.outputs.receipt_digest) || 'Preserve exact-source Quality plan' }}
         if: ${{ !cancelled() && steps.plan.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
@@ -247,6 +219,31 @@ jobs:
           path: ${{ runner.temp }}/quality-impact.json
           if-no-files-found: error
           retention-days: 90
+      # This completed step is the authenticated marker that selects unified
+      # receipt verification. Historical runs do not contain it and retain the
+      # legacy decoder. The assertion is intentionally fail-closed: a retired
+      # standalone native or family executor cannot coexist with the marker.
+      - name: Assert single live Quality pipeline
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+        working-directory: trusted
+        shell: bash
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/quality-impact.json"
+          jq -e '.schemaVersion == 1 and .enforcement == "atomic"' "$plan" >/dev/null
+          test "$(jq -r '.selectedIds | type' "$plan")" = array
+          test "$(jq -r '.matrix.include | type' "$plan")" = array
+          workflow="../source/.github/workflows/ci-quality.yml"
+          test -f "$workflow"
+          if grep -qE '^  native-macos-check:' "$workflow"; then
+            echo '::error::standalone native executor must not exist in the atomic Quality pipeline'
+            exit 1
+          fi
+          family="$(sed -n '/^  instruction-check:/,/^  web-check:/p' "$workflow")"
+          if printf '%s\n' "$family" | grep -qE '^        run: \./gates/run'; then
+            echo '::error::family compatibility jobs must not execute Gates directly'
+            exit 1
+          fi
 
   gate:
     needs: scope
@@ -383,6 +380,12 @@ jobs:
               *) echo "::error::Unsupported Gate capability"; exit 2 ;;
             esac
           done
+      - name: Fetch protected main for repository analytics verification
+        if: matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          git rev-parse --verify refs/remotes/origin/main >/dev/null
       - name: Execute Gate ${{ matrix.id }}
         if: matrix.kind == 'gate'
         env:
@@ -391,6 +394,7 @@ jobs:
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
           NSESSION_REPOSITORY_HEALTH_DIR: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/repository-health', runner.temp) || '' }}
+          NESSION_ANALYTICS_REPORT_PATH: ${{ matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification' && format('{0}/repository-analytics-verification.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
@@ -405,6 +409,57 @@ jobs:
           name: repository-health-${{ matrix.id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/repository-health/${{ matrix.id }}.json
           if-no-files-found: warn
+          retention-days: 14
+      # Artifact transport stays workflow-owned and is bound to the Gate job
+      # that produced the report. The Gate command is never re-run to publish.
+      - name: Publish the WS runtime baseline artifact
+        if: matrix.kind == 'gate' && matrix.id == 'ws-runtime-baseline'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ws-runtime-baseline-${{ needs.scope.outputs.head }}
+          path: target/ws-runtime-baseline.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Record the WS runtime baseline in the run summary
+        if: matrix.kind == 'gate' && matrix.id == 'ws-runtime-baseline'
+        run: |
+          {
+            echo '### WebSocket runtime baseline'
+            echo '```json'
+            cat target/ws-runtime-baseline.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish independent repository analytics verification
+        if: matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification'
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-verification
+          path: ${{ runner.temp }}/repository-analytics-verification.json
+          if-no-files-found: error
+          retention-days: 14
+      # #5315 benchmark evidence is produced by the analytics verification
+      # Gate job, not re-run by a second standalone executor.
+      - name: Isolated performance and determinism benchmark
+        if: ${{ !cancelled() && matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          # The benchmark day is deterministic for the source SHA, never the
+          # workflow clock: the committer day in the records timezone minus one.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
+          bench_to="$(date -u -d "$day -1 day" +%F)"
+          node scripts/repository-analytics/benchmark.mjs \
+            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
+            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            --to "$bench_to" --runs 3 \
+            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
+            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
+      - name: Preserve benchmark evidence
+        if: ${{ !cancelled() && matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-analytics-benchmark.json
+          if-no-files-found: ignore
           retention-days: 14
       - name: Upload native Gate diagnostics on failure
         if: failure() && matrix.kind == 'gate' && contains(matrix.requires, 'native-macos')
@@ -740,8 +795,9 @@ jobs:
       # END generated isolated Gate steps
 
   atomic-receipts:
-    # GitHub can keep the attempt queued while the selected macOS runner is waiting.
-    needs: [scope, gate, native-macos-check]
+    # Only the planned Gate matrix is a receipt prerequisite. Retired native
+    # and family executors cannot delay or satisfy this verification.
+    needs: [scope, gate]
     if: ${{ !cancelled() && needs.scope.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
@@ -755,25 +811,21 @@ jobs:
           MATRIX_RESULT: ${{ needs.gate.result }}
         run: |
           case "$ATOMIC/$HAS_GATES/$MATRIX_RESULT" in
-            true/true/success|true/false/skipped|false/false/skipped) ;;
+            true/true/success|true/false/skipped) ;;
             *) echo "::error::Missing or failed required Gate matrix"; exit 1 ;;
           esac
       - uses: actions/checkout@v4
-        if: needs.scope.outputs.atomic == 'true'
         with:
           ref: ${{ needs.scope.outputs.policy }}
           persist-credentials: false
       - uses: actions/setup-node@v4
-        if: needs.scope.outputs.atomic == 'true'
         with:
           node-version: '24'
       - uses: actions/download-artifact@v4
-        if: needs.scope.outputs.atomic == 'true'
         with:
           name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-plan
       - name: Authenticate planned Gate jobs
-        if: needs.scope.outputs.atomic == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
@@ -787,98 +839,39 @@ jobs:
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          ref: ${{ needs.scope.outputs.head }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          node-version: '24'
-      - name: Verify canonical repository instruction graph
+      # Receipt-only compatibility projection for the stable required status.
+      - name: Confirm selected instruction Gate outcomes
+        run: test "$RECEIPTS" = success
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
+      # Bounded compatibility shape for the protected pre-cutover fixture.
+      # The matrix owns execution; this branch fails closed if an obsolete
+      # non-atomic plan is ever presented.
+      - name: Retire legacy instruction bootstrap execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['instruction-check'][0] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Confirm selected instruction Gate outcomes
-        if: needs.scope.outputs.atomic == 'true'
-        run: test "$RECEIPTS" = success
-        env:
-          RECEIPTS: ${{ needs.atomic-receipts.result }}
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
 
   workflow-check:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.controller == 'true'
-        with:
-          node-version: '24'
       - name: Confirm selected workflow Gate outcomes
-        if: needs.scope.outputs.atomic == 'true'
+        run: test "$RECEIPTS" = success
         env:
           RECEIPTS: ${{ needs.atomic-receipts.result }}
-        run: test "$RECEIPTS" = success
-      - name: Validate workflow taxonomy and references
+      - name: Retire legacy workflow bootstrap execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['workflow-check'][0] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Validate changed Actions YAML and expressions with pinned actionlint
-        if: needs.scope.outputs.actionlint == 'true'
-        shell: bash
-        env:
-          BASE_SHA: ${{ needs.scope.outputs.base }}
-          TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          # The source diff, not an arbitrary user-provided path, selects the
-          # affected workflows. Existing unrelated workflow lint debt is not
-          # silently turned into a new cross-repository deployment blocker.
-          git diff --no-renames --diff-filter=ACMR --name-only -z \
-            "$BASE_SHA" "$TARGET_SHA" -- '.github/workflows/' > "$RUNNER_TEMP/quality-workflows"
-          mapfile -d '' -t changed < "$RUNNER_TEMP/quality-workflows"
-          workflows=()
-          for file in "${changed[@]}"; do
-            case "$file" in
-              .github/workflows/*.yml|.github/workflows/*.yaml) workflows+=("$file") ;;
-            esac
-          done
-          if (( ${#workflows[@]} == 0 )); then
-            echo 'No changed workflow YAML files'
-            exit 0
-          fi
-          version=1.7.12
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          curl --fail --silent --show-error --location --retry 2 \
-            --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/rhysd/actionlint/releases/download/v${version}/$archive"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum --check --status
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= "${workflows[@]}"
-      - name: Validate trusted Controller and Store negative contracts
-        if: needs.scope.outputs.controller == 'true'
-        run: |
-          node scripts/lib/agent/orchestration/controller-dispatch-selftest.mjs
-          node scripts/lib/agent/orchestration/dispatch-intent-selftest.mjs
-          node scripts/lib/agent/orchestration/worker-preflight-selftest.mjs
-          # #3488: actual command/Artifact/Store negative fixtures must pass
-          # on the PR HEAD before activating the trusted main entrypoint.
-          node scripts/lib/agent/orchestration/controller-request-selftest.mjs
-          node scripts/lib/agent/orchestration/controller-bug-dispatch-selftest.mjs
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
+
   rust-check:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.atomic-receipts.result != 'success' || needs.scope.outputs.rust == 'true') }}
@@ -889,119 +882,13 @@ jobs:
         env:
           SCOPE: ${{ needs.scope.result }}
           RECEIPTS: ${{ needs.atomic-receipts.result }}
-      - uses: actions/checkout@v4
-        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.ws_baseline == 'true'
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.ws_baseline == 'true'
-        with: { cache-workspaces: ".", cache-all-crates: "true" }
-      - uses: taiki-e/install-action@v2
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          tool: just@1.58.0
-          fallback: none
-      - uses: taiki-e/install-action@v2
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          tool: cargo-llvm-cov
-          fallback: none
-      - run: rustup component add llvm-tools-preview
-        if: needs.scope.outputs.atomic == 'false'
-      - name: Verify Rust and Acceptance Gates
+      - name: Retire legacy Rust bootstrap execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['rust-check'][0] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      # #4437 SC-03: the baseline report must be durably bound to this exact
-      # head. The gate output is intentionally compact and the JSON would stay
-      # in the gitignored target directory, so run the baseline explicitly and
-      # publish both an artifact and the run summary the Acceptance reader can
-      # cite.
-      - name: Capture the WS runtime baseline for this exact head
-        if: needs.scope.outputs.ws_baseline == 'true'
-        run: cargo test -p nession-runtime --test ws_runtime_baseline --locked -- --nocapture
-      - name: Publish the WS runtime baseline artifact
-        if: needs.scope.outputs.ws_baseline == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ws-runtime-baseline-${{ github.event.pull_request.head.sha || github.sha }}
-          path: target/ws-runtime-baseline.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Record the WS runtime baseline in the run summary
-        if: needs.scope.outputs.ws_baseline == 'true'
-        run: |
-          {
-            echo '### WebSocket runtime baseline'
-            echo '```json'
-            cat target/ws-runtime-baseline.json
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  # #4584: native macOS memory-safety and release-mode runtime proof. The
-  # Linux rust-check cannot observe libproc FFI behavior or a real macOS
-  # Agent/Server/tmux runtime, so the native-binary crates select this exact-head
-  # ARM64 lane. It runs the rusage regression and the bounded release-mode
-  # runtime fixture; a failure blocks the PR like any other Quality job.
-  native-macos-check:
-    needs: scope
-    if: needs.scope.outputs.native == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      RUSTC_WRAPPER: ""
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ".", cache-all-crates: "true" }
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - name: Record target OS and architecture
-        run: |
-          echo "uname: $(uname -srm)"
-          test "$(uname -s)" = "Darwin"
-          test "$(uname -m)" = "arm64"
-      - name: Ensure tmux
-        run: command -v tmux >/dev/null || brew install tmux
-      - name: Native macOS process-discovery regression (release)
-        run: |
-          cargo test --release -p nession-agent --lib session::process_discovery:: -- --test-threads=1
-      # #4797: the live process-discovery fixture must pass on independent
-      # first attempts. Each iteration is a fresh test process with its own
-      # private tmux socket and readiness child; the loop stops at the first
-      # failure and never retries, so this is first-attempt accounting rather
-      # than retry concealment.
-      - name: Native macOS process-discovery first-attempt repeat (30x)
-        run: |
-          set -euo pipefail
-          for ((attempt = 1; attempt <= 30; attempt++)); do
-            echo "::group::first attempt ${attempt}/30"
-            cargo test --release -p nession-agent --lib \
-              session::process_discovery::tests::a_real_isolated_session_reports_its_pane_and_descendants \
-              -- --exact --test-threads=1
-            echo "::endgroup::"
-          done
-      - name: Build release native binaries
-        run: cargo build --release --bin nession --bin nession-agent --bin nession-server
-      - name: Native release-mode runtime fixture
-        run: ./scripts/native-macos-runtime-check.sh target/release
-      - name: Upload native diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-macos-diagnostics-${{ github.event.pull_request.head.sha || github.sha }}
-          path: /tmp/nession-native-*/
-          if-no-files-found: warn
-          retention-days: 14
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
 
   tooling-check:
     needs: [scope, atomic-receipts]
@@ -1009,144 +896,50 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Confirm selected tooling Gate outcomes
-        if: needs.scope.outputs.atomic == 'true'
         run: test "$RECEIPTS" = success
         env:
           RECEIPTS: ${{ needs.atomic-receipts.result }}
-      - uses: actions/checkout@v4
-        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.analytics == 'true'
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # The Test Runtime inventory merge-head contract proves a two-parent
-          # integration head against the inventory-owning parent tree; a
-          # shallow checkout cannot read those parents and fails closed.
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.analytics == 'true'
-        with:
-          node-version: '24'
-      - uses: taiki-e/install-action@v2
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          tool: just@1.58.0
-          fallback: none
-      - name: Verify repository tooling Gates
+      - name: Retire legacy tooling bootstrap execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['tooling-check'][0] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Verify locked native repository analytics grammars
-        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/parser-deps/package-lock.json') != ''
-        run: |
-          npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
-          node --test scripts/repository-analytics/native-parser-check.mjs
-      - name: Isolated performance and determinism benchmark
-        if: needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          set -euo pipefail
-          # The benchmark day is deterministic for the source SHA, never the
-          # workflow clock: the committer day in the records timezone minus one.
-          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
-          bench_to="$(date -u -d "$day -1 day" +%F)"
-          node scripts/repository-analytics/benchmark.mjs \
-            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
-            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
-            --to "$bench_to" --runs 3 \
-            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
-            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
-      - name: Preserve benchmark evidence
-        if: ${{ !cancelled() && needs.scope.outputs.analytics == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/repository-analytics-benchmark.json
-          if-no-files-found: ignore
-          retention-days: 14
-      - name: Compare real repository revision with independent LOC tools
-        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/repository-analytics-tools"
-          mkdir -p "$tools"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/AlDanial/cloc/465ed6d12883781f59c6e6e34b3c458f7b83a2b1/cloc \
-            -o "$tools/cloc"
-          [[ "$(git hash-object "$tools/cloc")" == 3c730cffaaf7f279efc4e94a6b13c7b93e8eb5b7 ]]
-          chmod 755 "$tools/cloc"
-          GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
-          git fetch --no-tags origin refs/heads/main
-          main_sha="$(git rev-parse FETCH_HEAD)"
-          # Closed days are derived from the analyzed SHA, never the workflow
-          # clock: the committer day in the records timezone minus one/two.
-          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$main_sha")"
-          to="$(date -u -d "$day -1 day" +%F)"
-          from="$(date -u -d "$day -2 days" +%F)"
-          node scripts/repository-analytics/verify-real.mjs "$GITHUB_WORKSPACE" "$main_sha" \
-            "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" "$tools/scc" "$tools/cloc" \
-            "$from" "$to" "$RUNNER_TEMP/repository-analytics-verification.json"
-      - name: Preserve independent repository analytics verification
-        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: repository-analytics-verification
-          path: ${{ runner.temp }}/repository-analytics-verification.json
-          if-no-files-found: error
-          retention-days: 14
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
 
   web-tests:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          ref: ${{ needs.scope.outputs.head }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          node-version: '24'
-      - uses: taiki-e/install-action@v2
-        if: needs.scope.outputs.atomic == 'false'
-        with:
-          tool: just@1.58.0
-          fallback: none
-      - run: cd web && npm ci
-        if: needs.scope.outputs.atomic == 'false'
-      - name: Verify Web and design Gates
+      - name: Confirm selected Web Gate outcomes
+        run: test "$RECEIPTS" = success
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
+      - name: Retire legacy Web Gate execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][0] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Verify negative fixtures and Acceptance harness contracts
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
+      - name: Retire legacy Web negative fixture execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][1] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Verify Web artifact integrity and negative fixtures
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
+      - name: Retire legacy Web artifact execution
         if: needs.scope.outputs.atomic == 'false'
         env:
           BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][2] }}
         run: |
-          read -ra ids <<< "$BOOTSTRAP_IDS"
-          ./gates/run "${ids[@]}"
-      - name: Confirm selected Web Gate outcomes
-        if: needs.scope.outputs.atomic == 'true'
-        run: test "$RECEIPTS" = success
-        env:
-          RECEIPTS: ${{ needs.atomic-receipts.result }}
+          echo "::error::atomic=false Quality bootstrap execution is retired"
+          exit 1
 
   web-check:
-    needs: [scope, atomic-receipts, tooling-check, web-tests, rust-check, workflow-check, instruction-check, native-macos-check]
+    needs: [scope, atomic-receipts, tooling-check, web-tests, rust-check, workflow-check, instruction-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
@@ -1159,7 +952,7 @@ jobs:
             const needs=JSON.parse(process.env.NEEDS);
             assert.equal(needs.scope.result,"success","missing source scope");
             assert.equal(needs["atomic-receipts"].result,"success","Gate receipts failed");
-            const jobs={tooling:"tooling-check",web:"web-tests",rust:"rust-check",workflow:"workflow-check",instruction:"instruction-check",native:"native-macos-check"};
+            const jobs={tooling:"tooling-check",web:"web-tests",rust:"rust-check",workflow:"workflow-check",instruction:"instruction-check"};
             for (const [flag,job] of Object.entries(jobs)){
               const required=needs.scope.outputs[flag];
               assert.ok(["true","false"].includes(required),"missing applicability for "+job);

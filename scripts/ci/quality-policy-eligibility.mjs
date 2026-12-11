@@ -10,10 +10,10 @@ import {qualityProfiles} from './quality-scope.mjs';
 const sha=/^[0-9a-f]{40}$/;
 const workflow='.github/workflows/ci-quality.yml';
 const routingTest='scripts/ci/quality-impact.test.mjs';
-const receiptIf="    if: ${{ !cancelled() && needs.scope.result == 'success' }}\n";
-const atomicOrder='  atomic-receipts:\n    needs: [scope, gate]\n'+receiptIf;
-const nativeOrder='  atomic-receipts:\n    needs: [scope, gate, native-macos-check]\n'+receiptIf;
 export const expandableGate='gates/checks/rust-format.sh'; // Used by the original qualification fixture.
+// `receipt-order` is retained only so historical Registry records keep
+// validating. #5231 retired the native receipt dependency, so no new candidate
+// may obtain that classification.
 export const automaticPolicyClasses=Object.freeze(['receipt-order','strict-input-expansion','isolated-test-addition','protected-maintenance']);
 export const protectedMaintenanceClass='protected-maintenance';
 const gatePath=/^gates\/checks\/([a-z0-9]+(?:-[a-z0-9]+)*)\.sh$/;
@@ -32,32 +32,6 @@ const trustFiles = new Set(['gates/run','scripts/ci/pr-qualification.mjs',
 
 export function isQualityPolicyFile(file) {
   return trustFiles.has(file) || policyRoots.some(root=>file.startsWith(root));
-}
-const schedulingComment='    # GitHub can keep the attempt queued while the selected macOS runner is waiting.\n';
-const nativeAssertion=String.raw`test('receipt authentication waits for native scheduling without replacing native qualification',() => {
-  const receipts = yaml.split('  atomic-receipts:\n')[1].split('    runs-on:')[0];
-  assert.match(receipts, /^    needs: \[scope, gate, native-macos-check\]$/m);
-  assert.ok(receipts.includes("!cancelled() && needs.scope.result == 'success'"));
-  const aggregate = yaml.split('  web-check:\n')[1].split('  web-dist:\n')[0];
-  assert.match(aggregate, /^    needs: \[.*native-macos-check\]$/m);
-  assert.ok(aggregate.includes('native:"native-macos-check"'));
-});
-
-`;
-
-function uniqueReplacement(before,after,match,replacement) {
-  return before.split(match).length===2 && before.replace(match,replacement)===after;
-}
-
-function orderingRepair(changes) {
-  const change=changes.find(entry=>entry.file===workflow);
-  if (!change || change.mode!=='100644') return false;
-  const repair=uniqueReplacement(change.before,change.after,atomicOrder,nativeOrder) ||
-    uniqueReplacement(change.before,change.after,atomicOrder,
-      nativeOrder.replace('    needs:',schedulingComment+'    needs:'));
-  return repair && changes.every(entry=>entry===change || (
-    entry.file===routingTest && entry.mode==='100644' &&
-    uniqueReplacement(entry.after,entry.before,nativeAssertion,'')));
 }
 
 function strictInputs(body) {
@@ -141,7 +115,6 @@ function addedTests(changes) {
 
 export function classifyPolicyEdits(changes) {
   if (changes.length===0) return 'unchanged';
-  if (orderingRepair(changes)) return 'receipt-order';
   if (changes.every(expandsInputs)) return 'strict-input-expansion';
   if (addedTests(changes)) return 'isolated-test-addition';
   return 'review';

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {classifyPolicyEdits,classifyProtectedPolicy,expandableGate,isQualityPolicyFile} from './quality-policy-eligibility.mjs';
+import {automaticPolicyClasses,classifyPolicyEdits,classifyProtectedPolicy,expandableGate,isQualityPolicyFile} from './quality-policy-eligibility.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 
 const workflow='.github/workflows/ci-quality.yml';
@@ -16,10 +16,12 @@ const declaration=fs.readFileSync(new URL('../../'+expandableGate,import.meta.ur
 const expanded=declaration.replace("  'crates/**/*.rs'","  'crates/**/*.rs'\n  'fixtures/**/*.rs'");
 const edit=(file,before,after)=>({file,before,after,mode:'100644'});
 
-test('only the exact receipt ordering repair qualifies',()=>{
-  assert.equal(classifyPolicyEdits([edit(workflow,before,repaired)]),'receipt-order');
+test('the retired native receipt dependency requires owner review',()=>{
+  assert.equal(classifyPolicyEdits([edit(workflow,before,repaired)]),'review');
   assert.equal(classifyPolicyEdits([edit(workflow,before,repaired.replace('!cancelled()','false'))]),'review');
   assert.equal(classifyPolicyEdits([edit(workflow,before,repaired),edit('scripts/evidence/reader.mjs','a','b')]),'review');
+  // Historical Registry records keep validating under their old class name.
+  assert.ok(automaticPolicyClasses.includes('receipt-order'));
 });
 
 test('strict input expansion preserves code and every original declaration',()=>{
