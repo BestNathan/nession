@@ -64,7 +64,23 @@
         "81527faad6de188f5710b45db777ee9419b5c3ef",
         "7390fba9315d86ef810f3cedca477d766bf4970b"
       ],
-      "revocation_digest": "sha256:07a79f9aaee87c7f9b8d8414cd1ca38d1506e7a89fe78e15faf26264fe7f6be5"
+      "revocation_digest": "sha256:07a79f9aaee87c7f9b8d8414cd1ca38d1506e7a89fe78e15faf26264fe7f6be5",
+      "release": {
+        "revision": "9d1041d7c76ed0588425f2813cfb7c0f31be0f5c",
+        "cleanup_attempt": 48797548680,
+        "cleanup_deadline": 1796997685,
+        "cleanup_platform_proof": {
+          "repository": "BestNathan/nession",
+          "workflow_id": 447117537,
+          "run_id": 48797548680,
+          "run_attempt": 1,
+          "actor_id": 26139217,
+          "head_sha": "ebcbcadf41f68ccc1510c1c2434d5d337ab9377b",
+          "dispatched_at": "2026-12-11T13:59:28Z",
+          "receipt_sha256": "0acd7eaf27927e5d648175b562d21ba8ebaf68acb603320fff852c9a97cc6c7a",
+          "observed_at": "2026-12-11T13:59:25Z"
+        }
+      }
     },
     {
       "environment_id": "staging-02",
