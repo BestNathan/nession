@@ -1080,6 +1080,46 @@ export const SOURCE_BINDINGS = Object.freeze([
       },
     },
   }),
+  // ------------------------------------------ Closure / lifecycle readback
+  // #4984 SC-01: trusted-main closure replay of #4949 after GitHub removed the
+  // live PR association. Acceptance / Orchestrator run 47328794004/2 job
+  // 145041993758 checked out the #4987 repair merge 038b0662 from protected
+  // main and printed the closed decision for #4949. The generic
+  // closure-readback codec re-authenticates that exact Run/Attempt/Job plus
+  // the required successful steps plus this checkout and the closure line.
+  issueBinding({
+    id: 'closure-readback-4984',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/closure-readback.mjs',
+    stages: POST,
+    issues: [4984],
+    codec: 'closure-readback',
+    field: 'verified_closure_readback',
+    anchor_sha: '038b06626c5e1a54f6bb63241a0be82592e80339',
+    observation: {
+      repository: 'BestNathan/nession',
+      runId: 47328794004,
+      attempt: 2,
+      jobId: 145041993758,
+      workflowPath: '.github/workflows/acceptance-orchestrator.yml',
+      event: 'pull_request_target',
+      headSha: '767ede0cfb59d6381d22a0ac6796d817690054e4',
+      headBranch: 'docs/4949-acceptance-readback',
+      jobName: 'reconcile-merged-pr',
+      requiredSteps: [
+        'Checkout trusted lifecycle owner',
+        'Verify deterministic lifecycle policy',
+        'Reconcile Issues associated with the merged PR',
+      ],
+      closure: {
+        issue: 4949,
+        action: 'closed',
+        reason: 'accepted SCs and merged implementation PRs',
+        prs: [4974, 4951, 4980, 4971],
+      },
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {
