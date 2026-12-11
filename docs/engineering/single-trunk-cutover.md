@@ -8,8 +8,10 @@ or its session releases the window; #5286 stays held during the same window.
 
 ## 1. Audit of draft #5134 against current main
 
-The draft was based on `b56d5bc5`; current protected main is
-`3e2f2b377a92a07496c9dbbcdd1ac31ad1745a1f`. Findings:
+The draft was based on `b56d5bc5`; its current head is `fc83dfe7cb` and
+current protected main is `3e2f2b377a92a07496c9dbbcdd1ac31ad1745a1f`. Findings
+reflect that head (local self-tests: `protected-merge-audit.mjs self-test`
+PASS; `quality-policy-eligibility.test.mjs` 9/9 pass):
 
 ### 1.1 Exact merge-candidate execution already exists
 
@@ -22,8 +24,9 @@ Required checks for PR #5280's head `30e64903` were read from the public API:
 successful on the exact head. GitHub's own check suite binding is the
 fail-closed owner of "the required context ran on this candidate"; the draft's
 `verify-candidate-checkout` / `audit-candidate` additions make the checkout
-identity explicit but change no protection semantics. They are diagnostics,
-not a required check, and are not needed for this cutover.
+identity and candidate-only required contexts explicit (`success` only, no
+HEAD fallback) but change no protection semantics. They are diagnostics, not
+a required check, and are not needed for this cutover.
 
 ### 1.2 The required context owner already exists
 
@@ -71,12 +74,14 @@ add a new context or controller.
 - Keep (optional, later): the additive `protected-merge-audit.mjs`
   `verify-candidate-checkout` / `audit-candidate` diagnostics, rebased onto
   current main.
-- Do not land the `quality-workflow-admission.mjs` Compare shortcut in the
-  cutover: it changes policy-admission routing for workflow-touching PRs,
-  its test file diverged on main (`4af7c0a97c`, +117/-1) and needs an
-  independent rebase and test-merge proof. It is not required by
-  SC-02/03/05.
-- Drop the proposed new `nession/merge-candidate-quality` context.
+- The `quality-workflow-admission.mjs` Compare shortcut at head `fc83dfe7cb`
+  is now hardened (protected-main stale control tied to the event base,
+  complete-comparison requirements, discovery fallback on any ambiguity) with
+  passing local tests; it remains a behavior-neutral performance path, is not
+  required by SC-02/03/05, and must land only with exact-head Quality evidence
+  and independent review.
+- Do not add the proposed new `nession/merge-candidate-quality` context (the
+  current head uses it only as a self-test fixture).
 - Replace the draft's phase prose with this operational plan; the draft
   document must not become a second owner.
 
@@ -85,14 +90,14 @@ add a new context or controller.
 | Ref | SHA | State |
 |---|---|---|
 | `main` | `3e2f2b377a92a07496c9dbbcdd1ac31ad1745a1f` | includes #5277 (staging→main), parents `80d918fa` + `9d1faa3f` |
-| `staging` | `9d1faa3f1333d9d52a5b154a13965b3eada1d958` | identical to main's second parent |
+| `staging` | `3745f273dded79eb9633eef6ef01db5bc8c2da3a` | `main` + convergence sync #5290 (`9d063ab3f2` → `3745f273dd`) |
 | staging-only non-merge commits | 0 | `git rev-list --no-merges main..staging` is empty |
 | #5238 / PR #5264 | `b278d09986` | ancestor of main |
-| #5254 | head `986c47b8` | open, BEHIND main; protected-main window still held |
-| #5286 | head `d916b11b` | open, fully green, BEHIND main; held |
-| #5134 | draft | base `b56d5bc5`, BEHIND; audit above |
-| #5285 | head `409b149a` | open, base `staging`, BEHIND; remaining staging product PR |
-| #5290 | — | open staging sync PR created by the convergence controller |
+| #5254 | head `bb1d0b81` | open, `BLOCKED` (`stage_quality_policy` FAILURE, `nession/convergence-qualification` FAILURE, macOS queue); protected-main window still held |
+| #5286 | head `d916b11b` | open, BEHIND main; held, auto-merge disarmed |
+| #5134 | head `fc83dfe7cb` | draft, BEHIND; audit above |
+| #5285 | head `409b149a` | open, base `staging`, BEHIND; remaining staging product PR; cutover coordination comment posted (peer session unreachable) |
+| #5292 | head `staging` `3745f273` | automatic staging→main promotion created by the controller; auto-merge disarmed 2026-12-11 to preserve the #5254 window |
 
 ## 3. Legacy writers and automatic promotion inventory
 
