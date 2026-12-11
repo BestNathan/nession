@@ -89,6 +89,57 @@ test('protected preflight supports native macOS ARM64 and new Gate capabilities 
   }
 });
 
+test('migrated #5230 Gate scripts fail closed (exit 2) on wrong OS or missing prerequisites', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-5230-neg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Stub uname returning Linux x86_64 to prove Darwin arm64 Gates fail closed with exit 2.
+  const fakeBin = path.join(dir, 'bin');
+  fs.mkdirSync(fakeBin);
+  fs.writeFileSync(path.join(fakeBin, 'uname'), '#!/bin/sh\necho "Linux x86_64"\n', { mode: 0o755 });
+  for (const script of [
+    'scripts/native-macos-process-stress.sh',
+    'scripts/native-macos-runtime-gate.sh',
+    'scripts/check-workflow-actionlint.sh',
+    'scripts/repository-analytics/check-verification.sh',
+    'scripts/check-ws-runtime-baseline.sh',
+  ]) {
+    execFileSync('bash', ['-n', path.join(root, script)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+  for (const script of ['scripts/native-macos-process-stress.sh', 'scripts/native-macos-runtime-gate.sh']) {
+    let status = 0;
+    try {
+      execFileSync('bash', [path.join(root, script)], {
+        cwd: root,
+        env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: dir },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) { status = err.status; }
+    assert.equal(status, 2, script + ' must exit 2 on non-Darwin-arm64');
+  }
+  // Missing actionlint exits 2.
+  let actionlintStatus = 0;
+  try {
+    execFileSync('bash', [path.join(root, 'scripts/check-workflow-actionlint.sh')], {
+      cwd: root,
+      env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: dir },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) { actionlintStatus = err.status; }
+  assert.equal(actionlintStatus, 2, 'check-workflow-actionlint.sh must exit 2 when actionlint is absent');
+
+  // Invalid QUALITY_BASE_SHA exits 2 even when actionlint is present.
+  fs.writeFileSync(path.join(fakeBin, 'actionlint'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  let badShaStatus = 0;
+  try {
+    execFileSync('bash', [path.join(root, 'scripts/check-workflow-actionlint.sh')], {
+      cwd: root,
+      env: { PATH: `${fakeBin}:/usr/bin:/bin`, HOME: dir, QUALITY_BASE_SHA: 'not-a-sha', QUALITY_HEAD_SHA: 'also-bad' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (err) { badShaStatus = err.status; }
+  assert.equal(badShaStatus, 2, 'check-workflow-actionlint.sh must exit 2 on invalid SHAs');
+});
+
 test('ordinary and protected standalone light Gates use the same private execution boundary',t => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-single-gate-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));

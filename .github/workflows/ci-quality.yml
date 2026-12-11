@@ -479,6 +479,15 @@ jobs:
       - name: Execute Gate compose-storage-contract-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'compose-storage-contract-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute compose-storage-contract-selftest
+      - name: Execute Gate controller-bug-dispatch-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'controller-bug-dispatch-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute controller-bug-dispatch-selftest
+      - name: Execute Gate controller-dispatch-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'controller-dispatch-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute controller-dispatch-selftest
+      - name: Execute Gate controller-request-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'controller-request-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute controller-request-selftest
       - name: Execute Gate coverage-classification-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'coverage-classification-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute coverage-classification-selftest
@@ -491,6 +500,9 @@ jobs:
       - name: Execute Gate dev-workspace-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'dev-workspace-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute dev-workspace-selftest
+      - name: Execute Gate dispatch-intent-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'dispatch-intent-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute dispatch-intent-selftest
       - name: Execute Gate e2e-browser-report-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-browser-report-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute e2e-browser-report-selftest
@@ -593,6 +605,9 @@ jobs:
       - name: Execute Gate issue-e2e-verification-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-verification-selftest') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-verification-selftest
+      - name: Execute Gate issue-environment-policy-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-environment-policy-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-environment-policy-selftest
       - name: Execute Gate knowledge-ledger-contract
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'knowledge-ledger-contract') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute knowledge-ledger-contract
@@ -701,6 +716,9 @@ jobs:
       - name: Execute Gate websocket-route-inventory
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'websocket-route-inventory') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute websocket-route-inventory
+      - name: Execute Gate worker-preflight-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'worker-preflight-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute worker-preflight-selftest
       - name: Execute Gate workflow-conventions
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'workflow-conventions') }}
         run: trusted/scripts/ci/quality-lightweight.sh execute workflow-conventions
