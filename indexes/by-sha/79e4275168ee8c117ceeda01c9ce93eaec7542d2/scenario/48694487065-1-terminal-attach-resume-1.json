@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 48694487065,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5239-agy-oauth-accounts",
+    "target_sha": "79e4275168ee8c117ceeda01c9ce93eaec7542d2",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/48694487065",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "2d33f8d35422c03ef8681111265cd12b742c6645b35935147159af2840420edb"
+  },
+  "record": "runs/2026-12-11/48694487065-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "96484db18d8797fa3c1f8d3405158dead846aaf22ffe24817324e0e72f73d81f"
+}
