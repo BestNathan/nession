@@ -143,11 +143,13 @@ function sourceInputReferences(file,text){
 }
 function unregisteredSourceInputs(file,text){
   return sourceInputReferences(file,text).filter(({target,kind})=>{
-    // The WS baseline and the Git capability baseline explicitly write their
-    // report to this ignored output directory; it is not a checked-in test
-    // input. Keep the exception source-bound.
+    // The WS baseline, the Git capability baseline and the Telemetry SC-05
+    // benchmark explicitly write their report to this ignored output
+    // directory; it is not a checked-in test input. Keep the exception
+    // source-bound.
     if((file==='crates/nession-runtime/tests/ws_runtime_baseline.rs' ||
-        file==='crates/nession-agent/tests/integration/git_telemetry.rs') &&
+        file==='crates/nession-agent/tests/integration/git_telemetry.rs' ||
+        file==='crates/nession-telemetry/tests/sc05_controlled_benchmark.rs') &&
        target==='target' && kind==='manifest-relative')return false;
     if(target==='..' || target.startsWith('../'))return true;
     if(!choose([target]).rust)return true;
