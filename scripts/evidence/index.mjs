@@ -125,6 +125,7 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_cloudflare_production_plan_job',
   'verified_cloudflare_bootstrap_inventory_job',
   'verified_protected_quality_preflight',
+  'verified_closure_readback',
 ]));
 
 function camelCaseField(field) {
