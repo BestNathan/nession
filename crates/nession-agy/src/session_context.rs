@@ -6,6 +6,7 @@
 //! tmux-backed implementation. `nession-agy` never depends on `nession-agent`,
 //! `nession-claude-code`, or Agent daemon `PATH`/`HOME`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -66,4 +67,13 @@ pub trait AgySessionContext: Send + Sync {
     /// Returns `None` when the Session does not exist or cannot be observed by
     /// this Agent. Never falls back to Agent daemon `PATH`/`HOME`.
     async fn session_snapshot(&self, session_id: &str) -> Option<AgySessionSnapshot>;
+
+    /// Return the set of `NESSION_AGY_ACCOUNT` aliases currently selected by
+    /// active Sessions on this Agent (#5239 SC-04).
+    ///
+    /// Used to refuse removal of an in-use account. Default is empty for
+    /// lightweight test contexts.
+    async fn active_selected_agy_accounts(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
 }

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2099,
-    "references": 1273,
+    "entries": 2100,
+    "references": 1275,
     "unresolved": 0
   },
   "crates": [
@@ -592,7 +592,7 @@
       "file": "crates/nession-agy/src/protocol/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 52
+      "line": 55
     },
     {
       "file": "crates/nession-agy/src/security.rs",
@@ -610,13 +610,19 @@
       "file": "crates/nession-agy/src/tools/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 107
+      "line": 113
     },
     {
       "file": "crates/nession-agy/src/transcript.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 738
+    },
+    {
+      "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-agy/tests/p0_p1_contracts.rs",
@@ -12808,6 +12814,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "Command::new(\"uname\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "line": 151,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "fs::remove_file(&src_token).expect(\"remove source token\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "line": 214,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "fs::remove_file(&src_token).expect(\"remove src token\");",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

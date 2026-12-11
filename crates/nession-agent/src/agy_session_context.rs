@@ -4,11 +4,13 @@
 //! `PATH`, `USER`, foreground command, and optional Session-scoped hook log
 //! without ever falling back to the Agent daemon's `PATH` or `HOME`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use nession_agy::agent::AGY_ACCOUNT_ENV_KEY;
 use nession_agy::binding::{parse_hook_payload, AgyHookEvidence};
 use nession_agy::compat::{EnvProvenance, SessionExecutionContext};
 use nession_agy::process::{is_agy_command, ObservedAgyProcess};
@@ -127,5 +129,21 @@ impl AgySessionContext for TmuxAgySessionContext {
             observed_processes,
             hook_events,
         })
+    }
+
+    async fn active_selected_agy_accounts(&self) -> BTreeSet<String> {
+        let mut active = BTreeSet::new();
+        let Ok(sessions) = self.tmux.list_sessions().await else {
+            return active;
+        };
+        for session in sessions {
+            if let Some(alias) = self
+                .read_session_var(&session.name, AGY_ACCOUNT_ENV_KEY)
+                .await
+            {
+                active.insert(alias);
+            }
+        }
+        active
     }
 }
