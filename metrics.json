@@ -276,11 +276,11 @@
       "sample": null,
       "latest_attempt": {
         "source_sha": "3d55ab9038971bf3a0b44748e12e3a100b495dc4",
-        "run_id": 48957290862,
+        "run_id": 49051245910,
         "run_attempt": 1,
         "workflow_id": 391374339,
-        "job_id": 150578254725,
-        "measured_at": "2026-12-12T09:47:22Z",
+        "job_id": 150880662605,
+        "measured_at": "2026-12-13T01:55:06Z",
         "outcome": "success"
       },
       "discovery": "incomplete"
@@ -289,7 +289,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "3d55ab9038971bf3a0b44748e12e3a100b495dc4",
-  "generated_at": "2026-12-13T00:03:03.718Z",
+  "generated_at": "2026-12-13T13:21:57.331Z",
   "repository": {
     "source": {
       "loc": 1023711,
@@ -448,43 +448,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-06T00:03:03.718Z",
-    "window_30d_start": "2026-11-13T00:03:03.718Z",
+    "window_start": "2026-12-06T13:21:57.331Z",
+    "window_30d_start": "2026-11-13T13:21:57.331Z",
     "source_churn": {
-      "additions": 50082,
+      "additions": 50076,
       "deletions": 4554,
-      "baseline": "c83edcf32d2c984bd0cdaf359b417da6bd42ed7f"
+      "baseline": "3098b6e9528168de7d0a86e2273d68a9ea705d05"
     },
     "source_churn_30d": {
-      "additions": 495099,
-      "deletions": 30900,
-      "baseline": "6ce85e7d6d826c4c929e97536a2b484c2c1d985b"
+      "additions": 503985,
+      "deletions": 31063,
+      "baseline": "69718e0d1fd62b9da3c33ec3468d1cf0b23e46e4"
     },
     "commits": {
       "total": 14627,
-      "last_7d": 518,
-      "last_30d": 4752
+      "last_7d": 511,
+      "last_30d": 4675
     },
     "issues": {
       "total": 1278,
       "open": 71,
       "created_7d": 50,
-      "closed_7d": 53,
-      "created_30d": 488,
-      "closed_30d": 433
+      "closed_7d": 52,
+      "created_30d": 475,
+      "closed_30d": 422
     },
     "pull_requests": {
       "total": 4047,
       "open": 9,
-      "created_7d": 221,
-      "merged_7d": 204,
-      "created_30d": 1450,
-      "merged_30d": 1315
+      "created_7d": 219,
+      "merged_7d": 202,
+      "created_30d": 1421,
+      "merged_30d": 1296
     },
     "workflow_runs": {
-      "total": 229158,
-      "last_7d": 20003,
-      "last_30d": 125026
+      "total": 229183,
+      "last_7d": 19657,
+      "last_30d": 122765
     }
   }
 }
