@@ -14,7 +14,7 @@
 //! are shared by the agent and server paths on purpose — a second copy of this
 //! wait is a second place for it to be subtly wrong about the same child.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -47,13 +47,16 @@ pub enum Startup {
 #[derive(Debug)]
 pub struct ReadyMarker {
     path: String,
+    attempt: uuid::Uuid,
 }
 
 impl ReadyMarker {
     /// A marker beside the state file, unique to this parent.
     pub fn beside_state_file(pid_file: &str) -> Self {
+        let attempt = uuid::Uuid::new_v4();
         Self {
-            path: format!("{pid_file}.ready.{}", std::process::id()),
+            path: format!("{pid_file}.ready.{attempt}"),
+            attempt,
         }
     }
 
@@ -64,10 +67,30 @@ impl ReadyMarker {
     /// instant the wait began, before the child had done anything at all.
     pub fn arm(&self, cmd: &mut Command) {
         let _ = fs::remove_file(&self.path);
+        cmd.env("NESSION_START_ATTEMPT", self.attempt.to_string());
         cmd.env(
             nession_common::readiness::NESSION_READY_FILE_ENV,
             &self.path,
         );
+    }
+
+    pub fn startup_identity(
+        &self,
+        path: &str,
+        pid: u32,
+    ) -> Result<super::pid_file::ProcessIdentity> {
+        let identity = super::pid_file::read_identity(path)?;
+        anyhow::ensure!(
+            identity.pid == pid && identity.attempt == Some(self.attempt),
+            "readiness record does not belong to the child startup attempt"
+        );
+        Ok(identity)
+    }
+
+    pub fn cleanup(&self, path: &str, pid: u32) {
+        if let Ok(identity) = self.startup_identity(path, pid) {
+            super::pid_file::remove_start(path, &identity);
+        }
     }
 
     /// Whether the child has announced.
@@ -94,11 +117,11 @@ pub async fn wait_for_ready(
 ) -> Startup {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if marker.is_announced() {
-            return Startup::Serving;
-        }
         if let Ok(Some(status)) = child.try_wait() {
             return Startup::Exited(status);
+        }
+        if marker.is_announced() {
+            return Startup::Serving;
         }
         if std::time::Instant::now() >= deadline {
             return Startup::TimedOut;
@@ -222,22 +245,38 @@ pub fn terminate(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-/// The pid to report for a background start that announced itself.
-///
-/// Read from the state file the child wrote rather than from `child.id()`, so
-/// the number the operator is given is the one `stop` and `status` will act on.
-/// It is an error for the two to disagree: the child writes its identity before
-/// it can possibly announce, so a missing record here means the parent and the
-/// child are not talking about the same file — which is how a `server stop`
-/// against a custom `--pid-file` used to silently do nothing (#1016).
-pub fn announced_pid(state_file: &str) -> Result<u32> {
-    let identity = crate::lifecycle::pid_file::read_identity(state_file).with_context(|| {
-        format!(
-            "the daemon announced it was serving but recorded no identity at {state_file}; \
-             it was started with a different state file than the one being watched"
-        )
-    })?;
-    Ok(identity.pid)
+pub fn identity_readiness(
+    path: String,
+    identity: super::pid_file::ProcessIdentity,
+    inherited: bool,
+) -> nession_common::readiness::Readiness {
+    use nession_common::readiness::Readiness;
+    let marker = if inherited {
+        Readiness::from_env()
+    } else {
+        Readiness::Unwatched
+    };
+    Readiness::Callback(std::sync::Arc::new(
+        move || match super::pid_file::mark_serving(&path, &identity) {
+            Ok(()) => marker.announce(),
+            Err(error) => tracing::warn!(%error, "could not promote daemon readiness"),
+        },
+    ))
+}
+
+pub fn attempt_id(lock: &super::lock::LifecycleLock) -> Result<uuid::Uuid> {
+    if lock.inherited() {
+        Ok(uuid::Uuid::parse_str(&std::env::var(
+            "NESSION_START_ATTEMPT",
+        )?)?)
+    } else {
+        Ok(uuid::Uuid::new_v4())
+    }
+}
+
+#[cfg(test)]
+fn announced_pid(state_file: &str) -> Result<u32> {
+    Ok(super::pid_file::read_identity(state_file)?.pid)
 }
 
 #[cfg(test)]
@@ -256,6 +295,7 @@ mod tests {
 
     fn marker_at(path: &Path) -> ReadyMarker {
         ReadyMarker {
+            attempt: uuid::Uuid::new_v4(),
             path: path.to_str().expect("utf-8 path").to_string(),
         }
     }

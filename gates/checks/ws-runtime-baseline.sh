@@ -14,6 +14,7 @@ GATE_OWNER='crates/nession-runtime/tests/ws_runtime_baseline.rs + scripts/check-
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'Cargo.toml'
+  '**/Cargo.toml'
   'Cargo.lock'
   'rust-toolchain'
   'rust-toolchain.toml'

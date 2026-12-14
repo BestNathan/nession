@@ -19,6 +19,123 @@ import {inspectQualityWorkflowProducerPr,reviewQualityWorkflowPr} from './qualit
 const sha = /^[a-f0-9]{40}$/;
 const gitHubId = /^[1-9]\d*$/;
 const gateId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const unifiedMarker = 'Assert single live Quality pipeline';
+
+// The cutover moves each retired inline executor to the canonical Gate that
+// owns the same invariant. A required obligation is either satisfied by those
+// Gate receipts, by a genuine workflow action (aggregate/artifact), or is
+// explicitly retired. A producer decision explains obligations that are still
+// emitted by the pre-cutover planner only because its implementation changed;
+// those no longer describe a check applicability.
+const unifiedInlineOwners = Object.freeze({
+  actionlint: {gates: ['workflow-actionlint'], producer: 'actionlint'},
+  'controller-negative-contracts': {gates: ['controller-dispatch-selftest', 'dispatch-intent-selftest',
+    'worker-preflight-selftest', 'controller-request-selftest', 'controller-bug-dispatch-selftest'], producer: 'controller'},
+  'ws-runtime-baseline': {gates: ['ws-runtime-baseline'], producer: 'ws_baseline', artifact: true},
+  'native-runtime': {retired: true},
+  'analytics-grammars': {gates: ['repository-analytics-grammar'], producer: 'analytics'},
+  'analytics-verification': {gates: ['repository-analytics-verification'], producer: 'analytics', artifact: true},
+  'web-aggregate': {job: true},
+  'main-web-dist': {job: true, artifact: true},
+});
+// Successful execution of any of these steps outside the planned Gate matrix
+// means a retired standalone executor was reintroduced.
+const retiredInlineSteps = new Set([
+  'Verify canonical repository instruction graph', 'Validate workflow taxonomy and references',
+  'Verify Rust and Acceptance Gates', 'Verify repository tooling Gates',
+  'Verify Web and design Gates', 'Verify negative fixtures and Acceptance harness contracts',
+  'Verify Web artifact integrity and negative fixtures',
+  'Validate changed Actions YAML and expressions with pinned actionlint',
+  'Validate trusted Controller and Store negative contracts',
+  'Capture the WS runtime baseline for this exact head',
+  'Verify locked native repository analytics grammars',
+  'Compare real repository revision with independent LOC tools',
+  'Record target OS and architecture', 'Ensure tmux',
+  'Native macOS process-discovery regression (release)',
+  'Native macOS process-discovery first-attempt repeat (30x)',
+  'Build release native binaries', 'Native release-mode runtime fixture',
+]);
+
+function hasUnifiedMarker(scope) {
+  return (scope.steps ?? []).some(step => step.name === unifiedMarker);
+}
+
+function verifyUnifiedRetirement({jobs, run}) {
+  assert.ok(!jobs.some(job => job.name === 'native-macos-check'), 'retired native executor present');
+  for (const job of jobs) {
+    if (job.name.startsWith('Gate ')) continue;
+    for (const step of job.steps ?? []) {
+      if (step.conclusion === 'success') {
+        assert.ok(!retiredInlineSteps.has(step.name), 'retired inline executor executed: ' + step.name);
+      }
+    }
+  }
+}
+
+function verifyUnifiedInline({report, run, jobs, receipt, required, verifyArtifact}) {
+  const decisions = new Map((report.producerDecisions ?? []).map(decision => [decision.id, decision]));
+  const executed = new Set(receipt.executedIds);
+  const obligations = [];
+  for (const obligation of report.inline) {
+    const owner = unifiedInlineOwners[obligation.id];
+    assert.ok(owner, 'unmapped inline obligation ' + obligation.id);
+    if (obligation.decision !== 'required') {
+      assert.equal(obligation.decision, 'not_applicable');
+      if (!owner.job) continue;
+      const job = only(jobs.filter(item => item.name === obligation.job), obligation.job);
+      if (job.conclusion === 'skipped') continue;
+      successfulJob(job, run);
+      for (const name of obligation.steps) {
+        assert.equal(only(job.steps.filter(step => step.name === name), name).conclusion, 'skipped',
+          'unexpected execution of ' + obligation.id);
+      }
+      continue;
+    }
+    if (owner.retired) {
+      obligations.push({id: obligation.id, job: null, steps: []});
+      continue;
+    }
+    if (owner.gates) {
+      const executedOwners = owner.gates.filter(id => executed.has(id));
+      if (executedOwners.length !== owner.gates.length) {
+        // The pre-cutover planner still emits an obligation when only a
+        // producer implementation file changed. Its live execution was the
+        // retired inline path, so no Gate execution is owed. Any real input
+        // match keeps the obligation fail-closed, and a partial Gate set is
+        // never accepted as retirement.
+        assert.equal(executedOwners.length, 0,
+          'partially executed inline obligation ' + obligation.id);
+        const decision = decisions.get(owner.producer);
+        assert.equal(decision?.reason, 'implicit-input-match',
+          'required inline obligation ' + obligation.id + ' has no authenticated Gate execution');
+        obligations.push({id: obligation.id, job: null, steps: []});
+        continue;
+      }
+      const records = receipt.jobs.filter(job =>
+        owner.gates.some(id => job.gates.some(gate => gate.id === id)));
+      assert.ok(records.length, 'missing Gate job for ' + obligation.id);
+      if (owner.artifact) {
+        const record = only(records, 'Gate job for ' + obligation.id);
+        const job = only(jobs.filter(item => item.id === record.id), 'authenticated Gate job ' + record.id);
+        const name = qualityArtifactNames(report)[obligation.id];
+        assert.ok(name, 'missing artifact contract for ' + obligation.id);
+        verifyArtifact(name, job);
+        obligations.push({id: obligation.id, job: job.id, steps: obligation.steps});
+      } else {
+        obligations.push({id: obligation.id, job: records.length === 1 ? records[0].id : null,
+          steps: obligation.steps});
+      }
+      continue;
+    }
+    const job = only(jobs.filter(item => item.name === obligation.job), obligation.job);
+    successfulJob(job, run);
+    for (const step of obligation.steps) completedStep(job, step);
+    const name = qualityArtifactNames(report)[obligation.id];
+    if (name) verifyArtifact(name, job);
+    obligations.push({id: obligation.id, job: job.id, steps: obligation.steps});
+  }
+  return obligations;
+}
 
 function verifyPlanIdentity({report, expected, run, jobs}) {
   assert.equal(report.schemaVersion, 1);
@@ -48,7 +165,11 @@ function verifyPlanIdentity({report, expected, run, jobs}) {
 }
 
 export function verifyMatrix({report, expected, run, jobs}) {
-  verifyPlanIdentity({report,expected,run,jobs});
+  const scope = verifyPlanIdentity({report,expected,run,jobs});
+  if (hasUnifiedMarker(scope)) {
+    completedStep(scope, unifiedMarker);
+    verifyUnifiedRetirement({jobs,run});
+  }
   const {reportDigest} = report;
   assert.ok(['in_progress','completed'].includes(run.status), 'invalid attempt lifecycle');
   if (run.status === 'completed') assert.equal(run.conclusion, 'success', 'Quality attempt did not succeed');
@@ -129,10 +250,18 @@ export function verifyInlineEvidence(input,required) {
   verifyArtifact('quality-impact-'+report.runId+'-'+report.attempt,scope);
   const artifactNames = qualityArtifactNames(report);
   assert.equal(new Set(required.map(item=>item.id)).size,required.length,'duplicate inline obligation');
-  const obligations = required.map(obligation => {
+  for (const obligation of required) {
     assert.equal(obligation.decision,'required');
     const actual = only(report.inline.filter(item=>item.id===obligation.id),'inline obligation '+obligation.id);
     assert.deepEqual(actual,obligation,'ordinary inline evidence does not match '+obligation.id);
+  }
+  if (hasUnifiedMarker(scope)) {
+    const receipt = verifyMatrix({report,expected,run,jobs});
+    const obligations = verifyUnifiedInline({report,run,jobs,receipt,required,verifyArtifact});
+    return {run:run.id,attempt:run.run_attempt,source:expected.head,base:expected.base,
+      policy:expected.policySha,planDigest:expected.reportDigest,obligations,artifacts:proof};
+  }
+  const obligations = required.map(obligation => {
     const job = only(jobs.filter(item=>item.name===obligation.job),obligation.job);
     verifyRequiredInline(obligation,job,run,verifyArtifact,artifactNames);
     return {id:obligation.id,job:job.id,steps:obligation.steps};
@@ -156,18 +285,26 @@ export function verifyCompletedAttempt({report, expected, run, jobs, artifacts})
     proof.push({id:item.id,name:item.name,digest:item.digest,jobId:job.id});
   };
   verifyArtifact('quality-impact-'+report.runId+'-'+report.attempt,jobFor('scope'));
+  const unified = hasUnifiedMarker(jobFor('scope'));
+  if (unified) {
+    completedStep(jobFor('scope'), unifiedMarker);
+  }
   const names = qualityArtifactNames(report);
-  for (const obligation of report.inline) {
-    const job = jobFor(obligation.job);
-    if (obligation.decision === 'required') {
-      verifyRequiredInline(obligation,job,run,verifyArtifact,names);
-    } else {
-      assert.equal(obligation.decision, 'not_applicable');
-      if (job.conclusion === 'skipped') continue;
-      successfulJob(job,run);
-      for (const name of obligation.steps) {
-        assert.equal(only(job.steps.filter(s => s.name === name),name).conclusion,'skipped',
-          'unexpected execution of '+obligation.id);
+  if (unified) {
+    verifyUnifiedInline({report,run,jobs,receipt,required:report.inline.filter(item => item.decision === 'required'),verifyArtifact});
+  } else {
+    for (const obligation of report.inline) {
+      const job = jobFor(obligation.job);
+      if (obligation.decision === 'required') {
+        verifyRequiredInline(obligation,job,run,verifyArtifact,names);
+      } else {
+        assert.equal(obligation.decision, 'not_applicable');
+        if (job.conclusion === 'skipped') continue;
+        successfulJob(job,run);
+        for (const name of obligation.steps) {
+          assert.equal(only(job.steps.filter(s => s.name === name),name).conclusion,'skipped',
+            'unexpected execution of '+obligation.id);
+        }
       }
     }
   }

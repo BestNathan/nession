@@ -37,12 +37,14 @@
 pub const NESSION_READY_FILE_ENV: &str = "NESSION_READY_FILE";
 
 /// How a daemon parent is told the runtime reached its ready point.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Readiness {
     /// Nobody is waiting — the binary was started directly.
     Unwatched,
     /// Write a marker at this path once the runtime is serving.
     Announced(std::path::PathBuf),
+    /// Publish readiness through the owner of the startup attempt.
+    Callback(std::sync::Arc<dyn Fn() + Send + Sync>),
 }
 
 impl Readiness {
@@ -62,8 +64,10 @@ impl Readiness {
     /// which is why every call site carries a comment saying why it is where it
     /// is.
     pub fn announce(&self) {
-        let Self::Announced(path) = self else {
-            return;
+        let path = match self {
+            Self::Unwatched => return,
+            Self::Announced(path) => path,
+            Self::Callback(callback) => return callback(),
         };
         // Staged and renamed, so a parent that sees the file sees a whole one.
         // The parent only tests for existence, so a partially written file
@@ -75,13 +79,24 @@ impl Readiness {
         staged_name.push(".tmp");
         let staged = std::path::PathBuf::from(staged_name);
         let body = format!("ready pid={}\n", std::process::id());
-        if let Err(error) =
-            std::fs::write(&staged, body).and_then(|()| std::fs::rename(&staged, path))
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
         {
-            // A failed announcement must not leave staging debris in the
-            // runtime directory; the parent is the only reader and it will
-            // time out either way.
-            let _ = std::fs::remove_file(&staged);
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = options.open(&staged).and_then(|mut file| {
+            use std::io::Write;
+            let result = file
+                .write_all(body.as_bytes())
+                .and_then(|()| std::fs::rename(&staged, path));
+            if result.is_err() {
+                let _ = std::fs::remove_file(&staged);
+            }
+            result
+        });
+        if let Err(error) = result {
             // Not fatal to *this* process — it is serving either way — but a
             // waiting parent is now waiting on something that will not arrive,
             // so say so where the logs are.

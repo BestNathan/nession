@@ -2,7 +2,7 @@
 
 use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::lock::LifecycleLock;
-use crate::lifecycle::{pid_file, release};
+use crate::lifecycle::{pid_file, release, terminate};
 use anyhow::Result;
 
 pub async fn run(
@@ -24,15 +24,22 @@ pub async fn run(
     candidate.validate()?;
 
     let state = pid_file::StateFiles::from_cli(pid_file_path, pid_file::Component::Agent)?;
+    let lock = LifecycleLock::acquire()?;
+    lock.require_no_pending_install()?;
     // Refuse before stopping anything: the manager would restart its own
     // snapshotted binary, so a direct restart can neither replace the selected
     // release nor guarantee a single process (#3232 F5).
     crate::service::guard_agent_lifecycle(crate::service::AgentLifecycleAction::Restart, &state)?;
-    let lock = LifecycleLock::acquire()?;
     // Refuse before stopping anything if the Server is running another release.
     release::ensure_no_mixed_release(pid_file::Component::Server, pid_file::Component::Agent)?;
     println!("Restarting agent (release {})...", release::this_release());
-    super::stop::run_with(state.clone(), &lock).await?;
+    terminate::stop_owned(
+        &lock,
+        &state,
+        pid_file::Component::Agent,
+        Some(&candidate.listen_address),
+    )
+    .await?;
     super::start::run_with(
         selection,
         foreground,
@@ -42,7 +49,7 @@ pub async fn run(
         // `restart` is never the child of a handoff: a background restart
         // re-executes `agent start`, which is the path that reads the pipe.
         false,
-        Some(lock),
+        lock,
     )
     .await
 }

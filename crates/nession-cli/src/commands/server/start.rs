@@ -6,9 +6,8 @@
 
 use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::lock::LifecycleLock;
-use crate::lifecycle::{pid_file, release, startup};
+use crate::lifecycle::{discovery, pid_file, release, startup};
 use anyhow::{Context, Result};
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tracing::info;
@@ -20,16 +19,7 @@ pub async fn run(
 ) -> Result<()> {
     let selection = ConfigSelection::resolve(ConfigTarget::Server, config)?;
     let state = pid_file::StateFiles::from_cli(pid_file_path, pid_file::Component::Server)?;
-    // One lifecycle command at a time across every installed release. The
-    // foreground child of a background start inherits the parent's lock through
-    // its marker; it must not take the same lock again.
-    let lock = if foreground
-        && std::env::var_os(crate::lifecycle::lock::LOCK_HELD_BY_PARENT_ENV).is_some()
-    {
-        None
-    } else {
-        Some(LifecycleLock::acquire()?)
-    };
+    let lock = LifecycleLock::for_start(foreground)?;
     run_with(selection, foreground, state, lock).await
 }
 
@@ -43,7 +33,7 @@ pub(crate) async fn run_with(
     selection: ConfigSelection,
     foreground: bool,
     state: pid_file::StateFiles,
-    lock: Option<LifecycleLock>,
+    lock: LifecycleLock,
 ) -> Result<()> {
     // Ensure durable component directories exist before file operations. The
     // runtime state directory was already created by `StateFiles::from_cli`
@@ -63,30 +53,34 @@ pub(crate) async fn run_with(
     // Start is idempotent by requirement: a live Server is reported and left
     // alone, even when the selected release differs from the running one. Only
     // `restart` replaces a running process.
-    let inspection = pid_file::Inspection::of(&state);
-    if let Some((record, identity)) = inspection.live() {
+    if let discovery::Observation::Running(running) =
+        discovery::observe(&state, pid_file::Component::Server)?
+    {
+        anyhow::ensure!(
+            running.identity.attempt.is_none() || running.identity.serving,
+            "Server PID {} is still starting; retry after it serves",
+            running.identity.pid
+        );
         println!(
             "Server is already running with PID {} (release {}, state file {}); start is idempotent.",
-            identity.pid,
-            identity.release_version.as_deref().unwrap_or("unknown"),
-            record.path
+            running.identity.pid,
+            running.identity.release_version.as_deref().unwrap_or("unknown"),
+            running.state_path
         );
         return Ok(());
     }
-    // A live Agent from another release is a conflict, not something this
-    // command may fix by restarting it.
     release::ensure_no_mixed_release(pid_file::Component::Agent, pid_file::Component::Server)?;
-    inspection.clean_dead();
-    for warning in inspection.unresolved_warnings("server") {
-        eprintln!("Warning: {warning}");
-    }
+    pid_file::Inspection::of(&state).clean_dead();
 
     let loaded = configuration::load_server(&selection).map_err(|error| {
         let note = record_startup("config", &format!("{error:#}"));
         error.context(note)
     })?;
     let from_file = loaded.from_file;
-    let config = loaded.config;
+    let mut config = loaded.config;
+    config.apply_env_overrides()?;
+    config.validate()?;
+    crate::lifecycle::listener::check(&config.listen_address, None).await?;
     let config_path = selection.path.to_string_lossy().into_owned();
     let origin = configuration::describe_origin(&selection.path, from_file);
 
@@ -97,18 +91,21 @@ pub(crate) async fn run_with(
         println!("Database: {}", config.db_path);
         println!("Press Ctrl+C to stop");
 
-        pid_file::write_identity(
+        let identity = pid_file::publish_start(
             &state.current,
             pid_file::Component::Server,
             pid_file::ConfigRecord::from_loaded(&selection.path, from_file),
+            startup::attempt_id(&lock)?,
         )?;
 
         // A foreground daemon owns the terminal for its whole lifetime; holding
         // the lifecycle lock would block every later stop/restart/install.
+        let readiness =
+            startup::identity_readiness(state.current.clone(), identity.clone(), lock.inherited());
         drop(lock);
-        let result = run_server_foreground(config).await;
+        let result = run_server_foreground(config, readiness).await;
 
-        let _ = fs::remove_file(&state.current);
+        pid_file::remove_start(&state.current, &identity);
 
         result?;
     } else {
@@ -129,6 +126,7 @@ pub(crate) async fn run_with(
 
         let marker = startup::ReadyMarker::beside_state_file(&state.current);
         marker.arm(&mut cmd);
+        lock.handoff(&mut cmd);
 
         let mut child = cmd.spawn().context("failed to spawn server process")?;
         // Drain stderr from spawn: the readiness wait must never block on a
@@ -137,7 +135,25 @@ pub(crate) async fn run_with(
 
         match startup::wait_for_ready(&mut child, &marker, startup::STARTUP_TIMEOUT).await {
             startup::Startup::Serving => {
-                let pid = startup::announced_pid(&state.current)?;
+                let identity = marker
+                    .startup_identity(&state.current, child.id())
+                    .and_then(|identity| {
+                        anyhow::ensure!(
+                            identity.serving
+                                && pid_file::ownership(&state.current)?
+                                    == pid_file::Ownership::Alive(identity.clone()),
+                            "startup did not establish live readiness"
+                        );
+                        Ok(identity)
+                    });
+                let pid = match identity {
+                    Ok(identity) => identity.pid,
+                    Err(error) => {
+                        startup::terminate(&mut child);
+                        marker.cleanup(&state.current, child.id());
+                        return Err(error);
+                    }
+                };
                 println!("Server started in background with PID {pid}");
                 println!("PID file: {}", state.current);
             }
@@ -147,7 +163,7 @@ pub(crate) async fn run_with(
                     "readiness",
                     &format!("background Server exited before serving ({status}): {detail}"),
                 );
-                let _ = fs::remove_file(&state.current);
+                marker.cleanup(&state.current, child.id());
                 anyhow::bail!(
                     "Server exited before it was serving ({status}){}\n{note}",
                     if detail.is_empty() {
@@ -167,7 +183,7 @@ pub(crate) async fn run_with(
                         startup::STARTUP_TIMEOUT.as_secs()
                     ),
                 );
-                let _ = fs::remove_file(&state.current);
+                marker.cleanup(&state.current, child.id());
                 anyhow::bail!(
                     "Server did not report itself serving within {}s{}\n{note}",
                     startup::STARTUP_TIMEOUT.as_secs(),
@@ -216,7 +232,6 @@ pub(crate) fn background_child_command(
         pid_file.to_string(),
     ]);
     cmd.args(&args)
-        .env(crate::lifecycle::lock::LOCK_HELD_BY_PARENT_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         // Captured until the child either becomes ready or exits: its own
@@ -235,9 +250,12 @@ fn record_startup(phase: &str, message: &str) -> String {
 }
 
 /// Run the Server runtime in foreground mode (blocks until shutdown).
-async fn run_server_foreground(config: nession_common::config::ServerConfig) -> Result<()> {
+async fn run_server_foreground(
+    config: nession_common::config::ServerConfig,
+    readiness: nession_common::readiness::Readiness,
+) -> Result<()> {
     // The composition is owned by `nession_server::runtime` (#1014).
-    nession_server::runtime::run(config, nession_common::readiness::Readiness::from_env()).await
+    nession_server::runtime::run(config, readiness).await
 }
 
 #[cfg(test)]
