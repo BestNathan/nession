@@ -697,10 +697,24 @@ async fn sc03_executable_promql_grafana_provisioning_and_trace_log_correlation()
     );
 
     // 7. Emit SHA-bound JSON report with real Prometheus engine metadata.
-    let source_sha = std::env::var("GITHUB_SHA")
+    // Quality checks out the exact PR head, while GITHUB_SHA on a PR is the
+    // synthetic merge commit. Use the source that Quality actually checked out.
+    let source_sha = std::env::var("QUALITY_HEAD_SHA")
         .or_else(|_| std::env::var("CI_COMMIT_SHA"))
         .or_else(|_| std::env::var("NESSION_SOURCE_SHA"))
-        .unwrap_or_else(|_| "local".to_owned());
+        .ok()
+        .or_else(|| {
+            let output = Command::new("git") // not-tmux: reads the tested checkout identity
+                .args(["rev-parse", "--verify", "HEAD"])
+                .current_dir(&manifest_dir)
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        })
+        .unwrap_or_else(|| "local".to_owned());
     let report = json!({
         "schema_version": 1,
         "issue": 4505,
@@ -734,11 +748,28 @@ async fn sc03_executable_promql_grafana_provisioning_and_trace_log_correlation()
     if let Some(parent) = report_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(
-        &report_path,
-        serde_json::to_string_pretty(&report).expect("pretty report"),
-    )
-    .expect("write SC-03 report");
+    let report_json = serde_json::to_string_pretty(&report).expect("pretty report");
+    std::fs::write(&report_path, &report_json).expect("write SC-03 report");
+
+    // The integration Gate captures stdout and target/ is not uploaded. Keep
+    // the query results readable on the same exact-head Quality run.
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write;
+        assert!(
+            source_sha.len() == 40 && source_sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "SC-03 Quality report needs an exact source SHA"
+        );
+        let mut summary = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open SC-03 Quality summary");
+        writeln!(
+            summary,
+            "### #4505 SC-03 Prometheus dashboard report\n\n```json\n{report_json}\n```"
+        )
+        .expect("publish SC-03 Quality summary");
+    }
     println!(
         "SC03_DASHBOARD_REPORT {}",
         serde_json::to_string(&report).expect("compact report")

@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2114,
-    "references": 1310,
+    "references": 1311,
     "unresolved": 0
   },
   "crates": [
@@ -16171,6 +16171,15 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let tee_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-runtime/tests/sc03_dashboards_and_promql.rs",
+      "line": 707,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let output = Command::new(\"git\") // not-tmux: reads the tested checkout identity",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
