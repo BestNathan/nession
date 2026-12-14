@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 49379283043,
+    "run_attempt": 1,
+    "event": "push",
+    "head_sha": "2befdcfa5081e5a51a8f5b7f6bae066ccf5dfe8d",
+    "head_branch": "main",
+    "workflow_id": 378275235
+  },
+  "record": "runs/2026-12-14/49379283043-1/5029/SC-05.json",
+  "execution_id": "b9a511de1059ee69bb1929f3d1006a4371a2de2d5a81ad1c2a1db49d39bb8c8c",
+  "target_sha": "2befdcfa5081e5a51a8f5b7f6bae066ccf5dfe8d",
+  "issue": 5029,
+  "criterion": "SC-05",
+  "stage": "post-merge",
+  "case_tree_sha": "1bf9b03ac9d9569c8bfe65de76ba192198e1cdf6",
+  "contract_sha256": "cfe23aacdfb775abe115b9bd0ffed8c6829bb594ebd23fd1e199d53ade346088"
+}
