@@ -17,6 +17,7 @@ pub const NESSION_RUNTIME_DIR_ENV: &str = "NESSION_RUNTIME_DIR";
 
 /// The Nession-owned directory inside the OS runtime root.
 pub const RUNTIME_DIR_NAME: &str = "nession";
+pub const INSTALLATION_RUNTIME_DIR_NAME: &str = "runtime";
 
 /// Subdirectory under a component's `logs/` holding bounded startup records.
 pub const STARTUP_LOGS_DIR_NAME: &str = "startup";
@@ -50,6 +51,40 @@ fn resolve_nession_home() -> io::Result<PathBuf> {
             "could not determine home directory (set NESSION_HOME or ensure HOME is set)",
         )
     })
+}
+
+/// The durable installation root shared by Current and archived commands.
+pub const INSTALLATION_HOME_ENV: &str = "NESSION_INSTALLATION_HOME";
+
+pub fn installation_home() -> io::Result<PathBuf> {
+    let home = std::path::absolute(nession_home()?)?;
+    let executable = std::env::current_exe().and_then(std::fs::canonicalize)?;
+    let executable_archive = executable
+        .parent()
+        .filter(|parent| parent.ends_with("bin"))
+        .and_then(Path::parent)
+        .filter(|parent| {
+            parent
+                .parent()
+                .is_some_and(|ancestor| ancestor.ends_with("versions"))
+        });
+    let home_archive = home.parent().filter(|parent| parent.ends_with("versions"));
+    if let Some(anchor) = home_archive.and_then(Path::parent) {
+        let dispatched = std::env::var_os(INSTALLATION_HOME_ENV)
+            .is_some_and(|value| Path::new(&value) == anchor);
+        if dispatched
+            && std::fs::canonicalize(home.join("bin/nession")).is_ok_and(|path| path == executable)
+        {
+            crate::test_runtime::ensure_owned_path("Nession installation home", anchor)?;
+            return Ok(anchor.into());
+        }
+    } else if executable_archive.is_none() {
+        return Ok(home);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "archived lifecycle context is unproven; select the version from the Current CLI",
+    ))
 }
 
 /// Server component directory: ~/.nession/server
@@ -327,14 +362,14 @@ pub fn server_image_build_dir_under(home: &Path) -> PathBuf {
 /// 1. `$NESSION_RUNTIME_DIR`, which must be absolute, used verbatim;
 /// 2. Linux root → `/run/nession`;
 /// 3. Linux ordinary user → `$XDG_RUNTIME_DIR/nession`;
-/// 4. macOS → the Darwin per-user temporary directory plus `nession`;
+/// 4. macOS → the installation home plus `runtime`;
 /// 5. otherwise an actionable error — never a durable home directory or a
 ///    shared world-writable `/tmp`.
 ///
 /// The directory may not exist yet; [`ensure_runtime_dir`] creates it with
 /// private permissions and rejects an unsafe location.
 pub fn runtime_dir() -> io::Result<PathBuf> {
-    let dir = resolve_runtime_dir(&RuntimeContext::from_process())?.dir;
+    let dir = resolve_current_runtime_dir()?.dir;
     crate::test_runtime::ensure_owned_path("Nession runtime directory", &dir)?;
     Ok(dir)
 }
@@ -346,10 +381,59 @@ pub fn runtime_dir() -> io::Result<PathBuf> {
 /// and other owners are rejected rather than trusted with PID or lifecycle
 /// artifacts.
 pub fn ensure_runtime_dir() -> io::Result<PathBuf> {
-    let resolved = resolve_runtime_dir(&RuntimeContext::from_process())?;
+    let resolved = resolve_current_runtime_dir()?;
     crate::test_runtime::ensure_owned_path("Nession runtime directory", &resolved.dir)?;
     prepare_runtime_dir(&resolved)?;
     Ok(resolved.dir)
+}
+
+/// A private directory for installation-wide lifecycle exclusion, including
+/// callers with different explicit PID paths or runtime overrides.
+pub fn ensure_installation_runtime_dir() -> io::Result<PathBuf> {
+    let anchor = installation_home()?;
+    let resolved = ResolvedRuntimeDir {
+        dir: anchor.join(INSTALLATION_RUNTIME_DIR_NAME),
+        os_base: None,
+    };
+    crate::test_runtime::ensure_owned_path("installation lifecycle directory", &resolved.dir)?;
+    prepare_runtime_dir(&resolved)?;
+    Ok(resolved.dir)
+}
+
+/// The old macOS default still used by historical lifecycle commands.
+/// An explicit runtime override retains the historical lock at that location.
+pub fn legacy_runtime_dir(create: bool) -> io::Result<Option<PathBuf>> {
+    let context = RuntimeContext::from_process();
+    if context.platform != RuntimePlatform::Darwin
+        || context
+            .override_dir
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let resolved = resolve_runtime_dir(&context)?;
+    crate::test_runtime::ensure_owned_path("legacy Nession runtime directory", &resolved.dir)?;
+    if create {
+        prepare_runtime_dir(&resolved)?;
+    }
+    Ok(Some(resolved.dir))
+}
+
+fn resolve_current_runtime_dir() -> io::Result<ResolvedRuntimeDir> {
+    let context = RuntimeContext::from_process();
+    if context.platform == RuntimePlatform::Darwin
+        && context
+            .override_dir
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        return Ok(ResolvedRuntimeDir {
+            dir: installation_home()?.join(INSTALLATION_RUNTIME_DIR_NAME),
+            os_base: None,
+        });
+    }
+    resolve_runtime_dir(&context)
 }
 
 /// Server PID file path: `<runtime_dir>/server.pid`
@@ -811,13 +895,40 @@ fn prepare_runtime_dir(resolved: &ResolvedRuntimeDir) -> io::Result<()> {
         if let Some(base) = resolved.os_base.as_deref() {
             validate_runtime_base(base)?;
         }
-        std::fs::create_dir_all(&resolved.dir)?;
+        use std::os::unix::fs::DirBuilderExt;
+        validate_runtime_ancestors(&resolved.dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&resolved.dir)?;
         make_private(&resolved.dir)
     }
     #[cfg(not(unix))]
     {
         std::fs::create_dir_all(&resolved.dir)
     }
+}
+
+#[cfg(unix)]
+fn validate_runtime_ancestors(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    for path in dir.ancestors().skip(1) {
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !meta.is_dir()
+            || (meta.uid() != effective_uid() && meta.uid() != 0)
+            || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0)
+        {
+            return Err(unsafe_runtime(format!(
+                "runtime ancestor {} is not owner-controlled",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

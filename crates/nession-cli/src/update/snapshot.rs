@@ -35,8 +35,9 @@ const AGENT_SNAPSHOT_DIRS: [&str; 4] = ["sessions", "claude", "env-bindings", "e
 /// Server-owned durable subdirectories snapshotted beside the database.
 const SERVER_SNAPSHOT_DIRS: [&str; 1] = ["envs"];
 /// Top-level home entries that are never part of a snapshot.
-const EXCLUDED_ROOTS: [&str; 6] = [
+const EXCLUDED_ROOTS: [&str; 7] = [
     "versions",
+    nession_common::paths::INSTALLATION_RUNTIME_DIR_NAME,
     "update-check.json",
     ".update-cache",
     ".install-transaction.json",
@@ -450,7 +451,8 @@ pub fn plan(home: &Path) -> Result<SnapshotPlan> {
     if let Ok(entries) = fs::read_dir(home) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if EXCLUDED_ROOTS.contains(&name.as_str())
+            if is_lifecycle_artifact(&entry.path())
+                || EXCLUDED_ROOTS.contains(&name.as_str())
                 || name == "agent-config.toml"
                 || name == "server-config.toml"
                 || name == AGENT_TOKEN_FILE
@@ -512,6 +514,19 @@ fn is_regenerable_shell_cache(name: &str) -> bool {
 
 /// Recursively collect regular files under `root`, refusing escape symlinks
 /// and skipping sockets/FIFOs (runtime state, never durable records).
+fn is_lifecycle_artifact(path: &Path) -> bool {
+    use crate::lifecycle::lock::{record_lock_path, RECORD_LOCK_SUFFIX};
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.ends_with(".pid")
+        || name.ends_with(".sock")
+        || name.ends_with(RECORD_LOCK_SUFFIX)
+        || record_lock_path(path).is_file()
+        || name.split_once(".ready.").is_some_and(|(state, _)| {
+            state.ends_with(".pid") || record_lock_path(&path.with_file_name(state)).is_file()
+        })
+        || nession_common::paths::runtime_dir().is_ok_and(|runtime| path == runtime)
+}
+
 fn collect_tree(
     home: &Path,
     root: &Path,
@@ -535,6 +550,9 @@ fn collect_tree(
         let entry = entry?;
         let path = entry.path();
         let file_type = entry.file_type()?;
+        if is_lifecycle_artifact(&path) {
+            continue;
+        }
         if file_type.is_symlink() {
             let target = fs::read_link(&path)?;
             let resolved = if target.is_absolute() {
@@ -565,10 +583,6 @@ fn collect_tree(
         }
         if !file_type.is_file() {
             // Sockets, FIFOs, devices: runtime artifacts, excluded.
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".pid") || name.ends_with(".sock") {
             continue;
         }
         *estimated += file_len(&path);

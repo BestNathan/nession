@@ -8,9 +8,8 @@
 
 use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::lock::LifecycleLock;
-use crate::lifecycle::{pid_file, release, secret_handoff, startup};
+use crate::lifecycle::{discovery, pid_file, release, secret_handoff, startup};
 use anyhow::{Context, Result};
-use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tracing::info;
@@ -26,6 +25,7 @@ pub async fn run(
 ) -> Result<()> {
     let selection = ConfigSelection::resolve(ConfigTarget::Agent, config)?;
     let state = pid_file::StateFiles::from_cli(pid_file_path, pid_file::Component::Agent)?;
+    let lock = LifecycleLock::for_start(foreground)?;
     // A registered OS service owns the Agent's lifecycle. `start` may report
     // the manager's live process (it is idempotent), but it must not create a
     // second, unmanaged one beside a registered service (#3232 F5).
@@ -34,6 +34,13 @@ pub async fn run(
         &state,
     )? {
         crate::service::AgentLifecycleGuard::AlreadyRunning => {
+            anyhow::ensure!(
+                matches!(
+                    discovery::observe(&state, pid_file::Component::Agent)?,
+                    discovery::Observation::Running(_)
+                ),
+                "the supervisor reports an active job without a proven Agent instance"
+            );
             println!(
                 "Agent is already running under {} supervision; start is idempotent.",
                 crate::service::manager_name()
@@ -42,17 +49,6 @@ pub async fn run(
         }
         crate::service::AgentLifecycleGuard::Proceed => {}
     }
-    // One lifecycle command at a time across every installed release. The
-    // runtime identity is shared, so the lock must be too. The foreground child
-    // of a background start inherits the parent's lock through its marker; it
-    // must not take the same lock again.
-    let lock = if foreground
-        && std::env::var_os(crate::lifecycle::lock::LOCK_HELD_BY_PARENT_ENV).is_some()
-    {
-        None
-    } else {
-        Some(LifecycleLock::acquire()?)
-    };
     run_with(
         selection,
         foreground,
@@ -78,7 +74,7 @@ pub(crate) async fn run_with(
     server_url_override: Option<String>,
     auth_token_override: Option<String>,
     auth_token_stdin: bool,
-    lock: Option<LifecycleLock>,
+    lock: LifecycleLock,
 ) -> Result<()> {
     // Child half of the background credential handoff (#2269). The parent that
     // re-executed us resolved the effective token and wrote it to our stdin;
@@ -117,23 +113,24 @@ pub(crate) async fn run_with(
     // Start is idempotent by requirement: a live Agent is reported and left
     // alone, even when the selected release differs from the running one. Only
     // `restart` replaces a running process.
-    let inspection = pid_file::Inspection::of(&state);
-    if let Some((record, identity)) = inspection.live() {
+    if let discovery::Observation::Running(running) =
+        discovery::observe(&state, pid_file::Component::Agent)?
+    {
+        anyhow::ensure!(
+            running.identity.attempt.is_none() || running.identity.serving,
+            "Agent PID {} is still starting; retry after it serves",
+            running.identity.pid
+        );
         println!(
             "Agent is already running with PID {} (release {}, state file {}); start is idempotent.",
-            identity.pid,
-            identity.release_version.as_deref().unwrap_or("unknown"),
-            record.path
+            running.identity.pid,
+            running.identity.release_version.as_deref().unwrap_or("unknown"),
+            running.state_path
         );
         return Ok(());
     }
-    // A live Server from another release is a conflict, not something this
-    // command may fix by restarting it.
     release::ensure_no_mixed_release(pid_file::Component::Server, pid_file::Component::Agent)?;
-    inspection.clean_dead();
-    for warning in inspection.unresolved_warnings("agent") {
-        eprintln!("Warning: {warning}");
-    }
+    pid_file::Inspection::of(&state).clean_dead();
 
     let loaded = configuration::load_agent(&selection, &server_url_override, &auth_token_override)
         .map_err(|error| {
@@ -141,7 +138,10 @@ pub(crate) async fn run_with(
             error.context(note)
         })?;
     let from_file = loaded.from_file;
-    let config = loaded.config;
+    let mut config = loaded.config;
+    config.apply_env_overrides()?;
+    config.validate()?;
+    crate::lifecycle::listener::check(&config.listen_address, None).await?;
     let config_path = selection.path.to_string_lossy().into_owned();
     let origin = configuration::describe_origin(&selection.path, from_file);
 
@@ -154,19 +154,22 @@ pub(crate) async fn run_with(
         // Record this process's identity together with the configuration it
         // actually loaded, so `status` can report a verified source instead of
         // presenting a default file as live state.
-        pid_file::write_identity(
+        let identity = pid_file::publish_start(
             &state.current,
             pid_file::Component::Agent,
             pid_file::ConfigRecord::from_loaded(&selection.path, from_file),
+            startup::attempt_id(&lock)?,
         )?;
 
         // A foreground daemon owns the terminal for its whole lifetime. Holding
         // the lifecycle lock here would block every later stop/restart/install,
         // so release it once this process has recorded its identity.
+        let readiness =
+            startup::identity_readiness(state.current.clone(), identity.clone(), lock.inherited());
         drop(lock);
-        let result = run_agent_foreground(config, selection.path.clone()).await;
+        let result = run_agent_foreground(config, selection.path.clone(), readiness).await;
 
-        let _ = fs::remove_file(&state.current);
+        pid_file::remove_start(&state.current, &identity);
 
         result?;
     } else {
@@ -198,6 +201,7 @@ pub(crate) async fn run_with(
         // cannot be mistaken for this child's announcement.
         let marker = startup::ReadyMarker::beside_state_file(&state.current);
         marker.arm(&mut cmd);
+        lock.handoff(&mut cmd);
 
         let mut child = cmd.spawn().context("failed to spawn agent process")?;
         // Drain stderr from spawn: the readiness wait must never block on a
@@ -218,7 +222,25 @@ pub(crate) async fn run_with(
 
         match startup::wait_for_ready(&mut child, &marker, startup::STARTUP_TIMEOUT).await {
             startup::Startup::Serving => {
-                let pid = startup::announced_pid(&state.current)?;
+                let identity = marker
+                    .startup_identity(&state.current, child.id())
+                    .and_then(|identity| {
+                        anyhow::ensure!(
+                            identity.serving
+                                && pid_file::ownership(&state.current)?
+                                    == pid_file::Ownership::Alive(identity.clone()),
+                            "startup did not establish live readiness"
+                        );
+                        Ok(identity)
+                    });
+                let pid = match identity {
+                    Ok(identity) => identity.pid,
+                    Err(error) => {
+                        startup::terminate(&mut child);
+                        marker.cleanup(&state.current, child.id());
+                        return Err(error);
+                    }
+                };
                 println!("Agent started in background with PID {pid}");
                 println!("PID file: {}", state.current);
             }
@@ -228,7 +250,7 @@ pub(crate) async fn run_with(
                     "readiness",
                     &format!("background Agent exited before serving ({status}): {detail}"),
                 );
-                let _ = fs::remove_file(&state.current);
+                marker.cleanup(&state.current, child.id());
                 anyhow::bail!(
                     "Agent exited before it was serving ({status}){}\n{note}",
                     if detail.is_empty() {
@@ -248,7 +270,7 @@ pub(crate) async fn run_with(
                         startup::STARTUP_TIMEOUT.as_secs()
                     ),
                 );
-                let _ = fs::remove_file(&state.current);
+                marker.cleanup(&state.current, child.id());
                 anyhow::bail!(
                     "Agent did not report itself serving within {}s{}\n{note}",
                     startup::STARTUP_TIMEOUT.as_secs(),
@@ -311,7 +333,6 @@ pub(crate) fn background_child_command(
         child_args.push(secret_handoff::AUTH_TOKEN_STDIN_ARG.to_string());
     }
     cmd.args(&child_args)
-        .env(crate::lifecycle::lock::LOCK_HELD_BY_PARENT_ENV, "1")
         .stdin(if hands_off_token {
             Stdio::piped()
         } else {
@@ -337,18 +358,14 @@ fn record_startup(phase: &str, message: &str) -> String {
 async fn run_agent_foreground(
     config: nession_agent::config::AgentConfig,
     config_path: std::path::PathBuf,
+    readiness: nession_common::readiness::Readiness,
 ) -> Result<()> {
     // The composition is owned by `nession_agent::runtime` (#1014), not this
     // entrypoint. A background start re-execs this path with the readiness
     // variable set, so this one call serves both a foreground start a user
     // typed and the child of a daemon parent waiting to be told it serves
     // (#1016).
-    nession_agent::runtime::run(
-        config,
-        config_path,
-        nession_common::readiness::Readiness::from_env(),
-    )
-    .await
+    nession_agent::runtime::run(config, config_path, readiness).await
 }
 
 #[cfg(test)]
