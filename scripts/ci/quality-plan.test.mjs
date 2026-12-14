@@ -6,7 +6,8 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFile,execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import test from 'node:test';
-import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
+import {atomicQualityPlan,planFromRevisions,qualityJobOutputs} from './quality-plan.mjs';
+import {verifyPlannerExercise} from './quality-plan-qualification.mjs';
 import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
@@ -1083,6 +1084,68 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const wrong=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','A different merge');
   const push={...first,identity:{...first.identity,event:'push',source:wrong,runId:'101'}};
   assert.deepEqual(pinQualityRun(repository,push).policy,active);
+  // A same-tree single-parent commit is not enough: GitHub must attest the
+  // exact staged PR mapping. The policy revision is the actual Main commit.
+  const squash=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Qualified squash');
+  const association=merge=>[{number:1,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:merge,
+    base:{sha:control},head:{sha:candidate.revision}}];
+  const lookup={readPr:number=>({number,merged:number===1,merge_commit_sha:squash,
+    base:{repo:{full_name:'BestNathan/nession'},ref:'main',sha:control},
+    head:{repo:{full_name:'BestNathan/nession'},sha:candidate.revision}}),
+    readCommitPulls:association};
+  const squashRun={...push,identity:{...push.identity,source:squash},squashLookup:lookup};
+  const squashPin=pinQualityRun(repository,squashRun);
+  assert.deepEqual(squashPin.policy,policyAt(squash));
+  assert.equal(squashPin.control,squash);
+  // The merged-PR mapping alone is not enough. GitHub must also associate the
+  // exact protected Main commit with this one PR, base, source and merge.
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{...lookup,readCommitPulls:()=>[]}}),/no unique merged PR association/);
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{...lookup,readCommitPulls:merge=>[...association(merge),...association(merge)]}}),
+  /no unique merged PR association/);
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{...lookup,readCommitPulls:merge=>association(merge).map(item=>({...item,base:{sha:wrong}}))}}),
+  /no unique merged PR association/);
+  // An exact association next to a competing one is still not unique.
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{...lookup,readCommitPulls:merge=>[...association(merge),
+      {number:2,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:merge,
+        base:{sha:control},head:{sha:candidate.revision}}]}}),
+  /no unique merged PR association/);
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    squashLookup:{readPr:lookup.readPr}}),/requires commit PR associations/);
+  assert.deepEqual(pinQualityRun(repository,{...squashRun,squashLookup:{readPr:()=>({merged:false})}}).policy,active);
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,squashLookup:{readPr:number=>({
+    ...lookup.readPr(number),head:{repo:{full_name:'BestNathan/nession'},sha:competing.revision}})}}),/candidate mismatch/);
+  assert.deepEqual(pinQualityRun(repository,{...squashRun,identity:{...squashRun.identity,source:wrong}}).policy,active);
+  const {assertSquashHealthSource}=await import('./quality-policy-registry.mjs');
+  const recovery=git(repository,'commit-tree','HEAD^{tree}','-p',squash,'-m','Fresh squash health observation');
+  assertSquashHealthSource(repository,squash,recovery);
+  assert.throws(()=>assertSquashHealthSource(repository,squash,wrong),/outside staged Main lineage/);
+  const foreignTree=git(repository,'rev-parse','HEAD:gates');
+  // A later observation on the same lineage still cannot change any protected
+  // policy component: the fresh health source has to preserve the bundle.
+  const squashTree=git(repository,'rev-parse',squash+'^{tree}');
+  const writeTree=entries=>execFileSync('git',['-C',repository,'mktree'],{
+    env:{...env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'},input:entries.join('\n')+'\n',encoding:'utf8',
+  }).trim();
+  const swapTree=(entries,name,tree)=>entries.map(line=>line.endsWith('\t'+name)
+    ?line.replace(/^040000 tree [0-9a-f]{40}/,'040000 tree '+tree):line);
+  const donor=git(repository,'rev-parse','HEAD:scripts/ci/quality-plan.mjs');
+  const changedChecks=writeTree(git(repository,'ls-tree',squash+':gates/checks').split('\n').map(line=>
+    line.endsWith('\tweb-coverage.sh')?line.replace(/blob [0-9a-f]{40}/,'blob '+donor):line));
+  const changedGates=writeTree(swapTree(git(repository,'ls-tree',squash+':gates').split('\n'),
+    'checks',changedChecks));
+  const mutatedTree=writeTree(swapTree(git(repository,'ls-tree',squashTree).split('\n'),'gates',changedGates));
+  const changedBundle=git(repository,'commit-tree',mutatedTree,'-p',squash,'-m','Changed bundle on lineage');
+  assert.throws(()=>assertSquashHealthSource(repository,squash,changedBundle),
+    /changes the staged policy components/);
+  const changedSquash=git(repository,'commit-tree',foreignTree,'-p',control,'-m','Changed squash tree');
+  assert.throws(()=>pinQualityRun(repository,{...squashRun,
+    identity:{...squashRun.identity,source:changedSquash},
+    squashLookup:{...lookup,readPr:number=>({...lookup.readPr(number),merge_commit_sha:changedSquash})}}),
+  /squash tree mismatch/);
   const reversed=git(repository,'commit-tree','HEAD^{tree}','-p',candidate.revision,'-p',control,'-m','Reversed parents');
   assert.deepEqual(pinQualityRun(repository,{...push,identity:{...push.identity,source:reversed}}).policy,active);
   const extra=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-p',wrong,'-m','Extra parent');
@@ -1119,12 +1182,214 @@ test('automatic policy stays staged until an exact protected merge and preserves
     {...activation,health:{...activation.health,executed:1}}),/incomplete bootstrap Gate execution/);
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,
     {...activation,merge:wrong,health:{...activation.health,source:wrong}}),/requires its exact staged merge/);
+  // Separate registry clone for the squash activation: old two-parent record
+  // and exact historic pins must continue to behave as before.
+  const squashRepo=fs.mkdtempSync(path.join(os.tmpdir(),'quality-squash-activation-'));
+  t.after(()=>fs.rmSync(squashRepo,{recursive:true,force:true}));
+  git(repository,'update-ref','refs/heads/fixture-squash',recovery);
+  git(repository,'update-ref','refs/heads/fixture-candidate',candidate.revision);
+  git(squashRepo,'init','--bare','-q');
+  git(squashRepo,'fetch','--no-tags',pathToFileURL(repository).href,
+    'refs/heads/fixture-squash:refs/heads/fixture-squash',
+    'refs/heads/quality-policy-state:refs/heads/quality-policy-state');
+  git(squashRepo,'config','user.name','Registry Fixture');
+  git(squashRepo,'config','user.email','fixture@example.invalid');
+  const fetchLookup={...lookup,fetchCandidate:(repo,revision)=>
+    git(repo,'fetch','--no-tags',pathToFileURL(repository).href,revision)};
+  const recoveryRun={...squashRun,identity:{...squashRun.identity,source:recovery},squashLookup:fetchLookup};
+  const recoveredPin=pinQualityRun(squashRepo,recoveryRun);
+  assert.deepEqual(recoveredPin.policy,policyAt(squash));
+  assert.equal(recoveredPin.control,recovery);
+  const squashActivation={...activation,policy:policyAt(squash),qualifiedPolicy:candidate,merge:squash,
+    healthSource:recovery,health:{...activation.health,source:recovery}};
+  assert.throws(()=>appendAutomaticRecord(squashRepo,bootstrap,staged.commit,
+    {...squashActivation,healthSource:control,health:{...squashActivation.health,source:control}},fetchLookup),/outside staged Main lineage/);
+  const squashPublished=appendAutomaticRecord(squashRepo,bootstrap,staged.commit,squashActivation,fetchLookup);
+  assert.deepEqual(loadRegistry(squashRepo,bootstrap).active,policyAt(squash));
+  assert.deepEqual(pinQualityRun(squashRepo,{...recoveryRun,branch:branchAt(squashPublished.commit),
+    attempt:'2',previous:recoveredPin}),recoveredPin);
   const published=appendAutomaticRecord(repository,bootstrap,staged.commit,activation);
   const final=loadRegistry(repository,bootstrap);
   assert.deepEqual(final.active,candidate);
   assert.deepEqual(final.lastKnownGood,active);
   assert.equal(final.healthy,true);
   assert.deepEqual(pinQualityRun(repository,{...joined,branch:branchAt(published.commit),attempt:'2',previous:qualified}),qualified);
+});
+
+test('registry activation exercise re-qualifies Gates changed after the protected baseline',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'quality-registry-activation-exercise-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const trusted=path.join(tmp,'trusted'),source=path.join(tmp,'source');
+  fs.mkdirSync(trusted);
+  for(const name of ['checks','suites']) {
+    fs.cpSync(path.join(root,'gates',name),path.join(trusted,'gates',name),{recursive:true});
+  }
+  const workflow='.github/workflows/ci-quality.yml';
+  fs.mkdirSync(path.join(trusted,path.dirname(workflow)),{recursive:true});
+  fs.copyFileSync(path.join(root,workflow),path.join(trusted,workflow));
+  git(trusted,'init','-q');
+  const coverage='gates/checks/web-coverage.sh';
+  const current=fs.readFileSync(path.join(trusted,coverage),'utf8');
+  const legacy=current.replace("  'scripts/repository-health-gate.sh'\n  'scripts/collect-repo-health.mjs'\n",'');
+  assert.notEqual(legacy,current,'fixture needs the Main repository-health declaration');
+  const trustedCommit=()=>{
+    git(trusted,'add','.');
+    git(trusted,...fixtureIdentity,'commit','-qm','policy');
+    return git(trusted,'rev-parse','HEAD');
+  };
+  fs.writeFileSync(path.join(trusted,coverage),legacy);
+  const active=trustedCommit();
+  fs.writeFileSync(path.join(trusted,coverage),current);
+  const main=trustedCommit();
+  git(tmp,'clone','-q',trusted,source);
+  const write=(file,data)=>{
+    fs.mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
+    fs.writeFileSync(path.join(source,file),data);
+  };
+  const commit=()=>{
+    git(source,'add','.');
+    git(source,...fixtureIdentity,'commit','-qm','candidate');
+    return git(source,'rev-parse','HEAD');
+  };
+  const plan=(policySha,head,{baselinePolicy}={})=>planFromRevisions({policyRoot:source,sourceRoot:source,
+    policySha,base:main,head,repo:'fixture/nession',event:'pull_request',runId:'3',attempt:'1',
+    ...(baselinePolicy && {baselinePolicy})});
+  const outputs=report=>Object.fromEntries(Object.entries(qualityJobOutputs(report))
+    .map(([key,value])=>[key,String(value)]));
+  const exercised=head=>{
+    const baseline=plan(active,head);
+    const reference=plan(head,head,{baselinePolicy:active});
+    // The observed candidate planner runs from its own checkout with the same
+    // protected baseline; a JSON round-trip is the authenticated transport.
+    const observed=JSON.parse(JSON.stringify(reference));
+    verifyPlannerExercise(observed,reference,outputs(observed),baseline);
+    return {baseline,reference};
+  };
+  // Workflow-only: the candidate never touches the changed web-coverage Gate.
+  const trustedWorkflow=fs.readFileSync(path.join(trusted,workflow),'utf8');
+  write(workflow,trustedWorkflow+'\n# Proposed dispatch change\n');
+  let head=commit();
+  let {baseline,reference}=exercised(head);
+  assert.ok(baseline.selectedIds.includes('web-coverage'),'the baseline must require the changed Gate');
+  assert.ok(reference.selectedIds.includes('web-coverage'),'the exercise must re-qualify the changed Gate');
+  assert.ok(reference.groups.find(group=>group.ids.includes('web-coverage')).requires.includes('web-deps'));
+  // Without the protected baseline comparison the reference drops the Gate;
+  // the qualification must reject that narrower plan.
+  const dropped=plan(head,head);
+  assert.throws(()=>verifyPlannerExercise(dropped,dropped,outputs(dropped),baseline),
+    /missing required baseline Gate web-coverage/);
+  // A genuine candidate Gate change is qualified the same way.
+  write(workflow,trustedWorkflow);
+  write(coverage,fs.readFileSync(path.join(trusted,coverage),'utf8')+'\n# Proposed Gate change\n');
+  head=commit();
+  ({baseline,reference}=exercised(head));
+  assert.ok(reference.selectedIds.includes('web-coverage'));
+  // Both changes together also qualify.
+  write(workflow,trustedWorkflow+'\n# Proposed dispatch change\n');
+  head=commit();
+  exercised(head);
+  // The protected baseline override must exist on both sides or neither: an
+  // observed report that records it against a reference without it is a
+  // planner contract skew, not a qualification.
+  const plain=plan(head,head),skewed=plan(head,head,{baselinePolicy:active});
+  verifyPlannerExercise(plain,plain,outputs(plain),baseline);
+  assert.throws(()=>verifyPlannerExercise(skewed,plain,outputs(skewed),baseline),
+    /planner report differs from trusted reference/);
+  // A genuinely dropped protected obligation still fails closed.
+  write('gates/suites/quality-web-ci.gates',
+    fs.readFileSync(path.join(trusted,'gates/suites/quality-web-ci.gates'),'utf8')
+      .split('\n').filter(line=>line.trim()!=='web-eslint').join('\n'));
+  head=commit();
+  assert.throws(()=>plan(head,head,{baselinePolicy:active}),/removed-suite-obligation/);
+});
+
+test('an exact staged merge outranks a later squash on protected Main',async t=>{
+  const {appendAutomaticRecord,bootstrapRegistry,loadRegistry,stagedPolicyOnMain}=
+    await import('./quality-policy-registry.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-stage-disambiguation-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--depth=1','--no-tags',pathToFileURL(root).href,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const tree=git(repository,'rev-parse','HEAD^{tree}');
+  const policyAt=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
+  const commit=(message,...parents)=>git(repository,'commit-tree',tree,
+    ...parents.flatMap(parent=>['-p',parent]),'-m',message);
+  const control=commit('Fixture control');
+  const active=policyAt(control);
+  const health={source:control,run:123,attempt:1,job:4,artifact:5,artifactDigest:'sha256:'+'c'.repeat(64),
+    planDigest:'d'.repeat(64),selected:2,executed:2};
+  const bootstrap=bootstrapRegistry(repository,active,health);
+  const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
+    policy:active,run:'123',qualificationDigest:health.planDigest});
+  const stage=(pr,stageControl,policy)=>({operation:'stage-automatic',classification:'isolated-test-addition',pr,
+    policy,expectedActive:active,control:stageControl,run:200+pr,attempt:1,artifact:300+pr,
+    qualifiedAt:'2026-12-08T00:00:00Z',artifactDigest:health.artifactDigest,
+    qualificationDigest:health.planDigest});
+  const candidateA=policyAt(commit('Candidate A',control));
+  const legacyMerge=commit('Legacy merge',control,candidateA.revision);
+  const afterA=appendAutomaticRecord(repository,bootstrap,enrolled.commit,stage(11,control,candidateA));
+  const candidateB=policyAt(commit('Candidate B',legacyMerge));
+  const laterSquash=commit('Later squash',legacyMerge);
+  appendAutomaticRecord(repository,bootstrap,afterA.commit,stage(12,legacyMerge,candidateB));
+  const lookup={readPr:number=>({number,merged:true,
+      merge_commit_sha:number===11?legacyMerge:laterSquash,
+      base:{repo:{full_name:'BestNathan/nession'},ref:'main',sha:number===11?control:legacyMerge},
+      head:{repo:{full_name:'BestNathan/nession'},
+        sha:number===11?candidateA.revision:candidateB.revision}}),
+    readCommitPulls:merge=>[merge===legacyMerge
+      ?{number:11,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:legacyMerge,
+        base:{sha:control},head:{sha:candidateA.revision}}
+      :{number:12,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:laterSquash,
+        base:{sha:legacyMerge},head:{sha:candidateB.revision}}]};
+  const state=loadRegistry(repository,bootstrap);
+  const selected=stagedPolicyOnMain(repository,state,laterSquash,lookup);
+  assert.equal(selected.merge,legacyMerge,'the exact staged merge must not be shadowed by a later squash');
+  assert.equal(selected.stage.pr,11);
+  assert.deepEqual(selected.policy,candidateA);
+});
+
+test('two staged squashes on protected Main stay ambiguous and fail closed',async t=>{
+  const {appendAutomaticRecord,bootstrapRegistry,loadRegistry,stagedPolicyOnMain}=
+    await import('./quality-policy-registry.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-stage-ambiguity-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--depth=1','--no-tags',pathToFileURL(root).href,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const tree=git(repository,'rev-parse','HEAD^{tree}');
+  const policyAt=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
+  const commit=(message,...parents)=>git(repository,'commit-tree',tree,
+    ...parents.flatMap(parent=>['-p',parent]),'-m',message);
+  const control=commit('Fixture control');
+  const active=policyAt(control);
+  const health={source:control,run:123,attempt:1,job:4,artifact:5,artifactDigest:'sha256:'+'c'.repeat(64),
+    planDigest:'d'.repeat(64),selected:2,executed:2};
+  const bootstrap=bootstrapRegistry(repository,active,health);
+  const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
+    policy:active,run:'123',qualificationDigest:health.planDigest});
+  const stage=(pr,stageControl,policy)=>({operation:'stage-automatic',classification:'isolated-test-addition',pr,
+    policy,expectedActive:active,control:stageControl,run:200+pr,attempt:1,artifact:300+pr,
+    qualifiedAt:'2026-12-08T00:00:00Z',artifactDigest:health.artifactDigest,
+    qualificationDigest:health.planDigest});
+  const candidateC=policyAt(commit('Candidate C',control));
+  const squashC=commit('Squash C',control);
+  const afterC=appendAutomaticRecord(repository,bootstrap,enrolled.commit,stage(21,control,candidateC));
+  const candidateD=policyAt(commit('Candidate D',squashC));
+  const squashD=commit('Squash D',squashC);
+  appendAutomaticRecord(repository,bootstrap,afterC.commit,stage(22,squashC,candidateD));
+  const lookup={readPr:number=>({number,merged:true,
+      merge_commit_sha:number===21?squashC:squashD,
+      base:{repo:{full_name:'BestNathan/nession'},ref:'main',sha:number===21?control:squashC},
+      head:{repo:{full_name:'BestNathan/nession'},
+        sha:number===21?candidateC.revision:candidateD.revision}}),
+    readCommitPulls:merge=>[merge===squashC
+      ?{number:21,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:squashC,
+        base:{sha:control},head:{sha:candidateC.revision}}
+      :{number:22,merged_at:'2026-12-08T00:00:00Z',merge_commit_sha:squashD,
+        base:{sha:squashC},head:{sha:candidateD.revision}}]};
+  const state=loadRegistry(repository,bootstrap);
+  assert.throws(()=>stagedPolicyOnMain(repository,state,squashD,lookup),/ambiguous staged squash/);
 });
 
 test('bootstrap enrollment cannot admit a replacement producer or foreign control',async t=>{
