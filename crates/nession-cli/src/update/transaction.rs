@@ -162,9 +162,10 @@ pub fn recover_at_cli_start() -> Result<Recovery> {
     if !journal_path(&home).exists() {
         return Ok(Recovery::NoJournal);
     }
-    let Some(_lock) = LifecycleLock::try_acquire()? else {
+    let Some(lock) = LifecycleLock::try_acquire()? else {
         return Ok(Recovery::InstallInProgress);
     };
+    crate::lifecycle::discovery::require_stopped(&lock)?;
     recover_journal_locked(&home)
 }
 

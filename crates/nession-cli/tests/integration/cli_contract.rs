@@ -524,84 +524,130 @@ fn documented_examples_and_config_keys_match_the_parser_and_schema() {
     }
 }
 
-/// SC-04: `status` reports the config the running process recorded. It must
-/// never present a default file's values as live state.
+/// A real runtime publishes the selected config, and native discovery still
+/// identifies that process when its custom record is lost.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn status_reports_the_recorded_config_source_not_a_default_file() {
-    use nession_cli::lifecycle::pid_file::{self, Component, ConfigRecord};
+fn status_recovers_a_serving_server_after_custom_record_loss() {
+    use std::net::{TcpListener, TcpStream};
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let pid_path = dir.path().join("agent.pid");
-    pid_file::write_identity(
-        pid_path.to_str().expect("utf-8 path"),
-        Component::Agent,
-        ConfigRecord::File("/custom/running-agent.toml".to_string()),
-    )
-    .expect("write identity");
-
-    // A default file with a distinctive value: status must not read it.
+    let pid_path = dir.path().join("custom-server.state");
+    let config = dir.path().join("custom-server.toml");
+    let reservation = TcpListener::bind("127.0.0.1:0").expect("reserve loopback port");
+    let address = reservation.local_addr().expect("bound address");
     std::fs::write(
-        dir.path().join("agent-config.toml"),
-        "agent_id = \"default-file-value\"\nserver_url = \"ws://127.0.0.1:1\"\nauth_token = \"\"\n",
+        &config,
+        format!(
+            "listen_address = \"{address}\"\nauth_token = \"5086-fixture-only\"\ntls_cert_path = \"\"\ntls_key_path = \"\"\ndb_path = {:?}\n",
+            dir.path().join("server.db").to_string_lossy()
+        ),
     )
-    .expect("seed default config");
+    .expect("write isolated config");
+    drop(reservation);
+    let mut child = OwnedDummy {
+        child: nession(&dir)
+            .args(["server", "start", "--foreground", "--config"])
+            .arg(&config)
+            .arg("--pid-file")
+            .arg(&pid_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn Server fixture"),
+    };
 
-    let output = nession(&dir)
-        .args(["agent", "status", "--pid-file"])
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok()
+            && std::fs::read_to_string(&pid_path).is_ok_and(|body| body.contains("serving=true"))
+        {
+            break;
+        }
+        if let Some(status) = child.child.try_wait().expect("inspect Server fixture") {
+            use std::io::Read;
+            let mut error = String::new();
+            child
+                .child
+                .stderr
+                .take()
+                .expect("piped stderr")
+                .read_to_string(&mut error)
+                .expect("read Server failure");
+            panic!("Server fixture exited with {status}: {error}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "fixture never served; record: {:?}",
+            std::fs::read_to_string(&pid_path)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let status = |path: &std::path::Path| {
+        nession(&dir)
+            .args(["server", "status", "--pid-file"])
+            .arg(path)
+            .output()
+            .expect("status")
+    };
+    let first = status(&pid_path);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(stdout(&first).contains(&format!("Config: {} (recorded", config.display())));
+
+    let foreign = TcpListener::bind("127.0.0.1:0").expect("foreign listener fixture");
+    let foreign_address = foreign.local_addr().expect("foreign address");
+    let conflict = dir.path().join("foreign.toml");
+    let original = std::fs::read_to_string(&config).expect("fixture config");
+    std::fs::write(
+        &conflict,
+        original.replace(&address.to_string(), &foreign_address.to_string()),
+    )
+    .expect("bind replacement config to foreign listener");
+    let restart = nession(&dir)
+        .args(["server", "restart", "--config"])
+        .arg(&conflict)
+        .arg("--pid-file")
         .arg(&pid_path)
         .output()
-        .expect("run status");
-    assert!(output.status.success(), "{}", stderr(&output));
-    let text = stdout(&output);
+        .expect("restart against foreign listener");
+    assert!(!restart.status.success());
     assert!(
-        text.contains("/custom/running-agent.toml (recorded by the running process)"),
-        "{text}"
+        stderr(&restart).contains("foreign or unproven listener"),
+        "{}",
+        stderr(&restart)
     );
+    assert!(TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok());
+    assert!(TcpStream::connect_timeout(&foreign_address, Duration::from_millis(100)).is_ok());
+
+    std::fs::remove_file(&pid_path).expect("simulate lost record");
+    let recovered = status(&pid_path);
+    assert!(recovered.status.success(), "{}", stderr(&recovered));
+    assert!(stdout(&recovered).contains(&format!("PID: {}", child.pid())));
+    assert!(stdout(&recovered).contains("Identity: recovered"));
+    assert!(stdout(&recovered).contains("Config: unknown"));
+    assert!(!pid_path.exists(), "status must not publish an identity");
+    let wrong = status(&dir.path().join("wrong.state"));
     assert!(
-        !text.contains("default-file-value"),
-        "status presented default-file values as live state: {text}"
+        !wrong.status.success(),
+        "another explicit state path cannot select this process"
     );
 
-    // A daemon that started from the documented defaults says so, instead of
-    // claiming the (absent) default file was loaded (#2869 SC-04).
-    let defaults_path = dir.path().join("agent-defaults.pid");
-    pid_file::write_identity(
-        defaults_path.to_str().expect("utf-8 path"),
-        Component::Agent,
-        ConfigRecord::Defaults,
-    )
-    .expect("write defaults identity");
-    let defaults = nession(&dir)
-        .args(["agent", "status", "--pid-file"])
-        .arg(&defaults_path)
+    let start = nession(&dir)
+        .args(["server", "start", "--pid-file"])
+        .arg(&pid_path)
         .output()
-        .expect("run status");
-    assert!(defaults.status.success(), "{}", stderr(&defaults));
-    assert!(
-        stdout(&defaults).contains("Config: built-in defaults (no config file was loaded)"),
-        "{}",
-        stdout(&defaults)
-    );
-
-    // A process that recorded no config source is labelled unknown.
-    let unknown_path = dir.path().join("agent-unknown.pid");
-    pid_file::write_identity(
-        unknown_path.to_str().expect("utf-8 path"),
-        Component::Agent,
-        ConfigRecord::Unknown,
-    )
-    .expect("write identity without config");
-    let unknown = nession(&dir)
-        .args(["agent", "status", "--pid-file"])
-        .arg(&unknown_path)
+        .expect("idempotent start");
+    assert!(start.status.success(), "{}", stderr(&start));
+    assert!(stdout(&start).contains(&format!("PID {}", child.pid())));
+    let stop = nession(&dir)
+        .args(["server", "stop", "--pid-file"])
+        .arg(&pid_path)
         .output()
-        .expect("run status");
-    assert!(unknown.status.success());
-    assert!(
-        stdout(&unknown).contains("Config: unknown"),
-        "{}",
-        stdout(&unknown)
-    );
+        .expect("stop recovered Server");
+    assert!(stop.status.success(), "{}", stderr(&stop));
+    assert!(TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_err());
 }
 
 /// A legacy identity that claims a `config_path` but not how it was chosen is
@@ -628,9 +674,12 @@ fn status_does_not_trust_a_legacy_config_path() {
         .arg(&pid_path)
         .output()
         .expect("run status");
-    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        !output.status.success(),
+        "a legacy PID record is no proof of daemon ownership"
+    );
     let text = stdout(&output);
-    assert!(text.contains("Config: unknown"), "{text}");
+    assert!(text.contains("Status: unknown"), "{text}");
     assert!(
         !text.contains("/claimed/agent.toml"),
         "a legacy claim must not be repeated as live state: {text}"
@@ -1209,7 +1258,7 @@ fn local_commands_do_not_access_or_mutate_the_client_store() {
 /// the failure cannot be mistaken for a rejected config. The token is present
 /// because a non-loopback listener without one is now refused (#4066).
 #[test]
-fn restart_accepts_a_valid_replacement_and_reaches_start() {
+fn restart_refuses_a_valid_config_with_an_unbindable_replacement_listener() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("server.toml");
     std::fs::write(
@@ -1233,8 +1282,8 @@ fn restart_accepts_a_valid_replacement_and_reaches_start() {
         "a valid replacement was rejected before stop: {text}"
     );
     assert!(
-        text.contains("Starting nession-server"),
-        "restart never reached start: {text}"
+        text.contains("cannot test daemon listener") && !text.contains("Starting nession-server"),
+        "restart must refuse the listener before starting: {text}"
     );
     assert!(
         !text.contains("would make the server config invalid"),
