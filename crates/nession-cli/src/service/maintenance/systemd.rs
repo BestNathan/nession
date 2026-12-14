@@ -50,6 +50,7 @@ fn unambiguous(path: &Path) -> Result<&str> {
 }
 
 async fn systemctl(uid: u32, args: &[&str]) -> Result<String> {
+    let operation = args.first().context("missing systemd user operation")?;
     ensure!(
         uid != 0 && uid == self::uid(),
         "systemd maintenance requires the owning unprivileged user"
@@ -83,8 +84,7 @@ async fn systemctl(uid: u32, args: &[&str]) -> Result<String> {
         .context("systemd user command timed out")??;
     ensure!(
         output.status.success(),
-        "systemd rejected {} for the registered service",
-        args[0]
+        "systemd rejected {operation} for the registered service"
     );
     String::from_utf8(output.stdout).context("systemd reply is not UTF-8")
 }
