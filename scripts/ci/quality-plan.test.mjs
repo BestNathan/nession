@@ -1505,3 +1505,49 @@ test('protected-maintenance stages are recorded without owner approval',async t=
   assert.equal(state.stages[0].classification,'protected-maintenance');
   assert.equal(state.stages[0].approval,undefined);
 });
+
+// 2026-12-14 #5029 owner decision: retire the Quality Registry as an active
+// governance dependency. These invariants keep a policy pin/stage or a
+// self-authorizing workflow path from silently returning.
+test('Quality governance stays registry-free and admits producer changes only through the protected preflight',()=>{
+  const file=relative=>fs.readFileSync(path.join(root,relative),'utf8');
+  const quality=file('.github/workflows/ci-quality.yml');
+  const preflight=file('.github/workflows/ci-quality-policy-preflight.yml');
+  const convergence=file('.github/workflows/release-staging-convergence.yml');
+  const retired=['.github/workflows/ci-quality-policy-registry.yml',
+    '.github/workflows/ci-quality-policy-review.yml',
+    'scripts/ci/prepare-quality-registry-automation.sh',
+    'scripts/ci/publish-quality-registry-update.sh',
+    'scripts/ci/quality-registry-branch-rules.sh'];
+  for (const pathname of retired) {
+    assert.equal(fs.existsSync(path.join(root,pathname)),false,'retired registry file returned: '+pathname);
+  }
+  for (const [name,source] of Object.entries({quality,preflight,convergence})) {
+    assert.ok(!/QUALITY_POLICY_REGISTRY|quality-policy-state|registry_bootstrap|registryCommit|stage_quality_policy|quality-policy-eligibility|quality-policy-registry\.mjs/.test(source),
+      name+' reintroduced a live registry dependency');
+  }
+  // Ordinary Quality pins the current protected Main revision and preserves
+  // that exact revision across retries. No squash lookup permission remains.
+  assert.match(quality,/Pin protected Main policy for the Quality run/);
+  assert.match(quality,/git\/ref\/heads\/main/);
+  assert.ok(!/pull-requests:\s*read/.test(quality),'retired squash lookup permission remains');
+  // The required convergence verdict is owned by the protected preflight
+  // alone; no stage result or maintenance output can defer it.
+  assert.ok(convergence.includes('finish_quality_preflight:\n    needs: [classify_pr, quality_preflight]'));
+  // The verdict job only runs for a real classified producer change, and a
+  // skipped or failed preflight can only publish failure.
+  assert.ok(convergence.includes("if: always() && needs.classify_pr.result == 'success' && needs.classify_pr.outputs.quality_source != ''"));
+  assert.ok(convergence.includes("PREFLIGHT_RESULT: ${{ needs.quality_preflight.result == 'success' && 'success' || 'failure' }}"));
+  assert.equal((convergence.match(/PREFLIGHT_RESULT:/g)??[]).length,1);
+  // The reusable preflight itself fails closed: inspect must succeed, and the
+  // isolated candidate workload must succeed whenever Gates were selected.
+  assert.match(preflight,/automatic_result:\n    if: always\(\)/);
+  assert.ok(preflight.includes('test "$INSPECT" = success'));
+  assert.ok(preflight.includes('test "$WORKLOAD" = success'));
+  assert.ok(preflight.includes('test "$HAS_GATES" = false')&&preflight.includes('test "$WORKLOAD" = skipped'));
+  // A changed Quality producer is still admitted only through the reusable
+  // protected preflight executed from protected Main.
+  assert.match(convergence,/uses: \.\/\.github\/workflows\/ci-quality-policy-preflight\.yml/);
+  assert.match(convergence,/finish-quality-preflight/);
+  assert.match(preflight,/^  workflow_call:/m);
+});

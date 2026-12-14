@@ -175,7 +175,7 @@ Web dist source attestation and downstream release evidence retain their own
 verification rules. The legacy scope API projects the same Gate decisions for
 callers which consume applicability flags. New Gate input declarations belong
 beside the Gate. The [dependency audit](dependency-audit.md) records the
-pre-activation consumer inventory.
+current consumer inventory.
 
 ### Inspecting a proposed Quality policy
 
@@ -191,222 +191,52 @@ For a missing component or output, fix the named producer at the candidate
 revision. For a lost Gate input or suite obligation, restore the declaration
 and run a new comparison against the current baseline. Record the dispatch
 SHA, candidate SHA, run and attempt with the review. This static comparison
-supplies evidence for review. Activation also requires execution evidence and
-an authorized transaction for the same candidate and baseline.
+supplies review evidence; the required convergence verdict is owned by the
+protected preflight below.
 
-### Automatic protected maintenance
+### Protected workflow-producer admission
 
-A policy diff limited to Gate implementations, additive quality-profile suite
-entries, policy test files and exact-additive evidence bindings is classified
-`protected-maintenance` by protected Main during the convergence preflight.
-For that class the required `nession/convergence-qualification` context is
-published from the protected preflight result; the Registry stage is an audit
-record and cannot block the merge. Trust roots (workflows/actions, the
-protected runner, planner/selector/verifier/producer/registry machinery,
-evidence readers, admission and auto-merge code) still require the owner-review
-path below. See
+A PR that changes the ordinary Quality workflow producer
+(`.github/workflows/ci-quality.yml`) on protected Main is admitted by the
+trusted Convergence classifier. The classifier binds the exact PR base, head
+and producer blobs, then publishes `nession/convergence-qualification` as
+pending. `CI / Quality Policy Preflight` runs from the protected control
+revision: it validates the candidate workflow contract against protected
+fixtures, exercises the isolated candidate planner against Git objects, and
+executes the independently recomputed Gate workload in isolated containers.
+`finish_quality_preflight` publishes success only when that preflight
+succeeded. No registry stage, owner-review dispatch or PR-description field
+can defer or override the verdict, and the candidate's own Quality run cannot
+authorize its own changed producer.
+
+Gate definitions, suites, planner tests and evidence bindings change through
+ordinary PRs. The planner compares the protected catalog with the candidate
+catalog over the exact diff and requires the union of both selections, so a
+changed Gate declaration qualifies only through an execution receipt for the
+exact source. Removed declared inputs, narrowed suites, changed match modes or
+an incompatible policy manifest fail planning closed.
+
+The retired registry cannot return as an active dependency: ordinary Quality
+pins the protected Main source at run start and its retry artifact preserves
+that exact revision, while the required convergence verdict comes only from
+the protected preflight. See
 [quality-policy-governance-automatic](../docs/engineering/quality-policy-governance-automatic.md).
 
-The repository owner can record a review using **CI / Quality Policy Review**
-on protected `main`. Complete the preflight at that revision and inspect the
-proposal before submitting the review. The input is a JSON object with
-`operation` (`activate`, `recover` or `rollback`), `control` (dispatch SHA),
-`active` (expected current policy), `policy` (candidate commit), `source`
-(exact source to qualify), `manifest` (candidate manifest digest),
-`preflightRun` and `preflightAttempt` (both decimal strings).
-Record the review run and attempt with the proposed transaction. The job
-re-reads the archived comparison, authenticates the dispatch owner and
-publishes the sealed review for consumption. Applying the transaction
-requires a separate execution qualification and comparison of the expected
-active revision with the live registry.
+### Retired: Quality policy registry (2026-12-14)
 
-To verify an owner review, prepare the expected request from the proposed
-transaction and run the reader from the trusted control checkout:
+The append-only `quality-policy-state` branch, its historical GitHub
+runs/artifacts and the historical evidence readers remain **read-only**. The
+`CI / Quality Policy Registry` and `CI / Quality Policy Review` workflows, the
+Convergence registry-staging job and the writer helpers are removed. No live
+workflow reads or writes the registry, and the `QUALITY_POLICY_REGISTRY_*`
+variables and `quality-policy-registry*` environments are inert.
 
-```sh
-node scripts/ci/quality-plan-review.mjs read-review "$REVIEW_RUN_ID" expected-request.json
-```
-
-The reader checks the repository owner, protected control revision, original
-review attempt, preflight receipts, artifacts and sealed review step against
-the supplied request. Its output identifies the GitHub review evidence.
-
-A PR that updates the ordinary Quality workflow triggers an independent
-preflight when it targets protected Main. The protected Convergence
-classifier binds the current PR base, head, and workflow blobs, then places
-the required qualification status in Pending. Preflight uses the protected
-revision to check the candidate workflow contract, exercise the isolated
-candidate planner, and run its required Gate workload. After checking the PR
-identity again, the classifier publishes the result. The candidate workflow
-runs its usual required Quality checks in parallel.
-
-This path runs on PR open, reopen, synchronization, or ready-for-review. It
-requires no owner review dispatch or PR description field. The owner review
-workflow documents and authorizes registry transactions. Historical signed
-workflow receipts remain readable.
-
-### Verifying health after a reviewed main merge
-
-After the main Quality push completes, confirm that it ran the reviewed
-policy tree. Use the review request that the owner submitted and the
-successful protected main Quality push for the merge commit.
-
-```sh
-node scripts/ci/quality-plan-review.mjs read-activation \
-  "$REVIEW_RUN_ID" expected-request.json "$PR_NUMBER" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
-```
-
-The reader verifies the owner's review, the two merge parents, the unchanged
-reviewed tree and the successful action run on the resulting main commit. It
-replays the exact Quality plan and execution receipts and prints their commit,
-run, attempt, job and artifact digests. Preserve this output with the
-activation audit. This command diagnoses the health of the merge-based
-activation. Rollback and recovery use their own reviewed transactions.
-
-### Automatic scoped policy updates
-
-The exact-ref registry writer remains the existing Run Store App. Protected
-Main qualifies candidate Git objects with `CI / Quality Policy Preflight`.
-Its isolated Gate jobs use no write credentials. A separate protected job
-authenticates the source, control, workflow identity, attempt, sealed manifest
-and Gate job set before minting a scoped writer token.
-
-The initial automatic classes are deliberately small.
-
-- Receipt scheduling may add `native-macos-check` as an atomic receipt
-  prerequisite while keeping the condition, native enforcement, job contents,
-  permissions and all other producer bytes fixed. The fixed regression
-  assertion may accompany this repair.
-- The audited Rust format Gate may add literal positive inputs to its strict
-  declaration. The checker, capabilities, previous inputs and all other
-  policy bytes are preserved.
-
-A candidate with unclassified changes requires an exact-head repository owner
-approval, plus protected qualification. If the owner authored the PR,
-use the existing owner review workflow with a Registry-bound workload request
-without `publishRegistry`. Record the successful run in the PR as
-`Quality policy exception review: <run-id>` and re-evaluate the exact head.
-Baseline drift and incompatible or
-weakened obligations require the existing explicit review and policy
-migration. A workflow or validator from the candidate cannot attest its own
-safety. Ordinary application PRs keep the same required contexts.
-
-The writer first appends a staged record against the Registry tip. The current
-policy continues to apply to unmerged candidates. The first ordinary Main
-Quality run after the exact two-parent merge can select the staged policy
-only when both parents and the reviewed tree match. Its archived pin freezes
-that choice on retries. Successful ordinary execution finalizes the staged
-transition with its health receipt. Until then the established last-known-good
-value remains available for reviewed rollback. Main movement or a competing
-Registry update invalidates a prepared write. The required check qualifies the
-new head after normal branch synchronization. Health reconciliation also reads
-the exact original Main attempt on later Main activity or the scheduled
-backstop. Neither path stamps old evidence onto a new candidate.
-
-If a staged policy has entered Main but cannot finish ordinary health, the
-owner can dispatch `operation=rollback-staged` with `rollback_registry`,
-`policy_control` and `rollback_candidate` pinned to the observed tip,
-protected Main and exact failed candidate. The rollback appends a record
-and restores the previously active pin. A producer rollback also requires a
-protected source repair restoring its approved objects. Archived attempts
-retain their original pins.
-
-#### Owner enrollment
-
-Until the protected Registry has an enrollment record, automatic writers
-cannot append a routine change. Existing bootstrap, approval, and publication
-controls continue to apply to the live policy. After the implementation merges:
-
-1. Read exact protected Main and the current Registry anchor, tip and active
-   revision. Confirm Main still requires strict, exact-head Quality and
-   Convergence checks and that the two existing Registry rulesets and the
-   existing scoped writer are intact.
-2. Run **CI / Quality Policy Preflight** on Main. Supply the existing
-   `registry_bootstrap`, candidate and exercise source equal to that Main
-   SHA, exercise base equal to the current active Registry policy SHA, and
-   `execute_gates=true`. Take the candidate manifest from the protected
-   artifact. Read the completed first ordinary Main Quality attempt pinned
-   to the current Registry for that same SHA.
-3. The owner dispatches **CI / Quality Policy Registry** on that exact Main
-   with `operation=enroll-automatic`, `policy_control` set to Main,
-   `enroll_manifest` set to the qualified candidate manifest,
-   `enroll_preflight` set to the trusted preflight run, and
-   `quality_run` set to the ordinary Quality run. The writer rechecks
-   both attempts and the Registry predecessor. Main movement requires a new
-   qualification against the new control. Enrollment also verifies the admitted
-   workflow and shared runner Git objects are byte-identical to the active
-   producer. A producer migration requires its own protected review. No new Environment or repository
-   variable is needed.
-4. Read back the enrollment, then observe a fresh ordinary Main run pinned
-   to the new baseline. Routine candidate staging starts after this health
-   record has been published. The initial baseline may include control or
-   verifier changes, so it is never a routine automatic change.
-
-For enrolled exceptions already in protected Main history, the existing
-exact owner review can authorize the scoped publisher directly. The
-pre-enrollment Environment-backed path remains available before enrollment.
-An intentional weakening, changed runner, or an incompatible producer
-migration still needs an explicit policy transition with a verified trust
-boundary. Do not merge one merely to make its policy revision an ancestor.
-
-### Qualifying against a policy registry
-
-Prepare the bootstrap in a separate bare repository containing the protected
-main objects. Use the current main SHA and its completed main-push Quality
-attempt.
-
-```sh
-node scripts/ci/quality-plan-review.mjs prepare-registry-bootstrap \
-  "$BARE_REPO" "$MAIN_SHA" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
-```
-
-The local commit records the policy manifest and the verified main Quality
-receipt. The command rereads main before preparing the commit. Reprepare it
-against the new main SHA if main has moved.
-
-Configure the exact registry branch rules before dispatching bootstrap.
-Allow the existing Run Store writer App to create and update only this
-registry ref under the registry writer ruleset. Deletion, non-fast-forward
-updates and merges remain subject to the separate ruleset without bypass
-actors. The workflows use the existing `RUN_STORE_WRITER_APP_ID` and
-`RUN_STORE_WRITER_APP_PRIVATE_KEY` to mint a token for `nession` with
-`contents: write`. Restrict the `quality-policy-registry-bootstrap`
-environment to protected `main` so the repository owner can dispatch the
-verified bootstrap directly.
-
-Enable `QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` and dispatch
-**CI / Quality Policy Registry** with `operation=bootstrap`. Pass the same
-Quality run and attempt and the exact Git blob SHA of `quality-policy.json`
-as `approved_record_blob`. The job independently rebuilds the record before
-minting the App token and creates only the absent protected registry ref.
-After verifying publication, set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the
-published commit, disable the bootstrap switch, and enable
-`QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`.
-
-Verify the archived bootstrap publication before using it as the registry
-anchor. Supply the publication run, published commit, approved record blob
-and original main Quality locators.
-
-```sh
-node scripts/ci/quality-plan-review.mjs read-registry-bootstrap \
-  "$PUBLICATION_RUN" "$PUBLISHED_SHA" "$APPROVED_RECORD_BLOB" \
-  "$MAIN_SHA" "$QUALITY_RUN" "$QUALITY_ATTEMPT"
-```
-
-The preflight accepts an exact `registry_bootstrap` commit for the protected
-`quality-policy-state` branch. In that mode it reads the active revision
-and manifest from a single registry commit and rejects an explicit baseline
-override or a ref change during the fetch. Include the recorded
-`registryCommit` in the owner review request for that preflight. Reviews of
-older preflights continue to use their original fields.
-
-The registry keeps an explicit bootstrap anchor, adds an immutable record
-for each update, and compares the expected Git commit before changing the
-local ref. Activation preserves the last known good policy until a new
-health result is recorded. Rollback must select the recorded last known
-good policy. The repository currently uses merge-based admission. The
-registry branch needs a scoped protected writer before it can serve
-ordinary CI admission.
+Historical readback of old registry evidence stays available offline through
+`scripts/ci/quality-plan-review.mjs` (`read-review`, `read-registry-bootstrap`,
+`read-registry-health`, `read-registry-publication-receipt`, `read-activation`)
+and `scripts/evidence/quality-registry-history.mjs`. These readers
+authenticate archived GitHub evidence; they grant no new authorization and
+never write the branch.
 
 ### Exercising the candidate planner independently
 
@@ -420,11 +250,10 @@ Gate IDs, capabilities and inline obligations. This path can inspect a
 baseline's catalog without executing its planner.
 
 The `quality-planner-qualification-<run>-<attempt>` artifact records the
-exercise and its digest. To bind it to an owner review, use the same exercise
-source as the review's `source` and set `plannerExerciseDigest` to the
-qualification digest. The review verifies the hosted exercise steps and
-artifact. This proves planning behavior. Activation also requires a separate
-execution receipt for the required checks.
+exercise and its digest; the Convergence classifier and the protected
+preflight consume it for the required verdict. Historical registry activation
+reviews bound the same artifact through `plannerExerciseDigest`, and those old
+requests remain readable.
 
 ### Executing the independently qualified Gate plan
 
@@ -441,102 +270,19 @@ running Gates. Chromium comes from the protected lockfile and is mounted
 read-only. The container receives no checkout credentials, CI command files
 or shared writable caches.
 
-Set `workloadExecution` to `true` in the review request that includes
-`plannerExerciseDigest`. This requires the precise matrix of authenticated
-successful GitHub jobs, including their protected source verification and
-execution steps, on the same preflight attempt.
-
-```sh
-node scripts/ci/quality-plan-review.mjs read-workload expected-request.json
-```
-
 This receipt proves execution of the planned Gate matrix. Record separate
 exact-source evidence for required inline checks such as native macOS and
 the Web artifact lane. The workload's GitHub jobs do not publish ordinary
 PR check contexts.
 
-Set `inlineQuality` in the review request to bind the supplemental ordinary
-Quality attempt. Its `run` and `attempt` fields are strings. For an already
-merged PR, add its number as a string in `pr` if the Actions run no longer lists
-the PR. The reader checks the exact source and diff base, the protected
-producer files, and each required successful job step and artifact.
-An unrelated ordinary Gate failure leaves the successful inline receipts
-available for independent qualification.
+Historical registry activation reviews additionally bound
+`workloadExecution`, `inlineQuality` and the registry transition,
+publication and health readers (`read-workload`,
+`prepare-registry-transition`, `read-registry-publication-receipt`,
+`read-registry-health`). Those requests and artifacts remain readable as
+evidence; no live workflow executes them or writes the retired branch.
 
-After the owner review, prepare a transition in the bare checkout containing
-the protected registry history and reviewed policy objects.
-
-```sh
-node scripts/ci/quality-plan-review.mjs prepare-registry-transition \
-  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" "$OWNER_REVIEW_RUN" "$EXACT_REQUEST"
-```
-
-The command rechecks the owner review, protected main, required execution
-and registry parent before creating the local commit. A scoped writer must
-publish that commit as a fast-forward.
-
-Hosted publication requires an owner review with `publishRegistry: true`.
-CI / Quality Policy Registry authenticates that review before requesting
-approval in the `quality-policy-registry` environment. Restrict the environment
-to protected main and require an independent reviewer. Use the existing
-Run Store writer App for the exact `quality-policy-state` ref and retain its
-separate writer and history rulesets. The workflow records the
-published commit and its reviewed predecessor in the publication artifact.
-
-Read back that publication from GitHub with the exact expected owner request.
-
-```sh
-node scripts/ci/quality-plan-review.mjs read-registry-publication-receipt \
-  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST"
-```
-
-The reader verifies the protected writer attempt and artifact against the
-immutable Git registry entry and its owner review. A separate Quality health
-observation is still required after publication. Wait for the first attempt
-of an ordinary protected main Quality run created after the publication.
-Read the exact transition and its observed health together.
-
-```sh
-node scripts/ci/quality-plan-review.mjs read-registry-health \
-  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
-  "$MAIN_SHA" "$QUALITY_RUN"
-```
-
-The health reader ties the ordinary execution plan to the archived registry
-pin for that run. The pin must match the published commit and policy
-manifest. Preserve both receipts with the acceptance evidence.
-
-Use the same locators to prepare the append-only health record after the
-observation succeeds. The registry must still point to the observed
-publication. This operation updates only the separate local bare repository.
-
-```sh
-node scripts/ci/quality-plan-review.mjs prepare-registry-health \
-  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" \
-  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
-  "$MAIN_SHA" "$QUALITY_RUN"
-```
-
-The repository owner can publish the verified observation with
-`operation=record-health` in **CI / Quality Policy Registry**. Set
-`health_request` to the same `publication`, `head` and `runId` locator used
-for the lifecycle acceptance observations below. The workflow rereads
-the hosted evidence before minting the writer token, checks the current
-registry parent before publishing and preserves the resulting health
-publication artifact.
-
-Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
-enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
-and repository-side writer enforcement are verified.
-
-Ordinary Quality can select the protected registry with
-`QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`. Its first attempt records the
-exact source, registry commit and manifest in the policy pin artifact.
-Retries use that same pin, including after a new activation or a change to
-the admission setting. The selected policy must remain in protected main's
-history.
-
-### Completing Quality lifecycle acceptance
+### Historical: Quality lifecycle acceptance readback (#4921)
 
 Record the verified hosted locators in
 `gates/quality-policy-lifecycle-evidence.json` on protected main. Use
@@ -551,4 +297,6 @@ commit SHAs and decimal strings for GitHub IDs.
 
 Acceptance verifies the protected publication, its GitHub review history,
 the exact registry pin, ordinary Quality execution and required main
-check contexts. The Issue close guard uses the same readback.
+check contexts. The Issue close guard uses the same readback. This is a
+read-only historical audit of the retired registry: the locator file and its
+readers grant no live authorization and never write the branch.
