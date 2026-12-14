@@ -2,7 +2,7 @@
 
 use crate::configuration::{self, ConfigSelection, ConfigTarget};
 use crate::lifecycle::lock::LifecycleLock;
-use crate::lifecycle::{pid_file, release};
+use crate::lifecycle::{pid_file, release, terminate};
 use anyhow::Result;
 
 pub async fn run(
@@ -23,9 +23,16 @@ pub async fn run(
 
     let state = pid_file::StateFiles::from_cli(pid_file_path, pid_file::Component::Server)?;
     let lock = LifecycleLock::acquire()?;
+    lock.require_no_pending_install()?;
     // Refuse before stopping anything if the Agent is running another release.
     release::ensure_no_mixed_release(pid_file::Component::Agent, pid_file::Component::Server)?;
     println!("Restarting server (release {})...", release::this_release());
-    super::stop::run_with(state.clone(), &lock).await?;
-    super::start::run_with(selection, foreground, state, Some(lock)).await
+    terminate::stop_owned(
+        &lock,
+        &state,
+        pid_file::Component::Server,
+        Some(&candidate.listen_address),
+    )
+    .await?;
+    super::start::run_with(selection, foreground, state, lock).await
 }

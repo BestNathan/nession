@@ -344,7 +344,7 @@ implicit promotion of a historical release.
 Before dispatching `agent|server start|restart|status|stop` to an archived
 release, the dispatcher probes
 `<archive>/bin/nession --lifecycle-contract`. A contract-aware release prints
-`nession-lifecycle-v1 <its compiled release>`; the probe must report both the
+`nession-lifecycle-v2 <its compiled release>`; the probe must report both the
 token and the release named by the archive directory. A release that predates
 the shared lock, PID identity and single-active gate — or a mislabeled archive —
 is refused with a migration hint rather than executed blindly (#3232 F2). The
@@ -401,29 +401,39 @@ bridges that gap without mixing the two ownerships:
 
 ## Lifecycle: start is idempotent, restart replaces
 
-- `start` on an already-running component reports the live PID and release and
-  returns success, regardless of the selected/release version. It never stops,
-  restarts or replaces the process.
-- `restart` is the only command that replaces a running process: it stops the
-  verified process, waits for exit, starts the selected release and waits for
-  READY.
-- If the **other** component is running a different release (or one that did not
-  record a release), start/restart refuses to create a mixed-release
-  environment and names the conflict. It never restarts the other component
-  implicitly.
-- An advisory `lifecycle.lock` in the shared runtime directory serialises
-  start/stop/restart and Current-replacing installs across releases. Concurrent
-  starts therefore produce one process, while stop/restart still use the
-  `pid + started_at + kind` ownership identity (#1016) and never signal a
-  reused PID.
-- The identity is re-read immediately before a timeout escalates to SIGKILL. A
-  process that exited during the grace period, a reused PID, an unreadable
-  record, or a record that now names another live PID is never signalled. A
-  process that ignored SIGTERM and still owns the record is force-killed as
-  before (#3232 F6, `lifecycle/terminate.rs`).
-- The process identity records the writing release (`version=`), which is what
-  `version list` reports as Running, and what the mixed-release check compares
-  against.
+`start` reports a verified instance without replacing it. `restart`
+validates the replacement config, checks the intended listener, stops the
+verified process, and waits for replacement readiness in background mode. An
+unresolved peer or a peer on an incompatible release blocks a new start.
+[Runtime directories](runtime-directories.md) owns the path, record, and lock
+contract.
+
+### Lifecycle handoff for service-aware replacement
+
+The installer acquires `LifecycleLock` and asks
+`discovery::observe_installation(&lock, component)` about each role. Running
+observations carry the verified instance and state path, whether a record was
+available, and whether direct supervision is safe. Unknown ownership and
+multiple plausible instances return errors. Use
+`discovery::require_stopped(&lock)` before writing a snapshot or replacing
+Current. The #5086 installer path requires both roles to be stopped. It
+preserves archives and journals from previous releases.
+
+The #5178 service transaction owns upgrade consent and the original topology's
+restart recipes. It must record intent before calling
+`terminate::stop_instance(&lock, &running)` for a direct daemon. This primitive
+sends TERM and waits a bounded interval. The transaction then observes both
+roles again and calls `listener::wait_released` for its validated listen addresses.
+Manager-owned or unreproducible launches require a separate, validated restart
+recipe. The installer may reuse the startup descriptor handoff and attempt
+readiness check when implementing journal-bound candidate activation. A PID
+record alone does not authorize a restart or prove health.
+
+Published historical CLIs have their original direct upgrade behavior. The
+bootstrap uses their read-only probes and delegates replacement only to a
+recovery-capable release. #5178 supersedes the stop-first policy for upgrades
+whose original service topology it can preserve, and owns the opt-out and
+transaction recovery behavior.
 
 ## State and protocol compatibility
 
@@ -455,8 +465,8 @@ consults the manager before acting:
 - `restart` and `stop` are refused with the manager command, because
   `Restart=on-failure` / `KeepAlive` would otherwise race the CLI and could
   revive the manager's snapshotted (possibly older) binary;
-- commands aimed at a different explicit state file — an isolated runtime — are
-  unaffected, as is `status`.
+- a different explicit state file must still identify its own process; a
+  managed candidate in the same installation can block direct mutation.
 
 The generated unit/plist marks its **direct child** with
 `NESION_MANAGED_AGENT=1`. The guard honors that marker only when the process's
