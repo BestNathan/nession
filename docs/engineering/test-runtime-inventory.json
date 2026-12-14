@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2114,
+    "entries": 2115,
     "references": 1311,
     "unresolved": 0
   },
@@ -3135,6 +3135,12 @@
     },
     {
       "file": "crates/nession-server/tests/integration/websocket.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-server/tests/runtime_telemetry_composition.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -17210,7 +17216,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 442,
+      "line": 200,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17219,7 +17225,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 472,
+      "line": 230,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17228,7 +17234,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 551,
+      "line": 309,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17237,7 +17243,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 557,
+      "line": 315,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17246,7 +17252,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 566,
+      "line": 324,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17255,7 +17261,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 572,
+      "line": 330,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
