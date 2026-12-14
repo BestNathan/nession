@@ -156,8 +156,12 @@ impl StateFiles {
     /// An operator-supplied `--pid-file`. It is the highest-priority override;
     /// no legacy location is consulted.
     pub fn explicit(path: String) -> Self {
+        let current = std::path::absolute(&path)
+            .ok()
+            .and_then(|path| path.into_os_string().into_string().ok())
+            .unwrap_or(path);
         Self {
-            current: path,
+            current,
             legacy: None,
         }
     }
@@ -171,7 +175,7 @@ impl StateFiles {
             return Ok(Self::explicit(path));
         }
 
-        let runtime_dir = paths::ensure_runtime_dir().with_context(|| {
+        let runtime_dir = paths::runtime_dir().with_context(|| {
             format!(
                 "cannot resolve the default {} state file; set {} to an absolute, user-owned \
                  directory or pass --pid-file",
@@ -195,6 +199,19 @@ impl StateFiles {
             current: current.to_string_lossy().into_owned(),
             legacy,
         })
+    }
+
+    pub(crate) fn targets_service_pin(&self, pin: &Path) -> Result<bool> {
+        let paths = std::iter::once(self.current.as_str()).chain(self.legacy.as_deref());
+        if paths.into_iter().any(|path| Path::new(path) == pin) {
+            return Ok(true);
+        }
+        if self.is_default_location() {
+            return Ok(
+                paths::legacy_runtime_dir(false)?.is_some_and(|root| root.join("agent.pid") == pin)
+            );
+        }
+        Ok(false)
     }
 
     /// Whether this invocation uses the default runtime-directory location
@@ -241,10 +258,8 @@ impl ConfigRecord {
 /// names a *different* instance, and two instances disagree about when they
 /// started.
 ///
-/// There is deliberately no instance nonce. The issue sketches one, but nothing
-/// can *verify* a nonce — it could only be recorded, which proves no more than
-/// the start time already does. A field that looks like evidence and isn't is
-/// worse than not having it.
+/// Native evidence identifies the process. The nonce identifies the individual
+/// publication attempt and is used for record promotion and cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -275,6 +290,9 @@ pub struct ProcessIdentity {
     /// The absolute `NESSION_HOME` the process resolved, recorded by the
     /// process itself. `None` is a legacy record and is reported as unknown.
     pub home: Option<String>,
+    pub(crate) instance: Option<super::native::Instance>,
+    pub(crate) attempt: Option<uuid::Uuid>,
+    pub(crate) serving: bool,
 }
 
 impl ProcessIdentity {
@@ -292,6 +310,9 @@ impl ProcessIdentity {
             release_version: None,
             log_dir: None,
             home: None,
+            instance: super::native::current_instance(pid)?,
+            attempt: Some(uuid::Uuid::new_v4()),
+            serving: false,
         })
     }
 }
@@ -326,21 +347,95 @@ fn start_time_of(pid: u32) -> Option<u64> {
     Some(now.saturating_sub(uptime))
 }
 
-/// The start-time reading for an arbitrary pid, for tests that must describe a
-/// child process rather than the process running the test.
-#[cfg(test)]
-pub(crate) fn start_time_of_pid(pid: u32) -> Option<u64> {
-    start_time_of(pid)
-}
-
 /// Record the identity of the current process at `path`.
+#[cfg(test)]
 pub fn write_identity(
     path: &str,
     kind: Component,
     config_source: ConfigRecord,
 ) -> Result<ProcessIdentity> {
+    write_start_identity(path, kind, config_source, uuid::Uuid::new_v4())
+}
+
+pub(crate) fn write_start_identity(
+    path: &str,
+    kind: Component,
+    config_source: ConfigRecord,
+    attempt: uuid::Uuid,
+) -> Result<ProcessIdentity> {
     let mut identity = ProcessIdentity::of_current_process(kind)?;
-    let config_lines = match &config_source {
+    identity.attempt = Some(attempt);
+    identity.config_source = config_source;
+    identity.release_version = Some(env!("CARGO_PKG_VERSION").to_string());
+    identity.log_dir = kind
+        .log_component()
+        .logs_dir()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| !path.contains(['\n', '\r']));
+    identity.home = paths::nession_home()
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+        .filter(|path| !path.contains(['\n', '\r']));
+    let _record = lock_record(path)?;
+    publish(path, &identity, false)?;
+    Ok(identity)
+}
+
+/// Publish the primary identity and the v1 compatibility record while
+/// exclusion includes the historical lock. A v1 start must see a v2 daemon
+/// after the lock is released, even though v2's primary path has moved.
+pub(crate) fn publish_start(
+    path: &str,
+    kind: Component,
+    config: ConfigRecord,
+    attempt: uuid::Uuid,
+) -> Result<ProcessIdentity> {
+    let alias = legacy_alias(path, kind)?;
+    let identity = write_start_identity(path, kind, config, attempt)?;
+    if let Some(alias) = alias {
+        let result = (|| {
+            let _record = lock_record(&alias)?;
+            Inspection::clean_one_stale_locked(&alias);
+            publish(&alias, &identity, false)
+        })();
+        if let Err(error) = result {
+            remove_attempt(path, &identity);
+            return Err(error.context("cannot publish the historical lifecycle identity"));
+        }
+    }
+    Ok(identity)
+}
+
+fn legacy_alias(path: &str, kind: Component) -> Result<Option<String>> {
+    let default = match kind {
+        Component::Agent => paths::agent_pid_path(),
+        Component::Server => paths::server_pid_path(),
+    }?;
+    if Path::new(path)
+        .canonicalize()
+        .unwrap_or_else(|_| Path::new(path).into())
+        != default.canonicalize().unwrap_or(default)
+    {
+        return Ok(None);
+    }
+    Ok(paths::legacy_runtime_dir(false)?.map(|dir| {
+        dir.join(format!("{}.pid", kind.as_str()))
+            .to_string_lossy()
+            .into_owned()
+    }))
+}
+
+pub(crate) fn remove_start(path: &str, identity: &ProcessIdentity) {
+    if let Ok(Some(alias)) = legacy_alias(path, identity.kind) {
+        remove_attempt(&alias, identity);
+    }
+    remove_attempt(path, identity);
+}
+
+fn publish(path: &str, identity: &ProcessIdentity, replace: bool) -> Result<()> {
+    use std::io::Write;
+    let config_lines = match &identity.config_source {
         ConfigRecord::File(config_path) => {
             if config_path.contains(['\n', '\r']) {
                 anyhow::bail!("refusing to record a config path containing a newline");
@@ -350,22 +445,6 @@ pub fn write_identity(
         ConfigRecord::Defaults => "config_source=defaults\n".to_string(),
         ConfigRecord::Unknown => String::new(),
     };
-    identity.config_source = config_source;
-    identity.release_version = Some(env!("CARGO_PKG_VERSION").to_string());
-    // Record the effective log scope only when it can be named without
-    // guessing. A failure to resolve it leaves the fields absent, which a
-    // reader reports as unverified rather than substituting a default.
-    identity.log_dir = identity
-        .kind
-        .log_component()
-        .logs_dir()
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
-        .filter(|path| !path.contains(['\n', '\r']));
-    identity.home = nession_common::paths::nession_home()
-        .ok()
-        .map(|path| path.to_string_lossy().into_owned())
-        .filter(|path| !path.contains(['\n', '\r']));
     let scope_lines = format!(
         "{}{}",
         identity
@@ -379,15 +458,84 @@ pub fn write_identity(
             .map(|home| format!("home={home}\n"))
             .unwrap_or_default(),
     );
+    let instance = identity
+        .instance
+        .as_ref()
+        .context("missing native process identity")?;
+    let attempt = identity.attempt.context("missing publication attempt")?;
+    let serving = identity.serving;
     let body = format!(
-        "pid={}\nstarted_at={}\nkind={}\nversion={}\n{config_lines}{scope_lines}",
+        "pid={}\nstarted_at={}\nkind={}\nversion={}\nboot={}\nnative_start={}\nattempt={attempt}\nserving={serving}\n{config_lines}{scope_lines}",
         identity.pid,
         identity.started_at,
         identity.kind.as_str(),
         identity.release_version.as_deref().unwrap_or_default(),
+        instance.boot,
+        instance.start,
     );
-    fs::write(path, body).with_context(|| format!("Failed to write state file: {path}"))?;
-    Ok(identity)
+    let parent = record_parent(path);
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(body.as_bytes())?;
+    staged.as_file().sync_all()?;
+    if replace {
+        staged.persist(path)?;
+    } else {
+        staged.persist_noclobber(path)?;
+    }
+    Ok(())
+}
+
+fn record_parent(path: &str) -> &Path {
+    Path::new(path)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn lock_record(path: &str) -> Result<super::lock::LifecycleLock> {
+    let parent = record_parent(path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::symlink_metadata(parent)?;
+        anyhow::ensure!(
+            metadata.is_dir()
+                && metadata.uid() == super::native::uid()
+                && metadata.mode() & 0o022 == 0,
+            "state file parent {} must be an owner-controlled directory",
+            parent.display()
+        );
+    }
+    super::lock::LifecycleLock::record(Path::new(path))
+}
+
+pub(crate) fn mark_serving(path: &str, identity: &ProcessIdentity) -> Result<()> {
+    if let Some(alias) = legacy_alias(path, identity.kind)? {
+        promote(&alias, identity)?;
+    }
+    promote(path, identity)
+}
+
+fn promote(path: &str, identity: &ProcessIdentity) -> Result<()> {
+    let _record = lock_record(path)?;
+    anyhow::ensure!(
+        read_identity(path)? == *identity,
+        "startup identity changed at {path}"
+    );
+    let mut serving = identity.clone();
+    serving.serving = true;
+    publish(path, &serving, true)
+}
+
+pub(crate) fn remove_attempt(path: &str, identity: &ProcessIdentity) {
+    let Ok(_record) = lock_record(path) else {
+        return;
+    };
+    if identity.attempt.is_some()
+        && read_identity(path).is_ok_and(|current| same_instance(&current, identity))
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 impl Component {
@@ -402,8 +550,37 @@ impl Component {
 
 /// Read the identity recorded at `path`.
 pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
-    let content =
-        fs::read_to_string(path).with_context(|| format!("Failed to read state file: {path}"))?;
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(path)
+        .with_context(|| format!("Failed to read state file: {path}"))?;
+    let metadata = file.metadata()?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "state file at {path} is not a regular file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        anyhow::ensure!(
+            metadata.uid() == super::native::uid() && metadata.mode() & 0o022 == 0,
+            "unsafe owner or permissions on state file at {path}"
+        );
+    }
+    const MAX_RECORD: u64 = 64 * 1024;
+    let mut content = String::new();
+    file.take(MAX_RECORD + 1).read_to_string(&mut content)?;
+    anyhow::ensure!(
+        content.len() as u64 <= MAX_RECORD,
+        "oversize state file at {path}"
+    );
 
     let mut pid = None;
     let mut started_at = None;
@@ -413,6 +590,10 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
     let mut release_version = None;
     let mut log_dir = None;
     let mut home = None;
+    let mut boot = None;
+    let mut native_start = None;
+    let mut attempt = None;
+    let mut serving = false;
     for line in content.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -426,6 +607,10 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
             "version" => release_version = Some(value.trim().to_string()),
             "log_dir" => log_dir = Some(value.trim().to_string()),
             "home" => home = Some(value.trim().to_string()),
+            "boot" => boot = Some(value.to_string()),
+            "native_start" => native_start = Some(value.parse()?),
+            "attempt" => attempt = Some(uuid::Uuid::parse_str(value)?),
+            "serving" => serving = value.parse()?,
             _ => {}
         }
     }
@@ -446,16 +631,28 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
         _ => ConfigRecord::Unknown,
     };
 
+    anyhow::ensure!(
+        boot.is_some() == native_start.is_some(),
+        "incomplete native identity at {path}"
+    );
+    let instance = boot
+        .zip(native_start)
+        .map(|(boot, start)| super::native::Instance { boot, start });
     match (pid, started_at, kind) {
-        (Some(pid), Some(started_at), Some(kind)) => Ok(ProcessIdentity {
-            pid,
-            started_at,
-            kind,
-            config_source,
-            release_version,
-            log_dir,
-            home,
-        }),
+        (Some(pid), Some(started_at), Some(kind)) if (1..=i32::MAX as u32).contains(&pid) => {
+            Ok(ProcessIdentity {
+                pid,
+                started_at,
+                kind,
+                config_source,
+                release_version,
+                log_dir,
+                home,
+                instance,
+                attempt,
+                serving,
+            })
+        }
         // A file the old format wrote — a bare pid — reads as a missing record
         // rather than as an identity, because a bare pid is what this replaces.
         _ => anyhow::bail!("state file at {path} does not hold a process identity"),
@@ -469,7 +666,11 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
 /// equal. The OS-time tolerance in [`ownership`] is separate and still applies
 /// when deciding whether the live process matches a record.
 pub fn same_instance(left: &ProcessIdentity, right: &ProcessIdentity) -> bool {
-    left.pid == right.pid && left.started_at == right.started_at
+    left.pid == right.pid
+        && left.kind == right.kind
+        && left.started_at == right.started_at
+        && left.instance == right.instance
+        && left.attempt == right.attempt
 }
 
 /// What the state file at `path` says about the process it names.
@@ -486,8 +687,15 @@ pub enum Ownership {
 /// Decide whether the process a state file names is the one that wrote it.
 pub fn ownership(path: &str) -> Result<Ownership> {
     let recorded = read_identity(path)?;
-    if !is_process_running(recorded.pid) {
+    let Some(actual) = super::native::current_instance(recorded.pid)? else {
         return Ok(Ownership::Stale(recorded));
+    };
+    if let Some(expected) = &recorded.instance {
+        return Ok(if *expected == actual {
+            Ownership::Alive(recorded)
+        } else {
+            Ownership::Reused(recorded)
+        });
     }
     match start_time_of(recorded.pid) {
         Some(started) if started.abs_diff(recorded.started_at) <= START_TIME_TOLERANCE_SECS => {
@@ -497,7 +705,8 @@ pub fn ownership(path: &str) -> Result<Ownership> {
         // — or it could not be read at all. Both fall to the same answer on
         // purpose: `stop` must not signal a process whose ownership it cannot
         // establish (#1016), and "I cannot tell" is not "it is mine".
-        _ => Ok(Ownership::Reused(recorded)),
+        Some(_) => Ok(Ownership::Reused(recorded)),
+        None => anyhow::bail!("cannot inspect PID {} referenced by {path}", recorded.pid),
     }
 }
 
@@ -550,6 +759,12 @@ impl Inspection {
         Self { records }
     }
 
+    pub(crate) fn add_path(&mut self, path: &str) {
+        if !self.records.iter().any(|record| record.path == path) {
+            self.records.push(inspect_record(path, Origin::Legacy));
+        }
+    }
+
     /// Every verified live process, runtime location first.
     pub fn live_records(&self) -> Vec<(&StateRecord, ProcessIdentity)> {
         self.records
@@ -562,50 +777,36 @@ impl Inspection {
     }
 
     /// The verified live process to report, if any.
+    #[cfg(test)]
     pub fn live(&self) -> Option<(&StateRecord, ProcessIdentity)> {
         self.live_records().into_iter().next()
     }
 
-    /// Remove state records that provably do not name a live process.
-    ///
-    /// The runtime-directory record is always removed when it is not alive —
-    /// it is this process's own state and a dead record must not make the next
-    /// start believe otherwise. The legacy record is removed only when stale;
-    /// a reused or unprovable legacy record is migration evidence that a reader
-    /// unable to establish ownership must not discard.
-    pub fn clean_dead(&self) {
-        for record in &self.records {
-            let remove = match (&record.state, record.origin) {
-                (RecordState::Alive(_) | RecordState::Missing, _) => false,
-                (RecordState::Stale(_), _) => true,
-                (RecordState::Reused(_) | RecordState::Unprovable, Origin::Runtime) => true,
-                (RecordState::Reused(_) | RecordState::Unprovable, Origin::Legacy) => false,
-            };
-            if remove {
-                let _ = fs::remove_file(&record.path);
-            }
+    fn clean_one_stale_locked(path: &str) {
+        if matches!(
+            ownership(path),
+            Ok(Ownership::Stale(_) | Ownership::Reused(_))
+        ) {
+            let _ = fs::remove_file(path);
         }
     }
 
-    /// Diagnostics for records left in place because ownership could not be
-    /// established there: a reused pid or an unprovable legacy record.
-    pub fn unresolved_warnings(&self, component: &str) -> Vec<String> {
-        self.records
-            .iter()
-            .filter_map(|record| match (&record.state, record.origin) {
-                (RecordState::Reused(identity), _) => Some(format!(
-                    "the recorded pid {} at {} is running but is not this {component}; \
-                     not signalling it",
-                    identity.pid, record.path
-                )),
-                (RecordState::Unprovable, Origin::Legacy) => Some(format!(
-                    "legacy state at {} is not a verifiable {component} identity; \
-                     not treating it as running",
-                    record.path
-                )),
-                _ => None,
-            })
-            .collect()
+    /// Remove only a record still proving the same stale or reused identity.
+    pub fn clean_dead(&self) {
+        for record in &self.records {
+            let (RecordState::Stale(expected) | RecordState::Reused(expected)) = &record.state
+            else {
+                continue;
+            };
+            let Ok(_lock) = lock_record(&record.path) else {
+                continue;
+            };
+            if matches!(ownership(&record.path),
+                Ok(Ownership::Stale(actual) | Ownership::Reused(actual)) if same_instance(expected, &actual))
+            {
+                let _ = fs::remove_file(&record.path);
+            }
+        }
     }
 }
 
@@ -628,65 +829,11 @@ pub fn matches_default_agent_state_path(path: &str) -> bool {
 /// different release started.
 pub fn default_live(component: Component) -> Result<Option<(String, ProcessIdentity)>> {
     let files = StateFiles::from_cli(None, component)?;
-    let inspection = Inspection::of(&files);
-    Ok(inspection
-        .live()
-        .map(|(record, identity)| (record.path.clone(), identity)))
-}
-
-/// Human report for a location that does not name a live process.
-pub fn report_not_live(record: &StateRecord, component: &str) {
-    match &record.state {
-        RecordState::Missing => {
-            if record.origin == Origin::Runtime {
-                println!("{component} is not running (no state file found)");
-            }
+    match super::discovery::observe(&files, component)? {
+        super::discovery::Observation::Stopped => Ok(None),
+        super::discovery::Observation::Running(running) => {
+            Ok(Some((running.state_path, running.identity)))
         }
-        RecordState::Stale(identity) => {
-            println!("{component} process {} is not running", identity.pid);
-        }
-        RecordState::Reused(identity) => {
-            println!(
-                "Recorded pid {} at {} is running but is not this {component} — not signalling it.",
-                identity.pid, record.path
-            );
-        }
-        RecordState::Unprovable => {
-            println!(
-                "State file {} does not hold a verifiable {component} identity — \
-                 not signalling any process.",
-                record.path
-            );
-        }
-        RecordState::Alive(_) => {}
-    }
-}
-
-/// Human report for a location that does not name a live process, in `status`
-/// wording.
-pub fn report_not_live_status(record: &StateRecord, component: &str) {
-    match &record.state {
-        RecordState::Missing => {
-            if record.origin == Origin::Runtime {
-                println!("Status: stopped (no state file)");
-            }
-        }
-        RecordState::Stale(_) => {
-            println!("Status: stopped (process not running)");
-        }
-        RecordState::Reused(identity) => {
-            println!(
-                "Status: stopped (pid {} at {} is running but is not this {component})",
-                identity.pid, record.path
-            );
-        }
-        RecordState::Unprovable => {
-            println!(
-                "Status: stopped (state file {} is not a verifiable {component} identity)",
-                record.path
-            );
-        }
-        RecordState::Alive(_) => {}
     }
 }
 
@@ -713,6 +860,50 @@ fn inspect_record(path: &str, origin: Origin) -> StateRecord {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn stale_boot_record_is_removed_without_signaling_its_pid() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("agent.pid");
+        let path = path.to_str().unwrap();
+        let mut identity = ProcessIdentity::of_current_process(Component::Agent).unwrap();
+        identity.instance.as_mut().unwrap().boot = uuid::Uuid::new_v4().to_string();
+        publish(path, &identity, false).unwrap();
+        assert!(matches!(ownership(path).unwrap(), Ownership::Reused(_)));
+        Inspection::of(&StateFiles::explicit(path.into())).clean_dead();
+        assert!(!Path::new(path).exists());
+        assert!(is_process_running(identity.pid));
+    }
+
+    #[test]
+    fn failed_publication_and_cleanup_cannot_replace_another_attempt() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("server.pid");
+        let path = path.to_str().unwrap();
+        let first = write_identity(path, Component::Server, ConfigRecord::Unknown).unwrap();
+        let mut next = first.clone();
+        next.attempt = Some(uuid::Uuid::new_v4());
+        assert!(publish(path, &next, false).is_err());
+        remove_attempt(path, &next);
+        assert_eq!(read_identity(path).unwrap(), first);
+        remove_attempt(path, &first);
+        assert!(!Path::new(path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_state_is_unprovable_and_untouched() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("target");
+        let link = dir.path().join("agent.pid");
+        fs::write(&target, b"fixture").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let inspection = Inspection::of(&StateFiles::explicit(link.to_str().unwrap().into()));
+        assert_eq!(inspection.records[0].state, RecordState::Unprovable);
+        inspection.clean_dead();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"fixture");
+    }
 
     #[test]
     fn test_write_and_read_pid_file() {

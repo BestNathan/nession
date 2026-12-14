@@ -220,8 +220,9 @@ if [ -n "$EXISTING_CLI" ]; then
     die "--bins is only supported for a fresh installation; the versioned transaction always publishes all three binaries. Use \`nession install <version>\` to update an existing installation."
   fi
   UPGRADE_CONTRACT="$("$EXISTING_CLI" --upgrade-contract 2>/dev/null || true)"
-  case "$UPGRADE_CONTRACT" in
-    nession-upgrade-v1\ *)
+  LIFECYCLE_CONTRACT="$("$EXISTING_CLI" --lifecycle-contract 2>/dev/null || true)"
+  case "$UPGRADE_CONTRACT:$LIFECYCLE_CONTRACT" in
+    nession-upgrade-v1\ *:nession-lifecycle-v2\ *)
       export NESSION_INSTALL_DIR="$INSTALL_DIR"
       if [ "$VERSION" = latest ]; then
         info "Delegating to the installed nession CLI (update)…"
@@ -232,7 +233,7 @@ if [ -n "$EXISTING_CLI" ]; then
       fi
       ;;
   esac
-  # The installed CLI does not advertise the upgrade contract: the extracted,
+  # The installed CLI lacks retention or lost-record lifecycle recovery. The extracted,
   # hash-verified TARGET CLI performs the first safe upgrade through the same
   # retention transaction. The old CLI's own install/update code never runs.
   MIGRATE=1
@@ -327,6 +328,12 @@ if [ "$MIGRATE" = 1 ]; then
   case "$TARGET_CONTRACT" in
     nession-upgrade-v1\ *) ;;
     *) die "the downloaded release ${VER} does not advertise the upgrade contract; refusing to upgrade with a release that cannot prove retention compatibility" ;;
+  esac
+
+  TARGET_LIFECYCLE="$("$TMP/nession" --lifecycle-contract 2>/dev/null || true)"
+  case "$TARGET_LIFECYCLE" in
+    "nession-lifecycle-v2 $VER") ;;
+    *) die "the downloaded release ${VER} cannot prove lifecycle safety after PID record loss; select a recovery-capable target or use the manual upgrade procedure" ;;
   esac
 
   OLD_VERSION="$("$EXISTING_CLI" --version 2>/dev/null | awk '{print $NF}')" || OLD_VERSION=""

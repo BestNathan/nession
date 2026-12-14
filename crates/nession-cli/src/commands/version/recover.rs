@@ -19,8 +19,8 @@
 use super::{
     entry_status, recovery_decision, validate_provenance, RecoveryDecision, RECOVERABLE_ENTRIES,
 };
+use crate::lifecycle::discovery;
 use crate::lifecycle::lock::LifecycleLock;
-use crate::lifecycle::pid_file::{self, Component};
 use crate::versions;
 use anyhow::{bail, Context, Result};
 use std::path::Path;
@@ -51,22 +51,15 @@ pub fn run(version: String) -> Result<()> {
 
     // No recovery under a live writer, and no recovery beside another
     // lifecycle command. Both refusals leave everything untouched.
-    for component in [Component::Agent, Component::Server] {
-        if let Some((path, identity)) = pid_file::default_live(component)? {
-            bail!(
-                "{} is running (PID {}, state file {path}); recovery refuses to write \
-                 configuration/identity under a live component. Stop it first, then re-run.",
-                component.as_str(),
-                identity.pid
-            );
-        }
-    }
-    let Some(_lock) = LifecycleLock::try_acquire()? else {
+    let Some(lock) = LifecycleLock::try_acquire()? else {
         bail!(
             "another lifecycle command holds the lock; recovery refuses to race it. \
              Retry once it finishes."
         );
     };
+
+    lock.require_no_pending_install()?;
+    discovery::require_stopped(&lock)?;
 
     // Build the full plan before any write: one conflict refuses the whole run.
     let mut plan = Vec::new();

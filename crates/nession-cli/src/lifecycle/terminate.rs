@@ -1,28 +1,11 @@
-//! Verified termination shared by the Agent and Server `stop` commands.
-//!
-//! `stop` starts from an owned [`ProcessIdentity`] (#1016), never from a bare
-//! pid. The same proof must hold at the *second* signal: the graceful grace
-//! period runs for seconds, and a process that exits during it can have its pid
-//! reused before the timeout expires. Signalling the stale number then hits an
-//! unrelated process (#3232 F6).
-//!
-//! So SIGKILL is sent only after `pid_file::ownership` answers
-//! [`Ownership::Alive`] for the same state file one more time. A process that
-//! already exited, a reused pid, and an unreadable identity all leave the pid
-//! untouched. The ordinary timeout path is unchanged: a process that ignored
-//! SIGTERM and still owns the state file is force-killed.
-
-use crate::lifecycle::pid_file::{self, Component, Ownership, ProcessIdentity};
+//! Exact-instance graceful termination for direct Agent and Server processes.
+use crate::lifecycle::pid_file::{self, Component};
 use anyhow::{bail, Context, Result};
 use std::time::Duration;
 
-/// How long SIGTERM gets before the second identity check.
+/// Maximum time allowed for graceful shutdown.
 pub const GRACE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
-/// How long a force-killed process gets to disappear before it is reported as
-/// still running.
-const KILL_SETTLE: Duration = Duration::from_millis(500);
-
 fn label(component: Component) -> &'static str {
     match component {
         Component::Agent => "Agent",
@@ -30,295 +13,163 @@ fn label(component: Component) -> &'static str {
     }
 }
 
-/// Stop one process whose identity was verified by the caller.
-pub async fn stop_verified(
-    record_path: &str,
-    identity: &ProcessIdentity,
+/// Gracefully stop a uniquely identified, directly managed instance, holding
+/// the same lifecycle guard the caller will use for the next transition.
+pub async fn stop_owned(
+    lock: &super::lock::LifecycleLock,
+    state: &pid_file::StateFiles,
     component: Component,
+    replacement_listener: Option<&str>,
 ) -> Result<()> {
-    stop_verified_with_timeout(record_path, identity, component, GRACE_TIMEOUT).await
+    use super::discovery::{observe, Observation};
+
+    let Observation::Running(running) = observe(state, component)? else {
+        if let Some(address) = replacement_listener {
+            super::listener::check(address, None).await?;
+        }
+        pid_file::Inspection::of(state).clean_dead();
+        println!("{} is not running", label(component));
+        return Ok(());
+    };
+    let pid = running.identity.pid;
+    if running.managed {
+        bail!(
+            "{} PID {pid} is supervisor-managed; stop it through the supervisor first",
+            label(component)
+        );
+    }
+    if let Some(address) = replacement_listener {
+        super::listener::check(address, Some(&running)).await?;
+    }
+    stop_instance(lock, &running).await?;
+    match observe(state, component)? {
+        Observation::Stopped => {
+            if let Some(address) = replacement_listener {
+                super::listener::check(address, None).await?;
+            }
+            pid_file::Inspection::of(state).clean_dead();
+            println!("{} stopped successfully", label(component));
+            Ok(())
+        }
+        Observation::Running(next) => bail!(
+            "{} PID {} appeared while stopping PID {pid}; inspect supervision before retrying",
+            label(component),
+            next.identity.pid
+        ),
+    }
 }
 
-/// The grace period is injectable so cancellation and identity changes can be
-/// exercised without a five-second test.
-pub(crate) async fn stop_verified_with_timeout(
-    record_path: &str,
-    identity: &ProcessIdentity,
-    component: Component,
-    grace: Duration,
+/// TERM and bounded wait for a previously observed direct process. Callers
+/// must re-observe the installation and check the intended listener before
+/// starting a replacement. Supervisor-managed processes require the manager.
+pub async fn stop_instance(
+    lock: &super::lock::LifecycleLock,
+    running: &super::discovery::Running,
 ) -> Result<()> {
-    let label = label(component);
-    let pid = identity.pid;
-    println!("Stopping {} (PID {pid})...", label.to_lowercase());
-
-    signal(pid, Signal::Term).context("failed to send SIGTERM")?;
-
-    let deadline = std::time::Instant::now() + grace;
+    anyhow::ensure!(
+        !running.managed,
+        "direct signal refused for a supervisor-managed daemon"
+    );
+    let pid = running.identity.pid;
+    let instance = running
+        .identity
+        .instance
+        .as_ref()
+        .context("native process instance is missing")?;
+    let handle = ProcessSignal::open(pid)?;
+    let observed = super::discovery::observe_installation(lock, running.identity.kind)?;
+    anyhow::ensure!(
+        matches!(observed, super::discovery::Observation::Running(current)
+        if !current.managed && current.identity.pid == pid && current.identity.instance.as_ref() == Some(instance)),
+        "daemon scope or supervision changed before signalling PID {pid}"
+    );
+    let current = super::native::current_instance(pid)?;
+    if current.as_ref() != Some(instance)
+        || !super::native::executable(pid).is_ok_and(|path| {
+            path == running.executable
+                || path
+                    .as_os_str()
+                    .to_str()
+                    .and_then(|path| path.strip_suffix(" (deleted)"))
+                    .is_some_and(|path| std::path::Path::new(path) == running.executable)
+        })
+    {
+        bail!("PID {pid} changed since observation; refusing to signal it");
+    }
+    println!("Stopping {} (PID {pid})...", running.identity.kind.as_str());
+    handle.term()?;
+    let deadline = std::time::Instant::now() + GRACE_TIMEOUT;
     loop {
-        if !pid_file::is_process_running(pid) {
-            println!("{label} stopped successfully");
+        if super::native::current_instance(pid)?.as_ref() != Some(instance) {
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
-            break;
+            bail!("PID {pid} did not stop within the graceful deadline; inspect the process before retrying");
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
-
-    // The pid still answers, but that is not the claim that matters. Re-read
-    // the record and re-check the OS start time before the forceful signal.
-    match pid_file::ownership(record_path) {
-        Ok(Ownership::Alive(current)) if pid_file::same_instance(&current, identity) => {
-            println!("{label} didn't stop gracefully, sending SIGKILL...");
-            signal(pid, Signal::Kill).context("failed to send SIGKILL")?;
-        }
-        Ok(Ownership::Alive(current)) => {
-            println!(
-                "State file {record_path} now records a different instance (PID {}, started {}); \
-                 this stop was for PID {pid}, started {}; not sending SIGKILL.",
-                current.pid, current.started_at, identity.started_at
-            );
-            return Ok(());
-        }
-        Ok(Ownership::Reused(current)) => {
-            println!(
-                "PID {pid} now belongs to a different process (recorded start {}, expected {}); \
-                 not sending SIGKILL.",
-                current.started_at, identity.started_at
-            );
-            return Ok(());
-        }
-        Ok(Ownership::Stale(_)) => {
-            println!("{label} exited during the grace period; not sending SIGKILL");
-            return Ok(());
-        }
-        Err(error) => bail!(
-            "cannot re-verify that PID {pid} is still the recorded {label} before SIGKILL \
-             (state file {record_path}: {error}); refusing to signal it.\n\
-             Fix: inspect the process and the state file, then run `nession {} stop` again.",
-            component.as_str()
-        ),
-    }
-
-    tokio::time::sleep(KILL_SETTLE).await;
-
-    if !pid_file::is_process_running(pid) {
-        println!("{label} stopped (force killed)");
-        return Ok(());
-    }
-    match pid_file::ownership(record_path) {
-        Ok(Ownership::Alive(current)) if pid_file::same_instance(&current, identity) => {
-            bail!("Failed to stop {} process {pid}", component.as_str())
-        }
-        // The recorded instance is gone even though its old number now names
-        // something else: the stop succeeded, and the new holder was never
-        // signalled.
-        Ok(Ownership::Alive(_)) | Ok(Ownership::Reused(_)) | Ok(Ownership::Stale(_)) => {
-            println!("{label} stopped (force killed)");
-            Ok(())
-        }
-        Err(error) => bail!(
-            "sent SIGKILL to PID {pid} but cannot re-verify the result \
-             (state file {record_path}: {error}).\n\
-             Fix: inspect `ps -p {pid}` and the state file."
-        ),
-    }
 }
 
-/// The two signals this module sends. Named so the call sites read as the
-/// contract, and so non-Unix builds cannot silently skip the handling above.
-#[derive(Debug, Clone, Copy)]
-enum Signal {
-    Term,
-    Kill,
+struct ProcessSignal {
+    pid: u32,
+    #[cfg(target_os = "linux")]
+    pidfd: Option<std::os::fd::OwnedFd>,
+}
+
+impl ProcessSignal {
+    fn open(pid: u32) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::FromRawFd;
+            // SAFETY: pidfd_open takes a checked PID and reserved zero flags.
+            let native_pid = libc::pid_t::try_from(pid)?;
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, native_pid, 0u32) };
+            let pidfd = if fd >= 0 {
+                // SAFETY: the syscall returned an owned file descriptor.
+                Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(i32::try_from(fd)?) })
+            } else {
+                let error = std::io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ENOSYS) => None,
+                    _ => return Err(error).context("cannot pin daemon process for signaling"),
+                }
+            };
+            Ok(Self { pid, pidfd })
+        }
+        #[cfg(not(target_os = "linux"))]
+        Ok(Self { pid })
+    }
+
+    fn term(&self) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor pins one process; siginfo is optional.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd.as_raw_fd(),
+                    libc::SIGTERM,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0u32,
+                )
+            };
+            if rc < 0 {
+                return Err(std::io::Error::last_os_error())
+                    .context("cannot signal pinned process");
+            }
+            return Ok(());
+        }
+        signal(self.pid, nix::sys::signal::Signal::SIGTERM).context("cannot signal daemon")
+    }
 }
 
 #[cfg(unix)]
-fn signal(pid: u32, signal: Signal) -> Result<()> {
-    use nix::sys::signal::{kill, Signal as NixSignal};
-    use nix::unistd::Pid;
-
-    let signal = match signal {
-        Signal::Term => NixSignal::SIGTERM,
-        Signal::Kill => NixSignal::SIGKILL,
-    };
-    kill(Pid::from_raw(pid as i32), signal).map_err(Into::into)
+fn signal(pid: u32, signal: nix::sys::signal::Signal) -> Result<()> {
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid as i32), signal).map_err(Into::into)
 }
 
 #[cfg(not(unix))]
-fn signal(_pid: u32, _signal: Signal) -> Result<()> {
+fn signal(_pid: u32, _signal: nix::sys::signal::Signal) -> Result<()> {
     bail!("process signalling is only supported on Unix hosts")
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
-    use tempfile::TempDir;
-
-    /// A process that ignores SIGTERM, so the grace period genuinely expires.
-    ///
-    /// It is started through a short-lived shell and orphaned on purpose: a
-    /// direct child that is SIGKILLed stays a zombie until reaped, and a zombie
-    /// still answers `kill(pid, 0)` — the very liveness reading `stop` uses.
-    /// Production targets an orphaned daemon, so the test does too.
-    struct Stubborn {
-        pid: u32,
-    }
-
-    impl Stubborn {
-        fn spawn() -> std::io::Result<Self> {
-            let output = std::process::Command::new("sh")
-                .arg("-c")
-                .arg("(trap '' TERM; while :; do sleep 1; done) >/dev/null 2>&1 & echo $!")
-                .output()?;
-            if !output.status.success() {
-                return Err(std::io::Error::other(
-                    "the SIGTERM-ignoring helper shell failed",
-                ));
-            }
-            let pid = String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .parse::<u32>()
-                .map_err(|error| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("the helper shell reported no pid: {error}"),
-                    )
-                })?;
-            Ok(Self { pid })
-        }
-
-        fn pid(&self) -> u32 {
-            self.pid
-        }
-    }
-
-    impl Drop for Stubborn {
-        fn drop(&mut self) {
-            unsafe {
-                libc::kill(self.pid as i32, libc::SIGKILL);
-            }
-        }
-    }
-
-    fn identity(pid: u32) -> Result<ProcessIdentity> {
-        let mut identity = pid_file::ProcessIdentity::of_current_process(Component::Agent)?;
-        identity.pid = pid;
-        // The recorded start time is the child's, not this test process's.
-        identity.started_at = pid_file::start_time_of_pid(pid)
-            .ok_or_else(|| anyhow::anyhow!("the child has no readable start time"))?;
-        Ok(identity)
-    }
-
-    fn write_record(path: &Path, identity: &ProcessIdentity) -> std::io::Result<()> {
-        fs::write(
-            path,
-            format!(
-                "pid={}\nstarted_at={}\nkind={}\nversion={}\n",
-                identity.pid,
-                identity.started_at,
-                identity.kind.as_str(),
-                identity.release_version.as_deref().unwrap_or_default()
-            ),
-        )?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-    }
-
-    #[tokio::test]
-    async fn a_timeout_force_kills_the_same_recorded_process() {
-        let dir = TempDir::new().unwrap();
-        let record = dir.path().join("agent.pid");
-        let child = Stubborn::spawn().unwrap();
-        assert!(pid_file::is_process_running(child.pid()));
-        let identity = identity(child.pid()).unwrap();
-        write_record(&record, &identity).unwrap();
-
-        stop_verified_with_timeout(
-            record.to_str().unwrap(),
-            &identity,
-            Component::Agent,
-            Duration::from_millis(300),
-        )
-        .await
-        .expect("the still-owned process is force killed");
-
-        assert!(
-            !pid_file::is_process_running(child.pid()),
-            "the ordinary timeout must still terminate the original process"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_identity_change_before_sigkill_is_not_signalled() {
-        let dir = TempDir::new().unwrap();
-        let record = dir.path().join("agent.pid");
-        let child = Stubborn::spawn().unwrap();
-        let identity = identity(child.pid()).unwrap();
-        write_record(&record, &identity).unwrap();
-
-        // Make the record describe a different instance while the child keeps
-        // running: exactly what a reused pid looks like from `stop`'s side.
-        let mut reused = identity.clone();
-        reused.started_at = reused.started_at.saturating_add(60);
-        let path = record.to_str().unwrap().to_string();
-        let stop = tokio::spawn(async move {
-            stop_verified_with_timeout(
-                &path,
-                &identity,
-                Component::Agent,
-                Duration::from_millis(300),
-            )
-            .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        write_record(&record, &reused).unwrap();
-
-        stop.await
-            .expect("the stop task completed")
-            .expect("an identity mismatch is a safe no-op, not a failure");
-        assert!(
-            pid_file::is_process_running(child.pid()),
-            "a pid whose recorded identity changed must never be SIGKILLed"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unreadable_identity_refuses_sigkill() {
-        let dir = TempDir::new().unwrap();
-        let record = dir.path().join("agent.pid");
-        let child = Stubborn::spawn().unwrap();
-        let identity = identity(child.pid()).unwrap();
-        write_record(&record, &identity).unwrap();
-
-        let path = record.to_str().unwrap().to_string();
-        let stop = tokio::spawn(async move {
-            stop_verified_with_timeout(
-                &path,
-                &identity,
-                Component::Agent,
-                Duration::from_millis(300),
-            )
-            .await
-        });
-
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        fs::remove_file(&record).unwrap();
-
-        let error = stop
-            .await
-            .expect("the stop task completed")
-            .expect_err("an unverifiable identity must fail closed");
-        assert!(
-            error.to_string().contains("refusing to signal"),
-            "the error must name the refusal: {error}"
-        );
-        assert!(
-            pid_file::is_process_running(child.pid()),
-            "the process must survive when ownership cannot be re-proven"
-        );
-    }
 }
