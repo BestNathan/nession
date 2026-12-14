@@ -71,14 +71,15 @@ pub fn resolve(component: LogComponent, pid_file: Option<String>) -> Result<LogS
         LogComponent::Agent => pid_file::Component::Agent,
         LogComponent::Server => pid_file::Component::Server,
     };
-    let live = match read_only_state_files(&pid_file, state_component) {
-        Ok(files) => {
-            let inspection = pid_file::Inspection::of(&files);
-            inspection.live().map(|(record, identity)| LiveIdentity {
-                identity,
-                state_file: record.path.clone(),
-            })
-        }
+    use crate::lifecycle::discovery::{observe, Observation};
+    let live = match read_only_state_files(&pid_file, state_component)
+        .and_then(|files| observe(&files, state_component))
+    {
+        Ok(Observation::Running(running)) => Some(LiveIdentity {
+            identity: running.identity,
+            state_file: running.state_path,
+        }),
+        Ok(Observation::Stopped) => None,
         Err(error) => {
             pre_notes.push(format!(
                 "cannot inspect daemon state files ({error}); reading the selected home"
@@ -272,6 +273,9 @@ mod tests {
             release_version: None,
             log_dir: log_dir.map(ToString::to_string),
             home: home.map(ToString::to_string),
+            instance: None,
+            attempt: None,
+            serving: false,
         }
     }
 

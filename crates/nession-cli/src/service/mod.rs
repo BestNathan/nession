@@ -76,7 +76,9 @@ pub fn install_service(config_path: Option<String>, pid_file: Option<String>) ->
     // Pin the runtime directory only for the default location. An explicit
     // `--pid-file` remains authoritative and must not be forced through a
     // runtime root that may be unavailable in the service manager's environment.
-    let runtime_dir = if state.is_default_location() {
+    let pin_runtime = !cfg!(target_os = "macos")
+        || std::env::var_os(nession_common::paths::NESSION_RUNTIME_DIR_ENV).is_some();
+    let runtime_dir = if state.is_default_location() && pin_runtime {
         Some(absolute_path(&nession_common::paths::runtime_dir()?)?)
     } else {
         None
@@ -94,7 +96,12 @@ pub fn install_service(config_path: Option<String>, pid_file: Option<String>) ->
     // platform install hands this fact to the service manager decision: an
     // agent already running outside the manager (including a live pre-runtime
     // daemon) must not be duplicated.
-    let agent_running = !pid_file::Inspection::of(&state).live_records().is_empty();
+    let lock = crate::lifecycle::lock::LifecycleLock::acquire()?;
+    lock.require_no_pending_install()?;
+    let agent_running = matches!(
+        crate::lifecycle::discovery::observe(&state, pid_file::Component::Agent)?,
+        crate::lifecycle::discovery::Observation::Running(_)
+    );
 
     let outcome = install_platform(
         &config_path_str,
@@ -103,6 +110,7 @@ pub fn install_service(config_path: Option<String>, pid_file: Option<String>) ->
         nession_home.as_deref(),
         runtime_dir.as_deref(),
         agent_running,
+        lock,
     )?;
 
     println!("Autostart service installed.");
@@ -323,7 +331,7 @@ pub fn guard_agent_lifecycle(
     }
     let managed = managed_agent();
     let targets_this_state = match managed.pid_file.as_deref() {
-        Some(pinned) => Path::new(pinned) == Path::new(&state.current),
+        Some(pinned) => state.targets_service_pin(Path::new(pinned))?,
         None => pid_file::matches_default_agent_state_path(&state.current),
     };
     match decide_managed_agent(action, managed.state, targets_this_state) {
@@ -495,6 +503,12 @@ fn managed_agent_platform() -> ManagedAgent {
         .unwrap_or(false);
     let content = unit_path.and_then(|path| fs::read_to_string(path).ok());
     let pid_file = content.as_deref().and_then(systemd_unit_pid_file);
+    if !installed {
+        return ManagedAgent {
+            state: ManagedAgentState::NotInstalled,
+            pid_file: None,
+        };
+    }
     let state = match systemd_active_state() {
         Ok(state) if systemd_state_is_managed(&state) => ManagedAgentState::Running,
         Ok(_) if installed => ManagedAgentState::Installed,
@@ -526,6 +540,12 @@ fn managed_agent_platform() -> ManagedAgent {
         .unwrap_or(false);
     let content = plist_path.and_then(|path| fs::read_to_string(path).ok());
     let pid_file = content.as_deref().and_then(plist_pid_file);
+    if !installed {
+        return ManagedAgent {
+            state: ManagedAgentState::NotInstalled,
+            pid_file: None,
+        };
+    }
     let state = match launchd_job_state() {
         Ok(LaunchdJobState::Running) => ManagedAgentState::Running,
         Ok(_) if installed => ManagedAgentState::Installed,
@@ -652,6 +672,7 @@ fn install_platform(
     nession_home: Option<&str>,
     runtime_dir: Option<&str>,
     agent_running: bool,
+    lock: crate::lifecycle::lock::LifecycleLock,
 ) -> Result<InstallOutcome> {
     let unit_dir = systemd_user_unit_dir()?;
     fs::create_dir_all(&unit_dir).with_context(|| {
@@ -668,6 +689,9 @@ fn install_platform(
 
     fs::write(&unit_path, &unit_content)
         .with_context(|| format!("failed to write systemd unit: {}", unit_path.display()))?;
+    // The registration now blocks unmanaged starts. A manager-started child
+    // must be able to acquire lifecycle exclusion while we wait for readiness.
+    drop(lock);
 
     run_cmd("systemctl", &["--user", "daemon-reload"])
         .context("failed to reload systemd user units")?;
@@ -831,6 +855,7 @@ fn install_platform(
     nession_home: Option<&str>,
     runtime_dir: Option<&str>,
     agent_running: bool,
+    lock: crate::lifecycle::lock::LifecycleLock,
 ) -> Result<InstallOutcome> {
     let agents_dir = launchd_agents_dir()?;
     fs::create_dir_all(&agents_dir).with_context(|| {
@@ -858,6 +883,7 @@ fn install_platform(
 
     fs::write(&plist_path, &plist_content)
         .with_context(|| format!("failed to write launchd plist: {}", plist_path.display()))?;
+    drop(lock);
 
     // Clear a disabled override left by `uninstall-service`, otherwise launchd
     // refuses to load the reinstalled job.
@@ -1098,6 +1124,7 @@ fn install_platform(
     _nession_home: Option<&str>,
     _runtime_dir: Option<&str>,
     _agent_running: bool,
+    _lock: crate::lifecycle::lock::LifecycleLock,
 ) -> Result<InstallOutcome> {
     anyhow::bail!(
         "install-service is not supported on this platform.\n\
