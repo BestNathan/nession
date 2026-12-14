@@ -88,6 +88,11 @@ test exercises are removed in a sequenced follow-up after the #5231
 `ci-quality.yml` rewrite rebases, so the two lanes do not edit the same files
 twice. Removing that dead module changes no live behavior.
 
+`receipt-order` is no longer produced for new candidates: #5231 retired the
+standalone native receipt prerequisite, and its classifier test now asserts
+that re-adding `native-macos-check` is not auto-classified. The class name
+remains readable so historical Registry records keep validating.
+
 ## Retained read-only history
 
 The `quality-policy-state` branch and its historical GitHub runs/artifacts

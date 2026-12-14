@@ -161,21 +161,26 @@ records the selected IDs, reasons, profile membership and required capabilities.
 Quality includes the Rust and Tooling suites and the three CI profiles for Web,
 Workflow and Instruction. Native macOS qualification is owned by the
 `quality-native` suite, consumed by the release lane and exercised by the
-protected preflight; the legacy `ci-quality.yml` inline native lane remains
-until the #5231 cutover. These preserve the original directly invoked
+protected preflight. #5231 removed the legacy `ci-quality.yml` inline native
+job; the six former inline obligations are now authenticated through their
+canonical Gate receipts plus workflow-owned artifact transport. These preserve the original directly invoked
 Web negative fixtures, Acceptance checks, pinned Actionlint, controller/Store negatives, repository analytics, WS runtime baseline and Darwin arm64 native qualification (`native-macos-compile`, `native-macos-process-discovery`, `native-macos-process-stress`, `native-macos-runtime`). The workflow uses the plan to
 prepare execution environments and the running Gate uses its usual exit
 contract. The artifact records the base, head, policy SHA, run, attempt and
-digest. The receipt verifier checks GitHub job and step outcomes against each
-selected ID before the protected aggregate can succeed.
+digest. The unified receipt verifier maps each retired inline obligation to
+its planned Gate job and artifact before the protected aggregate can succeed,
+and the five family jobs are receipt-only compatibility projections for the
+stable status names.
 
 The WS baseline, native runtime, analytics, workflow assertions and Web dist
-have independent producer inputs in `scripts/ci/quality-producers.mjs`. Coverage,
+have independent producer inputs in `scripts/ci/quality-producers.mjs`; during
+the bounded compatibility window those planner outputs remain a read-only
+projection of the Gate decisions. Coverage,
 Web dist source attestation and downstream release evidence retain their own
 verification rules. The legacy scope API projects the same Gate decisions for
 callers which consume applicability flags. New Gate input declarations belong
 beside the Gate. The [dependency audit](dependency-audit.md) records the
-current consumer inventory.
+post-cutover consumer inventory.
 
 ### Inspecting a proposed Quality policy
 
