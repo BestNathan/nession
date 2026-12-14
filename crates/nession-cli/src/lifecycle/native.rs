@@ -182,22 +182,30 @@ mod platform {
         Ok(bytes)
     }
 
-    pub fn inspect(pid: u32, executable: PathBuf) -> Result<Launch> {
+    pub fn argv(pid: u32) -> Result<Vec<String>> {
         let arguments = bounded_read(format!("/proc/{pid}/cmdline"))?;
-        let argv = arguments
+        Ok(arguments
             .strip_suffix(&[0])
             .unwrap_or(&arguments)
-            .split(|byte| *byte == 0);
-        let argv = argv
+            .split(|byte| *byte == 0)
             .map(|arg| String::from_utf8_lossy(arg).into_owned())
-            .collect();
+            .collect())
+    }
+
+    pub fn inspect(process: &Process, executable: PathBuf) -> Result<Launch> {
+        let pid = process.pid;
+        let argv = argv(pid)?;
         let environment = bounded_read(format!("/proc/{pid}/environ"))?;
         let mut result = super::launch(executable, argv, &environment);
         let cgroup = fs::read_to_string(format!("/proc/{pid}/cgroup"))?;
-        result.managed |= cgroup.lines().any(|line| {
-            line.split('/')
-                .any(|part| part.ends_with(".service") && !part.starts_with("user@"))
-        });
+        // Jobs such as Actions run an entire developer session inside a
+        // runner service cgroup. Membership there identifies the host of the
+        // session, not the supervisor of each daemon started by the session.
+        result.managed |= super::nession_service_cgroup(&cgroup)
+            || (!result.background
+                && self::executable(process.parent)
+                    .ok()
+                    .is_some_and(|parent| parent.ends_with("systemd")));
         Ok(result)
     }
 }
@@ -372,8 +380,8 @@ mod platform {
         Ok(buffer)
     }
 
-    pub fn inspect(pid: u32, executable: PathBuf) -> Result<Launch> {
-        let buffer = arguments(pid)?;
+    pub fn inspect(process: &Process, executable: PathBuf) -> Result<Launch> {
+        let buffer = arguments(process.pid)?;
         let bytes = buffer.as_slice();
         let count = i32::from_ne_bytes(
             bytes
@@ -428,14 +436,45 @@ mod platform {
     pub fn executable(_: u32) -> Result<PathBuf> {
         anyhow::bail!("native process discovery is unsupported")
     }
-    pub fn inspect(_: u32, _: PathBuf) -> Result<Launch> {
+    pub fn inspect(_: &Process, _: PathBuf) -> Result<Launch> {
         anyhow::bail!("native process discovery is unsupported")
     }
 }
+
+#[cfg(any(test, target_os = "linux"))]
+fn nession_service_cgroup(cgroups: &str) -> bool {
+    cgroups.lines().any(|line| {
+        line.split('/').any(|part| {
+            matches!(
+                part,
+                "nession-agent.service" | "nession-server.service" | "nession.service"
+            )
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub use platform::argv;
 
 pub use platform::{boot, executable, inspect, pids, process};
 
 pub fn current_instance(pid: u32) -> Result<Option<Instance>> {
     ensure!((1..=i32::MAX as u32).contains(&pid), "invalid process id");
     Ok(process(pid, &boot()?)?.map(|process| process.instance))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_runner_service_cgroup_is_not_daemon_supervision() {
+        assert!(!super::nession_service_cgroup(
+            "0::/system.slice/actions.runner.example.service"
+        ));
+        assert!(!super::nession_service_cgroup(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/run.scope"
+        ));
+        assert!(super::nession_service_cgroup(
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/nession-agent.service"
+        ));
+    }
 }

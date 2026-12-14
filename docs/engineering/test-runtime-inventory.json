@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2108,
-    "references": 1292,
+    "entries": 2114,
+    "references": 1298,
     "unresolved": 0
   },
   "crates": [
@@ -986,10 +986,22 @@
       "line": 10
     },
     {
+      "file": "crates/nession-cli/src/lifecycle/discovery.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 441
+    },
+    {
       "file": "crates/nession-cli/src/lifecycle/lock.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 372
+    },
+    {
+      "file": "crates/nession-cli/src/lifecycle/native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 466
     },
     {
       "file": "crates/nession-cli/src/lifecycle/pid_file.rs",
@@ -7857,6 +7869,26 @@
     },
     {
       "file": "e2e/acceptance/cases/5029/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-05/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -19521,6 +19553,60 @@
       "disposition": "case-explicit-child",
       "reference": "const output = execFileSync('node', ['--test', 'scripts/issue-environment-admission.test.mjs'], {",
       "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-02/verify.cjs",
+      "line": 20,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-owned-root",
+      "reference": "execFileSync('tmux', ['-S', f.socket, ...args], { env: f.env, encoding: 'utf8', timeout: 10_000 });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-02/verify.cjs",
+      "line": 71,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-03/verify.cjs",
+      "line": 71,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "try { await reap(children); } finally { fs.rmSync(root, { recursive: true, force: true }); }",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-04/verify.cjs",
+      "line": 29,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-owned-root",
+      "reference": "const spoof = spawn('sleep', ['180'], { env, argv0: 'nession', stdio: 'ignore' });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-04/verify.cjs",
+      "line": 110,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/5086/SC-05/verify.cjs",
+      "line": 124,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
       "file": "e2e/acceptance/cases/5193/SC-04/verify.cjs",

@@ -45,10 +45,59 @@ fn executable_role(path: &Path, argv: &[String], component: Component) -> bool {
             crate::versions::lifecycle_command(&args).is_some_and(|(family, action)| {
                 family == component.as_str()
                     && matches!(action.as_str(), "start" | "restart")
-                    && argv.iter().any(|arg| arg == "--foreground")
+                    && argv
+                        .iter()
+                        .any(|arg| matches!(arg.as_str(), "-f" | "--foreground"))
             })
         }
         _ => false,
+    }
+}
+
+// Linux cmdline can still be read when executable/environment inspection
+// races a short-lived command. Exclude proven CLI helpers only. A possible
+// daemon, unreadable argv, or an existing identity still fails closed.
+fn other_cli_command(process: &native::Process, component: Component) -> bool {
+    #[cfg(target_os = "linux")]
+    if process.name == "nession" {
+        return native::argv(process.pid).is_ok_and(|argv| {
+            argv.len() > 1
+                && argv
+                    .first()
+                    .is_some_and(|entry| Path::new(entry).ends_with("nession"))
+                && !executable_role(Path::new("nession"), &argv, component)
+        });
+    }
+    let _ = (process, component);
+    false
+}
+
+// procfs can deny access while a short-lived command is exiting or between
+// exec and establishment of its credentials. Retry only for the same kernel
+// instance. A stable permission failure remains unknown.
+fn inspect_instance<T>(
+    candidate: &native::Process,
+    boot: &str,
+    mut read: impl FnMut() -> Result<T>,
+) -> Result<Option<T>> {
+    let same_instance = || -> Result<bool> {
+        Ok(native::process(candidate.pid, boot)?
+            .is_some_and(|observed| observed.instance == candidate.instance))
+    };
+    match read() {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if !same_instance()? => Ok(None),
+        Err(_) => {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            if !same_instance()? {
+                return Ok(None);
+            }
+            match read() {
+                Ok(value) => Ok(Some(value)),
+                Err(_) if !same_instance()? => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
     }
 }
 
@@ -199,17 +248,26 @@ fn observe_inner(
         {
             continue;
         }
-        let executable = match native::executable(pid) {
-            Ok(path) => path,
-            Err(_)
-                if (known_name(&process.name) || record.is_some())
-                    && native::process(pid, &boot)?
-                        .is_some_and(|current| current.instance == process.instance) =>
-            {
-                bail!(
+        if record.is_none() && other_cli_command(&process, component) {
+            continue;
+        }
+        let candidate_name = known_name(&process.name) || record.is_some();
+        let executable = if candidate_name {
+            inspect_instance(&process, &boot, || native::executable(pid))
+        } else {
+            native::executable(pid).map(Some)
+        };
+        let executable = match executable {
+            Ok(Some(path)) => path,
+            Ok(None) => continue,
+            Err(_) if record.is_none() && other_cli_command(&process, component) => continue,
+            Err(error) if candidate_name => {
+                return Err(error).with_context(|| {
+                    format!(
                     "cannot inspect executable for {} candidate PID {pid}; check process ownership",
                     component.as_str()
-                );
+                )
+                });
             }
             Err(_) => continue,
         };
@@ -228,10 +286,10 @@ fn observe_inner(
             continue;
         }
         let proven_executable = executable_provenance(&anchor, &install, &cli, &executable);
-        let launch = match native::inspect(pid, executable) {
-            Ok(launch) => launch,
-            Err(_) if !native::process(pid, &boot)?.is_some_and(|current| current.instance == process.instance) => continue,
-            Err(_) if !proven_executable && record.is_none() => continue,
+        let launch = match inspect_instance(&process, &boot, || native::inspect(&process, executable.clone())) {
+            Ok(Some(launch)) => launch,
+            Ok(None) => continue,
+            Err(_) if record.is_none() && (!proven_executable || other_cli_command(&process, component)) => continue,
             Err(error) => bail!("cannot inspect launch scope for {} candidate PID {pid}: {error}; check process ownership", component.as_str()),
         };
         if !executable_role(&launch.executable, &launch.argv, component) {
@@ -378,4 +436,33 @@ pub fn require_stopped(lock: &super::lock::LifecycleLock) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{executable_role, Component};
+    use std::path::Path;
+
+    #[test]
+    fn foreground_short_and_long_flags_are_lifecycle_candidates() {
+        for flag in ["-f", "--foreground"] {
+            let argv = ["nession", "agent", "start", flag].map(str::to_owned);
+            assert!(executable_role(
+                Path::new("nession"),
+                &argv,
+                Component::Agent
+            ));
+            assert!(!executable_role(
+                Path::new("nession"),
+                &argv,
+                Component::Server
+            ));
+        }
+        let argv = ["nession", "agent", "status"].map(str::to_owned);
+        assert!(!executable_role(
+            Path::new("nession"),
+            &argv,
+            Component::Agent
+        ));
+    }
 }
