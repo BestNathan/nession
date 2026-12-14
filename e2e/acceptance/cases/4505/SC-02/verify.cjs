@@ -26,8 +26,6 @@ run(({ evidence }) => {
       '--test',
       'integration',
       'runtime_telemetry::sc02_isolated_server_and_agent_loopback_otlp_and_collector_fault_injection',
-      '--exact',
-      '--nocapture',
     ],
     600_000,
   );
