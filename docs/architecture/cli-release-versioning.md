@@ -423,7 +423,7 @@ The #5178 service transaction owns upgrade consent and the original topology's
 restart recipes. It must record intent before calling
 `terminate::stop_instance(&lock, &running)` for a direct daemon. This primitive
 sends TERM and waits a bounded interval. The transaction then observes both
-roles again and calls `listener::check` for its validated listen addresses.
+roles again and calls `listener::wait_released` for its validated listen addresses.
 Manager-owned or unreproducible launches require a separate, validated restart
 recipe. The installer may reuse the startup descriptor handoff and attempt
 readiness check when implementing journal-bound candidate activation. A PID

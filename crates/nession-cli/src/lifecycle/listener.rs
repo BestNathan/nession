@@ -6,6 +6,10 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 #[cfg(target_os = "linux")]
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+#[derive(Debug, thiserror::Error)]
+#[error("foreign or unproven listener occupies {0}; inspect the listener before retrying")]
+struct Occupied(SocketAddr);
+
 fn available(address: SocketAddr) -> std::io::Result<bool> {
     let socket = socket2::Socket::new(
         socket2::Domain::for_address(address),
@@ -37,9 +41,7 @@ pub async fn check(address: &str, owner: Option<&Running>) -> Result<()> {
                         return Ok(());
                     }
                 }
-                conflict = Some(anyhow::anyhow!(
-                    "foreign or unproven listener occupies {address}; inspect the listener before retrying"
-                ));
+                conflict = Some(Occupied(address).into());
             }
             Err(error) => {
                 conflict = Some(
@@ -51,6 +53,19 @@ pub async fn check(address: &str, owner: Option<&Running>) -> Result<()> {
     }
     Err(conflict
         .unwrap_or_else(|| anyhow::anyhow!("daemon listen address resolved to no endpoints")))
+}
+
+/// Wait briefly for the OS to release a stopped instance's listener.
+pub async fn wait_released(address: &str) -> Result<()> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match check(address, None).await {
+            Err(error) if error.is::<Occupied>() && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 fn overlaps(bound: IpAddr, requested: IpAddr) -> bool {

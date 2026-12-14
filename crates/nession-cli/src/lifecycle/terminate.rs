@@ -45,7 +45,7 @@ pub async fn stop_owned(
     match observe(state, component)? {
         Observation::Stopped => {
             if let Some(address) = replacement_listener {
-                super::listener::check(address, None).await?;
+                super::listener::wait_released(address).await?;
             }
             pid_file::Inspection::of(state).clean_dead();
             println!("{} stopped successfully", label(component));
