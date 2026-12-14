@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   attestDeployment, declaredImage, deploymentIdentityRoute, issueEnvironmentOverlayPath,
   parseEnvironmentContract, requiredRolesForEnvironment,
@@ -36,6 +37,30 @@ const artifact = { id: 8, name: artifactName(config), expired: false, size_in_by
 const jobs = { total_count: 1, jobs: [{ name: 'publish', run_id: 7, run_attempt: 2,
   conclusion: 'success', status: 'completed', steps: [{ name: 'Upload authenticated snapshot provenance',
     conclusion: 'success', status: 'completed' }] }] };
+const firstPartyCallerHead = 'c'.repeat(40);
+const firstPartyProvenance = (overrides = {}) => ({
+  schema_version: 1,
+  kind: 'nession_first_party_dispatch_source',
+  repository,
+  caller_run_id: 5000,
+  caller_run_attempt: 1,
+  caller_workflow_id: 66,
+  caller_head_sha: firstPartyCallerHead,
+  source_run_id: 4900,
+  source_run_attempt: 1,
+  source_workflow_id: 77,
+  source_event: 'push',
+  source_head_branch: 'main',
+  source_head_sha: policy,
+  source_workflow_name: 'E2E / Staging Lanes',
+  source_workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+  source_job: 'admit',
+  source_dispatch_steps: [
+    'Refresh stale lane attestations',
+    'Revalidate Staging after trusted identity verifier changes',
+  ],
+  ...overrides,
+});
 
 test('full source and config are part of the artifact identity', () => {
   assert.throws(() => buildIdentity(source.slice(0, 7), '96', '14'));
@@ -169,29 +194,8 @@ test('Issue Identity selects a dedicated route only for a pinned protected dispa
 });
 
 test('first-party shared-staging dispatch requires authenticated canonical provenance only', () => {
-  const callerHead = 'c'.repeat(40);
-  const provenance = {
-    schema_version: 1,
-    kind: 'nession_first_party_dispatch_source',
-    repository,
-    caller_run_id: 5000,
-    caller_run_attempt: 1,
-    caller_workflow_id: 66,
-    caller_head_sha: callerHead,
-    source_run_id: 4900,
-    source_run_attempt: 1,
-    source_workflow_id: 77,
-    source_event: 'push',
-    source_head_branch: 'main',
-    source_head_sha: policy,
-    source_workflow_name: 'E2E / Staging Lanes',
-    source_workflow_path: '.github/workflows/e2e-staging-lanes.yml',
-    source_job: 'admit',
-    source_dispatch_steps: [
-      'Refresh stale lane attestations',
-      'Revalidate Staging after trusted identity verifier changes',
-    ],
-  };
+  const callerHead = firstPartyCallerHead;
+  const provenance = firstPartyProvenance();
   const dispatch = {
     ENVIRONMENT: 'staging',
     EXPECTED_GITOPS: policy,
@@ -260,6 +264,88 @@ test('first-party shared-staging dispatch requires authenticated canonical prove
     ENVIRONMENT: 'staging', EXPECTED_GITOPS: policy, GITHUB_EVENT_NAME: 'workflow_dispatch',
     GITHUB_RUN_ATTEMPT: '1', GITHUB_TRIGGERING_ACTOR: 'BestNathan',
   }), { mode: 'legacy', overlay_path: 'environments/staging/nession/kustomization.yaml' });
+});
+
+test('first-party read-only snapshot commands require the authenticated Deploy / Identity context', () => {
+  const script = fileURLToPath(new URL('./snapshot-provenance.mjs', import.meta.url));
+  const baseEnv = {
+    PATH: process.env.PATH ?? '',
+    GITHUB_REPOSITORY: repository,
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '5000',
+    GITHUB_SHA: firstPartyCallerHead,
+    GITHUB_WORKFLOW_REF: repository + '/.github/workflows/deploy-identity.yml@refs/heads/main',
+    GITHUB_ACTOR_ID: '41898282',
+    GITHUB_ACTOR: 'github-actions[bot]',
+    GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]',
+    PROVENANCE_RUN_ID: '4900',
+    PROVENANCE_RUN_ATTEMPT: '1',
+    DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance()),
+    SNAPSHOT_FIRST_PARTY_READ_ONLY: 'true',
+  };
+  const run = (args, overrides = {}) => spawnSync(process.execPath, [script, ...args], {
+    encoding: 'utf8', env: { ...baseEnv, ...overrides },
+  });
+  // The authenticated route may reach only read-only argument validation.
+  for (const args of [
+    ['read', '0', '/unused/snapshot', firstPartyCallerHead],
+    ['read-components', '/unused/components', firstPartyCallerHead, 'bad'],
+  ]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /invalid manifest artifact ID|invalid component artifact assignment/);
+    assert.doesNotMatch(result.stderr, /owner-authorized main dispatch/);
+  }
+  // Snapshot creation and mirroring keep their owner/Issue-only boundaries.
+  for (const args of [
+    ['prepare', source, '96', '14', '/unused/build.json'],
+    ['emit', '/unused/build.json', '/unused/images.json', '/unused/out.json'],
+    ['mirror', '/unused/snapshot', '/unused/out.json'],
+  ]) {
+    const result = run(args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /snapshot requires an owner-authorized main dispatch/);
+  }
+  for (const override of [
+    { SNAPSHOT_FIRST_PARTY_READ_ONLY: '' },
+    { SNAPSHOT_FIRST_PARTY_READ_ONLY: 'false' },
+    { GITHUB_REPOSITORY: 'attacker/nession' },
+    { GITHUB_REF: 'refs/heads/staging' },
+    { GITHUB_EVENT_NAME: 'push' },
+    { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_RUN_ID: '5001' },
+    { GITHUB_SHA: 'd'.repeat(40) },
+    { GITHUB_WORKFLOW_REF: repository + '/.github/workflows/deploy-manual.yml@refs/heads/main' },
+    { GITHUB_ACTOR_ID: '26139217' },
+    { GITHUB_ACTOR: 'BestNathan' },
+    { GITHUB_TRIGGERING_ACTOR: 'BestNathan' },
+    { PROVENANCE_RUN_ID: '' },
+    { PROVENANCE_RUN_ATTEMPT: '2' },
+    { PROVENANCE_RUN_ID: '4901' },
+    { DISPATCH_PROVENANCE: '' },
+    { DISPATCH_PROVENANCE: '{' },
+    { DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance({ source_workflow_name: 'Other' })) },
+    { DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance({ source_workflow_path: '.github/workflows/other.yml' })) },
+    { DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance({ source_job: 'other' })) },
+    { DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance({ source_dispatch_steps: ['Other step'] })) },
+    { DISPATCH_PROVENANCE: JSON.stringify(firstPartyProvenance({ caller_run_id: 5001 })) },
+  ]) {
+    const result = run(['read', '0', '/unused/snapshot', firstPartyCallerHead], override);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /snapshot requires an owner-authorized main dispatch/);
+  }
+  // The existing owner-authorized manual read route is unchanged.
+  const owner = run(['read', '0', '/unused/snapshot', firstPartyCallerHead], {
+    GITHUB_ACTOR_ID: '26139217', GITHUB_ACTOR: 'BestNathan',
+    GITHUB_TRIGGERING_ACTOR: 'BestNathan', SNAPSHOT_FIRST_PARTY_READ_ONLY: '',
+    PROVENANCE_RUN_ID: '', PROVENANCE_RUN_ATTEMPT: '', DISPATCH_PROVENANCE: '',
+    GITHUB_WORKFLOW_REF: repository + '/.github/workflows/deploy-manual.yml@refs/heads/main',
+  });
+  assert.equal(owner.status, 1);
+  assert.match(owner.stderr, /invalid manifest artifact ID/);
+  assert.doesNotMatch(owner.stderr, /owner-authorized main dispatch/);
 });
 
 test('an additional registered Issue slot uses only its own topology and native Run source', () => {

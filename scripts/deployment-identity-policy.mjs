@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 import { lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
-import { validateFirstPartyDispatchSource } from './deployment-identity-trigger.mjs';
+import { validateFirstPartyDispatchSource } from './deployment-identity-dispatch.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;

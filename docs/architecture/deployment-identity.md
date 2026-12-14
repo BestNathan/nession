@@ -221,7 +221,11 @@ re-reads the caller and source runs, source job, and dispatch step through
 GitHub's API before accepting the `first-party-snapshot` route. The route is
 limited to `staging` snapshots, rejects Issue/allocation inputs, and denies
 non-canonical workflows, wrong branches/events/refs, mismatched run identities,
-and missing or malformed provenance. Owner manual routes, Issue routes,
+and missing or malformed provenance. `scripts/ci/snapshot-provenance.mjs`
+accepts this first-party context only for read-only `read` and
+`read-components` after the policy selects `first-party-snapshot`; snapshot
+creation (`prepare`/`emit`), `mirror`, and owner/Issue routes retain their
+existing authorization boundaries. Owner manual routes, Issue routes,
 `staging-01`, and production boundaries are unchanged. This dispatch is
 read-only observation; it never deploys or expands the identity boundary.
 
