@@ -168,6 +168,100 @@ test('Issue Identity selects a dedicated route only for a pinned protected dispa
     { mode: 'legacy', overlay_path: 'environments/staging/nession/kustomization.yaml' });
 });
 
+test('first-party shared-staging dispatch requires authenticated canonical provenance only', () => {
+  const callerHead = 'c'.repeat(40);
+  const provenance = {
+    schema_version: 1,
+    kind: 'nession_first_party_dispatch_source',
+    repository,
+    caller_run_id: 5000,
+    caller_run_attempt: 1,
+    caller_workflow_id: 66,
+    caller_head_sha: callerHead,
+    source_run_id: 4900,
+    source_run_attempt: 1,
+    source_workflow_id: 77,
+    source_event: 'push',
+    source_head_branch: 'main',
+    source_head_sha: policy,
+    source_workflow_name: 'E2E / Staging Lanes',
+    source_workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+    source_job: 'admit',
+    source_dispatch_steps: [
+      'Refresh stale lane attestations',
+      'Revalidate Staging after trusted identity verifier changes',
+    ],
+  };
+  const dispatch = {
+    ENVIRONMENT: 'staging',
+    EXPECTED_GITOPS: policy,
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_RUN_ID: '5000',
+    GITHUB_SHA: callerHead,
+    GITHUB_ACTOR_ID: '41898282',
+    GITHUB_ACTOR: 'github-actions[bot]',
+    GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]',
+    PROVENANCE_RUN_ID: '4900',
+    PROVENANCE_RUN_ATTEMPT: '1',
+    DISPATCH_PROVENANCE: JSON.stringify(provenance),
+  };
+  assert.deepEqual(deploymentIdentityRoute(dispatch), {
+    mode: 'first-party-snapshot',
+    overlay_path: 'environments/staging/nession/kustomization.yaml',
+  });
+  const modified = (mutate) => {
+    const copy = structuredClone(provenance);
+    mutate(copy);
+    return { ...dispatch, DISPATCH_PROVENANCE: JSON.stringify(copy) };
+  };
+  for (const bad of [
+    { ENVIRONMENT: 'staging-01' }, { ENVIRONMENT: 'production' },
+    { EXPECTED_GITOPS: '' }, { EXPECTED_GITOPS: policy.slice(1) },
+    { GITHUB_EVENT_NAME: 'workflow_run' }, { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_ACTOR_ID: '26139217' }, { GITHUB_ACTOR: 'BestNathan' },
+    { GITHUB_TRIGGERING_ACTOR: 'BestNathan' }, { GITHUB_RUN_ID: '5001' },
+    { GITHUB_SHA: 'd'.repeat(40) }, { PROVENANCE_RUN_ID: '' },
+    { PROVENANCE_RUN_ATTEMPT: '' }, { PROVENANCE_RUN_ID: '4901' },
+    { PROVENANCE_RUN_ATTEMPT: '2' }, { DISPATCH_PROVENANCE: '' },
+    { DISPATCH_PROVENANCE: '{' }, { ISSUE_NUMBER: '5029' },
+    { SOURCE_COMMENT_ID: '90' }, { ALLOCATION_ID: '12345678-1234-4abc-8234-123456789abc' },
+  ]) {
+    assert.throws(() => deploymentIdentityRoute({ ...dispatch, ...bad }),
+      /first-party|untrusted first-party|Identity requires an exact GitOps revision/);
+  }
+  for (const mutate of [
+    (copy) => { copy.kind = 'other'; },
+    (copy) => { copy.repository = 'attacker/nession'; },
+    (copy) => { copy.caller_run_attempt = 2; },
+    (copy) => { copy.caller_workflow_id = 0; },
+    (copy) => { copy.caller_head_sha = 'd'.repeat(40); },
+    (copy) => { copy.source_run_id = 0; },
+    (copy) => { copy.source_run_attempt = 0; },
+    (copy) => { copy.source_workflow_id = 0; },
+    (copy) => { copy.source_event = 'pull_request'; },
+    (copy) => { copy.source_head_branch = 'staging'; },
+    (copy) => { copy.source_head_sha = 'not-a-sha'; },
+    (copy) => { copy.source_workflow_name = 'Other'; },
+    (copy) => { copy.source_workflow_path = '.github/workflows/other.yml'; },
+    (copy) => { copy.source_job = 'other'; },
+    (copy) => { copy.source_dispatch_steps = []; },
+    (copy) => { copy.source_dispatch_steps = ['Other step']; },
+    (copy) => { copy.source_dispatch_steps = ['Refresh stale lane attestations', 'Refresh stale lane attestations']; },
+    (copy) => { copy.caller_run_id = 5001; },
+    (copy) => { delete copy.schema_version; },
+  ]) {
+    assert.throws(() => deploymentIdentityRoute(modified(mutate)), /first-party dispatch provenance/);
+  }
+  assert.throws(() => deploymentIdentityRoute({
+    ...dispatch, PROVENANCE_RUN_ID: '', PROVENANCE_RUN_ATTEMPT: '', DISPATCH_PROVENANCE: '',
+  }), /automated Identity dispatch requires authenticated first-party provenance/);
+  assert.deepEqual(deploymentIdentityRoute({
+    ENVIRONMENT: 'staging', EXPECTED_GITOPS: policy, GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_RUN_ATTEMPT: '1', GITHUB_TRIGGERING_ACTOR: 'BestNathan',
+  }), { mode: 'legacy', overlay_path: 'environments/staging/nession/kustomization.yaml' });
+});
+
 test('an additional registered Issue slot uses only its own topology and native Run source', () => {
   const topology = {
     environment_id: 'staging-02', namespace: 'nession', name_suffix: '-staging-02-isolated',

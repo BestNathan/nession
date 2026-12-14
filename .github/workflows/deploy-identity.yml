@@ -40,6 +40,12 @@ on:
       allocation_id:
         description: Exact allocation pinned by the Issue writer
         type: string
+      provenance_run_id:
+        description: Canonical E2E / Staging Lanes run dispatching read-only shared-staging observation
+        type: string
+      provenance_run_attempt:
+        description: Exact attempt of the dispatching E2E / Staging Lanes run
+        type: string
 
 permissions:
   contents: read
@@ -95,6 +101,22 @@ jobs:
         with:
           node-version: '24'
 
+      - name: Authenticate first-party workflow dispatch provenance
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_RUN_ID: ${{ inputs.provenance_run_id || '' }}
+          PROVENANCE_RUN_ATTEMPT: ${{ inputs.provenance_run_attempt || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$PROVENANCE_RUN_ID" && -z "$PROVENANCE_RUN_ATTEMPT" ]]; then
+            echo "No first-party dispatch provenance supplied."
+            exit 0
+          fi
+          node scripts/deployment-identity-trigger.mjs verify-dispatch "$RUNNER_TEMP/dispatch-provenance.json"
+          echo "DISPATCH_PROVENANCE=$(jq -c . "$RUNNER_TEMP/dispatch-provenance.json")" >> "$GITHUB_ENV"
+
       - name: Authenticate original successful Staging release Run/Jobs
         if: github.event_name == 'workflow_run'
         env:
@@ -113,6 +135,8 @@ jobs:
           ISSUE_ENV_PUBLISHER: ${{ inputs.source_publisher }}
           ISSUE_ENV_DEVELOPER_GRANT: ${{ vars.NESSION_ISSUE_ENVIRONMENT_DEVELOPER_GRANT }}
           ALLOCATION_ID: ${{ inputs.allocation_id }}
+          PROVENANCE_RUN_ID: ${{ inputs.provenance_run_id || '' }}
+          PROVENANCE_RUN_ATTEMPT: ${{ inputs.provenance_run_attempt || '' }}
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
@@ -178,6 +202,8 @@ jobs:
               REQUEST_ID="$(ISSUE_ENV_SOURCE_SHA="$FULL" node scripts/issue-environment-source.mjs)"
               [[ "$REQUEST_ID" =~ ^github:(comment|run):[1-9][0-9]{0,15}$ ]]
               git show "$EXPECTED_GITOPS:environments/issue-pool.json" > "$RUNNER_TEMP/issue-pool.json"
+            elif [[ "$route_mode" == first-party-snapshot ]]; then
+              echo "Authenticated first-party shared-staging observation dispatch."
             elif [[ "$GITHUB_TRIGGERING_ACTOR" != BestNathan ]]; then
               echo "::error::manual snapshots require the owner"
               exit 1

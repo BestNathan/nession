@@ -13,8 +13,22 @@ const DEPLOY_PATH = '.github/workflows/deploy-staging-ghcr.yml';
 const BUILD_NAME = 'Release / Staging Artifacts';
 const BUILD_PATH = '.github/workflows/release-staging.yml';
 const BUILD_ARTIFACT = 'nession-build-provenance';
+const IDENTITY_NAME = 'Deploy / Identity (staging)';
+const IDENTITY_PATH = '.github/workflows/deploy-identity.yml';
+const DISPATCH_KIND = 'nession_first_party_dispatch_source';
+const DISPATCH_NAME = 'E2E / Staging Lanes';
+const DISPATCH_PATH = '.github/workflows/e2e-staging-lanes.yml';
+const DISPATCH_JOB = 'admit';
+const DISPATCH_STEPS = Object.freeze([
+  'Refresh stale lane attestations',
+  'Revalidate Staging after trusted identity verifier changes',
+]);
+const DISPATCH_EVENTS = Object.freeze(['push', 'schedule', 'workflow_dispatch']);
+const BOT_ID = 41898282;
+const BOT_LOGIN = 'github-actions[bot]';
 const SHA = /^[a-f0-9]{40}$/;
 const ARTIFACT_DIGEST = /^sha256:[a-f0-9]{64}$/;
+const POSITIVE_INPUT = /^[1-9][0-9]{0,15}$/;
 
 // The retained staging-01 baseline predates the GHCR-only producer (#5027).
 // Its original three-role archive is usable only for manual staging-01
@@ -30,6 +44,17 @@ const STAGING_01_BASELINE = Object.freeze({
 
 function reject(reason) { throw Error('deployment-identity-trigger: ' + reason); }
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
+
+function matchesWorkflowDefinition(value, path) {
+  const text = String(value ?? '');
+  return text === path || text === path + '@refs/heads/main' ||
+    text === REPO + '/' + path || text === REPO + '/' + path + '@refs/heads/main';
+}
+
+function positiveInput(value) {
+  return typeof value === 'string' && POSITIVE_INPUT.test(value) &&
+    Number.isSafeInteger(Number(value));
+}
 
 export function verifyReleaseSource(event, nativeJobs, originalRun = null) {
   const run = event?.workflow_run;
@@ -157,6 +182,140 @@ export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha, envi
   });
 }
 
+export function validateFirstPartyDispatchSource(value, expected = {}) {
+  const bad = (reason) => reject('first-party dispatch provenance ' + reason);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) bad('is missing');
+  if (value.schema_version !== 1 || value.kind !== DISPATCH_KIND) bad('kind is invalid');
+  if (value.repository !== REPO) bad('repository mismatch');
+  if (!positive(value.caller_run_id) || !positive(value.caller_run_attempt) ||
+      !positive(value.caller_workflow_id) || !SHA.test(String(value.caller_head_sha ?? ''))) {
+    bad('caller run identity is invalid');
+  }
+  if (value.caller_run_attempt !== 1) bad('caller run is not the first attempt');
+  if (!positive(value.source_run_id) || !positive(value.source_run_attempt) ||
+      !positive(value.source_workflow_id) || !DISPATCH_EVENTS.includes(value.source_event) ||
+      value.source_head_branch !== 'main' || !SHA.test(String(value.source_head_sha ?? ''))) {
+    bad('source run identity is invalid');
+  }
+  if (value.source_workflow_name !== DISPATCH_NAME || value.source_workflow_path !== DISPATCH_PATH ||
+      value.source_job !== DISPATCH_JOB) {
+    bad('source workflow is not the canonical staging lane workflow');
+  }
+  if (!Array.isArray(value.source_dispatch_steps) || value.source_dispatch_steps.length === 0 ||
+      value.source_dispatch_steps.some((step) => !DISPATCH_STEPS.includes(step)) ||
+      new Set(value.source_dispatch_steps).size !== value.source_dispatch_steps.length) {
+    bad('source dispatch steps are invalid');
+  }
+  for (const [key, field] of [
+    ['callerRunId', 'caller_run_id'], ['callerRunAttempt', 'caller_run_attempt'],
+    ['callerHeadSha', 'caller_head_sha'], ['sourceRunId', 'source_run_id'],
+    ['sourceRunAttempt', 'source_run_attempt'],
+  ]) {
+    if (expected[key] !== undefined && value[field] !== expected[key]) {
+      bad(field + ' disagrees');
+    }
+  }
+  return Object.freeze({
+    ...value,
+    source_dispatch_steps: Object.freeze([...value.source_dispatch_steps]),
+  });
+}
+
+// #5029 SC-04: authenticate a read-only shared-staging observation dispatch
+// from the canonical E2E / Staging Lanes workflow on trusted main. The caller
+// run, source run, source job and dispatch step are re-read from GitHub's API;
+// callers cannot authorize an arbitrary manual or historical run identity.
+export function verifyFirstPartyDispatch({
+  callerRun, sourceRun, sourceJobs,
+  expected: { callerRunId, callerRunAttempt, callerHeadSha, sourceRunId, sourceRunAttempt },
+}) {
+  if (!positive(callerRunId) || !positive(callerRunAttempt) || !positive(sourceRunId) ||
+      !positive(sourceRunAttempt) || !SHA.test(String(callerHeadSha ?? ''))) {
+    reject('invalid expected first-party dispatch run identity');
+  }
+  if (!callerRun || !positive(callerRun.id) || !positive(callerRun.run_attempt) ||
+      !positive(callerRun.workflow_id) || callerRun.id !== callerRunId ||
+      callerRun.run_attempt !== callerRunAttempt) {
+    reject('invalid first-party caller run identity');
+  }
+  if (callerRun.run_attempt !== 1) reject('first-party dispatch must be the first attempt');
+  if (callerRun.name !== IDENTITY_NAME || !matchesWorkflowDefinition(callerRun.path, IDENTITY_PATH) ||
+      callerRun.event !== 'workflow_dispatch' || callerRun.head_branch !== 'main' ||
+      callerRun.head_sha !== callerHeadSha ||
+      callerRun.repository?.full_name !== REPO || callerRun.head_repository?.full_name !== REPO) {
+    reject('invalid first-party caller workflow identity');
+  }
+  if (callerRun.actor?.id !== BOT_ID || callerRun.actor?.login !== BOT_LOGIN ||
+      callerRun.triggering_actor?.id !== BOT_ID || callerRun.triggering_actor?.login !== BOT_LOGIN) {
+    reject('caller run is not a first-party Actions bot dispatch');
+  }
+  if (callerRun.status === 'completed' || callerRun.conclusion != null) {
+    reject('caller run is not active');
+  }
+  if (!sourceRun || !positive(sourceRun.id) || !positive(sourceRun.run_attempt) ||
+      !positive(sourceRun.workflow_id) || sourceRun.id !== sourceRunId ||
+      sourceRun.run_attempt !== sourceRunAttempt) {
+    reject('invalid first-party source run identity');
+  }
+  if (sourceRun.name !== DISPATCH_NAME ||
+      !matchesWorkflowDefinition(sourceRun.path, DISPATCH_PATH) ||
+      !DISPATCH_EVENTS.includes(sourceRun.event) || sourceRun.head_branch !== 'main' ||
+      !SHA.test(String(sourceRun.head_sha ?? '')) ||
+      sourceRun.repository?.full_name !== REPO || sourceRun.head_repository?.full_name !== REPO) {
+    reject('invalid first-party source workflow identity');
+  }
+  if (sourceRun.status === 'completed') {
+    if (sourceRun.conclusion !== 'success') reject('first-party source run did not complete successfully');
+  } else if (sourceRun.status !== 'in_progress' || sourceRun.conclusion != null) {
+    reject('first-party source run is not active or completed successfully');
+  }
+  const callerCreatedAt = Date.parse(String(callerRun.created_at ?? ''));
+  const sourceCreatedAt = Date.parse(String(sourceRun.created_at ?? ''));
+  if (!Number.isFinite(callerCreatedAt) || !Number.isFinite(sourceCreatedAt) ||
+      sourceCreatedAt > callerCreatedAt) {
+    reject('first-party source run does not precede the caller run');
+  }
+  const inventory = Array.isArray(sourceJobs?.jobs) ? sourceJobs.jobs : null;
+  if (!inventory || inventory.length === 0 || inventory.length >= 100 ||
+      (sourceJobs.total_count != null && sourceJobs.total_count !== inventory.length)) {
+    reject('missing, truncated or ambiguous first-party source jobs');
+  }
+  const jobs = inventory.filter((job) => job?.name === DISPATCH_JOB &&
+    job.run_id === sourceRun.id && job.run_attempt === sourceRun.run_attempt);
+  if (jobs.length !== 1) reject('missing or ambiguous first-party dispatch job');
+  const job = jobs[0];
+  if (job.status === 'completed') {
+    if (job.conclusion !== 'success') reject('first-party dispatch job did not complete successfully');
+  } else if (job.status !== 'in_progress' || job.conclusion != null) {
+    reject('first-party dispatch job is not active or completed successfully');
+  }
+  const steps = Array.isArray(job.steps) ? job.steps : [];
+  const active = steps.filter((step) => DISPATCH_STEPS.includes(step?.name) &&
+    ((step.status === 'in_progress' && step.conclusion == null) ||
+     (step.status === 'completed' && step.conclusion === 'success')));
+  if (active.length === 0) reject('first-party dispatch job has no trusted dispatch step');
+  const sourceDispatchSteps = [...new Set(active.map((step) => step.name))].sort();
+  return validateFirstPartyDispatchSource({
+    schema_version: 1,
+    kind: DISPATCH_KIND,
+    repository: REPO,
+    caller_run_id: callerRun.id,
+    caller_run_attempt: callerRun.run_attempt,
+    caller_workflow_id: callerRun.workflow_id,
+    caller_head_sha: callerRun.head_sha,
+    source_run_id: sourceRun.id,
+    source_run_attempt: sourceRun.run_attempt,
+    source_workflow_id: sourceRun.workflow_id,
+    source_event: sourceRun.event,
+    source_head_branch: 'main',
+    source_head_sha: sourceRun.head_sha,
+    source_workflow_name: DISPATCH_NAME,
+    source_workflow_path: DISPATCH_PATH,
+    source_job: DISPATCH_JOB,
+    source_dispatch_steps: sourceDispatchSteps,
+  }, { callerRunId, callerRunAttempt, callerHeadSha, sourceRunId, sourceRunAttempt });
+}
+
 export function selfTest() {
   const sha = 'a'.repeat(40);
   const run = {id:4200,run_attempt:1,workflow_id:33,name:DEPLOY_NAME,path:DEPLOY_PATH,
@@ -257,14 +416,125 @@ export function selfTest() {
     {jobs:{total_count:2,jobs:legacyJobs.jobs.map(job=>job.name==='provenance' ?
       {...job,steps:job.steps.slice(0,1)} : job)}},
   ]) assert.throws(()=>verifyProvenanceSource({...legacy,...patch}),/deployment-identity-trigger:/);
-  console.log('deployment identity: GHCR-only release writer Run/Job/Step negative cases passed');
+  // #5029 SC-04: only the canonical E2E / Staging Lanes workflow on trusted
+  // main may dispatch read-only shared-staging observation. Both the caller
+  // and source run/attempt/job/step are authenticated; every mismatch rejects.
+  const mainSha = 'b'.repeat(40);
+  const firstPartyCaller = {
+    id: 5000, run_attempt: 1, workflow_id: 66, name: 'Deploy / Identity (staging)',
+    path: IDENTITY_PATH, event: 'workflow_dispatch', head_branch: 'main',
+    head_sha: mainSha, status: 'in_progress', conclusion: null,
+    actor: { id: BOT_ID, login: BOT_LOGIN }, triggering_actor: { id: BOT_ID, login: BOT_LOGIN },
+    repository: { full_name: REPO }, head_repository: { full_name: REPO },
+    created_at: '2026-12-14T18:21:03Z',
+  };
+  const firstPartySource = {
+    id: 4900, run_attempt: 1, workflow_id: 77, name: DISPATCH_NAME,
+    path: DISPATCH_PATH, event: 'push', head_branch: 'main', head_sha: mainSha,
+    status: 'completed', conclusion: 'success',
+    repository: { full_name: REPO }, head_repository: { full_name: REPO },
+    created_at: '2026-12-14T18:20:37Z',
+  };
+  const firstPartyStepNames = DISPATCH_STEPS;
+  const firstPartyJob = (patch = {}) => ({
+    name: DISPATCH_JOB, run_id: firstPartySource.id,
+    run_attempt: firstPartySource.run_attempt, status: 'completed', conclusion: 'success',
+    steps: firstPartyStepNames.map((name) => ({
+      name, status: 'completed', conclusion: 'success',
+    })),
+    ...patch,
+  });
+  const firstPartyJobs = (patch = {}) => ({ total_count: 1, jobs: [firstPartyJob(patch)] });
+  const firstPartyExpected = {
+    callerRunId: firstPartyCaller.id, callerRunAttempt: firstPartyCaller.run_attempt,
+    callerHeadSha: mainSha, sourceRunId: firstPartySource.id,
+    sourceRunAttempt: firstPartySource.run_attempt,
+  };
+  const verifiedFirstParty = verifyFirstPartyDispatch({
+    callerRun: firstPartyCaller, sourceRun: firstPartySource,
+    sourceJobs: firstPartyJobs(), expected: firstPartyExpected,
+  });
+  assert.equal(verifiedFirstParty.kind, DISPATCH_KIND);
+  assert.equal(verifiedFirstParty.source_run_id, firstPartySource.id);
+  assert.deepEqual(verifiedFirstParty.source_dispatch_steps,
+    [...DISPATCH_STEPS].sort());
+  assert.equal(verifyFirstPartyDispatch({
+    callerRun: firstPartyCaller,
+    sourceRun: { ...firstPartySource, status: 'in_progress', conclusion: null },
+    sourceJobs: firstPartyJobs({
+      status: 'in_progress', conclusion: null,
+      steps: [{ name: DISPATCH_STEPS[0], status: 'in_progress', conclusion: null }],
+    }),
+    expected: firstPartyExpected,
+  }).source_run_id, firstPartySource.id);
+  for (const patch of [
+    { name: 'Deploy / Identity' }, { path: '.github/workflows/other.yml' },
+    { event: 'push' }, { head_branch: 'staging' }, { head_sha: 'c'.repeat(40) },
+    { status: 'completed', conclusion: 'success' }, { run_attempt: 2 },
+    { workflow_id: 0 }, { id: 5001 },
+    { actor: { id: 26139217, login: 'BestNathan' } },
+    { triggering_actor: { id: 26139217, login: 'BestNathan' } },
+    { repository: { full_name: 'attacker/nession' } },
+  ]) {
+    assert.throws(() => verifyFirstPartyDispatch({
+      callerRun: { ...firstPartyCaller, ...patch }, sourceRun: firstPartySource,
+      sourceJobs: firstPartyJobs(), expected: firstPartyExpected,
+    }), /deployment-identity-trigger:/);
+  }
+  for (const patch of [
+    { name: 'E2E / Tests' }, { path: '.github/workflows/other.yml' },
+    { event: 'pull_request' }, { head_branch: 'staging' }, { head_sha: 'not-a-sha' },
+    { status: 'completed', conclusion: 'failure' }, { status: 'queued', conclusion: null },
+    { run_attempt: 2 }, { workflow_id: 0 }, { id: 4901 },
+    { repository: { full_name: 'attacker/nession' } },
+    { head_repository: { full_name: 'attacker/nession' } },
+    { created_at: '2026-12-14T18:22:00Z' },
+  ]) {
+    assert.throws(() => verifyFirstPartyDispatch({
+      callerRun: firstPartyCaller, sourceRun: { ...firstPartySource, ...patch },
+      sourceJobs: firstPartyJobs(), expected: firstPartyExpected,
+    }), /deployment-identity-trigger:/);
+  }
+  for (const patch of [
+    { callerRunId: 5001 }, { callerRunAttempt: 2 },
+    { callerHeadSha: 'c'.repeat(40) }, { sourceRunId: 4901 },
+    { sourceRunAttempt: 2 }, { sourceRunId: 0 }, { callerHeadSha: 'x' },
+  ]) {
+    assert.throws(() => verifyFirstPartyDispatch({
+      callerRun: firstPartyCaller, sourceRun: firstPartySource,
+      sourceJobs: firstPartyJobs(), expected: { ...firstPartyExpected, ...patch },
+    }), /deployment-identity-trigger:/);
+  }
+  for (const sourceJobs of [
+    { total_count: 0, jobs: [] },
+    { total_count: 2, jobs: [firstPartyJob()] },
+    { total_count: 1, jobs: [firstPartyJob({ name: 'other' })] },
+    { total_count: 2, jobs: [firstPartyJob(), firstPartyJob()] },
+    { total_count: 1, jobs: [firstPartyJob({ run_id: 4901 })] },
+    { total_count: 1, jobs: [firstPartyJob({ run_attempt: 2 })] },
+    { total_count: 1, jobs: [firstPartyJob({ status: 'completed', conclusion: 'failure' })] },
+    { total_count: 1, jobs: [firstPartyJob({ status: 'queued', conclusion: null })] },
+    { total_count: 1, jobs: [firstPartyJob({ steps: [] })] },
+    { total_count: 1, jobs: [firstPartyJob({
+      steps: [{ name: DISPATCH_STEPS[0], status: 'completed', conclusion: 'failure' }],
+    })] },
+    { total_count: 1, jobs: [firstPartyJob({
+      steps: [{ name: 'Other step', status: 'completed', conclusion: 'success' }],
+    })] },
+  ]) {
+    assert.throws(() => verifyFirstPartyDispatch({
+      callerRun: firstPartyCaller, sourceRun: firstPartySource,
+      sourceJobs, expected: firstPartyExpected,
+    }), /deployment-identity-trigger:/);
+  }
+  console.log('deployment identity: GHCR-only release writer and first-party dispatch provenance negative cases passed');
 }
 
 async function main() {
   const command = process.argv[2];
   if (command === 'self-test') { selfTest(); return; }
-  if (command !== 'verify' && command !== 'verify-provenance') {
-    reject('usage: self-test | verify EVENT_JSON | verify-provenance RUN_ID SHA OUT_JSON OUT_PROVENANCE');
+  if (!['verify', 'verify-provenance', 'verify-dispatch'].includes(command)) {
+    reject('usage: self-test | verify EVENT_JSON | verify-provenance RUN_ID SHA OUT_JSON OUT_PROVENANCE | verify-dispatch OUT_JSON');
   }
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!token) reject('GitHub read token unavailable');
@@ -278,6 +548,43 @@ async function main() {
     });
     if (!response.ok) reject('native GitHub source unavailable: HTTP ' + response.status);
     return response.json();
+  }
+  if (command === 'verify-dispatch') {
+    const out = process.argv[3];
+    const sourceRunId = process.env.PROVENANCE_RUN_ID;
+    const sourceRunAttempt = process.env.PROVENANCE_RUN_ATTEMPT;
+    const callerRunId = process.env.GITHUB_RUN_ID;
+    const callerRunAttempt = process.env.GITHUB_RUN_ATTEMPT;
+    const callerHeadSha = process.env.GITHUB_SHA;
+    if (!out || !positiveInput(sourceRunId) || !positiveInput(sourceRunAttempt) ||
+        !positiveInput(callerRunId) || !positiveInput(callerRunAttempt) ||
+        !SHA.test(String(callerHeadSha ?? ''))) {
+      reject('verify-dispatch requires exact source/caller run identity and OUT_JSON');
+    }
+    const [callerRun, sourceRun, sourceJobs] = await Promise.all([
+      api('/actions/runs/' + callerRunId),
+      api('/actions/runs/' + sourceRunId),
+      api('/actions/runs/' + sourceRunId + '/attempts/' + sourceRunAttempt +
+        '/jobs?per_page=100'),
+    ]);
+    const verified = verifyFirstPartyDispatch({
+      callerRun, sourceRun, sourceJobs,
+      expected: {
+        callerRunId: Number(callerRunId), callerRunAttempt: Number(callerRunAttempt),
+        callerHeadSha, sourceRunId: Number(sourceRunId),
+        sourceRunAttempt: Number(sourceRunAttempt),
+      },
+    });
+    fs.writeFileSync(out, JSON.stringify(verified, null, 2) + '\n');
+    console.log('TRUSTED_FIRST_PARTY_DISPATCH_V1 ' + JSON.stringify(verified));
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+        'Authenticated first-party shared-staging dispatch: ' + DISPATCH_NAME + ' run ' +
+        verified.source_run_id + '/' + verified.source_run_attempt +
+        ' -> Deploy / Identity run ' + verified.caller_run_id + '/' +
+        verified.caller_run_attempt + ' @ ' + verified.caller_head_sha + '\n');
+    }
+    return;
   }
   if (command === 'verify-provenance') {
     const runId = Number(process.argv[3]);
