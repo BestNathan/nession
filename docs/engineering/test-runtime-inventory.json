@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2116,
-    "references": 1311,
+    "entries": 2117,
+    "references": 1312,
     "unresolved": 0
   },
   "crates": [
@@ -390,6 +390,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 986
+    },
+    {
+      "file": "crates/nession-agent/src/test_support.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 662
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
@@ -11854,6 +11860,15 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "if let Err(e) = std::fs::remove_file(&bin) {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/test_support.rs",
+      "line": 672,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let contender = scope.spawn(move || {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
