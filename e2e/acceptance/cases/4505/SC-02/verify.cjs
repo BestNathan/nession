@@ -12,7 +12,7 @@ run(({ evidence }) => {
   // isolated loopback OTLP integration test.
   execFileSync(
     'cargo',
-    ['build', '--bin', 'nession-server', '--bin', 'nession-agent'],
+    ['build', '--locked', '--bin', 'nession-server', '--bin', 'nession-agent'],
     {
       cwd: REPO_ROOT,
       stdio: 'pipe',
@@ -23,6 +23,7 @@ run(({ evidence }) => {
   const out = crateTests(
     'nession-server',
     [
+      '--locked',
       '--test',
       'integration',
       'runtime_telemetry::sc02_isolated_server_and_agent_loopback_otlp_and_collector_fault_injection',
@@ -32,19 +33,22 @@ run(({ evidence }) => {
   assertRan(out, [
     'runtime_telemetry::sc02_isolated_server_and_agent_loopback_otlp_and_collector_fault_injection',
   ]);
+  const prefix = 'SC02_RUNTIME_REPORT ';
+  const records = out.split('\n').filter(line => line.startsWith(prefix));
+  if (records.length !== 1) {
+    throw new Error('SC-02 requires one measured runtime report');
+  }
+  const measurements = JSON.parse(records[0].slice(prefix.length));
+  if (measurements.schema_version !== 1) {
+    throw new Error('Unsupported SC-02 measurement schema');
+  }
 
   evidence.push({
     type: 'runtime',
-    value:
-      sha +
-      ': actual nession-server and nession-agent binaries exported bounded OTLP metrics ' +
-      'and correlated span/log trace IDs to an isolated loopback OTLP HTTP/protobuf receiver ' +
-      'with zero secret leakage; collector stall/503 fault injection preserved healthy WS ' +
-      'message progress and bounded shutdown',
+    value: JSON.stringify({ ...measurements, source_sha: sha }),
   });
   return (
-    'Isolated loopback OTLP Case verified actual Server and Agent entrypoints emit ' +
-    'bounded metrics and redacted trace/log correlation, and maintain healthy WS message ' +
-    'progress under collector stall fault injection'
+    'Actual Server and Agent processes streamed terminal output during slow and unreachable ' +
+    'collector faults, recovered OTLP exports, and reported bounded delivery queues'
   );
 });

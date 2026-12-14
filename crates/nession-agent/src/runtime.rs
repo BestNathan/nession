@@ -93,7 +93,7 @@ impl AgentTelemetry {
             shutdown_deadline,
         } = self;
         drop(_ws_sink);
-        telemetry.shutdown(shutdown_deadline).await
+        nession_common::logging::shutdown_telemetry(&telemetry, shutdown_deadline).await
     }
 }
 

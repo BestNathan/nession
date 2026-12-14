@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,27 +15,39 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::Router;
+use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
+use nession_tmux::process::TmuxCommand;
 use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
 use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use prost::Message as _;
-use tokio::net::TcpListener;
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-// ── SC-02: Isolated loopback OTLP receiver + actual Server/Agent binaries ────
+use super::relay::{msg, send_and_recv, wait_for_discovered_session};
+
+type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+const AGENT: &str = "agent-sc02-isolated";
+const SESSION: &str = "sc02-private-session-id-must-not-leak";
+const TOKEN: &str = "sc02-secret-server-token-do-not-leak";
+const COLLECTOR_TOKEN: &str = "sc02-secret-otlp-bearer-do-not-leak";
+const AGENT_TOKEN: &str = "sc02-secret-agent-token";
+const QUEUE_CAPACITY: u64 = 8;
+const MAX_BATCH_BYTES: u64 = 262_144;
 
 #[derive(Default)]
 struct OtlpCaptureState {
     stalled: AtomicBool,
-    recovery_phase: AtomicBool,
-    stall_hits: AtomicU64,
-    post_recovery_batches: AtomicU64,
+    slow_services: Mutex<BTreeSet<String>>,
     metric_services: Mutex<BTreeSet<String>>,
     metric_names: Mutex<BTreeSet<String>>,
     attr_keys: Mutex<BTreeSet<String>>,
-    trace_ids_from_spans: Mutex<BTreeSet<Vec<u8>>>,
-    trace_ids_from_logs: Mutex<BTreeSet<Vec<u8>>>,
+    span_contexts: Mutex<BTreeSet<(Vec<u8>, Vec<u8>)>>,
+    log_contexts: Mutex<BTreeSet<(Vec<u8>, Vec<u8>)>>,
     raw_texts: Mutex<Vec<String>>,
 }
 
@@ -43,14 +55,7 @@ async fn handle_otlp_metrics(
     State(state): State<Arc<OtlpCaptureState>>,
     body: Bytes,
 ) -> StatusCode {
-    if state.stalled.load(Ordering::SeqCst) {
-        state.stall_hits.fetch_add(1, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    if state.recovery_phase.load(Ordering::SeqCst) {
-        state.post_recovery_batches.fetch_add(1, Ordering::SeqCst);
-    }
+    let stalled = state.stalled.load(Ordering::SeqCst);
     if let Ok(req) = ExportMetricsServiceRequest::decode(body.as_ref()) {
         for rm in &req.resource_metrics {
             if let Some(res) = &rm.resource {
@@ -62,7 +67,12 @@ async fn handle_otlp_metrics(
                             ),
                         ) = attr.value.as_ref().and_then(|v| v.value.as_ref())
                         {
-                            state.metric_services.lock().unwrap().insert(s.clone());
+                            let services = if stalled {
+                                &state.slow_services
+                            } else {
+                                &state.metric_services
+                            };
+                            services.lock().unwrap().insert(s.clone());
                         }
                     }
                 }
@@ -103,64 +113,279 @@ async fn handle_otlp_metrics(
         }
         state.raw_texts.lock().unwrap().push(format!("{req:?}"));
     }
+    collector_response(stalled).await
+}
+
+async fn collector_response(stalled: bool) -> StatusCode {
+    if stalled {
+        // Longer than the fixture's 120 ms export deadline.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     StatusCode::OK
 }
 
 async fn handle_otlp_traces(State(state): State<Arc<OtlpCaptureState>>, body: Bytes) -> StatusCode {
-    if state.stalled.load(Ordering::SeqCst) {
-        state.stall_hits.fetch_add(1, Ordering::SeqCst);
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
+    let stalled = state.stalled.load(Ordering::SeqCst);
     if let Ok(req) = ExportTraceServiceRequest::decode(body.as_ref()) {
         for rs in &req.resource_spans {
             for ss in &rs.scope_spans {
                 for span in &ss.spans {
-                    if !span.trace_id.is_empty() {
+                    if !span.trace_id.is_empty() && !span.span_id.is_empty() {
                         state
-                            .trace_ids_from_spans
+                            .span_contexts
                             .lock()
                             .unwrap()
-                            .insert(span.trace_id.clone());
+                            .insert((span.trace_id.clone(), span.span_id.clone()));
                     }
                 }
             }
         }
         state.raw_texts.lock().unwrap().push(format!("{req:?}"));
     }
-    StatusCode::OK
+    collector_response(stalled).await
 }
 
 async fn handle_otlp_logs(State(state): State<Arc<OtlpCaptureState>>, body: Bytes) -> StatusCode {
-    if state.stalled.load(Ordering::SeqCst) {
-        state.stall_hits.fetch_add(1, Ordering::SeqCst);
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
+    let stalled = state.stalled.load(Ordering::SeqCst);
     if let Ok(req) = ExportLogsServiceRequest::decode(body.as_ref()) {
         for rl in &req.resource_logs {
             for sl in &rl.scope_logs {
                 for lr in &sl.log_records {
-                    if !lr.trace_id.is_empty() {
+                    if !lr.trace_id.is_empty() && !lr.span_id.is_empty() {
                         state
-                            .trace_ids_from_logs
+                            .log_contexts
                             .lock()
                             .unwrap()
-                            .insert(lr.trace_id.clone());
+                            .insert((lr.trace_id.clone(), lr.span_id.clone()));
                     }
                 }
             }
         }
         state.raw_texts.lock().unwrap().push(format!("{req:?}"));
     }
-    StatusCode::OK
+    collector_response(stalled).await
 }
 
 struct ChildGuard(Child);
+
+impl ChildGuard {
+    async fn terminate(&mut self) {
+        let status = Command::new("kill") // not-tmux: signal only this fixture's spawned child
+            .args(["-TERM", &self.0.id().to_string()])
+            .status()
+            .expect("signal fixture child");
+        assert!(status.success(), "signal fixture child failed");
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(status) = self.0.try_wait().expect("wait for fixture child") {
+                    assert!(status.success(), "fixture child exited with {status}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("fixture child must exit after SIGTERM");
+    }
+}
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// The fixture creates this socket inside its unique temporary directory, and
+/// drops both daemon guards before removing the socket's directory.
+struct PrivateTmux(TmuxCommand);
+
+impl Drop for PrivateTmux {
+    fn drop(&mut self) {
+        if self.0.socket_path().exists() {
+            let _ = self.0.std().arg("kill-server").output();
+        }
+    }
+}
+
+struct Collector {
+    shutdown: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Collector {
+    async fn stop(&mut self) {
+        self.shutdown.take().unwrap().send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), &mut self.task)
+            .await
+            .expect("collector must close active connections and its listener")
+            .expect("collector task failed");
+    }
+}
+
+impl Drop for Collector {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+fn start_collector(addr: SocketAddr, state: Arc<OtlpCaptureState>) -> (SocketAddr, Collector) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(addr).expect("bind fixture collector");
+    let listener = socket.listen(32).expect("listen for OTLP");
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new()
+        .route("/v1/metrics", post(handle_otlp_metrics))
+        .route("/v1/traces", post(handle_otlp_traces))
+        .route("/v1/logs", post(handle_otlp_logs))
+        .with_state(state);
+    let (send, receive) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = receive.await;
+            })
+            .await
+            .expect("serve fixture collector");
+    });
+    (
+        addr,
+        Collector {
+            shutdown: Some(send),
+            task,
+        },
+    )
+}
+
+fn both_services(services: &Mutex<BTreeSet<String>>) -> bool {
+    let services = services.lock().unwrap();
+    services.contains("nession-server") && services.contains("nession-agent")
+}
+
+async fn wait_for_exports(services: &Mutex<BTreeSet<String>>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !both_services(services) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("expected observed OTLP exports from both runtimes");
+}
+
+async fn authenticated_client(url: &str, wire: &str, token: &str) -> Client {
+    let (ws, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .expect("connect WS client");
+    let (mut sink, mut stream) = ws.split();
+    let auth = send_and_recv(
+        &mut sink,
+        &mut stream,
+        &msg(wire, "auth", json!({"auth_token": token})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(auth["payload"]["status"], "success");
+    sink.reunite(stream).unwrap()
+}
+
+async fn stream_marker(ws: &mut Client, phase: &str) -> u128 {
+    let marker = format!("sc02-{phase}");
+    // The command echo contains separate arguments. Only PTY output can
+    // contain the assembled marker, even when output spans multiple frames.
+    let command = format!("printf '%s%s\\n' 'sc02-' '{phase}'\n");
+    let input = msg(
+        "agent.terminal.input",
+        phase,
+        json!({
+            "session_name": SESSION,
+            "data": base64::engine::general_purpose::STANDARD.encode(command),
+        }),
+    );
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        ws.send(WsMessage::Text(input.to_string())).await.unwrap();
+        let mut tail = Vec::new();
+        while let Some(frame) = ws.next().await {
+            let WsMessage::Text(text) = frame.unwrap() else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            assert_ne!(
+                frame["msg_type"], "error",
+                "relay rejected fixture traffic: {frame}"
+            );
+            assert_ne!(
+                frame["payload"]["status"], "error",
+                "relay refused fixture traffic: {frame}"
+            );
+            if frame["msg_type"] != "agent.terminal.output" {
+                continue;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(frame["payload"]["data"].as_str().unwrap())
+                .unwrap();
+            tail.extend(bytes);
+            if tail
+                .windows(marker.len())
+                .any(|window| window == marker.as_bytes())
+            {
+                return;
+            }
+            tail.drain(..tail.len().saturating_sub(marker.len() - 1));
+        }
+        panic!("relay closed before the streamed marker for {phase}");
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no streamed output during {phase}"));
+    started.elapsed().as_millis()
+}
+
+fn delivery_report(role: &str, path: &Path) -> Value {
+    let logs = std::fs::read_to_string(path).unwrap();
+    let entries: Vec<_> = logs
+        .lines()
+        .filter_map(|line| line.split_once("telemetry delivery counters "))
+        .map(|(_, counters)| {
+            serde_json::from_str::<Value>(counters).expect("delivery counter record")
+        })
+        .collect();
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected exactly one actual-process delivery record"
+    );
+    let report = entries.into_iter().next().unwrap();
+    let number = |key: &str| {
+        report[key]
+            .as_u64()
+            .expect("delivery counter must be an integer")
+    };
+    // Two bounded channels; one item may be in the worker's receive-to-account
+    // handoff. Each admitted item is capped by the SDK's estimated batch bytes.
+    let max_items = 2 * QUEUE_CAPACITY + 1;
+    assert!(
+        (1..=max_items).contains(&number("queue_high_water")),
+        "{role} queue item peak out of bounds: {report}"
+    );
+    assert!(
+        (1..=max_items * MAX_BATCH_BYTES).contains(&number("queue_bytes_high_water")),
+        "{role} queue byte peak out of bounds: {report}"
+    );
+    for key in [
+        "exported_batches",
+        "dropped_items",
+        "timeout_count",
+        "connection_failure_count",
+    ] {
+        assert!(
+            number(key) > 0,
+            "did not observe {key} in the actual {role}: {report}"
+        );
+    }
+    assert_eq!(report["shutdown"], "completed");
+    report
 }
 
 fn find_sibling_binary(server_bin: &std::path::Path, name: &str) -> Option<PathBuf> {
@@ -211,249 +436,276 @@ fn ensure_agent_binary(server_bin: &std::path::Path) -> PathBuf {
     })
 }
 
+const TELEMETRY_CONFIG: &str = r#"
+[telemetry]
+enabled = true
+allow_insecure_loopback = true
+environment = "test"
+export_interval_ms = 200
+export_timeout_ms = 120
+max_batch_count = 4
+max_retries = 0
+shutdown_deadline_ms = 500
+"#;
+
+fn start_runtime(bin: &Path, config: &Path, home: &Path, log: &Path) -> ChildGuard {
+    let output = std::fs::File::create(log).expect("capture fixture process diagnostics");
+    ChildGuard(
+        Command::new(bin) // not-tmux: spawn an isolated Server or Agent fixture
+            .arg(config)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").expect("fixture PATH"))
+            .env("HOME", home)
+            .env("SHELL", "/bin/sh")
+            .env("NESSION_HOME", home)
+            .env("NESSION_RUNTIME_DIR", home.join("run"))
+            .env("RUST_LOG", "info,nession_common::logging=debug")
+            .env("NO_COLOR", "1")
+            .stdout(Stdio::from(output.try_clone().unwrap()))
+            .stderr(Stdio::from(output))
+            .spawn()
+            .expect("spawn fixture runtime"),
+    )
+}
+
+async fn assert_request_progress(ws: &mut Client, wire: &str, expected: &str, phase: &str) -> u128 {
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for seq in 0..10 {
+            let id = format!("{phase}-{seq}");
+            ws.send(WsMessage::Text(msg(wire, &id, json!({})).to_string()))
+                .await
+                .unwrap();
+            loop {
+                let frame = ws.next().await.expect("control socket open").unwrap();
+                let WsMessage::Text(text) = frame else {
+                    continue;
+                };
+                let reply: Value = serde_json::from_str(&text).unwrap();
+                if reply["id"] == id {
+                    assert!(
+                        text.contains(expected),
+                        "{wire} returned no matching item during {phase}: {reply}"
+                    );
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("request progress stopped during {phase}"));
+    started.elapsed().as_millis()
+}
+
 #[tokio::test]
 async fn sc02_isolated_server_and_agent_loopback_otlp_and_collector_fault_injection() {
     let server_bin = PathBuf::from(env!("CARGO_BIN_EXE_nession-server"));
     let agent_bin = ensure_agent_binary(&server_bin);
-
-    // 1. Start isolated loopback OTLP HTTP/protobuf receiver.
     let otlp_state = Arc::new(OtlpCaptureState::default());
-    let app = Router::new()
-        .route("/v1/metrics", post(handle_otlp_metrics))
-        .route("/v1/traces", post(handle_otlp_traces))
-        .route("/v1/logs", post(handle_otlp_logs))
-        .with_state(Arc::clone(&otlp_state));
-    let otlp_listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind OTLP receiver");
-    let otlp_addr = otlp_listener.local_addr().expect("OTLP local addr");
-    let otlp_task = tokio::spawn(async move {
-        let _ = axum::serve(otlp_listener, app).await;
-    });
+    let (otlp_addr, mut collector) =
+        start_collector("127.0.0.1:0".parse().unwrap(), otlp_state.clone());
 
-    // 2. Allocate isolated ports & temp directories (private tmux socket, isolated home).
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let server_port_probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server port");
-    let server_addr = server_port_probe.local_addr().expect("server addr");
-    drop(server_port_probe);
-
-    let agent_port_probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind agent port");
-    let agent_addr = agent_port_probe.local_addr().expect("agent addr");
-    drop(agent_port_probe);
-
-    let auth_token = "sc02-secret-server-token-do-not-leak";
-    let otlp_secret = "sc02-secret-otlp-bearer-do-not-leak";
-    let server_home = tmp.path().join("server-home");
-    let agent_home = tmp.path().join("agent-home");
-    std::fs::create_dir_all(&server_home).unwrap();
-    std::fs::create_dir_all(&agent_home).unwrap();
-
-    let server_cfg_path = tmp.path().join("server.toml");
-    let server_db = server_home.join("server.db");
-    let server_toml = format!(
-        r#"
-listen_address = "{server_addr}"
-tls_cert_path = ""
-tls_key_path = ""
-auth_token = "{auth_token}"
-db_path = "{}"
-
-[telemetry]
-enabled = true
-endpoint = "http://{otlp_addr}"
-allow_insecure_loopback = true
-auth_bearer_token = "{otlp_secret}"
-environment = "test"
-export_interval_ms = 200
-export_timeout_ms = 120
-queue_capacity = 32
-max_batch_count = 16
-max_retries = 0
-shutdown_deadline_ms = 500
-"#,
-        server_db.display()
-    );
-    std::fs::write(&server_cfg_path, server_toml).unwrap();
-
-    let tmux_sock = tmp.path().join("tmux.sock");
-    let agent_cfg_path = tmp.path().join("agent.toml");
-    let agent_toml = format!(
-        r#"
-agent_id = "agent-sc02-isolated"
-server_url = "ws://{server_addr}/ws"
-auth_token = "{auth_token}"
-agent_token = "sc02-secret-agent-token-do-not-leak"
-listen_address = "{agent_addr}"
-disable_address_autodetect = true
-tmux_socket_path = "{}"
-
-[telemetry]
-enabled = true
-endpoint = "http://{otlp_addr}"
-allow_insecure_loopback = true
-auth_bearer_token = "{otlp_secret}"
-environment = "test"
-export_interval_ms = 200
-export_timeout_ms = 120
-queue_capacity = 32
-max_batch_count = 16
-max_retries = 0
-shutdown_deadline_ms = 500
-"#,
-        tmux_sock.display()
-    );
-    std::fs::write(&agent_cfg_path, agent_toml).unwrap();
-
-    // 3. Spawn actual nession-server and nession-agent binaries.
-    let _server_proc = ChildGuard(
-        Command::new(&server_bin) // not-tmux: spawns actual nession-server binary for SC-02
-            .arg(&server_cfg_path)
-            .env("NESSION_HOME", &server_home)
-            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn nession-server"),
-    );
-    assert!(
-        wait_for_tcp(server_addr, Duration::from_secs(10)).await,
-        "nession-server did not listen on {server_addr}"
-    );
-
-    let _agent_proc = ChildGuard(
-        Command::new(&agent_bin) // not-tmux: spawns actual nession-agent binary with isolated tmux_socket_path for SC-02
-            .arg(&agent_cfg_path)
-            .env("NESSION_HOME", &agent_home)
-            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn nession-agent"),
-    );
-    assert!(
-        wait_for_tcp(agent_addr, Duration::from_secs(10)).await,
-        "nession-agent did not listen on {agent_addr}"
-    );
-
-    // 4. Drive real WS traffic: authenticate + list agents repeatedly until Agent registers.
-    let ws_url = format!("ws://{server_addr}/ws");
-    let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url)
-        .await
-        .expect("connect WS client to Server");
-
-    let auth_frame = serde_json::json!({
-        "msg_type": "server.auth",
-        "id": "sc02-auth-1",
-        "timestamp": crate::current_timestamp(),
-        "payload": { "auth_token": auth_token }
-    });
-    ws.send(WsMessage::Text(auth_frame.to_string()))
-        .await
-        .expect("send server.auth");
-    let auth_reply = tokio::time::timeout(Duration::from_secs(5), ws.next())
-        .await
-        .expect("auth reply timeout")
-        .expect("ws stream open")
-        .expect("ws frame ok");
-    assert!(
-        auth_reply
-            .to_text()
-            .unwrap_or("")
-            .contains("\"status\":\"success\""),
-        "unexpected auth reply: {auth_reply:?}"
-    );
-
-    let mut agent_seen = false;
-    for i in 0..25 {
-        let req_id = format!("sc02-list-{i}");
-        let list_frame = serde_json::json!({
-            "msg_type": "server.agent.list",
-            "id": req_id,
-            "timestamp": crate::current_timestamp(),
-            "payload": {}
-        });
-        ws.send(WsMessage::Text(list_frame.to_string()))
-            .await
-            .expect("send server.agent.list");
-        // Drain any asynchronous server.agents.changed push until our reply arrives.
-        let reply_text = loop {
-            let reply = tokio::time::timeout(Duration::from_secs(5), ws.next())
-                .await
-                .expect("list reply timeout")
-                .expect("ws open")
-                .expect("ws ok");
-            let text = reply.to_text().unwrap_or("").to_string();
-            if text.contains(&format!("\"id\":\"sc02-list-{i}\"")) {
-                break text;
-            }
-        };
-        if reply_text.contains("agent-sc02-isolated") {
-            agent_seen = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    }
-    assert!(agent_seen, "Agent never registered with Server");
-
-    // Drive real cross-runtime session/stream traffic (Server -> Agent -> private tmux).
-    let secret_session_name = "sc02-private-session-id-must-not-leak";
-    let create_frame = serde_json::json!({
-        "msg_type": "server.session.create",
-        "id": "sc02-create-1",
-        "timestamp": crate::current_timestamp(),
-        "payload": {
-            "agent_id": "agent-sc02-isolated",
-            "name": secret_session_name
-        }
-    });
-    ws.send(WsMessage::Text(create_frame.to_string()))
-        .await
-        .expect("send server.session.create");
-    let _create_reply = loop {
-        let reply = tokio::time::timeout(Duration::from_secs(10), ws.next())
-            .await
-            .expect("create reply timeout")
-            .expect("ws open")
-            .expect("ws ok");
-        let text = reply.to_text().unwrap_or("").to_string();
-        if text.contains("\"id\":\"sc02-create-1\"") {
-            break text;
-        }
+    let tmp = tempfile::tempdir().expect("private fixture root");
+    let free_addr = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+    };
+    let config = |name: &str, runtime: String| {
+        let config_path = tmp.path().join(format!("{name}.toml"));
+        std::fs::write(&config_path, format!(
+            "{runtime}\n{TELEMETRY_CONFIG}\nendpoint = \"http://{otlp_addr}\"\nauth_bearer_token = \"{COLLECTOR_TOKEN}\"\nqueue_capacity = {QUEUE_CAPACITY}\nmax_batch_bytes = {MAX_BATCH_BYTES}\n",
+        )).unwrap();
+        config_path
     };
 
-    // Wait for OTLP receiver to capture metrics from BOTH nession-server and nession-agent
-    // plus correlated traces & logs.
-    let wait_deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < wait_deadline {
-        let services = otlp_state.metric_services.lock().unwrap().clone();
-        let has_both = services.contains("nession-server") && services.contains("nession-agent");
-        let has_corr = !otlp_state.trace_ids_from_spans.lock().unwrap().is_empty()
-            && !otlp_state.trace_ids_from_logs.lock().unwrap().is_empty();
-        if has_both && has_corr {
-            break;
+    let server_addr = free_addr();
+    let server_home = tmp.path().join("server");
+    let agent_home = tmp.path().join("agent");
+    std::fs::create_dir(&server_home).unwrap();
+    std::fs::create_dir(&agent_home).unwrap();
+    let server_config = config(
+        "server",
+        format!(
+            r#"listen_address = "{server_addr}"
+tls_cert_path = ""
+tls_key_path = ""
+auth_token = "{TOKEN}"
+db_path = "{}"
+"#,
+            server_home.join("server.db").display(),
+        ),
+    );
+    let tmux = PrivateTmux(TmuxCommand::new("tmux", tmp.path().join("tmux.sock")));
+    let server_log = tmp.path().join("server.log");
+    let agent_log = tmp.path().join("agent.log");
+    let mut server = start_runtime(&server_bin, &server_config, &server_home, &server_log);
+    assert!(wait_for_tcp(server_addr, Duration::from_secs(10)).await);
+
+    let agent_addr = free_addr();
+    let agent_config = config(
+        "agent",
+        format!(
+            r#"agent_id = "{AGENT}"
+server_url = "ws://{server_addr}/ws"
+auth_token = "{TOKEN}"
+agent_token = "{AGENT_TOKEN}"
+listen_address = "{agent_addr}"
+advertise_address = "127.0.0.1"
+disable_address_autodetect = true
+heartbeat_interval_secs = 1
+tmux_socket_path = "{}"
+"#,
+            tmux.0.socket_path().display(),
+        ),
+    );
+    let mut agent = start_runtime(&agent_bin, &agent_config, &agent_home, &agent_log);
+    assert!(wait_for_tcp(agent_addr, Duration::from_secs(10)).await);
+
+    let url = format!("ws://{server_addr}/ws");
+    let (mut sink, mut stream) = authenticated_client(&url, "server.auth", TOKEN)
+        .await
+        .split();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for seq in 0.. {
+            let list = msg("server.agent.list", &format!("ready-{seq}"), json!({}));
+            let reply = send_and_recv(&mut sink, &mut stream, &list).await.unwrap();
+            if reply.to_string().contains(AGENT) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    })
+    .await
+    .expect("Agent must register with Server");
+
+    let create = msg(
+        "server.session.create",
+        "create",
+        json!({
+            "agent_id": AGENT,
+            "name": SESSION,
+            "working_dir": agent_home,
+        }),
+    );
+    let reply = send_and_recv(&mut sink, &mut stream, &create)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["payload"]["success"], true,
+        "fixture session creation failed: {reply}"
+    );
+    let session_id = format!("{AGENT}:{SESSION}");
+    assert_eq!(reply["payload"]["session_id"], session_id);
+    wait_for_discovered_session(
+        &mut sink,
+        &mut stream,
+        AGENT,
+        &session_id,
+        Duration::from_secs(20),
+        "actual daemon",
+    )
+    .await
+    .expect("created tmux session must reach Server discovery");
+    let mut control = sink.reunite(stream).unwrap();
+    let mut agent_queries =
+        authenticated_client(&format!("ws://{agent_addr}/ws"), "client.auth", AGENT_TOKEN).await;
+
+    let (mut sink, mut stream) = authenticated_client(&url, "server.auth", TOKEN)
+        .await
+        .split();
+    let attach = msg(
+        "server.session.attach",
+        "attach",
+        json!({
+            "session_id": session_id,
+            "preferred_mode": "relay",
+        }),
+    );
+    let reply = send_and_recv(&mut sink, &mut stream, &attach)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply["payload"]["status"], "success",
+        "relay attach failed: {reply}"
+    );
+    assert_eq!(reply["payload"]["mode"], "relay");
+    sink.send(WsMessage::Text(
+        msg(
+            "server.session.relay.begin",
+            "begin",
+            json!({"session_id": session_id, "relay_url": format!("ws://{agent_addr}/ws")}),
+        )
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut relay = sink.reunite(stream).unwrap();
+
+    let baseline_stream_ms = stream_marker(&mut relay, "baseline").await;
+    assert_request_progress(
+        &mut agent_queries,
+        "agent.session.list",
+        SESSION,
+        "baseline",
+    )
+    .await;
+    wait_for_exports(&otlp_state.metric_services).await;
+
+    otlp_state.stalled.store(true, Ordering::SeqCst);
+    wait_for_exports(&otlp_state.slow_services).await;
+    let (slow_request_ms, slow_agent_ms) = tokio::join!(
+        assert_request_progress(&mut control, "server.agent.list", AGENT, "slow"),
+        assert_request_progress(&mut agent_queries, "agent.session.list", SESSION, "slow"),
+    );
+    let slow_stream_ms = stream_marker(&mut relay, "slow").await;
+    otlp_state.metric_services.lock().unwrap().clear();
+    otlp_state.stalled.store(false, Ordering::SeqCst);
+    wait_for_exports(&otlp_state.metric_services).await;
+
+    collector.stop().await;
+    drop(collector);
+    assert_eq!(
+        tokio::net::TcpStream::connect(otlp_addr)
+            .await
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::ConnectionRefused,
+        "the configured OTLP address must be unreachable during the second fault"
+    );
+    let (unreachable_request_ms, unreachable_agent_ms) = tokio::join!(
+        assert_request_progress(&mut control, "server.agent.list", AGENT, "unreachable"),
+        assert_request_progress(
+            &mut agent_queries,
+            "agent.session.list",
+            SESSION,
+            "unreachable"
+        ),
+    );
+    let unreachable_stream_ms = stream_marker(&mut relay, "unreachable").await;
+    // Span several export ticks with the address closed, so both workers must
+    // attempt delivery. The per-process counters below require each to observe it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let outage_end_stream_ms = stream_marker(&mut relay, "outage-end").await;
+
+    otlp_state.metric_services.lock().unwrap().clear();
+    let (_, _collector) = start_collector(otlp_addr, otlp_state.clone());
+    wait_for_exports(&otlp_state.metric_services).await;
+    let recovered_stream_ms = stream_marker(&mut relay, "recovered").await;
+
+    {
+        let names = otlp_state.metric_names.lock().unwrap();
+        assert!(
+            names.contains("ws_connection_attempts"),
+            "missing WS connection telemetry: {names:?}"
+        );
+        assert!(
+            names.contains("ws_request_duration"),
+            "missing WS request telemetry: {names:?}"
+        );
     }
-
-    let services = otlp_state.metric_services.lock().unwrap().clone();
-    assert!(
-        services.contains("nession-server"),
-        "expected OTLP metrics from nession-server, saw {services:?}"
-    );
-    assert!(
-        services.contains("nession-agent"),
-        "expected OTLP metrics from nession-agent, saw {services:?}"
-    );
-
-    let metric_names = otlp_state.metric_names.lock().unwrap().clone();
-    assert!(
-        metric_names.contains("ws_request_duration")
-            || metric_names.contains("ws_outbound_accepted")
-            || metric_names.contains("ws_connection_attempts"),
-        "expected canonical WS runtime metrics over OTLP, saw {metric_names:?}"
-    );
-
-    let allowed_keys: BTreeSet<&str> = [
+    let allowed_keys: BTreeSet<_> = [
         "runtime",
         "peer",
         "transport",
@@ -470,109 +722,59 @@ shutdown_deadline_ms = 500
     for key in otlp_state.attr_keys.lock().unwrap().iter() {
         assert!(
             allowed_keys.contains(key.as_str()),
-            "unexpected unbounded metric attribute key `{key}` in OTLP payload"
+            "unexpected OTLP metric attribute key {key}"
         );
     }
-
-    let span_traces = otlp_state.trace_ids_from_spans.lock().unwrap().clone();
-    let log_traces = otlp_state.trace_ids_from_logs.lock().unwrap().clone();
-    assert!(
-        span_traces.intersection(&log_traces).next().is_some(),
-        "expected at least one correlated trace_id shared between OTLP spans and logs"
-    );
-
-    // Redaction check: zero secrets or session names leaked in any captured OTLP payload.
-    for raw in otlp_state.raw_texts.lock().unwrap().iter() {
-        assert!(
-            !raw.contains(auth_token),
-            "server auth_token leaked to OTLP"
-        );
-        assert!(
-            !raw.contains(otlp_secret),
-            "OTLP auth_bearer_token leaked to OTLP payload"
-        );
-        assert!(
-            !raw.contains("sc02-secret-agent-token"),
-            "agent_token leaked to OTLP"
-        );
-        assert!(
-            !raw.contains(secret_session_name),
-            "session name leaked to OTLP"
-        );
-    }
-
-    // 5. Collector fault injection: stall/disconnect OTLP receiver and prove healthy WS progress.
-    otlp_state.stalled.store(true, Ordering::SeqCst);
-    let progress_start = Instant::now();
-    for i in 0..10 {
-        let req_id = format!("sc02-stalled-{i}");
-        let list_frame = serde_json::json!({
-            "msg_type": "server.agent.list",
-            "id": req_id,
-            "timestamp": crate::current_timestamp(),
-            "payload": {}
-        });
-        ws.send(WsMessage::Text(list_frame.to_string()))
-            .await
-            .expect("send while collector stalled");
-        let reply_text = loop {
-            let reply = tokio::time::timeout(Duration::from_secs(2), ws.next())
-                .await
-                .expect("WS request must not stall when OTLP collector is stalled")
-                .expect("ws open")
-                .expect("ws ok");
-            let text = reply.to_text().unwrap_or("").to_string();
-            if text.contains(&format!("\"id\":\"sc02-stalled-{i}\"")) {
-                break text;
-            }
-        };
-        assert!(
-            reply_text.contains("agent-sc02-isolated"),
-            "WS response degraded during collector stall: {reply_text}"
-        );
-    }
-    assert!(
-        progress_start.elapsed() < Duration::from_secs(3),
-        "WS progress slowed unexpectedly during collector stall: {:?}",
-        progress_start.elapsed()
-    );
-
-    // Wait briefly so at least one stalled export attempt hits the fault-injected receiver.
-    let stall_deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < stall_deadline && otlp_state.stall_hits.load(Ordering::SeqCst) == 0 {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        otlp_state.stall_hits.load(Ordering::SeqCst) > 0,
-        "fault-injected OTLP receiver should have observed stalled export attempts"
-    );
-
-    // Recover collector and verify real OTLP export resumes after fault injection!
-    otlp_state.recovery_phase.store(true, Ordering::SeqCst);
-    otlp_state.stalled.store(false, Ordering::SeqCst);
-
-    let recover_frame = serde_json::json!({
-        "msg_type": "server.agent.list",
-        "id": "sc02-recover-1",
-        "timestamp": crate::current_timestamp(),
-        "payload": {}
-    });
-    ws.send(WsMessage::Text(recover_frame.to_string()))
-        .await
-        .expect("send recovery request");
-    let _ = tokio::time::timeout(Duration::from_secs(2), ws.next()).await;
-
-    let recovery_deadline = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < recovery_deadline
-        && otlp_state.post_recovery_batches.load(Ordering::SeqCst) == 0
     {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        let spans = otlp_state.span_contexts.lock().unwrap();
+        let logs = otlp_state.log_contexts.lock().unwrap();
+        assert!(
+            spans.intersection(&logs).next().is_some(),
+            "no matching OTLP trace and log"
+        );
     }
-    assert!(
-        otlp_state.post_recovery_batches.load(Ordering::SeqCst) > 0,
-        "OTLP export must recover and deliver batches once collector stall clears"
-    );
+    for payload in otlp_state.raw_texts.lock().unwrap().iter() {
+        for secret in [
+            TOKEN,
+            COLLECTOR_TOKEN,
+            AGENT_TOKEN,
+            SESSION,
+            "sc02-baseline",
+            "sc02-slow",
+            "sc02-unreachable",
+            "sc02-outage-end",
+            "sc02-recovered",
+        ] {
+            assert!(
+                !payload.contains(secret),
+                "fixture secret or session identity leaked to OTLP"
+            );
+        }
+    }
 
-    let _ = ws.close(None).await;
-    otlp_task.abort();
+    relay.close(None).await.unwrap();
+    control.close(None).await.unwrap();
+    agent_queries.close(None).await.unwrap();
+    agent.terminate().await;
+    server.terminate().await;
+    let evidence = json!({
+        "schema_version": 1,
+        "queue_capacity_per_signal": QUEUE_CAPACITY,
+        "max_item_estimated_bytes": MAX_BATCH_BYTES,
+        "stream_ms": {
+            "baseline": baseline_stream_ms, "slow": slow_stream_ms, "unreachable": unreachable_stream_ms,
+            "outage_end": outage_end_stream_ms, "recovered": recovered_stream_ms,
+        },
+        "ten_requests_ms": {
+            "slow": { "server": slow_request_ms, "agent": slow_agent_ms },
+            "unreachable": { "server": unreachable_request_ms, "agent": unreachable_agent_ms },
+        },
+        "recovered_roles_after_each_fault": ["nession-server", "nession-agent"],
+        "bounded_metric_labels": true,
+        "matched_trace_and_span_ids": true,
+        "redacted_fixture_values": true,
+        "server": delivery_report("Server", &server_log),
+        "agent": delivery_report("Agent", &agent_log),
+    });
+    println!("SC02_RUNTIME_REPORT {evidence}");
 }

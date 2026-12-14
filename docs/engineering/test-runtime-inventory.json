@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2115,
+    "entries": 2116,
     "references": 1311,
     "unresolved": 0
   },
@@ -1355,7 +1355,7 @@
       "file": "crates/nession-common/src/logging.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 362
+      "line": 386
     },
     {
       "file": "crates/nession-common/src/paths.rs",
@@ -3150,6 +3150,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 547
+    },
+    {
+      "file": "crates/nession-telemetry/src/diagnostics.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 281
     },
     {
       "file": "crates/nession-telemetry/src/identity.rs",
@@ -17216,7 +17222,25 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 200,
+      "line": 174,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let status = Command::new(\"kill\") // not-tmux: signal only this fixture's spawned child",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
+      "line": 245,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
+      "line": 425,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17225,25 +17249,16 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 230,
+      "line": 454,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "let otlp_task = tokio::spawn(async move {",
+      "reference": "Command::new(bin) // not-tmux: spawn an isolated Server or Agent fixture",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 309,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "test-runtime-root",
-      "reference": "Command::new(&server_bin) // not-tmux: spawns actual nession-server binary for SC-02",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 315,
+      "line": 466,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17252,20 +17267,11 @@
     },
     {
       "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 324,
+      "line": 540,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "Command::new(&agent_bin) // not-tmux: spawns actual nession-agent binary with isolated tmux_socket_path for SC-02",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-server/tests/integration/runtime_telemetry.rs",
-      "line": 330,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "test-runtime-root",
-      "reference": ".spawn()",
+      "reference": "let tmux = PrivateTmux(TmuxCommand::new(\"tmux\", tmp.path().join(\"tmux.sock\")));",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
