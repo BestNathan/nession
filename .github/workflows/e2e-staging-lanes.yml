@@ -138,11 +138,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$GITOPS_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::exact GitOps revision is unavailable for stale refresh"; exit 1; }
           jq -r '.lanes[] | select(.decision == "STALE_ATTESTATION") | .environment_id' \
             "$RUNNER_TEMP/admission.json" | while IFS= read -r lane; do
             [[ -n "${lane}" ]] || continue
             echo "Refreshing stale attestation for ${lane}"
-            gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment="${lane}"
+            gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f environment="${lane}" \
+              -f gitops_revision="${GITOPS_SHA}" \
+              -f provenance_run_id="${GITHUB_RUN_ID}" \
+              -f provenance_run_attempt="${GITHUB_RUN_ATTEMPT}"
           done
 
       # A new trusted identity verifier must prove it can still reach the real
@@ -160,6 +166,8 @@ jobs:
             || { echo "::error::identity revalidation requires trusted main push"; exit 1; }
           [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::identity refresh requires exact source and destination SHAs"; exit 1; }
+          [[ "$GITOPS_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::identity refresh requires an exact GitOps revision"; exit 1; }
           git cat-file -e "${PUSH_BEFORE}^{commit}" \
             || { echo "::error::missing trusted main parent for identity refresh"; exit 1; }
           git cat-file -e "${GITHUB_SHA}^{commit}" \
@@ -189,7 +197,11 @@ jobs:
             exit 0
           fi
           echo "Trusted identity verifier changed; requesting read-only Staging validation on main."
-          gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment=staging
+          gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f environment=staging \
+            -f gitops_revision="${GITOPS_SHA}" \
+            -f provenance_run_id="${GITHUB_RUN_ID}" \
+            -f provenance_run_attempt="${GITHUB_RUN_ATTEMPT}"
 
       - name: Dispatch admitted lane Full runs
         env:
