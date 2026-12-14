@@ -261,6 +261,13 @@ jobs:
           node e2e/runner/e2e-full-per-id-receipt.mjs verify \
             "$RUNNER_TEMP/full-regression-playwright.json" \
             "$RUNNER_TEMP/full-regression-assertions.json" "$TARGET_SHA"
+      - name: Observe complete failed Full measurement
+        if: ${{ !cancelled() && failure() && github.event_name == 'schedule' && steps.pin.outputs.target_sha == github.sha }}
+        run: |
+          node scripts/repository-health-e2e.mjs \
+            "$RUNNER_TEMP/full-regression-playwright.json" \
+            "$RUNNER_TEMP/full-regression-assertions.json" \
+            "$RUNNER_TEMP/e2e-playwright-list-${GITHUB_RUN_ID}.txt"
       - name: Emit non-authoritative failed-run diagnostic candidate
         if: always() && steps.pin.outputs.target_sha != ''
         env:

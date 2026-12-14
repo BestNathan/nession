@@ -189,7 +189,19 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           EXERCISE_BASE: ${{ inputs.exercise_base }}
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
-        run: control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
+          REGISTRY_BOOTSTRAP: ${{ inputs.registry_bootstrap }}
+        run: |
+          set -euo pipefail
+          # The protected baseline override belongs to a registry activation
+          # exercise only, where the inspection report names the Registry's
+          # active policy; the trusted verifier receives the same revision.
+          baseline_policy=''
+          if [[ -n "$REGISTRY_BOOTSTRAP" ]]; then
+            baseline_policy="$(jq -er '.baseline.revision' "$RUNNER_TEMP/quality-preflight.json")"
+            [[ "$baseline_policy" =~ ^[a-f0-9]{40}$ ]]
+          fi
+          QUALITY_BASELINE_POLICY="$baseline_policy" \
+            control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
       - name: Authenticate observed planner outputs
         id: exercise
         if: inputs.exercise_source != ''

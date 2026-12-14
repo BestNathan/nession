@@ -2,7 +2,8 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { ancestor, mergeHealth } from './collect-repo-health.mjs';
 import { extname, resolve } from 'node:path';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -375,42 +376,15 @@ export async function workflowStats(repository, cutoff7dMs, cutoff30dMs, token,
   return {total,last_7d,last_30d};
 }
 
-function readJson(path, label) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    fail(
-      `${label} is missing or invalid: ${path}`,
-      'inspect the corresponding repo-metrics collector job and re-run the workflow.',
-    );
-  }
+function readSnapshot(path) {
+  if (!path || !existsSync(path)) return {};
+  return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-function assertCollector(payload, expected, sha) {
-  if (payload?.collector !== expected) {
-    fail(
-      `${expected} collector artifact has wrong identity`,
-      'regenerate the collector artifact.',
-    );
-  }
-  if (payload?.commit_sha !== sha) {
-    fail(
-      `${expected} metrics were measured at ${payload?.commit_sha ?? 'unknown'}, expected ${sha}`,
-      'collect and publish metrics from the same main commit.',
-    );
-  }
-}
-
-function loadHealth(dir, sha) {
-  const rust = readJson(resolve(dir, 'rust-health.json'), 'Rust health artifact');
-  const web = readJson(resolve(dir, 'web-health.json'), 'Web health artifact');
-  const e2e = readJson(resolve(dir, 'e2e-health.json'), 'E2E health artifact');
-
-  assertCollector(rust, 'rust', sha);
-  assertCollector(web, 'web', sha);
-  assertCollector(e2e, 'e2e', sha);
-
-  return { rust, web, e2e };
+function loadHealth(candidateFile, previousFile, sha) {
+  const previous = readSnapshot(previousFile);
+  const candidates = readSnapshot(candidateFile);
+  return mergeHealth(previous.schema_version === 3 ? previous.health : {}, candidates, sha);
 }
 
 function protocolStats() {
@@ -437,77 +411,45 @@ function protocolStats() {
   }
 }
 
-function aggregateExecution(...parts) {
-  const passed = parts.reduce(
-    (sum, part) => sum + Number(part?.passed ?? 0),
-    0,
-  );
-  const failed = parts.reduce(
-    (sum, part) => sum + Number(part?.failed ?? 0),
-    0,
-  );
-  const skipped = parts.reduce(
-    (sum, part) => sum + Number(part?.skipped ?? 0),
-    0,
-  );
-  const denominator = passed + failed;
-
-  return {
-    passed,
-    failed,
-    skipped,
-    pass_rate: denominator === 0 ? null : passed / denominator,
-  };
+function sampleOf(health, key) { return health[key]?.sample ?? null; }
+function compatible(...samples) {
+  return samples.length > 0 && samples.every(s => s && s.source_sha === samples[0].source_sha);
 }
-
+function sumTests(...samples) {
+  return compatible(...samples) ? samples.reduce((n,s)=>n+s.value.total,0) : null;
+}
+function aggregateExecution(...samples) {
+  if (!compatible(...samples)) return {passed:null,failed:null,skipped:null,pass_rate:null};
+  const passed=samples.reduce((n,s)=>n+s.value.passed,0);
+  const failed=samples.reduce((n,s)=>n+s.value.failed,0);
+  const skipped=samples.reduce((n,s)=>n+s.value.skipped,0);
+  return {passed,failed,skipped,pass_rate:passed+failed?passed/(passed+failed):null};
+}
 function assembleRepository(source, health, protocols) {
-  const unit = aggregateExecution(
-    health.rust.tests.unit,
-    health.web.tests.unit,
-  );
-  const integration = aggregateExecution(
-    health.rust.tests.integration,
-    health.web.tests.integration,
-  );
-  const e2e = aggregateExecution(health.e2e.tests);
-
-  const tests = {
-    unit: {
-      total:
-        Number(health.rust.tests.unit.total) +
-        Number(health.web.tests.unit.total),
-      rust: health.rust.tests.unit.total,
-      web: health.web.tests.unit.total,
-    },
-    integration: {
-      total:
-        Number(health.rust.tests.integration.total) +
-        Number(health.web.tests.integration.total),
-      rust: health.rust.tests.integration.total,
-      web: health.web.tests.integration.total,
-    },
-    e2e: {
-      total: health.e2e.tests.total,
-      playwright: health.e2e.tests.total,
-    },
+  const ru=sampleOf(health,'rust-test-unit'),ri=sampleOf(health,'rust-test-integration');
+  const wu=sampleOf(health,'web-test-unit'),wi=sampleOf(health,'web-test-integration');
+  const e=sampleOf(health,'e2e-playwright');
+  const tests={
+    unit:{total:sumTests(ru,wu),rust:ru?.value.total??null,web:wu?.value.total??null},
+    integration:{total:sumTests(ri,wi),rust:ri?.value.total??null,web:wi?.value.total??null},
+    e2e:{total:sumTests(e),playwright:e?.value.total??null},
+    total:sumTests(ru,wu,ri,wi,e)
   };
-
-  tests.total = tests.unit.total + tests.integration.total + tests.e2e.total;
-
-  return {
-    source,
-    tests,
-    execution: { unit, integration, e2e },
-    coverage: {
-      rust: health.rust.coverage,
-      web: health.web.coverage,
-    },
-    protocols,
-  };
+  const missingCoverage={status:'unavailable',lines:{covered:null,total:null,rate:null}};
+  return {source,tests,execution:{unit:aggregateExecution(ru,wu),integration:aggregateExecution(ri,wi),
+    e2e:aggregateExecution(e)},coverage:{
+      rust:sampleOf(health,'rust-coverage')?.value??missingCoverage,
+      web:sampleOf(health,'web-coverage')?.value??missingCoverage
+    },protocols};
+}
+function healthTag(metrics,...keys) {
+  if (!metrics.health) return '';
+  const states=keys.map(k=>metrics.health[k]?.status??'unavailable');
+  return states.includes('unavailable')?' · N/A':states.includes('stale')?' · stale':'';
 }
 
 function formatNumber(value) {
-  return new Intl.NumberFormat('en-US').format(value);
+  return value == null || !Number.isFinite(value) ? 'N/A' : new Intl.NumberFormat('en-US').format(value);
 }
 
 function formatPercent(value) {
@@ -596,16 +538,16 @@ function renderSvg(metrics, theme) {
     },
     {
       label: 'Coverage',
-      primary: `Rust ${formatPercent(repository.coverage.rust.lines.rate)}`,
-      secondary: `Web ${formatPercent(repository.coverage.web.lines.rate)}`,
+      primary: `Rust ${formatPercent(repository.coverage.rust.lines.rate)}${healthTag(metrics,'rust-coverage')}`,
+      secondary: `Web ${formatPercent(repository.coverage.web.lines.rate)}${healthTag(metrics,'web-coverage')}`,
       kind: 'accent',
     },
     {
       label: 'Test Health',
       primary:
         `U ${formatPercent(repository.execution.unit.pass_rate)} · ` +
-        `I ${formatPercent(repository.execution.integration.pass_rate)}`,
-      secondary: `E2E ${formatPercent(repository.execution.e2e.pass_rate)}`,
+        `I ${formatPercent(repository.execution.integration.pass_rate)}${healthTag(metrics,'rust-test-unit','web-test-unit','rust-test-integration','web-test-integration')}`,
+      secondary: `E2E ${formatPercent(repository.execution.e2e.pass_rate)}${healthTag(metrics,'e2e-playwright')}`,
       kind: 'accent',
     },
     {
@@ -912,6 +854,19 @@ async function runSelfTest() {
   await assert.rejects(()=>badJson.read('/fixture','token'),/invalid JSON/);
   assert.equal(badJson.attempts(),1);
 
+  const missing=assembleRepository({loc:1,files:1},{},{units:{total:0}});
+  assert.equal(missing.tests.total,null);
+  assert.equal(missing.execution.unit.pass_rate,null);
+  assert.equal(missing.coverage.rust.lines.rate,null);
+  assert.equal(formatNumber(null),'N/A');
+  const value={total:5,passed:4,failed:1,skipped:0,pass_rate:0.8};
+  const mixed=assembleRepository({},{
+    'rust-test-unit':{sample:{source_sha:'a',value}},
+    'web-test-unit':{sample:{source_sha:'b',value}}
+  },{});
+  assert.equal(mixed.tests.unit.total,null);
+  assert.equal(mixed.tests.unit.rust,5);
+  assert.equal(mixed.execution.unit.pass_rate,null);
   const svg = renderSvg(fixture, 'dark');
   for (const required of [
     'REPOSITORY METRICS',
@@ -933,7 +888,51 @@ async function runSelfTest() {
   console.log('✓ Repository Metrics generator self-test passed');
 }
 
+function writeProjection(metrics, outputDir) {
+  mkdirSync(outputDir, { recursive: true });
+  writeFileSync(
+    resolve(outputDir, 'metrics.json'),
+    `${JSON.stringify(metrics, null, 2)}\n`,
+  );
+  writeFileSync(
+    resolve(outputDir, 'repo-metrics-light.svg'),
+    renderSvg(metrics, 'light'),
+  );
+  writeFileSync(
+    resolve(outputDir, 'repo-metrics-dark.svg'),
+    renderSvg(metrics, 'dark'),
+  );
+
+
+}
+function stageProjection(candidateFile, previousFile, outputDir) {
+  const candidate=readSnapshot(candidateFile),previous=readSnapshot(previousFile);
+  const sha=git(['rev-parse','HEAD']);
+  assert.equal(candidate.schema_version,3);
+  assert.equal(candidate.repository_name,'BestNathan/nession');
+  assert.equal(candidate.branch,'main');
+  assert.equal(candidate.commit_sha,sha);
+  assert.ok(Number.isFinite(Date.parse(candidate.generated_at)));
+  // Another publisher may have completed while this read-only collection was
+  // queued. Never replace a newer projection or roll back its evidence.
+  if (previous.commit_sha && previous.commit_sha!==sha && ancestor(sha,previous.commit_sha)) {
+    console.log('A newer source projection is already published');return;
+  }
+  if (previous.commit_sha===sha && Date.parse(previous.generated_at)>Date.parse(candidate.generated_at)) {
+    console.log('A newer projection at this source is already published');return;
+  }
+  const health=mergeHealth(previous.schema_version===3?previous.health:{},candidate.health,sha);
+  const metrics={...candidate,health,repository:assembleRepository(candidate.repository.source,health,candidate.repository.protocols)};
+  writeProjection(metrics,outputDir);
+}
+
 async function main() {
+  if (process.argv[2] === '--stage') {
+    const [candidate, previous, out] = process.argv.slice(3);
+    assert.ok(candidate && previous && out);
+    stageProjection(candidate,previous,out);
+    return;
+  }
   if (process.argv.includes('--self-test')) {
     await runSelfTest();
     return;
@@ -973,14 +972,14 @@ async function main() {
   const outputDir = resolve(
     process.env.METRICS_OUTPUT_DIR || 'repo-metrics-out',
   );
-  const healthDir = resolve(
-    process.env.REPO_METRICS_HEALTH_DIR || 'repo-health',
-  );
+  const candidateFile = process.env.REPO_METRICS_HEALTH_FILE;
+  const previousFile = process.env.REPO_METRICS_PREVIOUS_FILE;
+  if (!candidateFile) fail('missing health discovery snapshot','run repository-health-latest.mjs first.');
   const commitSha = git(['rev-parse', 'HEAD']);
 
   const source7d = sourceStats(cutoff7dIso);
   const source30d = sourceStats(cutoff30dIso);
-  const health = loadHealth(healthDir, commitSha);
+  const health = loadHealth(candidateFile, previousFile, commitSha);
   const protocols = protocolStats();
   const commits = commitStats(cutoff7dIso, cutoff30dIso);
   const [{ issues, pull_requests }, workflow_runs] = await Promise.all([
@@ -990,7 +989,8 @@ async function main() {
   ]);
 
   const metrics = {
-    schema_version: 2,
+    schema_version: 3,
+    health,
     repository_name: repository,
     branch: 'main',
     commit_sha: commitSha,
@@ -1013,20 +1013,7 @@ async function main() {
     },
   };
 
-  mkdirSync(outputDir, { recursive: true });
-  writeFileSync(
-    resolve(outputDir, 'metrics.json'),
-    `${JSON.stringify(metrics, null, 2)}\n`,
-  );
-  writeFileSync(
-    resolve(outputDir, 'repo-metrics-light.svg'),
-    renderSvg(metrics, 'light'),
-  );
-  writeFileSync(
-    resolve(outputDir, 'repo-metrics-dark.svg'),
-    renderSvg(metrics, 'dark'),
-  );
-
+  writeProjection(metrics, outputDir);
   console.log(`✓ Repository Metrics generated in ${outputDir}`);
   console.log(
     `  Repository: ${formatNumber(metrics.repository.source.loc)} LOC · ` +

@@ -13,8 +13,7 @@
 import assert from 'node:assert/strict';
 
 export const REPOSITORY_METRICS_ALLOWED_TRIGGERS=Object.freeze(['schedule','workflow_run']);
-export const REPOSITORY_METRICS_ALLOWED_JOBS=Object.freeze(['authorize-replay','rust-health',
-  'web-health','e2e-health','publish']);
+export const REPOSITORY_METRICS_ALLOWED_JOBS=Object.freeze(['authorize-replay','collect','publish']);
 export const REPOSITORY_METRICS_WRITER_JOB='publish';
 // The most the publisher may ever hold. Every declared entry must equal this
 // value; an added key or a widened scope fails.
@@ -116,7 +115,7 @@ export function verifyRepositoryMetricsTrustedSource(workflow) {
       !auth.includes('persist-credentials: false')){
     throw new Error('Metrics authorization must be read-only and main-source-attested');
   }
-  for(const job of ['rust-health','web-health','e2e-health','publish']) {
+  for(const job of ['collect','publish']) {
     const jobBody=bodies.get(job);
     if(jobBody===undefined)throw new Error('missing Metrics source job '+job);
     const line=jobBody.split(/^    steps:/m)[0];
@@ -125,10 +124,16 @@ export function verifyRepositoryMetricsTrustedSource(workflow) {
       "github.repository == 'BestNathan/nession'"]) {
       if(!line.includes(constraint))throw new Error('unsafe Metrics source job '+job);
     }
-    if(job==='publish'&&!line.includes('needs: [authorize-replay, rust-health, web-health, e2e-health]'))
+    if(job==='publish'&&(!line.includes('needs: [authorize-replay, collect]')||!line.includes("needs.collect.result == 'success'")))
       throw new Error('unsafe Metrics source job '+job);
     if(job!=='publish'&&!line.includes('needs: authorize-replay'))
       throw new Error('unsafe Metrics source job '+job);
+  }
+  const collect=bodies.get('collect')??'';
+  if(!collect.includes('node scripts/repository-health-latest.mjs')||
+      !collect.includes('node scripts/generate-repo-metrics.mjs')||
+      /(?:cargo (?:test|build|llvm-cov)|vitest run|playwright test|setup-rust-toolchain|playwright install|scripts\/collect-repo-health\.mjs (?:rust|web|e2e)|\.\/gates\/run)/.test(workflow)) {
+    throw new Error('Metrics consumer must not execute or provision test suites');
   }
   const writer=bodies.get(REPOSITORY_METRICS_WRITER_JOB)??'';
   if((writer.match(/^    permissions:/gm)||[]).length!==1 ||
