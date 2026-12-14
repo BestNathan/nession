@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { BOT_ID, BOT_LOGIN, IDENTITY_PATH, validateFirstPartyDispatchSource } from '../deployment-identity-dispatch.mjs';
 
 export const REPOSITORY = 'BestNathan/nession';
 export const SNAPSHOT_WORKFLOW = '.github/workflows/release-snapshot.yml';
@@ -19,6 +20,8 @@ const OWNER_ID = 26139217;
 const MANIFEST = 'nession-build-provenance.json';
 const MAX_ARCHIVE = 64 * 1024;
 const UPLOAD_STEP = 'Upload authenticated snapshot provenance';
+const FIRST_PARTY_READ_COMMANDS = Object.freeze(['read', 'read-components']);
+const RUN_ID = /^[1-9][0-9]{0,15}$/;
 
 function requireThat(condition, message) {
   if (!condition) throw new Error('snapshot provenance: ' + message);
@@ -294,6 +297,41 @@ export function stageAuthenticatedComponents(assignments, directory, expectedPri
   return provenance;
 }
 
+// #5029 SC-04: Deploy / Identity may read and stage already-published
+// snapshots only for an authenticated first-party shared-staging observation.
+// Snapshot creation (prepare/emit) and mirroring retain the owner/Issue gates.
+function firstPartySnapshotReadAuthorized(command, env = process.env) {
+  if (!FIRST_PARTY_READ_COMMANDS.includes(command) ||
+      env.SNAPSHOT_FIRST_PARTY_READ_ONLY !== 'true' ||
+      env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REF !== 'refs/heads/main' ||
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || env.GITHUB_RUN_ATTEMPT !== '1' ||
+      env.GITHUB_WORKFLOW_REF !== REPOSITORY + '/' + IDENTITY_PATH + '@refs/heads/main' ||
+      env.GITHUB_ACTOR_ID !== String(BOT_ID) || env.GITHUB_ACTOR !== BOT_LOGIN ||
+      env.GITHUB_TRIGGERING_ACTOR !== BOT_LOGIN ||
+      !exact(env.GITHUB_SHA, SHA) || !exact(env.GITHUB_RUN_ID, RUN_ID) ||
+      !exact(env.PROVENANCE_RUN_ID, RUN_ID) || !exact(env.PROVENANCE_RUN_ATTEMPT, RUN_ID)) {
+    return false;
+  }
+  let provenance;
+  try {
+    provenance = JSON.parse(String(env.DISPATCH_PROVENANCE ?? ''));
+  } catch {
+    return false;
+  }
+  try {
+    validateFirstPartyDispatchSource(provenance, {
+      callerRunId: Number(env.GITHUB_RUN_ID),
+      callerRunAttempt: 1,
+      callerHeadSha: env.GITHUB_SHA,
+      sourceRunId: Number(env.PROVENANCE_RUN_ID),
+      sourceRunAttempt: Number(env.PROVENANCE_RUN_ATTEMPT),
+    });
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 function authenticatedDispatch(command) {
   const owner = Number(process.env.GITHUB_ACTOR_ID) === OWNER_ID &&
     process.env.GITHUB_TRIGGERING_ACTOR === 'BestNathan';
@@ -301,9 +339,11 @@ function authenticatedDispatch(command) {
     process.env.GITHUB_WORKFLOW_REF === REPOSITORY + '/' + SNAPSHOT_WORKFLOW + '@refs/heads/main' &&
     process.env.GITHUB_RUN_ATTEMPT === '1' && process.env.GITHUB_ACTOR === 'github-actions[bot]' &&
     process.env.GITHUB_TRIGGERING_ACTOR === 'github-actions[bot]';
+  const firstPartyRead = firstPartySnapshotReadAuthorized(command);
   requireThat(process.env.GITHUB_REPOSITORY === REPOSITORY &&
     process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
-    (owner || issue) && exact(process.env.GITHUB_SHA, SHA), 'snapshot requires an owner-authorized main dispatch');
+    (owner || issue || firstPartyRead) && exact(process.env.GITHUB_SHA, SHA),
+    'snapshot requires an owner-authorized main dispatch');
 }
 
 function main([command, ...args]) {

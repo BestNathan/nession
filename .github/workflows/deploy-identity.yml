@@ -254,6 +254,9 @@ jobs:
               echo "SOURCE_COMMENT_ID=$SOURCE_COMMENT_ID"
               echo "ISSUE_ENV_PUBLISHER=$ISSUE_ENV_PUBLISHER"
             fi
+            if [[ "$route_mode" == first-party-snapshot ]]; then
+              echo "SNAPSHOT_FIRST_PARTY_READ_ONLY=true"
+            fi
             if [[ -n "$MCP_OVERLAY_PATH" ]]; then
               echo "MCP_OVERLAY_PATH=$MCP_OVERLAY_PATH"
               echo "MCP_DEPLOYMENT_PATH=$MCP_DEPLOYMENT_PATH"
@@ -265,6 +268,8 @@ jobs:
         if: env.SNAPSHOT_MANIFEST_ID != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          PROVENANCE_RUN_ID: ${{ inputs.provenance_run_id || '' }}
+          PROVENANCE_RUN_ATTEMPT: ${{ inputs.provenance_run_attempt || '' }}
         run: |
           sudo apt-get update && sudo apt-get install -y skopeo
           if [[ "${SNAPSHOT_SELECTIVE:-false}" == true ]]; then
