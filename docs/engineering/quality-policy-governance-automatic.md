@@ -132,9 +132,9 @@ required checks for the exact-head squash merge, while `rust-check` and
 three required checks were restored immediately and read back exactly
 (`strict`, `enforce_admins`, and all unrelated protection fields unchanged).
 
-After the cutover, the trusted Convergence classifier and protected preflight
-publish `nession/convergence-qualification` for ordinary PRs from the
-protected preflight result alone, without any manual owner
-authorization/comment gate. No BOOTSTRAP clear, admin bypass, or blanket check
-disabling was used. Future required-check or protection changes follow the
-normal reviewed governance path.
+After the cutover, ordinary PRs receive `nession/convergence-qualification`
+from the trusted Convergence classifier, and a PR changing the Quality
+workflow producer requires the protected preflight verdict alone, without any
+manual owner authorization/comment gate. No BOOTSTRAP clear, admin bypass, or
+blanket check disabling was used. Future required-check or protection changes
+follow the normal reviewed governance path.
