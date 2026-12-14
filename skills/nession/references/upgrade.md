@@ -42,7 +42,7 @@ configuration and durable state. **Binaries are never mixed from different relea
 upgradeable only if it advertises the versioned upgrade contract:
 
 ```bash
-nession --upgrade-contract      # must print "nession-upgrade-v1 <version>"
+nession --install-handoff-contract # prints target-owned apply capability, when supported
 ```
 
 `install --help` is **not** proof — an older CLI can support `install` and still run a superseded
@@ -91,16 +91,22 @@ nession version inspect <version>   # read-only: binaries, coverage, eligibility
 
 ## Step 4: Session impact, and what needs approval
 
-A Current-replacing upgrade is **refused while an Agent or Server is live**: no consistent snapshot can be
-proven under a live writer, and install never stops or restarts a service. The installer probes
-`agent status`/`server status` before downloading; the transaction rechecks under the lifecycle lock.
+For a newer release, the installer preserves the running role set. Eligible
+directly launched daemons briefly stop and restart in the same installation.
+Use `--no-restart` to require uninterrupted service. The installer refuses
+before stopping any daemon if ownership or the launch recipe cannot be
+verified, including systemd and launchd services in the current implementation.
+See the [service transaction architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md).
 
-These are disruptive or destructive and require the operator's explicit approval:
+Interactive `nession update` names the affected roles before asking once.
+`nession update --yes`, `nession install <version>`, and official shell
+installation authorize the same plan without a prompt. Use the official shell
+installer for a first hop from published v1. An active historical daemon that
+cannot supply a verified restart recipe requires an operator-managed stop and
+start. An existing v1 CLI's own `update` retains its original behavior.
 
-- **Stopping a daemon** (`nession agent stop`, `nession server stop`) — the operator boundary that
-  unblocks a Current-replacing upgrade.
-- **Passing `--yes`**, which skips the confirmation prompt. `nession update` keeps its prompt unless
-  `--yes`; `nession install <version>` treats the explicit version as the confirmation.
+These additional actions require the operator's explicit approval:
+
 - **`nession sessions kill`**, including its `--force` flag.
 - **`nession version recover`** — intentional operator recovery, not an automatic undo.
 - **`docker compose down -v`** or deleting a durable volume: explicit storage deletion, distinct from
@@ -115,7 +121,8 @@ Session facts:
   instance metadata is retained at Current and snapshotted into the archive.
 - A Session is reattached only when instance and execution ownership are compatible; an incompatible
   owner **blocks recovery explicitly** rather than recreating or silently taking over the Session.
-- `start` never replaces a running process; `restart` is the only command that does. If the *other*
+- `start` leaves a running process in place. The explicit `restart` command and an authorized
+  Current-replacing install can replace an eligible running process. If the *other*
   component runs a different release, start/restart refuses to create a mixed-release environment.
 - The Server DB schema evolves through the Server's own migrations at startup. There is **no implicit
   database downgrade**, so "roll back the version" is not "return to the old data state".
@@ -171,8 +178,8 @@ Then verify each layer separately:
 ```bash
 nession --version                    # Current is the target release
 nession version list                 # the superseded release is Archived
-nession agent start && nession agent status
-nession server start && nession server status
+nession agent status                 # check against the pre-upgrade running role set
+nession server status
 nession agents list                  # registry view after restart
 nession profile test                 # bounded real connection + auth check
 ```
@@ -184,12 +191,14 @@ smoke: initialize over `POST /mcp`, call `tools/list`, and confirm an unauthoriz
 
 ## Step 7: rollback
 
-- **In-flight failure is automatic.** Every mutating phase is journaled in
-  `<NESSION_HOME>/.install-transaction.json` before it starts, across
-  `staging → snapshot → archive-committed → binary-swap → committed`. Recovery runs before any command
-  reads Current and rolls back anything mixed. A changed config preimage means an external writer, so
-  recovery **fails closed** and never overwrites your writes; an unreadable journal or unknown schema is
-  fail-stop and later commands report the exact repair.
+- **In-flight recovery.** Repeat a supported installer invocation for the
+  same installation to reconcile `<NESSION_HOME>/.install-transaction.json`.
+  Before candidate activation, the installer verifies preimages and restores
+  old binaries and previously running services when safe. Once candidate
+  activation may have written durable state, it commits only after verifying
+  candidate readiness. Otherwise it reports `recovery-blocked` and retains
+  the journal, archive and Current data. Retain that evidence and resolve the
+  reported readiness or ownership issue before retrying.
 - **After a commit, rollback is explicit operator recovery:** `nession version inspect <version>`, then
   `nession version recover <version>`. `recover` copies **only missing** config/identity entries from
   that provenance-verified archive into Current. It refuses while an Agent/Server is live or the
@@ -211,8 +220,8 @@ read from:
 - `docs/architecture/cli-release-versioning.md` — version concepts, layout, install/archive rule, transaction, recovery, selection, service managers, Session durability
 - `crates/nession-cli/src/args.rs` — `install`/`update`/`version` surfaces, flag ranges, confirmation and internal flags
 - `crates/nession-cli/src/commands/update.rs`, `commands/install.rs` — prompt ownership
-- `crates/nession-cli/src/update/mod.rs`, `update/policy.rs`, `update/github.rs` — `nession-upgrade-v1` token, `NESSION_UPDATE_*` names, `NESSION_UPDATE_API_URL`
+- `crates/nession-cli/src/update/mod.rs`, `update/policy.rs`, `update/github.rs` — installer capability and transfer policy, `NESSION_UPDATE_*` names, `NESSION_UPDATE_API_URL`
 - `crates/nession-cli/src/commands/version/list.rs` — `version list` output shape
-- `scripts/install.sh` — live-process preflight, first-safe-upgrade bridge, result-line consumption
+- `scripts/install.sh` — verified bootstrap transport and first-hop handoff
 - `docs/architecture/runtime-directories.md`, `docs/architecture/agent-erofs-cache.md`, `docs/architecture/mcp.md` — home/runtime split, `down -v`, MCP health
 - `PRODUCT.md` — 1.x generation status

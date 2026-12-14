@@ -27,10 +27,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::lifecycle::pid_file;
+pub(crate) mod maintenance;
 
 /// Name of the systemd user unit (without directory).
 #[cfg(target_os = "linux")]
 const SYSTEMD_UNIT_NAME: &str = "nession-agent.service";
+#[cfg(target_os = "linux")]
+const SYSTEMD_SERVER_UNIT_NAME: &str = "nession-server.service";
 
 /// Name of the launchd plist (without directory).
 #[cfg(target_os = "macos")]
@@ -163,6 +166,8 @@ pub fn install_service(config_path: Option<String>, pid_file: Option<String>) ->
 ///
 /// Disables and removes the service unit/plist. Does NOT stop a running agent.
 pub fn uninstall_service() -> Result<()> {
+    let lock = crate::lifecycle::lock::LifecycleLock::acquire()?;
+    lock.require_no_pending_install()?;
     uninstall_platform()?;
     println!("Autostart service uninstalled.");
     if managed_agent().state == ManagedAgentState::Running {
@@ -195,10 +200,16 @@ pub fn service_status() -> &'static str {
 /// this variable, so it is honored only together with a service-manager parent
 /// (systemd/launchd), never by an interactive descendant.
 pub const MANAGED_AGENT_ENV: &str = "NESION_MANAGED_AGENT";
+#[cfg(target_os = "linux")]
+const MANAGED_SERVER_ENV: &str = "NESION_MANAGED_SERVER";
 
-fn manager_invoked_process() -> bool {
+pub(crate) fn manager_invoked_process() -> bool {
+    manager_invoked_with(MANAGED_AGENT_ENV)
+}
+
+fn manager_invoked_with(marker: &str) -> bool {
     is_manager_child(
-        std::env::var_os(MANAGED_AGENT_ENV).is_some(),
+        std::env::var_os(marker).is_some(),
         parent_is_service_manager(),
     )
 }
@@ -823,11 +834,20 @@ fn service_status_platform() -> &'static str {
 /// a *registered* user service rather than guessing at a unit name.
 #[cfg(target_os = "linux")]
 pub(crate) fn registered_systemd_unit_path() -> Result<Option<PathBuf>> {
-    let path = systemd_user_unit_dir()?.join(SYSTEMD_UNIT_NAME);
+    let path = systemd_unit_path(pid_file::Component::Agent)?;
     Ok(path.exists().then_some(path))
 }
 
 /// The registered launchd plist path, when a registration exists.
+#[cfg(target_os = "linux")]
+pub(crate) fn systemd_unit_path(component: pid_file::Component) -> Result<PathBuf> {
+    let name = match component {
+        pid_file::Component::Agent => SYSTEMD_UNIT_NAME,
+        pid_file::Component::Server => SYSTEMD_SERVER_UNIT_NAME,
+    };
+    Ok(systemd_user_unit_dir()?.join(name))
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn registered_launchd_plist_path() -> Result<Option<PathBuf>> {
     let path = launchd_agents_dir()?.join(LAUNCHD_PLIST_NAME);
@@ -1215,7 +1235,30 @@ fn systemd_unit_content(
     nession_home: Option<&str>,
     runtime_dir: Option<&str>,
 ) -> String {
-    let mut env_lines = format!("Environment=\"{MANAGED_AGENT_ENV}=1\"\n");
+    render_systemd_unit(
+        pid_file::Component::Agent,
+        exe_path,
+        config_path,
+        pid_file,
+        nession_home,
+        runtime_dir,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn render_systemd_unit(
+    component: pid_file::Component,
+    exe_path: &str,
+    config_path: &str,
+    pid_file: &str,
+    nession_home: Option<&str>,
+    runtime_dir: Option<&str>,
+) -> String {
+    let (name, marker) = match component {
+        pid_file::Component::Agent => ("Agent", MANAGED_AGENT_ENV),
+        pid_file::Component::Server => ("Server", MANAGED_SERVER_ENV),
+    };
+    let mut env_lines = format!("Environment=\"{marker}=1\"\n");
     if let Some(home) = nession_home {
         env_lines.push_str(&format!(
             "Environment=\"{}={}\"\n",
@@ -1232,7 +1275,7 @@ fn systemd_unit_content(
     }
     let exec_start = [
         exe_path,
-        "agent",
+        component.as_str(),
         "start",
         "--config",
         config_path,
@@ -1246,7 +1289,7 @@ fn systemd_unit_content(
     .join(" ");
     format!(
         "[Unit]\n\
-         Description=Nession Agent (boot autostart)\n\
+         Description=Nession {name} (boot autostart)\n\
          After=network-online.target\n\
          Wants=network-online.target\n\
          \n\
@@ -1255,6 +1298,9 @@ fn systemd_unit_content(
          ExecStart={exec_start}\n\
          Restart=on-failure\n\
          RestartSec=5\n\
+         KillMode=process\n\
+         SendSIGKILL=no\n\
+         TimeoutStopSec=10s\n\
          {env_lines}\n\
          [Install]\n\
          WantedBy=default.target\n"

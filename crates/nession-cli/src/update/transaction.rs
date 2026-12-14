@@ -45,15 +45,32 @@ use std::time::{Duration, Instant};
 /// The durable transaction journal, relative to the Nession home.
 pub const JOURNAL_FILE: &str = ".install-transaction.json";
 const JOURNAL_SCHEMA: u32 = 2;
+mod fresh;
+pub(crate) mod services;
+pub(super) use fresh::publish as publish_fresh;
+pub use services::activate_service_child;
 const STAGING_PREFIX: &str = ".stage-";
 const SERVER_CONFIG: &str = "server-config.toml";
 const AGENT_CONFIG: &str = "agent-config.toml";
 const CONFIG_FILES: [&str; 2] = [AGENT_CONFIG, SERVER_CONFIG];
 
+/// Proven Current state when a transaction cannot finish normally.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub(super) enum TransactionFailure {
+    #[error("Current was restored from the transaction journal")]
+    RolledBack,
+    #[error("install recovery failed; the journal was retained")]
+    RecoveryBlocked,
+}
+
 /// What `recover_journal_locked` found and did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recovery {
     NoJournal,
+    Fresh {
+        target: String,
+        committed: bool,
+    },
     /// Another process holds the lifecycle lock: an install is in progress.
     InstallInProgress,
     /// The interrupted transaction was rolled back; Current is unchanged.
@@ -77,6 +94,11 @@ impl Recovery {
     pub fn describe(&self) -> Option<String> {
         match self {
             Recovery::NoJournal | Recovery::InstallInProgress => None,
+            Recovery::Fresh { target, committed } => Some(if *committed {
+                format!("Recovered completed fresh publication of {target}.")
+            } else {
+                format!("Rolled back interrupted fresh publication of {target}.")
+            }),
             Recovery::RolledBack { from, to } => Some(format!(
                 "Recovered an interrupted install: Current remains release {from}; \
                  release {to} was not applied."
@@ -104,6 +126,8 @@ enum Phase {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Journal {
     schema: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    services: Option<services::Intent>,
     phase: Phase,
     from: String,
     to: String,
@@ -165,8 +189,7 @@ pub fn recover_at_cli_start() -> Result<Recovery> {
     let Some(lock) = LifecycleLock::try_acquire()? else {
         return Ok(Recovery::InstallInProgress);
     };
-    crate::lifecycle::discovery::require_stopped(&lock)?;
-    recover_journal_locked(&home)
+    recover_journal(&home, Some(&lock))
 }
 
 /// Recover before a CLI command reads Current.
@@ -195,14 +218,52 @@ fn should_skip_recovery(args: &[std::ffi::OsString]) -> bool {
                     | "-V"
                     | "--lifecycle-contract"
                     | "--upgrade-contract"
+                    | "--install-handoff-contract"
                     | "--upgrade-config-check"
             )
         )
     })
 }
 
+pub(super) fn recover_for_installation_locked(home: &Path, install_dir: &Path) -> Result<Recovery> {
+    recover_selected_journal(home, install_dir).context(TransactionFailure::RecoveryBlocked)
+}
+
+fn recover_selected_journal(home: &Path, install_dir: &Path) -> Result<Recovery> {
+    let path = journal_path(home);
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Recovery::NoJournal)
+        }
+        Err(error) => return Err(error).context("install recovery failed reading the journal"),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .context("install recovery failed reading the journal schema")?;
+    let recorded = value
+        .get("install_dir")
+        .and_then(serde_json::Value::as_str)
+        .context("install recovery failed: journal has no installation directory")?;
+    if fs::canonicalize(recorded)
+        .ok()
+        .zip(fs::canonicalize(install_dir).ok())
+        .is_none_or(|(recorded, selected)| recorded != selected)
+    {
+        bail!(
+            "install recovery failed: journal {} belongs to {}, select this directory to recover",
+            path.display(),
+            recorded
+        );
+    }
+    recover_journal_locked(home)
+}
+
 /// Recover under an already-held lifecycle lock (or when no journal exists).
 pub fn recover_journal_locked(home: &Path) -> Result<Recovery> {
+    recover_journal(home, None)
+}
+
+fn recover_journal(home: &Path, inspect_writers: Option<&LifecycleLock>) -> Result<Recovery> {
     let path = journal_path(home);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
@@ -227,6 +288,15 @@ pub fn recover_journal_locked(home: &Path) -> Result<Recovery> {
         .get("schema")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
+    if services::service_schema(schema) {
+        bail!(
+            "service transaction journal at {} needs installer recovery; run install/update against this installation",
+            path.display()
+        );
+    }
+    if let Some(lock) = inspect_writers {
+        crate::lifecycle::discovery::require_stopped(lock)?;
+    }
     let recovery = match schema {
         1 => {
             let journal: legacy::JournalV1 = serde_json::from_value(value).with_context(|| {
@@ -259,9 +329,9 @@ pub fn recover_journal_locked(home: &Path) -> Result<Recovery> {
             }
             recover(&journal)?
         }
+        fresh::SCHEMA => fresh::recover(serde_json::from_value(value)?, home)?,
         other => bail!(
-            "the install journal at {} has schema {other}; this CLI understands schemas 1 and \
-             {JOURNAL_SCHEMA}. Refusing to mutate the installation.",
+            "the install journal at {} has schema {other}; this CLI understands schemas 1 through 4. Refusing to mutate the installation.",
             path.display()
         ),
     };
@@ -271,6 +341,7 @@ pub fn recover_journal_locked(home: &Path) -> Result<Recovery> {
             path.display()
         )
     })?;
+    sync_directory(home);
     Ok(recovery)
 }
 
@@ -342,6 +413,7 @@ fn rollback(journal: &Journal) -> Result<()> {
 
     // 2. Restore the old binaries from the archive (or staging before the
     //    publish rename).
+    let mut preimages = Vec::new();
     for name in versions::RELEASE_BINARIES {
         let archived = journal.archive_dir.join("bin").join(name);
         let staged = journal.staging_dir.join("bin").join(name);
@@ -358,13 +430,20 @@ fn rollback(journal: &Journal) -> Result<()> {
                 journal_path(&journal.home).display()
             );
         };
-        let destination = journal.install_dir.join(name);
-        replace::atomic_replace(&source, &destination)
-            .with_context(|| format!("failed to restore {name} from {}", source.display()))?;
         let expected = journal
             .old_digests
             .get(name)
             .with_context(|| format!("the install journal has no pre-install digest for {name}"))?;
+        anyhow::ensure!(
+            download::sha256_file(&source)? == *expected,
+            "rollback source for {name} does not match the pre-install digest"
+        );
+        preimages.push((name, source, expected));
+    }
+    for (name, source, expected) in preimages {
+        let destination = journal.install_dir.join(name);
+        replace::atomic_replace(&source, &destination)
+            .with_context(|| format!("failed to restore {name} from {}", source.display()))?;
         let actual = download::sha256_file(&destination)
             .with_context(|| format!("failed to hash the restored {}", destination.display()))?;
         if &actual != expected {
@@ -476,6 +555,9 @@ enum FaultPoint {
     Publish,
     BinarySwap,
     Commit,
+    ServiceReady,
+    ServiceStopped,
+    ServiceStartIssued,
 }
 
 impl FaultPoint {
@@ -487,6 +569,9 @@ impl FaultPoint {
             FaultPoint::Publish => "publish",
             FaultPoint::BinarySwap => "binary-swap",
             FaultPoint::Commit => "commit",
+            FaultPoint::ServiceReady => "service-ready",
+            FaultPoint::ServiceStopped => "service-stopped",
+            FaultPoint::ServiceStartIssued => "service-start-issued",
         }
     }
 }
@@ -508,6 +593,9 @@ fn parse_fault(value: Option<String>) -> Option<FaultPoint> {
         Some("publish") => Some(FaultPoint::Publish),
         Some("binary-swap") => Some(FaultPoint::BinarySwap),
         Some("commit") => Some(FaultPoint::Commit),
+        Some("service-ready") => Some(FaultPoint::ServiceReady),
+        Some("service-stopped") => Some(FaultPoint::ServiceStopped),
+        Some("service-start-issued") => Some(FaultPoint::ServiceStartIssued),
         _ => None,
     }
 }
@@ -596,6 +684,53 @@ fn replace_current_inner(
             journal_file.display()
         );
     }
+    let (mut journal, plan) = prepare_replacement(home, install_dir, from, to, archive_dir, staged)
+        .context(crate::update::progress::Phase::Preflight)?;
+    write_journal(&journal_file, &journal)?;
+
+    match apply(&journal_file, &mut journal, staged, &plan, fault) {
+        Ok(()) => {
+            journal.phase = Phase::Committed;
+            if let Err(error) = write_journal(&journal_file, &journal) {
+                eprintln!(
+                    "Warning: install completed but the journal could not be marked committed \
+                     ({error}); the next command will verify and clean it up."
+                );
+            } else if let Err(error) = fs::remove_file(&journal_file) {
+                eprintln!(
+                    "Warning: install completed but {} could not be removed ({error}); the next \
+                     command will clean it up.",
+                    journal_file.display()
+                );
+            }
+            Ok(archive_dir.to_path_buf())
+        }
+        Err(error) => match recover_journal_locked(home) {
+            Ok(Recovery::Completed { .. }) => {
+                eprintln!(
+                    "Warning: recovered a verified install at the commit boundary: {error:#}"
+                );
+                Ok(archive_dir.to_path_buf())
+            }
+            Ok(_) => Err(error.context(TransactionFailure::RolledBack)),
+            Err(rollback_error) => Err(error
+                .context(format!(
+                    "automatic recovery of {} failed: {rollback_error:#}",
+                    journal_file.display()
+                ))
+                .context(TransactionFailure::RecoveryBlocked)),
+        },
+    }
+}
+
+fn prepare_replacement(
+    home: &Path,
+    install_dir: &Path,
+    from: &Version,
+    to: &Version,
+    archive_dir: &Path,
+    staged: &Path,
+) -> Result<(Journal, snapshot::SnapshotPlan)> {
     for name in versions::RELEASE_BINARIES {
         if !install_dir.join(name).is_file() {
             bail!(
@@ -667,8 +802,9 @@ fn replace_current_inner(
         })?;
     }
 
-    let mut journal = Journal {
+    let journal = Journal {
         schema: JOURNAL_SCHEMA,
+        services: None,
         phase: Phase::Staging,
         from: from.to_string(),
         to: to.to_string(),
@@ -684,42 +820,7 @@ fn replace_current_inner(
         server_config_original: None,
         agent_config_original: None,
     };
-    write_journal(&journal_file, &journal)?;
-
-    match apply(&journal_file, &mut journal, staged, &plan, fault) {
-        Ok(()) => {
-            journal.phase = Phase::Committed;
-            if let Err(error) = write_journal(&journal_file, &journal) {
-                eprintln!(
-                    "Warning: install completed but the journal could not be marked committed \
-                     ({error}); the next command will verify and clean it up."
-                );
-            } else if let Err(error) = fs::remove_file(&journal_file) {
-                eprintln!(
-                    "Warning: install completed but {} could not be removed ({error}); the next \
-                     command will clean it up.",
-                    journal_file.display()
-                );
-            }
-            Ok(archive_dir.to_path_buf())
-        }
-        Err(error) => match recover_journal_locked(home) {
-            Ok(Recovery::Completed { .. }) => Err(error.context(
-                "install failed at the commit boundary, but the verified binary swap had \
-                     finished; the transaction was committed forward during recovery",
-            )),
-            Ok(_) => Err(error.context(
-                "install failed; Current and its configuration/state were restored from \
-                     the transaction journal",
-            )),
-            Err(rollback_error) => Err(error.context(format!(
-                "install failed AND automatic recovery failed: {rollback_error:#}. \
-                     The journal was retained at {}; every later command will report this \
-                     instead of starting a half-installed release.",
-                journal_file.display()
-            ))),
-        },
-    }
+    Ok((journal, plan))
 }
 
 /// The target capability handshake and config compatibility proof.
@@ -787,7 +888,11 @@ fn validate_target_compatibility(staged: &Path, home: &Path, to: &Version) -> Re
 
 /// Run a capability probe child with a bounded wait; kill only our own child
 /// on expiry. Never blocks indefinitely on an external process.
-fn run_probe(cli: &Path, args: &[&str], budget: Duration) -> Result<std::process::Output> {
+pub(super) fn run_probe(
+    cli: &Path,
+    args: &[&str],
+    budget: Duration,
+) -> Result<std::process::Output> {
     let mut child = std::process::Command::new(cli)
         .args(args)
         .env(
@@ -828,10 +933,9 @@ fn run_probe(cli: &Path, args: &[&str], budget: Duration) -> Result<std::process
     }
 }
 
-fn apply(
+fn stage_snapshot(
     journal_file: &Path,
     journal: &mut Journal,
-    staged: &Path,
     plan: &snapshot::SnapshotPlan,
     fault: FaultPlan,
 ) -> Result<()> {
@@ -952,51 +1056,74 @@ fn apply(
     snapshot::write_manifest(&journal.staging_dir, &manifest)?;
     sync_directory(&journal.home);
     sync_directory(&journal.staging_dir);
+    Ok(())
+}
 
-    // Phase 3: one atomic rename publishes the complete archive (with its
-    // manifest). A crash before this leaves only a staging directory.
-    fs::rename(&journal.staging_dir, &journal.archive_dir).with_context(|| {
-        format!(
-            "failed to publish the archive {}",
-            journal.archive_dir.display()
-        )
-    })?;
-    if let Some(parent) = journal.archive_dir.parent() {
-        sync_directory(parent);
-    }
-    journal.phase = Phase::ArchiveCommitted;
-    write_journal(journal_file, journal)?;
-    inject(fault, FaultPoint::Publish)?;
-
-    // Phase 4: swap the binaries. Re-verify the retained config preimages
-    // under the lock first: an external writer that changed the inputs since
-    // preflight fails the transaction before any Current mutation.
-    verify_config_preimages(journal)
-        .context("the retained configuration changed during the install; refusing to swap")?;
-    journal.phase = Phase::BinarySwap;
-    write_journal(journal_file, journal)?;
-    for (index, name) in versions::RELEASE_BINARIES.iter().enumerate() {
-        replace::atomic_replace(&staged.join(name), &journal.install_dir.join(name))
-            .with_context(|| format!("failed to install release {name}"))?;
-        journal.swapped.push((*name).to_string());
-        write_journal(journal_file, journal)?;
-        if index == 0 {
-            inject(fault, FaultPoint::BinarySwap)?;
+fn apply(
+    journal_file: &Path,
+    journal: &mut Journal,
+    staged: &Path,
+    plan: &snapshot::SnapshotPlan,
+    fault: FaultPlan,
+) -> Result<()> {
+    stage_snapshot(journal_file, journal, plan, fault)
+        .context(crate::update::progress::Phase::Snapshot)?;
+    (|| -> Result<()> {
+        // Phase 3: one atomic rename publishes the complete archive (with its
+        // manifest). A crash before this leaves only a staging directory.
+        fs::rename(&journal.staging_dir, &journal.archive_dir).with_context(|| {
+            format!(
+                "failed to publish the archive {}",
+                journal.archive_dir.display()
+            )
+        })?;
+        if let Some(parent) = journal.archive_dir.parent() {
+            sync_directory(parent);
         }
-    }
-    sync_directory(&journal.install_dir);
+        journal.phase = Phase::ArchiveCommitted;
+        write_journal(journal_file, journal)?;
+        inject(fault, FaultPoint::Publish)?;
 
-    // Phase 5: validate coherence before committing — all three target
-    // digests, the published manifest, and the retained config preimages.
-    if !all_installed_match_new(journal)? {
-        bail!("the installed binaries do not match the target digests after the swap");
-    }
-    if !journal.archive_dir.join(snapshot::MANIFEST_FILE).is_file() {
-        bail!("the published archive has no coverage manifest; refusing to commit");
-    }
-    verify_config_preimages(journal)
-        .context("the retained configuration changed during the swap; refusing to commit")?;
-    inject(fault, FaultPoint::Commit)?;
+        Ok(())
+    })()
+    .context(crate::update::progress::Phase::Publish)?;
+    (|| -> Result<()> {
+        // Phase 4: swap the binaries. Re-verify the retained config preimages
+        // under the lock first: an external writer that changed the inputs since
+        // preflight fails the transaction before any Current mutation.
+        verify_config_preimages(journal)
+            .context("the retained configuration changed during the install; refusing to swap")?;
+        journal.phase = Phase::BinarySwap;
+        write_journal(journal_file, journal)?;
+        for (index, name) in versions::RELEASE_BINARIES.iter().enumerate() {
+            replace::atomic_replace(&staged.join(name), &journal.install_dir.join(name))
+                .with_context(|| format!("failed to install release {name}"))?;
+            journal.swapped.push((*name).to_string());
+            write_journal(journal_file, journal)?;
+            if index == 0 {
+                inject(fault, FaultPoint::BinarySwap)?;
+            }
+        }
+        sync_directory(&journal.install_dir);
+
+        Ok(())
+    })()
+    .context(crate::update::progress::Phase::BinarySwap)?;
+    (|| -> Result<()> {
+        // Phase 5: validate coherence before committing — all three target
+        // digests, the published manifest, and the retained config preimages.
+        if !all_installed_match_new(journal)? {
+            bail!("the installed binaries do not match the target digests after the swap");
+        }
+        if !journal.archive_dir.join(snapshot::MANIFEST_FILE).is_file() {
+            bail!("the published archive has no coverage manifest; refusing to commit");
+        }
+        verify_config_preimages(journal)
+            .context("the retained configuration changed during the swap; refusing to commit")?;
+        inject(fault, FaultPoint::Commit)?;
+        Ok(())
+    })()
+    .context(crate::update::progress::Phase::Validate)?;
     Ok(())
 }
 
@@ -1011,36 +1138,24 @@ fn digests_for_dir(dir: &Path, label: &str) -> Result<BTreeMap<String, String>> 
     Ok(digests)
 }
 
-fn write_journal(path: &Path, journal: &Journal) -> Result<()> {
-    let temp = path.with_file_name(format!("{JOURNAL_FILE}.tmp"));
+pub(crate) fn write_journal(path: &Path, journal: &impl Serialize) -> Result<()> {
+    let parent = path
+        .parent()
+        .context("install journal has no parent directory")?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".install-journal-")
+        .tempfile_in(parent)?;
     let body = serde_json::to_vec_pretty(journal)
         .context("failed to serialize the install transaction journal")?;
-    // The journal may capture original config text including credentials.
-    // It must never be group/world-readable.
-    let mut options = fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(&temp)
-        .with_context(|| format!("failed to create the install journal at {}", temp.display()))?;
-    file.write_all(&body)
-        .with_context(|| format!("failed to write the install journal at {}", temp.display()))?;
-    file.sync_all()
-        .with_context(|| format!("failed to sync the install journal at {}", temp.display()))?;
-    drop(file);
-    fs::rename(&temp, path).with_context(|| {
-        format!(
-            "failed to publish the install journal at {}",
-            path.display()
-        )
-    })?;
-    if let Some(parent) = path.parent() {
-        sync_directory(parent);
-    }
+    // NamedTempFile is private and exclusively created.
+    temp.write_all(&body)
+        .context("failed to write the install journal")?;
+    temp.as_file()
+        .sync_all()
+        .context("failed to sync the install journal")?;
+    temp.persist(path)
+        .context("failed to publish the install journal")?;
+    sync_directory(parent);
     Ok(())
 }
 
@@ -1770,6 +1885,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("injected install failure"));
+        assert!(matches!(
+            error.downcast_ref::<TransactionFailure>(),
+            Some(TransactionFailure::RolledBack)
+        ));
         assert_old_current(&fixture);
     }
 
@@ -1797,9 +1916,9 @@ mod tests {
     /// validation: recovery must commit forward, not roll back a verified
     /// complete install.
     #[test]
-    fn a_commit_boundary_crash_commits_forward() {
+    fn a_commit_boundary_failure_returns_the_verified_commit() {
         let fixture = fixture();
-        let error = replace_current_with_fault(
+        let archive = replace_current_with_fault(
             &fixture.home,
             &fixture.install_dir,
             &Version::new(0, 35, 0),
@@ -1811,13 +1930,8 @@ mod tests {
                 abort: false,
             },
         )
-        .unwrap_err();
-        let message = format!("{error:#}");
-        assert!(message.contains("injected install failure"), "{message}");
-        assert!(
-            message.contains("committed forward during recovery"),
-            "{message}"
-        );
+        .unwrap();
+        assert_eq!(archive, fixture.archive);
         for name in versions::RELEASE_BINARIES {
             assert_eq!(
                 installed(&fixture, name),
@@ -1838,6 +1952,7 @@ mod tests {
         let fixture = fixture();
         let journal = |phase, staging: &Path| Journal {
             schema: JOURNAL_SCHEMA,
+            services: None,
             phase,
             from: "0.35.0".into(),
             to: "1.2.0".into(),
@@ -1917,6 +2032,7 @@ mod tests {
         }
         Journal {
             schema: JOURNAL_SCHEMA,
+            services: None,
             phase: Phase::BinarySwap,
             from: "0.35.0".into(),
             to: "1.2.0".into(),
@@ -2018,13 +2134,20 @@ mod tests {
         let fixture = fixture();
         fs::write(
             journal_path(&fixture.home),
-            format!(
-                "{{\"schema\": 99, \"home\": \"{}\"}}",
-                fixture.home.display()
-            ),
+            serde_json::json!({
+                "schema": 99,
+                "home": fixture.home,
+                "install_dir": fixture.install_dir,
+            })
+            .to_string(),
         )
         .unwrap();
-        let error = recover_journal_locked(&fixture.home).unwrap_err();
+        let error =
+            recover_for_installation_locked(&fixture.home, &fixture.install_dir).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<TransactionFailure>(),
+            Some(TransactionFailure::RecoveryBlocked)
+        ));
         assert!(format!("{error:#}").contains("schema 99"), "{error:#}");
         assert!(journal_path(&fixture.home).exists());
     }
@@ -2085,6 +2208,7 @@ mod tests {
         }
         let journal = Journal {
             schema: JOURNAL_SCHEMA,
+            services: None,
             phase: Phase::BinarySwap,
             from: "0.35.0".into(),
             to: "1.2.0".into(),
@@ -2130,6 +2254,7 @@ mod tests {
         }
         let journal = Journal {
             schema: JOURNAL_SCHEMA,
+            services: None,
             phase: Phase::Snapshot,
             from: "0.35.0".into(),
             to: "1.2.0".into(),

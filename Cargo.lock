@@ -2843,6 +2843,7 @@ dependencies = [
  "bitflags 2.13.1",
  "cfg-if",
  "libc",
+ "memoffset 0.9.1",
 ]
 
 [[package]]

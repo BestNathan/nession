@@ -6,22 +6,30 @@ use crate::update::install::{self, InstallRequest};
 use crate::update::policy::PolicyOverrides;
 use crate::update::version::{compare_versions, VersionStatus};
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     check_only: bool,
     target_version: Option<String>,
     dry_run: bool,
     skip_prompt: bool,
+    no_restart: bool,
+    dir: Option<std::path::PathBuf>,
     include_installer: bool,
     policy_overrides: PolicyOverrides,
 ) -> Result<(), anyhow::Error> {
     if check_only {
-        return check(target_version.as_deref()).await;
+        return check(target_version.as_deref(), dir.as_deref()).await;
     }
 
     install::run(InstallRequest {
         version: target_version,
         dry_run,
-        assume_yes: skip_prompt,
+        no_restart,
+        approved_services: None,
+        dir,
+        expected_current: None,
+        bootstrap: false,
+        bins: Vec::new(),
         // `update` keeps its confirmation prompt; `install` does not.
         prompt: !skip_prompt,
         include_installer,
@@ -31,8 +39,16 @@ pub async fn run(
     .await
 }
 
-async fn check(target_version: Option<&str>) -> Result<(), anyhow::Error> {
-    let current_version = env!("CARGO_PKG_VERSION");
+async fn check(
+    target_version: Option<&str>,
+    dir: Option<&std::path::Path>,
+) -> Result<(), anyhow::Error> {
+    let home = nession_common::paths::nession_home()?;
+    if crate::update::transaction::journal_path(&home).try_exists()? {
+        anyhow::bail!("an install journal is pending; recover it before checking for updates");
+    }
+    let directory = crate::update::handoff::resolve_directory(dir, false)?;
+    let current_version = crate::versions::current_version(&directory)?.to_string();
     let client = GitHubReleaseClient::from_env()?;
     let release = match target_version {
         Some(version) => client.fetch_version(version).await?,
@@ -43,7 +59,7 @@ async fn check(target_version: Option<&str>) -> Result<(), anyhow::Error> {
 
     println!("Current version: {current_version}");
     println!("Latest version:  {latest_version}");
-    match compare_versions(current_version, &latest_version) {
+    match compare_versions(&current_version, &latest_version) {
         VersionStatus::UpToDate => println!("Status: Up to date"),
         VersionStatus::UpdateAvailable { .. } => {
             println!("Status: Update available");

@@ -24,6 +24,8 @@ pub enum Phase {
     Extract,
     WaitLock,
     Preflight,
+    StopServices,
+    StartServices,
     Snapshot,
     Migrate,
     Publish,
@@ -45,6 +47,8 @@ impl Phase {
             Phase::Extract => "extract",
             Phase::WaitLock => "wait-lock",
             Phase::Preflight => "preflight",
+            Phase::StopServices => "stop-services",
+            Phase::StartServices => "start-services",
             Phase::Snapshot => "snapshot",
             Phase::Migrate => "migrate",
             Phase::Publish => "publish",
@@ -55,6 +59,12 @@ impl Phase {
             Phase::Rollback => "rollback",
             Phase::Recovery => "recovery",
         }
+    }
+}
+
+impl std::fmt::Display for Phase {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} phase failed", self.label())
     }
 }
 

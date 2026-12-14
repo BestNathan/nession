@@ -60,6 +60,10 @@ impl ReadyMarker {
         }
     }
 
+    pub(crate) fn attempt(&self) -> uuid::Uuid {
+        self.attempt
+    }
+
     /// Point `cmd` at this marker, and clear anything already at the path.
     ///
     /// Setting the variable and clearing the path belong together: a marker
@@ -265,7 +269,9 @@ pub fn identity_readiness(
 }
 
 pub fn attempt_id(lock: &super::lock::LifecycleLock) -> Result<uuid::Uuid> {
-    if lock.inherited() {
+    if let Some(attempt) = lock.manager_attempt() {
+        Ok(attempt)
+    } else if lock.inherited() {
         Ok(uuid::Uuid::parse_str(&std::env::var(
             "NESSION_START_ATTEMPT",
         )?)?)
