@@ -104,10 +104,11 @@ available for old Issues and acceptance records:
 These readers authenticate archived evidence. They grant no new
 authorization, and no live workflow invokes them.
 
-## Owner configuration follow-up
+## Repository configuration follow-up
 
-After the cutover merge, the following are inert and can be removed by the
-owner in a separate config step (not applied by the implementation PR):
+After the cutover merge, the following are inert and can be removed in a
+separate repository-configuration change (not applied by the implementation
+PR):
 
 - repository variables `QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`,
   `QUALITY_POLICY_REGISTRY_BOOTSTRAP`,
@@ -120,28 +121,20 @@ owner in a separate config step (not applied by the implementation PR):
 The `quality-policy-state` branch ruleset should remain, read-only, so the
 historical branch cannot be rewritten or deleted.
 
-## Transition note
+## Cutover execution record
 
-The legacy required context `nession/convergence-qualification` is still
-produced by the old stage-coupled pipeline at cutover time. A `pull_request_target`
-run executes the base branch workflow, so a policy-file PR (including this
-retirement itself) inherits the old stage even when its head deletes it. That
-stage fails closed on the pre-existing registry drift, so the retirement PR's
-own convergence context is red while the independent protected preflight
-(checkout of protected Main, isolated candidate inspect and Gate workload) can
-be green at the exact head.
+The Quality policy registry was retired from live CI by PR #5326
+(`d843a903017e2c04d3f8f1ca58bbab3e5c21eaed`, merged 2026-12-14). The
+transition used the bounded protection window authorized on #5029: only
+`nession/convergence-qualification` was temporarily removed from `main`'s
+required checks for the exact-head squash merge, while `rust-check` and
+`web-check` remained required and successful on the exact head. The original
+three required checks were restored immediately and read back exactly
+(`strict`, `enforce_admins`, and all unrelated protection fields unchanged).
 
-Owner direction is recorded on #5029: no BOOTSTRAP clear, no admin bypass and
-no blanket check disabling; the intended transition is to remove only
-`nession/convergence-qualification` from `main`'s required checks for the
-retirement merge and restore it immediately. The exact protection change
-remains pending explicit owner approval on the cutover PR. During the window
-the context is unrequired, not green, so the merge is a bounded exception to
-"no failed-check acceptance" that requires the owner's explicit approval; the
-substantive merge evidence is the trusted preflight success at the exact head
-plus the still-required
-`rust-check` / `web-check`, strict protection, `enforce_admins`, the reviewed
-exact head and a Main freeze against other merges. After the cutover PR
-merges, the new pipeline publishes the same context for ordinary PRs from the
-protected preflight alone. Protection settings are read back before and after.
-No direct protected write, force push or update-branch is used.
+After the cutover, ordinary PRs receive `nession/convergence-qualification`
+from the trusted Convergence classifier, and a PR changing the Quality
+workflow producer requires the protected preflight verdict alone, without any
+manual owner authorization/comment gate. No BOOTSTRAP clear, admin bypass, or
+blanket check disabling was used. Future required-check or protection changes
+follow the normal reviewed governance path.
