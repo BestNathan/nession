@@ -3,6 +3,7 @@ kind: Job
 metadata:
   name: nession-image-pull-benchmark
   annotations:
+    argocd.argoproj.io/sync-options: Prune=false
     nession.dev/benchmark: "ghcr-vs-ocicdn"
     nession.dev/issue: "3669"
 spec:

@@ -8,6 +8,7 @@ metadata:
     argocd.argoproj.io/compare-options: IgnoreExtraneous
 spec:
   activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 3600
   backoffLimit: 0
   completions: 1
   parallelism: 1

@@ -15,9 +15,6 @@ resources:
 - sealed-auth.yaml
 - service-agent-ingress.yaml
 - handoff-tls.yaml
-- storage-bootstrap.yaml
-- storage-mount-diagnostic.yaml
-- storage-mount-proof.yaml
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
@@ -753,10 +750,6 @@ replicas:
 - count: 1
   name: nession-ui
 
-# The snapshot annotation is added by the writer. Remove it from immutable
-# storage Job templates and from every Deployment PodTemplate after Kustomize
-# applies the common annotations; retained roles must keep byte-identical
-# PodTemplates across a role-selective apply.
+# Snapshot identity must not change retained Deployment PodTemplates.
 transformers:
-- patch-retained-job-annotations.yaml
 - patch-retained-deployment-annotations.yaml
