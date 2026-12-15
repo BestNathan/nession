@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2141,
-    "references": 1331,
+    "references": 1339,
     "unresolved": 0
   },
   "crates": [
@@ -12377,16 +12377,16 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
-      "line": 6269,
+      "line": 6270,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "let bash_status = tokio::process::Command::new(\"bash\") // not-tmux: native bash control for #4904 SC-05",
+      "reference": "let bash_out = tokio::process::Command::new(\"bash\") // not-tmux: native bash control for #4904 SC-05",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
-      "line": 6315,
+      "line": 6323,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12674,7 +12674,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/env_isolation_4904.rs",
-      "line": 721,
+      "line": 722,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12683,7 +12683,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/env_isolation_4904.rs",
-      "line": 768,
+      "line": 776,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -19961,6 +19961,78 @@
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(work, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 58,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const dir = fs.mkdtempSync(path.join('/tmp', 'ns4904-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 155,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4904-sc05-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 177,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-owned-root",
+      "reference": "const serverProc = spawn(serverBin, [serverCfg], {",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 256,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-owned-root",
+      "reference": "const zshAgentProc = spawn(agentBin, [zshAgentCfg], {",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 372,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-owned-root",
+      "reference": "const bashAgentProc = spawn(agentBin, [bashAgentCfg], {",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 433,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmpRoot, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 434,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "helper-owned-root",
+      "reference": "fs.rmSync(zshTmux.dir, { recursive: true, force: true });",
+      "replacement": "directory returned and owned by a shared Case helper"
+    },
+    {
+      "file": "e2e/acceptance/cases/4904/SC-05/verify.cjs",
+      "line": 435,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "helper-owned-root",
+      "reference": "fs.rmSync(bashTmux.dir, { recursive: true, force: true });",
+      "replacement": "directory returned and owned by a shared Case helper"
     },
     {
       "file": "e2e/acceptance/cases/4930/SC-02/verify.cjs",

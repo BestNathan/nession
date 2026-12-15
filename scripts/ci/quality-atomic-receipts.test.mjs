@@ -743,6 +743,118 @@ test('a derived merged-PR association recovers an intermediate accepted head and
   assert.deepEqual(observedAtomicGateJobs(f.run,restored.jobs).gates.map(g=>g.id),['alpha','beta']);
 });
 
+test('a moved live PR mapping recovers only the same open PR descendant with a sealed event base', async () => {
+  const f=fixture();
+  const {roots,read:readObjects}=sourceReads(f);
+  const {repo,base,head,policySha}=f.expected;
+  const currentHead=id('4'), currentBase=id('5');
+  const route='actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository={full_name:repo};
+  const mappingRepository={id:1,name:repo.split('/')[1],url:'https://api.github.com/repos/'+repo};
+  roots.set(base,roots.get(policySha));
+  const pr={number:42,state:'open',created_at:'2026-12-01T11:00:00Z',merged_at:null,
+    head:{sha:currentHead,ref:'fix/fixture',repo:repository},
+    base:{sha:currentBase,ref:'main',repo:repository}};
+  const mapping={number:42,head:{sha:currentHead,ref:'fix/fixture',repo:mappingRepository},
+    base:{sha:currentBase,ref:'main',repo:mappingRepository}};
+  Object.assign(f.run,{status:'completed',conclusion:'success',head_repository:repository,
+    head_branch:pr.head.ref,created_at:'2026-12-01T12:00:00Z',pull_requests:[mapping]});
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+policySha+']'});
+  const artifact={id:47,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:head}};
+  const compare=(left,right)=>'compare/'+left+'...'+right+'?per_page=1&page=2';
+  const reads={
+    [route]:{total_count:f.jobs.length,jobs:f.jobs},
+    ['pulls/'+pr.number]:pr,
+    ['commits/'+head+'/pulls?per_page=100']:[pr],
+    [compare(head,currentHead)]:{merge_base_commit:{sha:head}},
+    [compare(base,currentBase)]:{merge_base_commit:{sha:base}},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+  };
+  const prefix='/repos/'+repo+'/';
+  const request=url=>{
+    assert.ok(url.startsWith(prefix));
+    const resource=url.slice(prefix.length);
+    return reads[resource]??readObjects(repo,resource);
+  };
+  const loadPlan=(item,filename)=>{
+    assert.equal(item.id,artifact.id);
+    assert.equal(filename,'quality-impact.json');
+    return f.report;
+  };
+  const observe=()=>readQualityAttemptJobs(request,f.run,prefix+route,[],{readArtifact:loadPlan});
+  const observeAsync=async()=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,loadPlan,[]);
+
+  for (const checked of [observe(),await observeAsync()]) {
+    assert.deepEqual(observedAtomicGateJobs(f.run,checked.jobs).gates.map(g=>g.id),['alpha','beta']);
+  }
+
+  // Ambiguous, foreign, closed-unmerged, wrong-branch/target and wrong-lifetime mappings fail closed.
+  f.run.pull_requests=[mapping,{...mapping,number:43}];
+  assert.throws(observe,/moved PR source mapping/);
+  await assert.rejects(observeAsync(),/moved PR source mapping/);
+  f.run.pull_requests=[mapping];
+  const original={pr:{...pr,head:{...pr.head},base:{...pr.base}},mapping:{...mapping,head:{...mapping.head},base:{...mapping.base}}};
+  reads['pulls/'+pr.number]={...original.pr,state:'closed',merged_at:null};
+  assert.throws(observe,/closed-unmerged PR/);
+  await assert.rejects(observeAsync(),/closed-unmerged PR/);
+  reads['pulls/'+pr.number]={...original.pr,head:{...original.pr.head,repo:{full_name:'other/repo'}}};
+  assert.throws(observe,/moved PR head repository|moved PR source mapping/);
+  await assert.rejects(observeAsync(),/moved PR head repository|moved PR source mapping/);
+  reads['pulls/'+pr.number]={...original.pr,base:{...original.pr.base,ref:'feature'}};
+  assert.throws(observe,/moved PR target/);
+  await assert.rejects(observeAsync(),/moved PR target/);
+  reads['pulls/'+pr.number]={...original.pr,head:{...original.pr.head,ref:'other'}};
+  assert.throws(observe,/moved Quality PR head branch|moved PR head branch/);
+  await assert.rejects(observeAsync(),/moved Quality PR head branch|moved PR head branch/);
+  reads['pulls/'+pr.number]={...original.pr};
+  f.run.pull_requests=[{...original.mapping,head:{...original.mapping.head,sha:currentBase}}];
+  assert.throws(observe,/moved PR source mapping head differs/);
+  await assert.rejects(observeAsync(),/moved PR source mapping head differs/);
+  f.run.pull_requests=[{...mapping,head:{...mapping.head,repo:{name:'nession'}}}];
+  assert.throws(observe,/moved PR source mapping head repository/);
+  await assert.rejects(observeAsync(),/moved PR source mapping head repository/);
+  f.run.pull_requests=[mapping];
+  f.run.created_at='2026-12-01T10:00:00Z';
+  assert.throws(observe,/before the PR/);
+  await assert.rejects(observeAsync(),/before the PR/);
+  f.run.created_at='2026-12-01T12:00:00Z';
+
+  // Association, ancestry and sealed-plan base must all bind the same PR lineage.
+  reads['commits/'+head+'/pulls?per_page=100']=[];
+  assert.throws(observe,/missing verified moved PR association/);
+  await assert.rejects(observeAsync(),/missing verified moved PR association/);
+  reads['commits/'+head+'/pulls?per_page=100']=[pr];
+  reads[compare(head,currentHead)]={merge_base_commit:{sha:currentHead}};
+  assert.throws(observe,/outside the PR/);
+  await assert.rejects(observeAsync(),/outside the PR/);
+  reads[compare(head,currentHead)]={merge_base_commit:{sha:head}};
+  reads[compare(base,currentBase)]={merge_base_commit:{sha:currentBase}};
+  assert.throws(observe,/event base is outside the PR base/);
+  await assert.rejects(observeAsync(),/event base is outside the PR base/);
+  reads[compare(base,currentBase)]={merge_base_commit:{sha:base}};
+
+  // The sealed artifact remains mandatory and unforgeable.
+  artifact.expired=true;
+  assert.throws(observe,/artifact/);
+  await assert.rejects(observeAsync(),/artifact/);
+  artifact.expired=false;
+  const tampered=()=>({...f.report,base:currentBase});
+  assert.throws(()=>readQualityAttemptJobs(request,f.run,prefix+route,[],{readArtifact:tampered}),
+    /corrupt|plan does not match|digest/);
+  await assert.rejects(async()=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,tampered,[]),
+    /corrupt|plan does not match|digest/);
+  const wrongDigest=()=>({...f.report,reportDigest:'a'.repeat(64)});
+  assert.throws(()=>readQualityAttemptJobs(request,f.run,prefix+route,[],{readArtifact:wrongDigest}),
+    /corrupt|plan does not match|digest/);
+  await assert.rejects(async()=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,wrongDigest,[]),
+    /corrupt|plan does not match|digest/);
+
+  const restored=observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,restored.jobs).gates.map(g=>g.id),['alpha','beta']);
+});
+
 test('a grouped receipt proves its exact positive steps; unplanned conditional steps stay skipped', () => {
   const f = fixture();
   const ids = ['alpha','beta'];
