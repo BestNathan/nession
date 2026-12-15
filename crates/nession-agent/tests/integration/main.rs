@@ -2,6 +2,7 @@
 
 mod connection;
 mod control_mode;
+mod env_isolation_4904;
 mod full_chain; // ← e2e_test.rs renamed (spec: Rust has no E2E layer)
 mod git_telemetry;
 mod git_telemetry_sc04;
