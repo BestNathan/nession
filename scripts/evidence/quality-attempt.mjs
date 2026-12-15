@@ -273,6 +273,95 @@ async function readDerivedHistoricalPrSources(run, identity, read, readArtifact,
   return readHistoricalPrSources(run,identity,read,[source],recoverHistorical,true);
 }
 
+// GitHub may move an open PR's live pull_requests mapping (head/current base)
+// after the head advances, while the old run keeps its immutable head_sha and
+// sealed event base. Recover only the same PR's exact accepted attempt; fail
+// closed on any foreign, ambiguous or non-ancestor lineage.
+function mappedRepositoryMatches(repo, value) {
+  if (!value || typeof value !== 'object') return false;
+  if (value.full_name !== undefined) return value.full_name === repo;
+  return value.url === 'https://api.github.com/repos/' + repo;
+}
+
+function verifyMovedPrQualityAttempt(run, jobs, identity, pr, mapping, read, readArtifact) {
+  const repo = run.repository?.full_name;
+  assert.equal(run.event, 'pull_request', 'moved Quality recovery requires pull_request');
+  assert.equal(run.status, 'completed', 'moved Quality run is unfinished');
+  assert.equal(run.conclusion, 'success', 'moved Quality run did not succeed');
+  assert.equal(run.path, workflow, 'moved Quality run workflow differs');
+  assert.equal(run.head_repository?.full_name, repo, 'foreign moved Quality run');
+  assert.match(run.head_sha, sha);
+  assert.equal(pr.number, mapping.number, 'moved PR source mapping PR differs');
+  assert.equal(pr.head?.repo?.full_name, repo, 'foreign moved PR head repository');
+  assert.equal(pr.base?.repo?.full_name, repo, 'foreign moved PR base repository');
+  assert.ok(['main', 'staging'].includes(pr.base?.ref), 'moved PR target is unsupported');
+  assert.equal(pr.base.ref, mapping.base.ref, 'moved PR target differs');
+  assert.equal(pr.head?.ref, run.head_branch, 'moved PR head branch differs');
+  assert.equal(pr.head?.ref, mapping.head?.ref, 'moved PR source mapping head ref differs');
+  assert.equal(pr.head?.sha, mapping.head?.sha, 'moved PR source mapping head differs');
+  assert.match(pr.head?.sha, sha);
+  assert.notEqual(pr.head.sha, run.head_sha, 'moved PR source mapping still equals run head');
+  assert.ok(pr.state === 'open' || (pr.state === 'closed' && Boolean(pr.merged_at)),
+    'closed-unmerged PR cannot recover moved Quality mapping');
+  const created = Date.parse(run.created_at);
+  assert.ok(Number.isFinite(created), 'moved Quality run lacks creation time');
+  assert.ok(Date.parse(pr.created_at) <= created, 'moved Quality run is before the PR');
+  if (pr.merged_at) {
+    assert.ok(Number.isFinite(Date.parse(pr.merged_at)) && created <= Date.parse(pr.merged_at),
+      'moved Quality run is after the PR merge');
+  }
+  return then(read('commits/' + run.head_sha + '/pulls?per_page=100'), associated => {
+    assert.ok(Array.isArray(associated) && associated.length < 100, 'incomplete moved PR associations');
+    assert.ok(associated.some(item =>
+      item.number === pr.number && item.state === pr.state && item.merged_at === pr.merged_at &&
+      item.head?.sha === pr.head.sha && item.head?.ref === pr.head.ref &&
+      item.head?.repo?.full_name === repo && item.base?.ref === pr.base.ref &&
+      item.base?.repo?.full_name === repo), 'missing verified moved PR association');
+    return all([
+      hasExactMergeBase(read, run.head_sha, pr.head.sha),
+      read('actions/runs/' + run.id + '/artifacts?per_page=100'),
+    ], ([headOnPr, artifacts]) => {
+      assert.ok(headOnPr, 'moved Quality head is outside the PR');
+      const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + run.id + '-' + run.run_attempt,
+        identity.scope, run, {head: run.head_sha});
+      return then(readArtifact(artifact, 'quality-impact.json'), report => {
+        assert.equal(report.reportDigest, identity.digest, 'moved Quality plan digest differs');
+        assert.match(report.base, sha, 'moved Quality plan base differs');
+        const expected = {repo, event: run.event, head: run.head_sha, base: report.base,
+          policySha: identity.policySha, runId: String(run.id), attempt: String(run.run_attempt),
+          reportDigest: identity.digest};
+        verifyCompletedAttempt({report, expected, run, jobs, artifacts});
+        return then(report.base === pr.base.sha || hasExactMergeBase(read, report.base, pr.base.sha),
+          baseOnPr => {
+            assert.ok(baseOnPr, 'moved Quality event base is outside the PR base');
+            return [run.head_sha, report.base];
+          });
+      });
+    });
+  });
+}
+
+function readMovedPrSources(run, identity, jobs, read, readArtifact) {
+  assert.equal(run.event, 'pull_request', 'moved PR source mapping requires pull_request');
+  const repo = run.repository?.full_name;
+  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/,
+    'moved PR source mapping repository differs');
+  assert.ok(Array.isArray(run.pull_requests) && run.pull_requests.length > 0,
+    'moved PR source mapping unavailable');
+  const mapping = only(run.pull_requests, 'moved PR source mapping');
+  assert.ok(positive(mapping?.number), 'moved PR source mapping lacks PR number');
+  assert.ok(['main', 'staging'].includes(mapping?.base?.ref), 'moved PR source mapping target differs');
+  assert.ok(mappedRepositoryMatches(repo, mapping?.head?.repo),
+    'moved PR source mapping head repository differs');
+  assert.ok(mappedRepositoryMatches(repo, mapping?.base?.repo),
+    'moved PR source mapping base repository differs');
+  assert.equal(mapping?.head?.ref, run.head_branch, 'moved PR source mapping head branch differs');
+  assert.match(mapping?.head?.sha, sha, 'moved PR source mapping head differs');
+  assert.match(mapping?.base?.sha, sha, 'moved PR source mapping base differs');
+  return then(read('pulls/' + mapping.number), pr =>
+    verifyMovedPrQualityAttempt(run, jobs, identity, pr, mapping, read, readArtifact));
+}
+
 function scopeIdentity(jobs) {
   const scope = jobs.find(job => job.name === 'scope');
   const sealed = scope?.steps?.filter(s => s.name.startsWith('Preserve exact-source Quality plan [')) ?? [];
@@ -405,7 +494,7 @@ async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact
 }
 
 export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES,
-  {approveWorkflow,recoverMerged,recoverHistorical}={}) {
+  {approveWorkflow,recoverMerged,recoverHistorical,readArtifact=readQualityArtifact}={}) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -414,13 +503,18 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
     successfulJob(identity.scope,run);
     const expected = {repo,head:run.head_sha,policySha:identity.policySha};
     const read=resource=>request('/repos/'+repo+'/'+resource);
+    const mappingPresent=Array.isArray(run.pull_requests) && run.pull_requests.length > 0;
     const mappingMissing=run.event==='pull_request' && Array.isArray(run.pull_requests) && !run.pull_requests.length;
+    const mappingMoved=run.event==='pull_request' && mappingPresent &&
+      !run.pull_requests.some(pr=>pr.head?.sha===run.head_sha);
     const bound=reviewed.some(entry=>entry.repo===repo && entry.runId===run.id &&
       entry.attempt===run.run_attempt && entry.head===run.head_sha);
     const sources = mappingMissing
       ? recoverMerged && !bound ? recoverMerged(payload.jobs,identity) : readHistoricalPrSources(run,identity,read,reviewed,
         recoverHistorical && ((pr,source)=>recoverHistorical(payload.jobs,identity,pr,source)))
-      : workflowSources(run);
+      : mappingMoved
+        ? readMovedPrSources(run,identity,payload.jobs,read,readArtifact)
+        : workflowSources(run);
     return then(then(sources, revisions=>authenticatePolicy(expected,revisions,
       (_,resource)=>read(resource),approveWorkflow)), () => {
       verifiedJobLists.set(payload.jobs,{repo,runId:run.id,attempt:run.run_attempt,head:run.head_sha,
@@ -444,6 +538,7 @@ export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifac
     return sources;
   };
   return readQualityAttemptJobs(request,run,firstUrl,reviewed,{
+    readArtifact,
     approveWorkflow:approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr,()=>historicalPreflight),
     recoverMerged:async (jobs,identity)=>{
       // Keep the strict #4984 recovery while the run head is the PR's current
