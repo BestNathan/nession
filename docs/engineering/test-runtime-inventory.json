@@ -1019,7 +1019,7 @@
       "file": "crates/nession-cli/src/lifecycle/native.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 471
+      "line": 466
     },
     {
       "file": "crates/nession-cli/src/lifecycle/pid_file.rs",
