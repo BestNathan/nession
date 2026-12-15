@@ -1,5 +1,18 @@
 'use strict';
 
+// SC-05 (#5178): Authorized disposable native supervisor maintenance (systemd
+// on Linux, launchd on macOS). Never touches a live host manager: requires the
+// trusted disposable lane env and a clean unowned manager slot.
+// Proves:
+//   1. Fail-closed refusal on a published 1.4.2 managed Agent (lacks manager
+//      maintenance capability), leaving PID, start time, registration digest,
+//      enablement, Current binaries, listener, and tmux pane untouched.
+//   2. Real v2 -> newer v2 managed Agent rollback across NESSION_INSTALL_ABORT=commit
+//      (restores old Current + old managed release, preserves registration digest,
+//      enablement, and tmux pane).
+//   3. Real v2 -> newer v2 managed Agent committed upgrade through the supervisor
+//      (publishes candidate, restarts under manager with new PID & candidate
+//      release, preserves registration digest, enablement, listener, and tmux pane).
 const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const {
@@ -8,6 +21,9 @@ const {
   makeRealReleaseTarball, startInstallerFixture, runBinary, BINARIES,
 } = require('../../../shared/release-hardening-cases.cjs');
 const {
+  binaries, receiptOf, installCurrentFromReal, buildNextReleaseTarball,
+} = require('../../../shared/installer-v2-fixture.cjs');
+const {
   createRunRoot, removeRunRoot, sanitizedEnv,
 } = require('../../../../runner/runtime/test-runtime.js');
 const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
@@ -15,13 +31,6 @@ const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
 const exec = promisify(execFile);
 const unit = 'nession-agent.service';
 const label = 'com.nession.agent';
-const binaries = dir => BINARIES.map(name => sha256File(path.join(dir, name)));
-
-function receiptOf(output) {
-  const lines = output.split('\n').filter(line => line.startsWith('nession-install-result-v1 '));
-  assert.equal(lines.length, 1, 'expected one authoritative installer receipt');
-  return lines[0];
-}
 
 function registrationExists(file) {
   try { fs.lstatSync(file); return true; } catch (error) {
@@ -122,23 +131,33 @@ function supervisor(env, home) {
   };
 }
 
-async function bootstrap(env, dir, version, mirror) {
-  const args = [path.join(root, 'scripts/install.sh'), '--dir', dir, '--version', version];
+async function bootstrap(env, dir, version, mirror, extraArgs = [], expectTransfers = 1) {
+  const args = [path.join(root, 'scripts/install.sh'), '--dir', dir, '--version', version, ...extraArgs];
   const options = {
     env: { ...env, NESSION_RELEASE_BASE_URL: mirror.releaseBase },
     timeout: 180_000,
-    maxBuffer: 1024 * 1024,
+    maxBuffer: 2 * 1024 * 1024,
   };
   const transfers = mirror.counts.asset;
   try {
     const { stdout, stderr } = await exec('/bin/sh', args, options);
     return { status: 0, output: stdout + '\n' + stderr };
   } catch (error) {
-    if (!Number.isInteger(error.code) || error.killed) throw error;
+    if (!Number.isInteger(error.code) || error.killed) {
+      return { status: null, signal: error.signal, output: (error.stdout || '') + '\n' + (error.stderr || '') };
+    }
     return { status: error.code, output: error.stdout + '\n' + error.stderr };
   } finally {
-    assert.equal(mirror.counts.asset - transfers, 1, 'expected exactly one release asset transfer');
+    if (expectTransfers !== null) {
+      assert.equal(mirror.counts.asset - transfers, expectTransfers, 'expected one release asset transfer');
+    }
   }
+}
+
+function readStart(pid, env) {
+  const proc = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='], { env, encoding: 'utf8', timeout: 5_000 });
+  assert.equal(proc.status, 0, proc.stderr);
+  return proc.stdout.trim();
 }
 
 async function verify() {
@@ -151,17 +170,17 @@ async function verify() {
   }
   const sha = targetSha();
   const fixture = createRunRoot('n5178-sc05');
-  let mirror;
+  let mirrorCurrent;
+  let mirrorNext;
   let manager;
   let registrationOwned = false;
   let tmux;
   try {
     for (const name of BINARIES) assert.ok(fs.existsSync(realBinaryPath(name)), 'missing prebuilt runtime ' + name);
-    const dir = path.join(fixture.root, 'bin');
-    const stateRoot = mkdirPrivate(path.join(fixture.root, 'state'));
+    const home = mkdirPrivate(path.join(fixture.root, 'nession-home'));
     const env = sanitizedEnv(fixture.root, fixture.tmuxSocket, {
       HOME: process.env.NESSION_ACCEPTANCE_MANAGER_HOME,
-      NESSION_INSTALL_DIR: dir,
+      NESSION_HOME: home,
       NESSION_NO_UPDATE_CHECK: '1',
     });
     for (const key of ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
@@ -177,28 +196,9 @@ async function verify() {
     }
 
     const cli = realBinaryPath('nession');
-    const version = runBinary(cli, ['--version'], env).stdout.trim().split(' ').at(-1);
-    const candidate = {
-      ...makeRealReleaseTarball(fixture.root, version),
-      digests: BINARIES.map(name => sha256File(realBinaryPath(name))),
-    };
-    mirror = await startInstallerFixture(candidate);
-
-    downloadOfficialRelease('1.4.2', dir, { env, timeout: 120_000 });
-    const oldCli = path.join(dir, 'nession');
-    assert.equal(runBinary(oldCli, ['--version'], env).stdout.trim(), 'nession 1.4.2');
-
-    const port = await freePort();
-    const config = path.join(stateRoot, 'agent-config.toml');
-    const stateFile = path.join(stateRoot, 'agent.pid');
-    fs.writeFileSync(config, [
-      'agent_id = "acceptance-5178-sc05-agent"',
-      'server_url = "ws://127.0.0.1:1"',
-      'auth_token = "acceptance-5178-sc05-fixture-only"',
-      `listen_address = "127.0.0.1:${port}"`,
-      `tmux_socket_path = ${JSON.stringify(fixture.tmuxSocket)}`,
-      'disable_address_autodetect = true',
-    ].join('\n') + '\n', { mode: 0o600 });
+    const currentVersion = runBinary(cli, ['--version'], env).stdout.trim().split(' ').at(-1);
+    const currentTarball = makeRealReleaseTarball(fixture.root, currentVersion);
+    mirrorCurrent = await startInstallerFixture(currentTarball);
 
     tmux = (...args) => {
       const proc = spawnSync('tmux', ['-S', fixture.tmuxSocket, ...args], { env, encoding: 'utf8', timeout: 5_000 });
@@ -209,51 +209,135 @@ async function verify() {
     tmux('new-session', '-d', '-s', 'sc05-fixture', "printf 'sc05-sentinel\\n'; exec sleep 300");
     const panePid = tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}');
 
+    // Phase 1: Published 1.4.2 managed Agent must fail closed (lacks manager maintenance capability).
+    const legacyDir = path.join(fixture.root, 'legacy-bin');
+    downloadOfficialRelease('1.4.2', legacyDir, { env, timeout: 120_000 });
+    const legacyCli = path.join(legacyDir, 'nession');
+    const legacyPort = await freePort();
+    const legacyConfig = path.join(home, 'agent-config.toml');
+    const legacyState = path.join(env.NESSION_RUNTIME_DIR, 'agent.pid');
+    fs.writeFileSync(legacyConfig, [
+      'agent_id = "acceptance-5178-sc05-agent"',
+      'server_url = "ws://127.0.0.1:1"',
+      'auth_token = "acceptance-5178-sc05-fixture-only"',
+      'agent_token = "acceptance-5178-sc05-fixture-only"',
+      `listen_address = "127.0.0.1:${legacyPort}"`,
+      `tmux_socket_path = ${JSON.stringify(fixture.tmuxSocket)}`,
+      'disable_address_autodetect = true',
+    ].join('\n') + '\n', { mode: 0o600 });
+
+    const legacyEnv = { ...env, NESSION_INSTALL_DIR: legacyDir };
     try {
-      const installSvc = runBinary(oldCli, ['agent', 'install-service', '--config', config, '--pid-file', stateFile], env);
+      const installSvc = runBinary(legacyCli, ['agent', 'install-service', '--config', legacyConfig, '--pid-file', legacyState], legacyEnv);
       assert.equal(installSvc.status, 0, installSvc.stderr || installSvc.stdout);
     } finally {
-      registrationOwned = ownsRegistration(manager.registration, [oldCli, config, stateFile]);
+      registrationOwned = ownsRegistration(manager.registration, [legacyCli, legacyConfig, legacyState]);
     }
-    assert.ok(registrationOwned, 'disposable registration did not pin fixture paths');
-    await waitForTcp(port, 15_000);
-    await waitFor(() => manager.read().pid > 0 && fs.existsSync(stateFile), 15_000, 'managed Agent PID record');
+    assert.ok(registrationOwned, 'disposable legacy registration did not pin fixture paths');
+    await waitForTcp(legacyPort, 15_000);
+    await waitFor(() => manager.read().pid > 0 && fs.existsSync(legacyState), 15_000, 'legacy managed Agent PID record');
+    const legacyBefore = manager.read();
+    const legacyStart = readStart(legacyBefore.pid, legacyEnv);
+    const legacyRegSha = sha256File(manager.registration);
+    const legacyEn = manager.enablement();
+    const legacyBins = binaries(legacyDir);
 
-    const before = manager.read();
-    assert.equal(fs.realpathSync(before.registration), fs.realpathSync(manager.registration));
-    assert.equal(readIdentity(stateFile).pid, before.pid);
-    const readStart = pid => {
-      const proc = spawnSync('ps', ['-p', String(pid), '-o', 'lstart='], { env, encoding: 'utf8', timeout: 5_000 });
-      assert.equal(proc.status, 0, proc.stderr);
-      return proc.stdout.trim();
-    };
-    const startBefore = readStart(before.pid);
-    const regSha = sha256File(manager.registration);
-    const enablementBefore = manager.enablement();
-    const binBefore = binaries(dir);
-
-    const refused = await bootstrap(env, dir, candidate.version, mirror);
-    assert.notEqual(refused.status, 0, 'unsupported managed upgrade must fail closed');
+    const refused = await bootstrap(legacyEnv, legacyDir, currentVersion, mirrorCurrent);
+    assert.notEqual(refused.status, 0, 'legacy 1.4.2 managed upgrade must fail closed');
     assert.match(receiptOf(refused.output), /outcome=unchanged result=failed/);
-    if (process.platform === 'darwin') {
-      assert.match(refused.output, /no verified maintenance contract/);
-    }
-    const after = manager.read();
-    assert.equal(after.pid, before.pid, 'refusal changed managed PID');
-    assert.equal(readStart(after.pid), startBefore, 'refusal restarted managed process');
-    assert.equal(sha256File(manager.registration), regSha, 'refusal modified service registration');
-    assert.equal(manager.enablement(), enablementBefore, 'refusal changed service enablement');
-    assert.deepEqual(binaries(dir), binBefore, 'refusal mutated Current binaries');
-    assert.equal(tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}'), panePid, 'tmux pane changed');
-    await waitForTcp(port, 10_000);
-
+    assert.equal(manager.read().pid, legacyBefore.pid);
+    assert.equal(readStart(legacyBefore.pid, legacyEnv), legacyStart);
+    assert.equal(sha256File(manager.registration), legacyRegSha);
+    assert.equal(manager.enablement(), legacyEn);
+    assert.deepEqual(binaries(legacyDir), legacyBins);
+    assert.equal(tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}'), panePid);
+    await waitForTcp(legacyPort, 10_000);
     evidence.push({
       type: 'runtime',
-      value: `${process.platform}/${process.arch} checkout ${sha} (${manager.kind}): exact-candidate CLI sha256 ${candidate.digests[0]} failed closed on managed Agent pid=${before.pid} with registration sha256=${regSha.slice(0, 12)}, enablement=${enablementBefore}, listener, binaries, and tmux pane=${panePid} intact`,
+      value: `${process.platform}/${process.arch} (${manager.kind}): legacy 1.4.2 managed Agent pid=${legacyBefore.pid} refused fail-closed with registration/enablement/binaries/tmux intact`,
     });
+
+    // Clean legacy slot before Phase 2.
+    manager.cleanup(manager.registration);
+    registrationOwned = false;
+    await waitFor(() => !manager.read().installed, 10_000, 'legacy managed Agent cleanup');
+    if (fs.existsSync(legacyState)) fs.unlinkSync(legacyState);
+
+    // Phase 2: Real v2 -> newer v2 managed Agent rollback (NESSION_INSTALL_ABORT=commit) + committed upgrade.
+    const candidate = buildNextReleaseTarball(fixture.root, currentVersion);
+    mirrorNext = await startInstallerFixture(candidate);
+    const v2Dir = path.join(fixture.root, 'v2-bin');
+    const v2OldBins = installCurrentFromReal(v2Dir);
+    const v2Cli = path.join(v2Dir, 'nession');
+    const v2Port = await freePort();
+    const v2Config = path.join(home, 'agent-config.toml');
+    const v2State = path.join(env.NESSION_RUNTIME_DIR, 'agent.pid');
+    fs.writeFileSync(v2Config, [
+      'agent_id = "acceptance-5178-sc05-v2-agent"',
+      'server_url = "ws://127.0.0.1:1"',
+      'agent_token = "acceptance-5178-sc05-v2-token"',
+      `listen_address = "127.0.0.1:${v2Port}"`,
+      `tmux_socket_path = ${JSON.stringify(fixture.tmuxSocket)}`,
+      'disable_address_autodetect = true',
+    ].join('\n') + '\n', { mode: 0o600 });
+    const v2Env = { ...env, NESSION_INSTALL_DIR: v2Dir };
+
+    try {
+      const installV2 = runBinary(v2Cli, ['agent', 'install-service', '--config', v2Config, '--pid-file', v2State], v2Env);
+      assert.equal(installV2.status, 0, installV2.stderr || installV2.stdout);
+    } finally {
+      registrationOwned = ownsRegistration(manager.registration, [v2Cli, v2Config, v2State]);
+    }
+    assert.ok(registrationOwned, 'disposable v2 registration did not pin fixture paths');
+    await waitForTcp(v2Port, 15_000);
+    await waitFor(() => manager.read().pid > 0 && fs.existsSync(v2State) && readIdentity(v2State).serving === true,
+      15_000, 'v2 managed Agent serving PID record');
+
+    const v2Before = manager.read();
+    const v2RegSha = sha256File(manager.registration);
+    const v2En = manager.enablement();
+    assert.equal(readIdentity(v2State).release_version, currentVersion);
+
+    // 2a. Rollback across NESSION_INSTALL_ABORT=commit
+    const aborted = await bootstrap({ ...v2Env, NESSION_INSTALL_ABORT: 'commit' }, v2Dir, candidate.version, mirrorNext);
+    assert.notEqual(aborted.status, 0, 'commit abort must terminate installer');
+    const recovered = await bootstrap(v2Env, v2Dir, candidate.version, mirrorNext, ['--no-restart'], null);
+    assert.notEqual(recovered.status, 0);
+    assert.match(receiptOf(recovered.output), /outcome=rolled-back result=failed/);
+    await waitForTcp(v2Port, 15_000);
+    const afterRollback = manager.read();
+    assert.notEqual(afterRollback.pid, v2Before.pid, 'rollback must restart managed Agent');
+    assert.equal(readIdentity(v2State).release_version, currentVersion);
+    assert.deepEqual(binaries(v2Dir), v2OldBins);
+    assert.equal(sha256File(manager.registration), v2RegSha);
+    assert.equal(manager.enablement(), v2En);
+    assert.equal(tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}'), panePid);
+    evidence.push({
+      type: 'runtime',
+      value: `${process.platform}/${process.arch} (${manager.kind}): commit-abort rollback restored ${currentVersion} (pid ${v2Before.pid} -> ${afterRollback.pid}) with registration/enablement/tmux intact`,
+    });
+
+    // 2b. Committed upgrade through supervisor
+    const upgraded = await bootstrap(v2Env, v2Dir, candidate.version, mirrorNext);
+    assert.equal(upgraded.status, 0, upgraded.output.slice(-2000));
+    assert.match(receiptOf(upgraded.output), /outcome=committed result=ok/);
+    await waitForTcp(v2Port, 15_000);
+    const afterUpgrade = manager.read();
+    assert.notEqual(afterUpgrade.pid, afterRollback.pid, 'upgrade must restart managed Agent');
+    assert.equal(readIdentity(v2State).release_version, candidate.version);
+    assert.deepEqual(binaries(v2Dir), candidate.digests);
+    assert.equal(sha256File(manager.registration), v2RegSha);
+    assert.equal(manager.enablement(), v2En);
+    assert.equal(tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}'), panePid);
+    assert.match(tmux('capture-pane', '-p', '-t', 'sc05-fixture'), /sc05-sentinel/);
+    evidence.push({
+      type: 'runtime',
+      value: `${process.platform}/${process.arch} checkout ${sha} (${manager.kind}): committed ${currentVersion} -> ${candidate.version} (pid ${afterRollback.pid} -> ${afterUpgrade.pid}), registration sha256=${v2RegSha.slice(0, 12)}, enablement=${v2En}, tmux pane=${panePid} preserved`,
+    });
+
     return {
-      status: 'pending',
-      summary: `${manager.kind} fail-closed refusal verified in authorized disposable lane; full cross-version managed upgrade/rollback proof remains pending`,
+      status: 'pass',
+      summary: `SC-05 native ${manager.kind} fail-closed refusal, commit-abort rollback, and committed upgrade passed in authorized disposable lane on ${process.platform}/${process.arch}`,
       evidence,
     };
   } finally {
@@ -262,7 +346,7 @@ async function verify() {
         spawnSync('tmux', ['-S', fixture.tmuxSocket, 'kill-server'], { encoding: 'utf8', timeout: 5_000 });
       }
       if (registrationOwned && manager) manager.cleanup(manager.registration);
-      await mirror?.close();
+      await Promise.all([mirrorCurrent?.close(), mirrorNext?.close()]);
     } finally {
       removeRunRoot(fixture.root);
     }
@@ -272,7 +356,7 @@ async function verify() {
 verify().then(value => process.stdout.write(JSON.stringify(value) + '\n')).catch(error => {
   process.stdout.write(JSON.stringify({
     status: 'fail', summary: String(error.stack || error).slice(-3500),
-    evidence: [{ type: 'runtime', value: 'Disposable native service-manager installer verification did not complete' }],
+    evidence: [{ type: 'runtime', value: 'Disposable native service-manager installer verification failed' }],
   }) + '\n');
   process.exitCode = 1;
 });

@@ -208,16 +208,28 @@ fn discover_on_path() -> Result<PathBuf> {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn require_systemd_maintenance(
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn require_manager_maintenance(
     cli: &Path,
     version: &semver::Version,
     component: crate::lifecycle::pid_file::Component,
 ) -> Result<()> {
     use crate::lifecycle::pid_file::Component;
-    let capability = match component {
-        Component::Agent => "manager=systemd-user-v1",
-        Component::Server => "manager=systemd-server-v1",
+    let (manager_name, capability) = if cfg!(target_os = "linux") {
+        (
+            "systemd",
+            match component {
+                Component::Agent => "manager=systemd-user-v1",
+                Component::Server => "manager=systemd-server-v1",
+            },
+        )
+    } else {
+        match component {
+            Component::Agent => ("launchd", "manager=launchd-agent-v1"),
+            Component::Server => {
+                bail!("server supervisor has no verified maintenance contract on this platform")
+            }
+        }
     };
     let output = transaction::run_probe(
         cli,
@@ -230,7 +242,7 @@ pub(super) fn require_systemd_maintenance(
     let identity = fields.next() == Some(super::HANDOFF_CONTRACT_TOKEN)
         && fields.next() == Some(version.as_str());
     if !output.status.success() || !identity || !fields.any(|field| field == capability) {
-        bail!("release {version} does not support systemd maintenance and rollback");
+        bail!("release {version} does not support {manager_name} maintenance and rollback");
     }
     Ok(())
 }

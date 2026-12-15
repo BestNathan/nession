@@ -37,11 +37,11 @@ const SYSTEMD_SERVER_UNIT_NAME: &str = "nession-server.service";
 
 /// Name of the launchd plist (without directory).
 #[cfg(target_os = "macos")]
-const LAUNCHD_PLIST_NAME: &str = "com.nession.agent.plist";
+pub(crate) const LAUNCHD_PLIST_NAME: &str = "com.nession.agent.plist";
 
 /// launchd `Label` of the installed job.
 #[cfg(any(target_os = "macos", test))]
-const LAUNCHD_LABEL: &str = "com.nession.agent";
+pub(crate) const LAUNCHD_LABEL: &str = "com.nession.agent";
 
 use nession_common::logging::{
     SERVICE_CAPTURE_MAX_BYTES, SERVICE_CAPTURE_STDERR_FILE, SERVICE_CAPTURE_STDOUT_FILE,
@@ -1113,7 +1113,7 @@ fn service_status_platform() -> &'static str {
 }
 
 #[cfg(target_os = "macos")]
-fn launchd_agents_dir() -> Result<PathBuf> {
+pub(crate) fn launchd_agents_dir() -> Result<PathBuf> {
     let home =
         std::env::var("HOME").context("$HOME not set — cannot locate LaunchAgents directory")?;
     Ok(PathBuf::from(home).join("Library").join("LaunchAgents"))
@@ -1309,7 +1309,7 @@ fn render_systemd_unit(
 
 /// The launchd LaunchAgent plist this command installs.
 #[cfg(any(target_os = "macos", test))]
-fn launchd_plist_content(
+pub(crate) fn launchd_plist_content(
     exe_path: &str,
     config_path: &str,
     pid_file: &str,

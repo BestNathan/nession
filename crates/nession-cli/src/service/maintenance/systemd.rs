@@ -1,4 +1,4 @@
-use super::{proof::Unit, Registration, SystemdRole};
+use super::{proof::Unit, ManagerKind, Registration, SystemdRole};
 use crate::lifecycle::pid_file::Component;
 use crate::service::{
     render_systemd_unit, systemd_unit_path, SYSTEMD_SERVER_UNIT_NAME, SYSTEMD_UNIT_NAME,
@@ -135,6 +135,7 @@ impl Registration {
         let output = systemctl(uid, &["show", QUERY, role.unit_name()]).await?;
         let unit = Unit::parse(&output)?;
         let registration = Self {
+            kind: ManagerKind::Systemd,
             role,
             unit_digest: sha256_file(&unit_file)?,
             unit_file,
@@ -146,6 +147,7 @@ impl Registration {
             uid,
             bus_dev: bus.dev(),
             bus_ino: bus.ino(),
+            domain: String::new(),
             enablement: unit.get("UnitFileState").to_owned(),
             invocation: unit.get("InvocationID").to_owned(),
         };

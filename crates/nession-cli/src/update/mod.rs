@@ -38,6 +38,8 @@ pub const HANDOFF_CONTRACT_TOKEN: &str = "nession-install-handoff-v2";
 pub fn handoff_contract_line(version: &str) -> String {
     let manager = if cfg!(target_os = "linux") {
         " manager=systemd-user-v1 manager=systemd-server-v1"
+    } else if cfg!(target_os = "macos") {
+        " manager=launchd-agent-v1"
     } else {
         ""
     };

@@ -66,6 +66,7 @@ fn require_file_credential(component: pid_file::Component, recipe: &super::Recip
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn require_no_server_registration() -> Result<()> {
     let unit = crate::service::systemd_unit_path(pid_file::Component::Server)?;
     match fs::symlink_metadata(&unit) {
@@ -85,7 +86,7 @@ pub(super) async fn plan(
     let component = running.identity.kind;
     require_file_credential(component, recipe)?;
     rendezvous(uuid::Uuid::nil())?;
-    Registration::prove_systemd(
+    Registration::prove_manager(
         component,
         executable,
         &recipe.config,
@@ -106,17 +107,17 @@ fn native_observation(role: &Role) -> Result<Option<Box<Running>>> {
 }
 
 pub(super) async fn observe(role: &Role, manager: &Registration) -> Result<Option<Box<Running>>> {
-    let before = manager.observe_systemd().await?;
+    let before = manager.observe_manager().await?;
     let native = native_observation(role)?;
     ensure!(
-        before == manager.observe_systemd().await?
+        before == manager.observe_manager().await?
             && before.0 == native.as_ref().map(|running| running.identity.pid)
             && native.as_ref().is_none_or(|running| running.recorded
                 && running.managed
                 && running.state_path == role.state_path
                 && (!role.recipe.identity.matches(&running.identity)
                     || before.1 == manager.invocation)),
-        "systemd and native service observations do not identify the same instance"
+        "service manager and native observations do not identify the same instance"
     );
     Ok(native)
 }
@@ -128,7 +129,7 @@ pub(super) async fn stop(role: &Role, manager: &Registration, running: &Running)
     );
     let old = &role.recipe.identity;
     LifecycleLock::require_manager_peer(old.pid, &old.boot, old.start)?;
-    manager.systemd_stop(old.pid).await?;
+    manager.manager_stop(old.pid).await?;
     ensure!(
         observe(role, manager).await?.is_none(),
         "managed service did not stop"
@@ -188,16 +189,16 @@ pub(super) async fn activate(
     let socket = Socket(path);
     fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o600))?;
     endpoint.set_nonblocking(true)?;
-    manager.systemd_start().await?;
+    manager.manager_start().await?;
     let deadline = Instant::now() + crate::lifecycle::startup::STARTUP_TIMEOUT;
     let (generation, pid) = loop {
         match endpoint.accept() {
             Ok((channel, _)) => {
                 let pid = peer_pid(&channel)?;
-                let (main_pid, generation) = manager.observe_systemd().await?;
+                let (main_pid, generation) = manager.observe_manager().await?;
                 ensure!(
                     main_pid == Some(pid) && generation != manager.invocation,
-                    "the rendezvous peer is not a new registered systemd invocation"
+                    "the rendezvous peer is not a new registered service manager invocation"
                 );
                 lock.lend_to_manager_child(&channel)?;
                 break (generation, pid);
@@ -207,17 +208,17 @@ pub(super) async fn activate(
         }
         ensure!(
             Instant::now() < deadline,
-            "systemd service did not request authorized startup"
+            "managed service did not request authorized startup"
         );
         sleep(POLL).await;
     };
     drop(endpoint);
     drop(socket); // One handoff only, including automatic manager retries.
     loop {
-        let (observed, invocation) = manager.observe_systemd().await?;
+        let (observed, invocation) = manager.observe_manager().await?;
         ensure!(
             observed == Some(pid) && invocation == generation,
-            "systemd service invocation changed before readiness"
+            "managed service invocation changed before readiness"
         );
         // Readiness may be in flight. Only a matching native serving record
         // and the owning listener can complete this operation.
@@ -230,15 +231,15 @@ pub(super) async fn activate(
                 );
                 listener::require_owned(&role.recipe.listener, &running).await?;
                 ensure!(
-                    manager.observe_systemd().await? == (Some(pid), generation),
-                    "systemd service changed after readiness"
+                    manager.observe_manager().await? == (Some(pid), generation),
+                    "managed service changed after readiness"
                 );
                 return Ok(());
             }
         }
         ensure!(
             Instant::now() < deadline,
-            "systemd service did not reach verified readiness"
+            "managed service did not reach verified readiness"
         );
         sleep(POLL).await;
     }
@@ -324,10 +325,10 @@ pub(super) async fn try_activate(args: &[OsString]) -> Result<bool> {
         "manager activation rendezvous belongs to another process"
     );
     LifecycleLock::require_manager_peer(owner.pid, &owner.boot, owner.start)?;
-    let (pid, invocation) = manager.observe_systemd().await?;
+    let (pid, invocation) = manager.observe_manager().await?;
     ensure!(
         pid == Some(std::process::id()) && invocation != manager.invocation,
-        "managed process is not the authorized systemd invocation"
+        "managed process is not the authorized service manager invocation"
     );
     channel.set_read_timeout(Some(Duration::from_secs(5)))?;
     let lock = LifecycleLock::receive_from_installer(&channel, attempt)?;

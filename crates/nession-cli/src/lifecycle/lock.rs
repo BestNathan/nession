@@ -83,7 +83,7 @@ impl LifecycleLock {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn require_manager_peer(pid: u32, boot: &str, start: u64) -> Result<()> {
         anyhow::ensure!(
             super::native::current_instance(pid)?
@@ -161,7 +161,7 @@ impl LifecycleLock {
         })
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn verify_handoff(files: Vec<File>, manager_attempt: Option<uuid::Uuid>) -> Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let expected = open_lock_files()?;
@@ -193,7 +193,7 @@ impl LifecycleLock {
         })
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn lend_to_manager_child(
         &self,
         channel: &std::os::unix::net::UnixStream,
@@ -232,7 +232,7 @@ impl LifecycleLock {
         Ok(())
     }
 
-    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn receive_from_installer(
         channel: &std::os::unix::net::UnixStream,
         attempt: uuid::Uuid,

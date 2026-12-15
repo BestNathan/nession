@@ -1115,7 +1115,7 @@
       "file": "crates/nession-cli/src/service/maintenance.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 156
+      "line": 244
     },
     {
       "file": "crates/nession-cli/src/service/mod.rs",
@@ -1163,7 +1163,7 @@
       "file": "crates/nession-cli/src/update/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 211
+      "line": 213
     },
     {
       "file": "crates/nession-cli/src/update/policy.rs",

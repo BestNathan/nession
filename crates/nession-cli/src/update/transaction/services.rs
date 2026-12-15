@@ -30,9 +30,9 @@ pub(super) fn service_schema(schema: u64) -> bool {
     schema == u64::from(SCHEMA) || schema == u64::from(MANAGED_SCHEMA)
 }
 const ACTIVATION: &str = "NESSION_INSTALL_ACTIVATION";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod managed;
-#[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod manager_peer;
 use crate::service::maintenance::{require_supported_platform, Registration};
 
@@ -261,7 +261,7 @@ fn observe(lock: &LifecycleLock, component: Component) -> Result<Option<Box<Runn
 }
 
 async fn observe_role(lock: &LifecycleLock, role: &Role) -> Result<Option<Box<Running>>> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(manager) = &role.manager {
         return managed::observe(role, manager).await;
     }
@@ -341,13 +341,13 @@ async fn plan_roles(lock: &LifecycleLock, layout: &crate::versions::Layout) -> R
             "{} restart receipt does not match the observed instance",
             component.as_str()
         );
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let manager = if running.managed {
             Some(managed::plan(&running, &recipe, &executable).await?)
         } else {
             None
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let manager = None;
         let role = Role {
             name: component.as_str().into(),
@@ -486,16 +486,16 @@ pub(in crate::update) async fn replace(
     )
     .context(InstallPhase::Preflight)?;
     let managed = roles.iter().any(|role| role.manager.is_some());
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     for role in roles.iter().filter(|role| role.manager.is_some()) {
         let component = role.component().context(InstallPhase::Preflight)?;
-        crate::update::handoff::require_systemd_maintenance(
+        crate::update::handoff::require_manager_maintenance(
             &layout.install_dir.join("nession"),
             &layout.current,
             component,
         )
         .context(InstallPhase::Preflight)?;
-        crate::update::handoff::require_systemd_maintenance(
+        crate::update::handoff::require_manager_maintenance(
             &staged.join("nession"),
             target,
             component,
@@ -531,13 +531,13 @@ pub(in crate::update) async fn replace(
                 );
                 role_at_mut(&mut journal, index)?.step = Step::StopIssued;
                 super::write_journal(&path, &journal)?;
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(manager) = &role_at(&journal, index)?.manager {
                     managed::stop(role_at(&journal, index)?, manager, &running).await?;
                 } else {
                     terminate::stop_instance(lock, &running).await?;
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 terminate::stop_instance(lock, &running).await?;
                 listener::wait_released(&role_at(&journal, index)?.recipe.listener).await?;
                 role_at_mut(&mut journal, index)?.step = Step::Stopped;
@@ -876,13 +876,13 @@ async fn restore_roles(
             )?;
         }
         let role = role_at(journal, index)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(manager) = &role.manager {
             managed::activate(lock, journal, role, manager, &version).await?;
         } else {
             activate(lock, journal, role, &marker, &version).await?;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         activate(lock, journal, role, &marker, &version).await?;
         role_at_mut(journal, index)?.step = Step::Serving;
         super::write_journal(path, journal)?;
@@ -973,9 +973,9 @@ async fn activate(
 /// path keeps its pending-journal barrier.
 pub async fn activate_service_child(args: &[OsString]) -> Result<bool> {
     let Some(nonce) = std::env::var_os(ACTIVATION) else {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         return managed::try_activate(args).await;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         return Ok(false);
     };
     let lock = LifecycleLock::for_install_activation()?;
