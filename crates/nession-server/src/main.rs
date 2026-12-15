@@ -45,6 +45,7 @@ async fn main() -> anyhow::Result<()> {
                 "image_gc_max_candidates": config.image_gc_max_candidates,
                 "terminal_cols": config.terminal_cols,
                 "terminal_web_font_size": config.terminal_web_font_size,
+                "telemetry": config.telemetry.redacted_summary(),
             })
         );
         return Ok(());

@@ -1,8 +1,8 @@
 # Shared Rust Telemetry SDK Architecture and Migration Inventory
 
-**Status:** Canonical architecture for `#5291` (prerequisite of `#4505` and `#4851`).  
-**Code owner:** `crates/nession-telemetry`  
-**Scope boundary:** Library SDK foundation, isolated OTLP/protobuf integration fixtures, bounded stress/security verification, and controlled benchmarks. Production process wiring belongs to `#4505`; external infrastructure (`nitops`), UI, hot-reload/remote config, durable spooling, and Browser RUM remain deferred to `#4851`.
+**Status:** Canonical architecture for `#5291` (SDK foundation) and `#4505` (runtime telemetry integration).
+**Code owners:** `crates/nession-telemetry`, `crates/nession-runtime`, `crates/nession-server`, `crates/nession-agent`, `crates/nession-mcp`
+**Scope boundary:** `#5291` delivers the shared native OpenTelemetry SDK substrate; `#4505` wires single-process bootstrap composition in Server, Agent, standalone MCP, and supported CLI embedding paths, migrates WS runtime and Git/GitHub adapters, instruments embedded MCP OAuth, and delivers executable PromQL + importable Grafana provisioning. External infrastructure (`nitops`), live production collector deployment, UI, hot-reload/remote config, durable spooling, and Browser RUM remain deferred to `#4851`. No live production deployment claim is made here.
 
 ---
 
@@ -207,6 +207,6 @@ To guarantee **zero double emission** and **zero regression** during `#4505`:
 
 | Milestone | Scope |
 |---|---|
-| **`#5291` (This slice)** | `crates/nession-telemetry`, workspace OTel `0.33.1` pin, static Class/Policy/Destination compiler, native Metrics/Logs/Traces, independent cumulative `ManualReader`, bounded OTLP/HTTP protobuf workers, diagnostics, SC-01–SC-05 test & benchmark fixtures, and this canonical architecture/migration doc. |
-| **`#4505` (Next slice)** | Process startup composition in Server/Agent/MCP, explicit `tracing` subscriber bridge, cutover of WS runtime + Git/GitHub + OAuth instrumentation, and real runtime integration tests. |
-| **`#4851` (Parent / Deferred)** | External `nitops`/`nsible` collector deployment, hot reload / CAS / remote config, durable delivery / SQLite spool, product UI / global navigation, provider usage adapters, and Browser RUM. No deployed or production claim is made in `#5291`. |
+| **`#5291` (SDK Foundation)** | `crates/nession-telemetry`, workspace OTel `0.33.1` pin, static Class/Policy/Destination compiler, native Metrics/Logs/Traces, independent cumulative `ManualReader`, bounded OTLP/HTTP protobuf workers, diagnostics, SC-01–SC-05 test & benchmark fixtures, and initial architecture/migration doc. |
+| **`#4505` (Runtime Integration)** | Shared `[telemetry]` bootstrap config (`crates/nession-telemetry/src/bootstrap.rs`, disabled by default, explicit `NESSION_TELEMETRY_*` overrides, redacted summaries); single-process composition in `nession-server` (`ServerTelemetry`), `nession-agent` (`AgentTelemetry`), standalone `nession-mcp` (`StandaloneTelemetry`), and CLI embedding paths; WS runtime native OTel sink (`crates/nession-runtime/src/telemetry_sink.rs`) + correlated request spans/logs; isolated Server+Agent loopback OTLP + fault-injection Case (`e2e/acceptance/cases/4505/SC-02/`); versioned importable Grafana provisioning & dashboards (`crates/nession-runtime/assets/grafana/`) executed against an isolated real Prometheus v3 (`prom/prometheus:v3.2.1` `--web.enable-otlp-receiver`) with SHA-bound report (`sc03_dashboards_and_promql`); Git/GitHub native SDK adapter (`RuntimeGitTelemetry::with_telemetry`, zero duplicate emission); and bounded MCP OAuth metrics/structured events (`crates/nession-mcp/src/oauth/telemetry.rs`). Distinguishes production-wired optional exporter and tested isolated loopback data path from actual deployed production environments. |
+| **`#4851` (Parent / Deferred)** | External `nitops`/`nsible` collector deployment, hot reload / CAS / remote config, durable delivery / SQLite spool, product UI / global navigation, provider usage adapters, and Browser RUM. No deployed or production claim is made in `#5291` or `#4505`. |

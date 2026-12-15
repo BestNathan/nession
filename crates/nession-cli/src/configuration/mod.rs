@@ -277,11 +277,15 @@ pub enum FieldKind {
     String,
     OptionalString,
     Secret,
+    OptionalSecret,
     Bool,
     U64,
+    OptionalU64,
+    OptionalU32,
     U16NonZero,
     U8Percent,
     UsizeNonZero,
+    OptionalUsizeNonZero,
     F64Positive,
     AttachMode,
     AdvertiseAddresses,
@@ -294,6 +298,8 @@ pub enum FieldKind {
     /// `none` or `allowlist` for tmux discovery admission.
     DiscoveryAdmission,
     ZshOriginMode,
+    /// `development`, `staging`, `production`, or `test`.
+    DeploymentEnvironment,
 }
 
 /// One editable field: its dotted key and typed value shape.
@@ -556,6 +562,86 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         key: "mcp.allowed_hosts",
         kind: FieldKind::OptionalStringList,
     },
+    FieldSpec {
+        key: "telemetry.enabled",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.endpoint",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.allow_insecure_loopback",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.auth_bearer_token",
+        kind: FieldKind::OptionalSecret,
+    },
+    FieldSpec {
+        key: "telemetry.auth_header_name",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.auth_header_value",
+        kind: FieldKind::OptionalSecret,
+    },
+    FieldSpec {
+        key: "telemetry.environment",
+        kind: FieldKind::DeploymentEnvironment,
+    },
+    FieldSpec {
+        key: "telemetry.node_id",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.local_snapshot",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.export_interval_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.export_timeout_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.queue_capacity",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_batch_count",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_batch_bytes",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_retries",
+        kind: FieldKind::OptionalU32,
+    },
+    FieldSpec {
+        key: "telemetry.retry_initial_backoff_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.retry_max_backoff_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.max_retry_age_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.shutdown_deadline_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.cardinality_limit",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
 ];
 
 /// Every editable `ServerConfig` field.
@@ -712,6 +798,86 @@ pub const SERVER_FIELDS: &[FieldSpec] = &[
         key: "mcp.allowed_hosts",
         kind: FieldKind::OptionalStringList,
     },
+    FieldSpec {
+        key: "telemetry.enabled",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.endpoint",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.allow_insecure_loopback",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.auth_bearer_token",
+        kind: FieldKind::OptionalSecret,
+    },
+    FieldSpec {
+        key: "telemetry.auth_header_name",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.auth_header_value",
+        kind: FieldKind::OptionalSecret,
+    },
+    FieldSpec {
+        key: "telemetry.environment",
+        kind: FieldKind::DeploymentEnvironment,
+    },
+    FieldSpec {
+        key: "telemetry.node_id",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "telemetry.local_snapshot",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "telemetry.export_interval_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.export_timeout_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.queue_capacity",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_batch_count",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_batch_bytes",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
+    FieldSpec {
+        key: "telemetry.max_retries",
+        kind: FieldKind::OptionalU32,
+    },
+    FieldSpec {
+        key: "telemetry.retry_initial_backoff_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.retry_max_backoff_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.max_retry_age_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.shutdown_deadline_ms",
+        kind: FieldKind::OptionalU64,
+    },
+    FieldSpec {
+        key: "telemetry.cardinality_limit",
+        kind: FieldKind::OptionalUsizeNonZero,
+    },
 ];
 
 pub fn field_specs(target: ConfigTarget) -> &'static [FieldSpec] {
@@ -778,7 +944,12 @@ fn write_private(path: &Path, contents: &str) -> Result<()> {
 }
 
 /// Config keys whose values are credentials, at any depth.
-const SECRET_KEYS: [&str; 2] = ["auth_token", "agent_token"];
+const SECRET_KEYS: [&str; 4] = [
+    "auth_token",
+    "agent_token",
+    "auth_bearer_token",
+    "auth_header_value",
+];
 
 fn is_secret(key: &str) -> bool {
     SECRET_KEYS.contains(&key)
@@ -990,7 +1161,15 @@ pub fn set(
 }
 
 fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &str) -> Result<()> {
-    if matches!(spec.kind, FieldKind::OptionalString) && is_clear(value) {
+    if matches!(
+        spec.kind,
+        FieldKind::OptionalString
+            | FieldKind::OptionalSecret
+            | FieldKind::OptionalU64
+            | FieldKind::OptionalU32
+            | FieldKind::OptionalUsizeNonZero
+    ) && is_clear(value)
+    {
         remove_path(document, spec.key);
         return Ok(());
     }
@@ -1004,11 +1183,19 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
             };
             toml_edit::value(value)
         }
-        FieldKind::OptionalString => toml_edit::value(value.to_string()),
+        FieldKind::OptionalString | FieldKind::OptionalSecret => {
+            toml_edit::value(value.to_string())
+        }
         FieldKind::Bool => toml_edit::value(parse_bool(value)?),
-        FieldKind::U64 => toml_edit::value(
+        FieldKind::U64 | FieldKind::OptionalU64 => toml_edit::value(
             i64::try_from(parse_u64(value)?).context("value exceeds TOML's integer range")?,
         ),
+        FieldKind::OptionalU32 => {
+            let parsed = value
+                .parse::<u32>()
+                .with_context(|| format!("expected a non-negative integer, got '{value}'"))?;
+            toml_edit::value(i64::from(parsed))
+        }
         FieldKind::U16NonZero => {
             let parsed = value
                 .parse::<u16>()
@@ -1027,7 +1214,7 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
             }
             toml_edit::value(i64::from(parsed))
         }
-        FieldKind::UsizeNonZero => {
+        FieldKind::UsizeNonZero | FieldKind::OptionalUsizeNonZero => {
             let parsed = value
                 .parse::<usize>()
                 .with_context(|| format!("expected a positive integer, got '{value}'"))?;
@@ -1080,6 +1267,18 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
                 "explicit_directory" => "explicit_directory",
                 other => anyhow::bail!(
                     "expected 'auto', 'default_home', or 'explicit_directory', got '{other}'"
+                ),
+            };
+            toml_edit::value(parsed)
+        }
+        FieldKind::DeploymentEnvironment => {
+            let parsed = match value.to_ascii_lowercase().as_str() {
+                "development" => "development",
+                "staging" => "staging",
+                "production" => "production",
+                "test" => "test",
+                other => anyhow::bail!(
+                    "expected 'development', 'staging', 'production', or 'test', got '{other}'"
                 ),
             };
             toml_edit::value(parsed)
@@ -1239,6 +1438,7 @@ mod tests {
                 && *key != "session_env"
                 && *key != "tmux"
                 && *key != "git"
+                && *key != "telemetry"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1337,12 +1537,23 @@ mod tests {
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
             );
         }
+        let agent_telemetry = agent_table
+            .get("telemetry")
+            .and_then(toml::Value::as_table)
+            .expect("agent telemetry table");
+        for key in agent_telemetry.keys() {
+            let dotted = format!("telemetry.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
 
         let server = toml::Value::try_from(ServerConfig::default()).expect("server defaults");
         let server_table = server.as_table().expect("server table");
         for key in server_table
             .keys()
-            .filter(|key| *key != "logging" && *key != "mcp")
+            .filter(|key| *key != "logging" && *key != "mcp" && *key != "telemetry")
         {
             assert!(
                 SERVER_FIELDS.iter().any(|field| field.key == key),
@@ -1366,6 +1577,17 @@ mod tests {
             .expect("server logging table");
         for key in server_logging.keys() {
             let dotted = format!("logging.{key}");
+            assert!(
+                SERVER_FIELDS.iter().any(|field| field.key == dotted),
+                "ServerConfig field '{dotted}' is missing from SERVER_FIELDS"
+            );
+        }
+        let server_telemetry = server_table
+            .get("telemetry")
+            .and_then(toml::Value::as_table)
+            .expect("server telemetry table");
+        for key in server_telemetry.keys() {
+            let dotted = format!("telemetry.{key}");
             assert!(
                 SERVER_FIELDS.iter().any(|field| field.key == dotted),
                 "ServerConfig field '{dotted}' is missing from SERVER_FIELDS"

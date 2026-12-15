@@ -10,6 +10,7 @@ edition.workspace = true
 # direction is one-way and stays that way: `nession-protocol` has no path back
 # to this crate.
 nession-protocol = { path = "../nession-protocol" }
+nession-telemetry = { path = "../nession-telemetry" }
 anyhow.workspace = true
 async-trait.workspace = true
 serde.workspace = true

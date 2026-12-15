@@ -15,6 +15,7 @@ nession-protocol = { path = "../nession-protocol" }
 # The execution primitives this Server's connections share with the agent's
 # (#961-F). A runtime's, not a provider's — see that crate's Cargo.toml.
 nession-runtime = { path = "../nession-runtime" }
+nession-telemetry = { path = "../nession-telemetry" }
 nession-erofs = { path = "../nession-erofs", features = ["catalog"] }
 # The shared MCP access layer (#565). The Server supplies the backends; the
 # catalog, protocol lifecycle, auth and transport live in this crate.
@@ -66,6 +67,8 @@ rcgen = "0.13"
 # Agent cache and an active mount. Test-only feature unification; the production
 # Server build keeps its own `catalog` (+default) feature set unchanged.
 nession-erofs = { path = "../nession-erofs", features = ["cache", "mount"] }
+opentelemetry-proto.workspace = true
+prost.workspace = true
 
 [lints]
 workspace = true

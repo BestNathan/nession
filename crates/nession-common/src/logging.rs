@@ -24,6 +24,30 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 use crate::paths;
 
+/// Shut down the process exporter and record its local delivery counters. The
+/// record omits destination identity, endpoint, and all telemetry payloads.
+pub async fn shutdown_telemetry(
+    telemetry: &nession_telemetry::Telemetry,
+    deadline: std::time::Duration,
+) -> nession_telemetry::ShutdownDisposition {
+    let disposition = telemetry.shutdown(deadline).await;
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        for destination in telemetry.status().destinations {
+            let counters = serde_json::json!({
+                "queue_high_water": destination.queue_high_water,
+                "queue_bytes_high_water": destination.queue_bytes_high_water,
+                "exported_batches": destination.exported_batches,
+                "dropped_items": destination.dropped_items,
+                "timeout_count": destination.timeout_count,
+                "connection_failure_count": destination.connection_failure_count,
+                "shutdown": disposition,
+            });
+            tracing::debug!("telemetry delivery counters {counters}");
+        }
+    }
+    disposition
+}
+
 /// The rolling runtime log filename prefix the Agent writer uses.
 pub const AGENT_LOG_PREFIX: &str = "nession-agent";
 

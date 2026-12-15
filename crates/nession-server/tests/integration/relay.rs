@@ -48,7 +48,7 @@ fn ts() -> u64 {
 }
 
 /// Build a standard protocol message.
-fn msg(msg_type: &str, id: &str, payload: serde_json::Value) -> serde_json::Value {
+pub(super) fn msg(msg_type: &str, id: &str, payload: serde_json::Value) -> serde_json::Value {
     serde_json::json!({
         "msg_type": msg_type,
         "id": id,
@@ -212,7 +212,7 @@ async fn register_agent(
 }
 
 /// Send a JSON text frame and return the next text frame (skipping non-text).
-async fn send_and_recv(
+pub(super) async fn send_and_recv(
     sink: &mut futures_util::stream::SplitSink<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -261,7 +261,7 @@ async fn send_and_recv(
 /// The only success condition is the complete, exact agent:session ID. On CI
 /// saturation, preserve the last discovery response so a failure distinguishes
 /// "no agent", "agent stale" and "other sessions appeared" (#1642).
-async fn wait_for_discovered_session(
+pub(super) async fn wait_for_discovered_session(
     sink: &mut futures_util::stream::SplitSink<
         tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
