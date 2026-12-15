@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "30e9f80df2165312eb27e17b1f62fe3d2b8fea16ed89804b9bdfbce2566dd3ba",
+  "run_id": 49477210655,
+  "run_attempt": 1,
+  "issue": 5029,
+  "criterion": "SC-03",
+  "criterion_text": "Shared staging actually deploys a verified main snapshot and preserves identity; an owned development slot can remain pinned to a different authorized SHA without being overwritten by shared automation; existing release policy remains production-only and versioned.",
+  "stage": "post-merge",
+  "target_sha": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+  "contract_sha256": "cfe23aacdfb775abe115b9bd0ffed8c6829bb594ebd23fd1e199d53ade346088",
+  "case_revision": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+  "case_tree_sha": "308fc0bb115b446245a1d5464c1e70959c5e0bb4",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T06:15:04.605Z",
+  "finished_at": "2026-12-15T06:15:12.438Z",
+  "duration_ms": 7833,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Shared staging deployed the exact main snapshot with verified identity while the owned development slot stayed pinned independently at one GitOps revision, and the production release remains versioned.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "shared staging agent ready at sha256:321c5ff581dde6de3bce7a906a561988e772022a81e53a30507e5ae9fa82aff0"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging server ready at sha256:b846aa3ff3fecbb39397f7395f604f94d6002d5581069e3ef322a1846a8d4122"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging ui ready at sha256:3f32f8d73b09375a8945ce5442eb8bfda3824bc252723abaeb057ff66a5a50cf"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging mcp ready at sha256:cd6134dfad3f327b276e03092f250df8a35ededcf75dae1f99cb210adf7d0f02"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging GitOps 4e293c687faa87946023c953127345a4ec5d5fd2 attestation d5f4b17a17864946a2a4cef05b63e865c2647c3e368ccfee47bf42557e6304fe; snapshot build 49464482207/1 artifact 16844734048 from main ee91955f9cd424471edcef8f1c0e03bc90e800b6"
+        },
+        {
+          "type": "runtime",
+          "value": "independent staging-01 slot Issue 5317 allocation d33cb977-a4c7-477f-bea9-40f4bd9800b2 observed 2026-12-15T03:20:34.000Z on its own authorized SHA c10dff807e49196eb0541946ef1ae498cce4b74e (different from shared staging ee91955f9cd424471edcef8f1c0e03bc90e800b6)"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging GitOps 4e293c687faa87946023c953127345a4ec5d5fd2 pins the target snapshot ee91955f9cd424471edcef8f1c0e03bc90e800b6 for agent,server,ui,mcp"
+        },
+        {
+          "type": "runtime",
+          "value": "owned slot GitOps 4e293c687faa87946023c953127345a4ec5d5fd2 still pins environments/staging-01/shared-rwx/kustomization.yaml to its own authorized snapshot at the same revision as shared staging"
+        },
+        {
+          "type": "runtime",
+          "value": "shared staging and the owned slot coexist at GitOps 4e293c687faa87946023c953127345a4ec5d5fd2 with different pinned image digests for agent,server,ui"
+        },
+        {
+          "type": "runtime",
+          "value": "production release policy remains versioned: latest v1.4.6 at 2026-12-10T09:43:36Z for workspace/Web version 1.4.6"
+        }
+      ],
+      "duration_ms": 1922,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging",
+    "deployed_source_sha": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+    "attestation_execution_id": "d5f4b17a17864946a2a4cef05b63e865c2647c3e368ccfee47bf42557e6304fe",
+    "gitops_revision": "4e293c687faa87946023c953127345a4ec5d5fd2",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui",
+      "mcp"
+    ],
+    "image_digests": {
+      "agent": "sha256:321c5ff581dde6de3bce7a906a561988e772022a81e53a30507e5ae9fa82aff0",
+      "server": "sha256:b846aa3ff3fecbb39397f7395f604f94d6002d5581069e3ef322a1846a8d4122",
+      "ui": "sha256:3f32f8d73b09375a8945ce5442eb8bfda3824bc252723abaeb057ff66a5a50cf",
+      "mcp": "sha256:cd6134dfad3f327b276e03092f250df8a35ededcf75dae1f99cb210adf7d0f02"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49477210655,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "803f707e0c3365852547f3743767ab9556a87037",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49477210655",
+    "record_path": "runs/2026-12-15/49477210655-1/5029/SC-03.json",
+    "source_result_sha256": "4de095eb759aeae53b098bfe5780de3e4d8868521f24acf704b371e004af6ae0"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49477210655-1",
+    "sha256": "4de095eb759aeae53b098bfe5780de3e4d8868521f24acf704b371e004af6ae0",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49477210655",
+    "durability": "time-limited; object archival not configured"
+  }
+}
