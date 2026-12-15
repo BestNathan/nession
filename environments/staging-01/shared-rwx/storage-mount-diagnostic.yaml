@@ -5,9 +5,11 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
     # Preserve the failed diagnostic after storage-mount-proof.yaml passed.
     argocd.argoproj.io/ignore-healthcheck: "true"
-  name: nession-slot-storage-diagnostic
+  namespace: nession
+  name: nession-slot-storage-diagnostic-staging-01-isolated
 spec:
   activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 86400
   backoffLimit: 0
   template:
     metadata:
@@ -16,7 +18,7 @@ spec:
         nession.dev/storage-volume-uid: 5bb28700-da22-4469-90d7-e304acd2e09e
     spec:
       restartPolicy: Never
-      serviceAccountName: nession-slot
+      serviceAccountName: nession-slot-staging-01-isolated
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
