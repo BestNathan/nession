@@ -481,7 +481,15 @@ jobs:
       - name: Build Rust runtime
         id: runtime-build
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
-        run: cd workspace && cargo build -p nession-server -p nession-agent -p nession-cli
+        env:
+          # Match the installer fixture's candidate build profile exactly so a
+          # seeded target reuses dependency artifacts; debuginfo is unused by
+          # these runtime Cases and only inflates binary hashing/extraction.
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        # Installer Cases hash and extract the built binaries synchronously;
+        # optimize those codecs while keeping debug assertions enabled.
+        run: cd workspace && cargo build --config profile.dev.package.sha2.opt-level=3 --config profile.dev.package.miniz_oxide.opt-level=3 --config profile.dev.package.flate2.opt-level=3 --config profile.dev.package.tar.opt-level=3 -p nession-server -p nession-agent -p nession-cli
 
       - name: Verify dual-native evidence combiner
         if: steps.select.outputs.both_count != '0'
@@ -698,9 +706,10 @@ jobs:
     # is unavailable to this repository. The Case only needs cargo and
     # /usr/bin/sandbox-exec, both present on the Intel image.
     runs-on: macos-15-intel
-    # Intel tmux dependencies can build from source on a cold runner.
-    # Leave time for the native runtime after bounded provisioning.
-    timeout-minutes: 75
+    # Intel tmux dependencies can build from source on a cold runner. Leave
+    # time for bounded provisioning plus the full native Case batch, including
+    # installer Cases that each compile a version-bumped candidate.
+    timeout-minutes: 120
     env:
       RUSTC_WRAPPER: ""
       NESSION_ACCEPTANCE_TRUSTED_ROOT: ${{ github.workspace }}/trusted
@@ -950,7 +959,12 @@ jobs:
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'
-        run: cd workspace && cargo build -p nession-server -p nession-agent -p nession-cli
+        env:
+          # Must match the installer fixture's candidate build profile so its
+          # seeded target reuses dependency artifacts.
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cd workspace && cargo build --config profile.dev.package.sha2.opt-level=3 --config profile.dev.package.miniz_oxide.opt-level=3 --config profile.dev.package.flate2.opt-level=3 --config profile.dev.package.tar.opt-level=3 -p nession-server -p nession-agent -p nession-cli
 
       - name: Authorize isolated native launchd Case
         if: >-
