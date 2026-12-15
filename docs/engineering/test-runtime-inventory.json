@@ -12622,11 +12622,11 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/env_isolation_4904.rs",
-      "line": 762,
+      "line": 768,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "let ctrl_zsh = Command::new(\"zsh\") // not-tmux: native zsh control comparison for SC-05",
+      "reference": "let ctrl_zsh = Command::new(zsh_bin) // not-tmux: native zsh control comparison for SC-05",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

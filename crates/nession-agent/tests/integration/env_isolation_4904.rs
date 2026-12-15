@@ -733,44 +733,51 @@ async fn sc05_real_bash_zsh_native_parity_and_sandbox_target_mapping() {
     );
 
     // 2. Native Zsh vs adapted Zsh dynamic ZDOTDIR phase parity (each phase runs once).
-    let zsh_trace = dir.path().join("zsh-phases.log");
-    std::fs::write(
-        home.join(".zshenv"),
-        format!(
-            "echo zshenv >> '{}'\nexport ZDOTDIR='{}'\n",
-            zsh_trace.display(),
-            dyn_zdot.display()
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dyn_zdot.join(".zprofile"),
-        format!("echo zprofile >> '{}'\n", zsh_trace.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        dyn_zdot.join(".zshrc"),
-        format!("echo zshrc >> '{}'\n", zsh_trace.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        dyn_zdot.join(".zlogin"),
-        format!("echo zlogin >> '{}'\n", zsh_trace.display()),
-    )
-    .unwrap();
+    //    Runs wherever zsh is installed (macOS host & macOS SC-05 Case lane);
+    //    Linux rust-test-integration runners do not ship zsh, matching env.rs:6160.
+    if let Some(zsh_bin) = ["/bin/zsh", "/usr/bin/zsh"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+    {
+        let zsh_trace = dir.path().join("zsh-phases.log");
+        std::fs::write(
+            home.join(".zshenv"),
+            format!(
+                "echo zshenv >> '{}'\nexport ZDOTDIR='{}'\n",
+                zsh_trace.display(),
+                dyn_zdot.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_zdot.join(".zprofile"),
+            format!("echo zprofile >> '{}'\n", zsh_trace.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_zdot.join(".zshrc"),
+            format!("echo zshrc >> '{}'\n", zsh_trace.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dyn_zdot.join(".zlogin"),
+            format!("echo zlogin >> '{}'\n", zsh_trace.display()),
+        )
+        .unwrap();
 
-    let ctrl_zsh = Command::new("zsh") // not-tmux: native zsh control comparison for SC-05
-        .args(["-l", "-i", "-c", "true"])
-        .env("HOME", &home)
-        .env_remove("ZDOTDIR")
-        .status()
-        .expect("run native zsh control");
-    assert!(ctrl_zsh.success());
-    let phases = std::fs::read_to_string(&zsh_trace).unwrap();
-    assert_eq!(
-        phases.lines().collect::<Vec<_>>(),
-        vec!["zshenv", "zprofile", "zshrc", "zlogin"]
-    );
+        let ctrl_zsh = Command::new(zsh_bin) // not-tmux: native zsh control comparison for SC-05
+            .args(["-l", "-i", "-c", "true"])
+            .env("HOME", &home)
+            .env_remove("ZDOTDIR")
+            .status()
+            .expect("run native zsh control");
+        assert!(ctrl_zsh.success());
+        let phases = std::fs::read_to_string(&zsh_trace).unwrap();
+        assert_eq!(
+            phases.lines().collect::<Vec<_>>(),
+            vec!["zshenv", "zprofile", "zshrc", "zlogin"]
+        );
+    }
 
     // 3. Canonical Sandbox target HOME & path mapping (mapped / unmapped / missing):
     //    verified through AgentEnvironmentBaseline + assemble_session_environment
