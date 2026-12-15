@@ -1,7 +1,7 @@
 schema_version: 1
 issue: 5178
 criterion: SC-04
-stage: staging
+stage: post-merge
 platform: both
 runtime: full-stack-local
 verifiers:

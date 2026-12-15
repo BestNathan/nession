@@ -497,7 +497,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
-            'any(.[]; .issue == 5086 and .criterion == "SC-05" and .platform == "both")' \
+            'any(.[]; (.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both")' \
             "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
             exit 0
           fi
@@ -961,7 +961,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
-            'any(.[]; .issue == 5086 and .criterion == "SC-05" and .platform == "both")' \
+            'any(.[]; (.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both")' \
             "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
             exit 0
           fi

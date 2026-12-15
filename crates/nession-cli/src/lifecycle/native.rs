@@ -119,7 +119,7 @@ mod platform {
     pub fn process(pid: u32, boot: &str) -> Result<Option<Process>> {
         let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if super::is_process_absent(&error) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let (_, fields) = stat.rsplit_once(") ").context("invalid process stat")?;
@@ -138,7 +138,7 @@ mod platform {
             .parse()?;
         let status = match fs::read_to_string(format!("/proc/{pid}/status")) {
             Ok(status) => status,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if super::is_process_absent(&error) => return Ok(None),
             Err(error) => return Err(error.into()),
         };
         let uid = status
@@ -442,6 +442,11 @@ mod platform {
 }
 
 #[cfg(any(test, target_os = "linux"))]
+fn is_process_absent(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(any(test, target_os = "linux"))]
 fn nession_service_cgroup(cgroups: &str) -> bool {
     cgroups.lines().any(|line| {
         line.split('/').any(|part| {
@@ -475,6 +480,26 @@ mod tests {
         ));
         assert!(super::nession_service_cgroup(
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/nession-agent.service"
+        ));
+    }
+
+    #[test]
+    fn linux_process_absence_treats_enoent_and_esrch_as_absent_but_fails_closed_on_permission_errors(
+    ) {
+        assert!(super::is_process_absent(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        assert!(super::is_process_absent(
+            &std::io::Error::from_raw_os_error(libc::ENOENT)
+        ));
+        assert!(super::is_process_absent(
+            &std::io::Error::from_raw_os_error(libc::ESRCH)
+        ));
+        assert!(!super::is_process_absent(
+            &std::io::Error::from_raw_os_error(libc::EACCES)
+        ));
+        assert!(!super::is_process_absent(
+            &std::io::Error::from_raw_os_error(libc::EPERM)
         ));
     }
 }

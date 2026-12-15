@@ -6,13 +6,9 @@ export function nativeManagerEnvironment({
   issueNumber, criterion, stage, targetSha, verifierLane, verifierType,
 }, host = process.env, platform = process.platform) {
   const authorized = (
-    issueNumber === 5086 && criterion === 'SC-05' && stage === 'post-merge' &&
+    (issueNumber === 5086 || issueNumber === 5178) && criterion === 'SC-05' && stage === 'post-merge' &&
     host.GITHUB_REF === 'refs/heads/main' &&
     host.GITHUB_WORKFLOW_REF === 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main'
-  ) || (
-    issueNumber === 5178 && criterion === 'SC-05' && stage === 'staging' &&
-    host.GITHUB_REF === 'refs/heads/staging' &&
-    host.GITHUB_WORKFLOW_REF === 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/staging'
   );
   if (!authorized ||
       verifierLane !== 'standard' || verifierType !== 'runtime' ||
