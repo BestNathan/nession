@@ -487,14 +487,23 @@ jobs:
         if: steps.select.outputs.both_count != '0'
         run: node trusted/scripts/acceptance-native-case-combine.mjs self-test
 
-      # Main-owned setup, staging only, on a disposable GitHub-hosted machine.
+      # Main-owned setup on a disposable GitHub-hosted machine.
       - name: Prepare native systemd user manager
-        if: steps.select.outputs.both_count != '0' && github.event_name == 'push' && github.ref == 'refs/heads/staging'
+        if: >-
+          steps.select.outputs.both_count != '0' && github.event_name == 'push' &&
+          (github.ref == 'refs/heads/staging' ||
+          (github.ref == 'refs/heads/main' && steps.target.outputs.target_sha == github.sha))
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
+            'any(.[]; .issue == 5086 and .criterion == "SC-05" and .platform == "both")' \
+            "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
+            exit 0
+          fi
           if [[ "$RUNNER_ENVIRONMENT" != "github-hosted" ]] || \
-             [[ -e "$HOME/.config/systemd/user/nession-agent.service" ]]; then
+             [[ -e "$HOME/.config/systemd/user/nession-agent.service" ||
+                -L "$HOME/.config/systemd/user/nession-agent.service" ]]; then
             echo 'No clean hosted systemd lane; Case remains Pending'
             exit 0
           fi
@@ -503,7 +512,9 @@ jobs:
           sudo systemctl start "user@$uid.service" || true
           runtime="/run/user/$uid"
           if XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-             systemctl --user show-environment >/dev/null 2>&1; then
+             systemctl --user show-environment >/dev/null 2>&1 &&
+             [[ "$(XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
+               systemctl --user show -P LoadState nession-agent.service)" == not-found ]]; then
             {
               echo "XDG_RUNTIME_DIR=$runtime"
               echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus"
@@ -932,13 +943,22 @@ jobs:
         run: cd workspace && cargo build -p nession-server -p nession-agent -p nession-cli
 
       - name: Authorize isolated native launchd Case
-        if: steps.select.outputs.both_count != '0' && github.event_name == 'push' && github.ref == 'refs/heads/staging'
+        if: >-
+          steps.select.outputs.both_count != '0' && github.event_name == 'push' &&
+          (github.ref == 'refs/heads/staging' ||
+          (github.ref == 'refs/heads/main' && steps.target.outputs.target_sha == github.sha))
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
+            'any(.[]; .issue == 5086 and .criterion == "SC-05" and .platform == "both")' \
+            "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
+            exit 0
+          fi
           uid="$(id -u)"
           if [[ "$RUNNER_ENVIRONMENT" == "github-hosted" ]] && \
-             [[ ! -e "$HOME/Library/LaunchAgents/com.nession.agent.plist" ]] && \
+             [[ ! -e "$HOME/Library/LaunchAgents/com.nession.agent.plist" &&
+                  ! -L "$HOME/Library/LaunchAgents/com.nession.agent.plist" ]] && \
              (launchctl print "gui/$uid" >/dev/null 2>&1 || launchctl print "user/$uid" >/dev/null 2>&1); then
             echo 'NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER=1' >> "$GITHUB_ENV"
           else
