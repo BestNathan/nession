@@ -171,10 +171,15 @@ export function requiresPrRequiredQualityEvidence(context) {
 // a policy narrative never activates collection.
 export function requiresExactHeadRustQuality(criterion) {
   const text = String(criterion?.text ?? '');
-  return /\brust\b/i.test(text) &&
-    /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(text) &&
-    /\b(?:quality|coverage|ci|test|gate)\b/i.test(text) &&
-    /\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|complete(?:s|d)?|execut(?:e|ed)|run(?:s|ning)?|green)\b/i.test(text);
+  // All four parts of the obligation must be stated about the same Rust
+  // execution. Independent whole-text matches across a multi-sentence SC made
+  // unrelated words such as "Rust", "Exact SHA" and "green" activate the
+  // exact-head Rust Quality receipt requirement (#5312 SC-06).
+  return text.split(/(?<=[.!?])\s+/).some(sentence =>
+    /\brust\b/i.test(sentence) &&
+    /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(sentence) &&
+    /\b(?:quality|coverage|ci|test|gate)\b/i.test(sentence) &&
+    /\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|complete(?:s|d)?|execut(?:e|ed)|run(?:s|ning)?|green)\b/i.test(sentence));
 }
 
 export function requiresPrRustQualityEvidence(context) {
@@ -731,6 +736,10 @@ function selfTest() {
     text: 'The exact-head Web Quality check passes.' }), false);
   assert.equal(requiresExactHeadRustQuality({ criterion: 'SC-02',
     text: 'Rust test source at the exact head is reviewed.' }), false);
+  // Exact #5312 SC-06 spans two sentences: Rust/coverage in the first and
+  // exact-SHA/green in the second. It must not demand an exact-head Rust run.
+  assert.equal(requiresExactHeadRustQuality({ criterion: 'SC-06',
+    text: 'Missing E2E or coverage cannot block independent repository metrics or valid Rust/Web metrics. Exact SHA, stale ancestor, mixed SHA and unavailable cases rendered correctly in JSON/SVG/Pages; null never shown as zero or green.' }), false);
   assert.equal(requiresPrRustQualityEvidence({ stage: 'pr', criteria: [rustSc] }), true);
   assert.equal(requiresPrRustQualityEvidence({ stage: 'staging', criteria: [rustSc] }), false);
   // Enforcement mirrors Web: a Pass needs the valid exact-head receipt.

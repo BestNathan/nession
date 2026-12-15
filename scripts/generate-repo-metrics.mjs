@@ -2,9 +2,11 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { ancestor, mergeHealth } from './collect-repo-health.mjs';
-import { extname, resolve } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { ancestor, execution, mergeHealth } from './collect-repo-health.mjs';
+import { extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SOURCE_EXTENSIONS = new Set([
@@ -39,9 +41,10 @@ function fail(message, fix) {
   throw new Error(`${message}\n  Fix: ${fix}`);
 }
 
-function git(args) {
+function git(args, repo = null) {
+  const command = repo ? ['-C', repo, ...args] : args;
   try {
-    return execFileSync('git', args, {
+    return execFileSync('git', command, {
       encoding: 'utf8',
       maxBuffer: 32 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -51,6 +54,17 @@ function git(args) {
       `git ${args.join(' ')} failed${error?.stderr ? `: ${String(error.stderr).trim()}` : ''}`,
       'run from a full-history checkout of main.',
     );
+  }
+}
+
+function isAncestorAt(repo, earlier, later) {
+  if (!/^[a-f0-9]{40}$/.test(String(earlier ?? '')) ||
+      !/^[a-f0-9]{40}$/.test(String(later ?? ''))) return false;
+  try {
+    git(['merge-base', '--is-ancestor', earlier, later], repo);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -521,6 +535,34 @@ function renderSvg(metrics, theme) {
   const repository = metrics.repository;
   const efficiency = metrics.efficiency;
 
+  const sourceNames = [
+    ['rust-test-unit', 'Rust unit'],
+    ['rust-test-integration', 'Rust integration'],
+    ['rust-coverage', 'Rust coverage'],
+    ['web-test-unit', 'Web unit'],
+    ['web-test-integration', 'Web integration'],
+    ['web-coverage', 'Web coverage'],
+    ['e2e-playwright', 'Full E2E'],
+  ];
+  const sourceLink = (key, label, x, y) => {
+    const slot = metrics.health?.[key];
+    const sample = slot?.sample;
+    const runId = Number.isSafeInteger(sample?.run_id) && sample.run_id > 0 ? sample.run_id : null;
+    const status = slot?.status ?? 'unavailable';
+    const suffix = status === 'fresh' ? '' : ` · ${status}`;
+    const text = xml(`${label}: ${runId ?? 'N/A'}${suffix}`);
+    return runId
+      ? `<a href="https://github.com/BestNathan/nession/actions/runs/${runId}" target="_blank">` +
+        `<text x="${x}" y="${y}" class="source">${text}</text></a>`
+      : `<text x="${x}" y="${y}" class="source source-na">${text}</text>`;
+  };
+  const sourceRows = [sourceNames.slice(0, 4), sourceNames.slice(4)];
+  const sourcesSvg = sourceRows
+    .map((row, rowIndex) =>
+      row.map(([key, label], index) =>
+        sourceLink(key, label, 86 + index * 270, 328 + rowIndex * 18)).join(''))
+    .join('');
+
   const repositoryCards = [
     {
       label: 'Source',
@@ -620,9 +662,9 @@ function renderSvg(metrics, theme) {
     .replace('.000Z', 'Z');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="316" viewBox="0 0 1180 316" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="358" viewBox="0 0 1180 358" role="img" aria-labelledby="title desc">
   <title id="title">Nession Repository Telemetry</title>
-  <desc id="desc">Current repository health and rolling seven-day and thirty-day engineering efficiency for Nession.</desc>
+  <desc id="desc">Current repository health and rolling seven-day and thirty-day engineering efficiency for Nession, with source links for each measured metric.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .heading { font-size: 18px; font-weight: 650; fill: ${palette.text}; }
@@ -632,10 +674,12 @@ function renderSvg(metrics, theme) {
     .label { font-weight: 600; }
     .primary { font-size: 18px; font-weight: 700; }
     .secondary { font-size: 10px; }
+    .source { font-size: 10px; fill: ${palette.accent}; }
+    .source-na { fill: ${palette.muted}; }
   </style>
-  <rect width="1180" height="316" rx="14" fill="${palette.bg}" stroke="${palette.border}"/>
+  <rect width="1180" height="358" rx="14" fill="${palette.bg}" stroke="${palette.border}"/>
   <text x="16" y="28" class="heading">Repository Telemetry</text>
-  <text x="1164" y="28" text-anchor="end" class="meta">main · updated ${xml(updated)}</text>
+  <text x="1164" y="28" text-anchor="end" class="meta">main · ${xml(metrics.commit_sha ?? 'unavailable')} · updated ${xml(updated)}</text>
 
   <text x="16" y="55" class="group">REPOSITORY METRICS</text>
   <text x="1164" y="55" text-anchor="end" class="subtitle">current structure &amp; health</text>
@@ -646,6 +690,10 @@ function renderSvg(metrics, theme) {
   <text x="16" y="200" class="group">ENGINEERING EFFICIENCY</text>
   <text x="1164" y="200" text-anchor="end" class="subtitle">rolling 7d / 30d · throughput &amp; repository flow</text>
   ${efficiencySvg}
+
+  <line x1="16" y1="310" x2="1164" y2="310" stroke="${palette.border}"/>
+  <text x="16" y="328" class="group">SOURCES</text>
+  ${sourcesSvg}
 </svg>
 `;
 }
@@ -867,6 +915,95 @@ async function runSelfTest() {
   assert.equal(mixed.tests.unit.total,null);
   assert.equal(mixed.tests.unit.rust,5);
   assert.equal(mixed.execution.unit.pass_rate,null);
+  const shaA='a'.repeat(40),shaB='b'.repeat(40);
+  const sampleFor=(key,source,measuredAt,runId,passed=10)=>({
+    schema_version:1,repository:'BestNathan/nession',gate_id:key,scope:'full',source_sha:source,
+    run_id:runId,run_attempt:1,workflow_id:2,job_id:3,measured_at:measuredAt,outcome:'success',
+    completeness:'complete',report_digest:'d'.repeat(64),value:execution(passed,0,0),
+  });
+  const attemptFor=(key,source,measuredAt,runId,outcome='success')=>({
+    source_sha:source,workflow_id:2,run_id:runId,run_attempt:1,job_id:3,measured_at:measuredAt,outcome,
+  });
+  const snapshotHealthFor=(samples)=>({
+    'rust-test-unit':{sample:samples.rust??null,latest_attempt:samples.rustAttempt??null},
+    'web-test-unit':{sample:samples.web??null,latest_attempt:samples.webAttempt??null},
+  });
+  const candidateSnapshot=(sha,generatedAt,health)=>({
+    schema_version:3,health,repository_name:'BestNathan/nession',branch:'main',
+    commit_sha:sha,generated_at:generatedAt,
+    repository:{source:{loc:12345,files:100},protocols:{units:{total:58,server:21,agent:29,other:8}}},
+    efficiency:fixture.efficiency,
+  });
+  const isAB=(a,b)=>a===b||(a===shaA&&b===shaB);
+  const previousSnapshot={
+    schema_version:3,commit_sha:shaA,generated_at:'2026-12-15T00:00:00.000Z',
+    health:snapshotHealthFor({
+      rust:sampleFor('rust-test-unit',shaA,'2026-12-15T00:00:00Z',1,10),
+      web:sampleFor('web-test-unit',shaA,'2026-12-15T00:00:00Z',2,20),
+      rustAttempt:attemptFor('rust-test-unit',shaA,'2026-12-15T00:00:00Z',1),
+      webAttempt:attemptFor('web-test-unit',shaA,'2026-12-15T00:00:00Z',2),
+    }),
+  };
+  const candidate={
+    ...candidateSnapshot(shaB,'2026-12-15T02:00:00.000Z',snapshotHealthFor({
+      web:sampleFor('web-test-unit',shaB,'2026-12-15T02:00:00Z',3,25),
+      webAttempt:attemptFor('web-test-unit',shaB,'2026-12-15T02:00:00Z',3),
+    })),
+  };
+  const staged=buildStagedProjection(candidate,previousSnapshot,shaB,isAB);
+  assert.equal(staged.skipped,false);
+  assert.deepEqual(buildStagedProjection(candidate,previousSnapshot,shaB,isAB).files,
+    staged.files,'repeated projection of the same evidence must be deterministic');
+  assert.equal(staged.files['metrics.json'],`${JSON.stringify(staged.metrics,null,2)}\n`);
+  assert.equal(staged.metrics.health['rust-test-unit'].sample.source_sha,shaA);
+  assert.equal(staged.metrics.health['rust-test-unit'].sample.run_id,1);
+  assert.equal(staged.metrics.health['web-test-unit'].sample.source_sha,shaB);
+  assert.equal(staged.metrics.health['web-test-unit'].latest_attempt.run_id,3);
+  assert.equal(staged.metrics.health['rust-test-unit'].status,'stale');
+  assert.equal(staged.metrics.health['web-test-unit'].status,'fresh');
+  assert.deepEqual(Object.keys(staged.metrics.health['web-test-unit']).sort(),
+    ['discovery','latest_attempt','sample','status']);
+  const svgMixed = renderSvg(staged.metrics, 'light');
+  assert.ok(svgMixed.includes(`main · ${shaB} · updated 2026-12-15T02:00:00Z`));
+  assert.ok(svgMixed.includes('href="https://github.com/BestNathan/nession/actions/runs/1"'));
+  assert.ok(svgMixed.includes('href="https://github.com/BestNathan/nession/actions/runs/3"'));
+  assert.ok(svgMixed.includes('Rust unit: 1 · stale'));
+  assert.ok(svgMixed.includes('Web unit: 3'));
+  assert.ok(svgMixed.includes('Rust coverage: N/A · unavailable'));
+  assert.ok(svgMixed.includes('N/A total'));
+  assert.ok(svgMixed.includes('Rust N/A'));
+  // Late older measurement at the same source cannot replace newer evidence.
+  const newerPrevious={
+    ...candidateSnapshot(shaB,'2026-12-15T03:00:00.000Z',snapshotHealthFor({
+      web:sampleFor('web-test-unit',shaB,'2026-12-15T03:00:00Z',8,30),
+      webAttempt:attemptFor('web-test-unit',shaB,'2026-12-15T03:00:00Z',8),
+    })),
+  };
+  const lateCandidate=candidateSnapshot(shaB,'2026-12-15T03:01:00.000Z',snapshotHealthFor({
+    web:sampleFor('web-test-unit',shaB,'2026-12-15T01:00:00Z',9,31),
+  }));
+  const late=buildStagedProjection(lateCandidate,newerPrevious,shaB,isAB);
+  assert.equal(late.metrics.health['web-test-unit'].sample.run_id,8);
+  assert.equal(late.metrics.health['web-test-unit'].latest_attempt.run_id,8);
+  // Missing/expired candidate evidence retains the compact verified snapshot;
+  // no array/archive/cursor is introduced.
+  const retained=buildStagedProjection(
+    {...candidateSnapshot(shaB,'2026-12-15T04:00:00.000Z',snapshotHealthFor({})),
+      health:{'rust-test-unit':{sample:null,latest_attempt:attemptFor('rust-test-unit',shaB,'2026-12-15T04:00:00Z',11,'cancelled')}}},
+    previousSnapshot,shaB,isAB);
+  assert.equal(retained.metrics.health['rust-test-unit'].sample.run_id,1);
+  assert.equal(retained.metrics.health['web-test-unit'].sample.run_id,2);
+  assert.equal(retained.metrics.health['rust-test-unit'].latest_attempt.outcome,'cancelled');
+  assert.equal(Array.isArray(retained.metrics.health['rust-test-unit'].sample),false);
+  assert.equal(JSON.stringify(retained.metrics.health).includes('"[\\"'),false);
+  // Newer source or newer same-source generation skips stale candidates.
+  const staleSource=buildStagedProjection(
+    candidateSnapshot(shaA,'2026-12-15T05:00:00.000Z',{}),newerPrevious,shaA,isAB);
+  assert.equal(staleSource.skipped,true);
+  const staleGeneration=buildStagedProjection(
+    candidateSnapshot(shaB,'2026-12-15T01:00:00.000Z',{}),newerPrevious,shaB,isAB);
+  assert.equal(staleGeneration.skipped,true);
+
   const svg = renderSvg(fixture, 'dark');
   for (const required of [
     'REPOSITORY METRICS',
@@ -885,45 +1022,350 @@ async function runSelfTest() {
     }
   }
 
+  await runRepoMetricsCasSelfTest(fixture);
   console.log('✓ Repository Metrics generator self-test passed');
 }
 
+// End-to-end publisher/CAS contention proof for #5312 SC-05. Uses disposable
+// bare Git remotes only; never calls GitHub APIs or touches real Store refs.
+function runRepoMetricsCasSelfTest(fixture) {
+  const tmp=mkdtempSync(join(tmpdir(),'repo-metrics-cas-'));
+  try {
+    const cleanEnv=extra=>{
+      const env={...process.env};
+      for(const key of ['GIT_DIR','GIT_WORK_TREE','GIT_INDEX_FILE','GIT_COMMON_DIR',
+        'GIT_OBJECT_DIRECTORY','GIT_ALTERNATE_OBJECT_DIRECTORIES','GITHUB_EVENT_PATH'])
+        delete env[key];
+      return {...env,GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',...extra};
+    };
+    const git=(cwd,args,extra={})=>execFileSync('git',['-C',cwd,...args],{
+      encoding:'utf8',stdio:['ignore','pipe','pipe'],env:cleanEnv(extra),
+    }).trim();
+    const init=dir=>{
+      mkdirSync(dir);
+      git(dir,['init','-q','-b','main']);
+      git(dir,['config','user.name','Repository Metrics Self Test']);
+      git(dir,['config','user.email','metrics-selftest@users.noreply.github.com']);
+      return dir;
+    };
+    const source=init(join(tmp,'source'));
+    writeFileSync(join(source,'source.txt'),'one\n');
+    git(source,['add','source.txt']);
+    git(source,['commit','-q','-m','source A']);
+    const sourceA=git(source,['rev-parse','HEAD']);
+    writeFileSync(join(source,'source.txt'),'two\n');
+    git(source,['commit','-q','-am','source B']);
+    const sourceB=git(source,['rev-parse','HEAD']);
+    const isRealAncestor=(a,b)=>a===b||(a===sourceA&&b===sourceB);
+    const sample=(key,sourceSha,measuredAt,runId,passed)=>({
+      schema_version:1,repository:'BestNathan/nession',gate_id:key,scope:'full',
+      source_sha:sourceSha,run_id:runId,run_attempt:1,workflow_id:2,job_id:3,
+      measured_at:measuredAt,outcome:'success',completeness:'complete',
+      report_digest:'e'.repeat(64),value:execution(passed,0,0),
+    });
+    const attempt=(sourceSha,measuredAt,runId)=>({
+      source_sha:sourceSha,workflow_id:2,run_id:runId,run_attempt:1,job_id:3,
+      measured_at:measuredAt,outcome:'success',
+    });
+    const candidate=(sha,generatedAt,health)=>({
+      schema_version:3,health,repository_name:'BestNathan/nession',branch:'main',
+      commit_sha:sha,generated_at:generatedAt,
+      repository:{source:{loc:12345,files:100},
+        protocols:{units:{total:58,server:21,agent:29,other:8}}},
+      efficiency:fixture.efficiency,
+    });
+    const remote=join(tmp,'metrics.git');
+    mkdirSync(remote);
+    git(remote,['init','--bare','-q']);
+    const seed=init(join(tmp,'seed'));
+    git(seed,['remote','add','origin',remote]);
+    const seedCandidate=candidate(sourceA,'2026-12-15T00:00:00.000Z',{
+      'rust-test-unit':{sample:sample('rust-test-unit',sourceA,'2026-12-15T00:00:00Z',1,10),
+        latest_attempt:attempt(sourceA,'2026-12-15T00:00:00Z',1)},
+      'web-test-unit':{sample:sample('web-test-unit',sourceA,'2026-12-15T00:00:00Z',2,20),
+        latest_attempt:attempt(sourceA,'2026-12-15T00:00:00Z',2)},
+    });
+    const seedStaged=buildStagedProjection(seedCandidate,
+      {schema_version:3,health:{}},sourceA,isRealAncestor);
+    assert.equal(seedStaged.skipped,false);
+    writeProjection(seedStaged.metrics,seed);
+    git(seed,['add','metrics.json','repo-metrics-light.svg','repo-metrics-dark.svg']);
+    git(seed,['commit','-q','-m','metrics: seed']);
+    git(seed,['push','-q','origin','HEAD:refs/heads/metrics']);
+    const seedHead=git(remote,['rev-parse','refs/heads/metrics']);
+    const cloneMetrics=name=>{
+      const dir=join(tmp,name);
+      execFileSync('git',['clone','-q','-b','metrics',remote,dir],{
+        encoding:'utf8',stdio:['ignore','pipe','pipe'],env:cleanEnv(),
+      });
+      git(dir,['config','user.name','Repository Metrics Self Test']);
+      git(dir,['config','user.email','metrics-selftest@users.noreply.github.com']);
+      return dir;
+    };
+    const receipts=join(tmp,'receipts');
+    const publisher=fileURLToPath(new URL('./run-store-cas-push.mjs',import.meta.url));
+    const verifier=fileURLToPath(new URL('./run-store-receipt-verify.mjs',import.meta.url));
+    const casArgs=(repo,candidateFile)=>[
+      'metrics',repo,'--metrics-candidate',candidateFile,'--source-repo',source];
+    const casEnv=(sha,extra={})=>cleanEnv({
+      GITHUB_REPOSITORY:'BestNathan/nession',GITHUB_RUN_ID:'9002',
+      GITHUB_RUN_ATTEMPT:'1',GITHUB_SHA:sha,GITHUB_EVENT_NAME:'schedule',
+      GITHUB_WORKFLOW_REF:'BestNathan/nession/.github/workflows/metrics-repository.yml@refs/heads/main',
+      GITHUB_WORKSPACE:source,RUN_STORE_RECEIPT_DIR:receipts,...extra,
+    });
+    const runCas=(repo,candidateFile,sha)=>JSON.parse(execFileSync(process.execPath,
+      [publisher,...casArgs(repo,candidateFile)],{
+        encoding:'utf8',stdio:['ignore','pipe','pipe'],env:casEnv(sha),
+      }).trim());
+    const prepareCandidateCommit=(name,candidateValue,previousSnapshot,sourceSha)=>{
+      const repo=cloneMetrics(name);
+      const staged=buildStagedProjection(candidateValue,previousSnapshot,sourceSha,isRealAncestor);
+      assert.equal(staged.skipped,false);
+      writeProjection(staged.metrics,repo);
+      git(repo,['add','metrics.json','repo-metrics-light.svg','repo-metrics-dark.svg']);
+      assert.notEqual(git(repo,['status','--porcelain']),'');
+      git(repo,['commit','-q','-m','metrics: candidate']);
+      const file=join(tmp,name+'.json');
+      writeFileSync(file,JSON.stringify(candidateValue,null,2)+'\n');
+      return {repo,file};
+    };
+    const remoteMetrics=commit=>JSON.parse(
+      git(remote,['show',commit+':metrics.json']));
+    const remoteFileNames=commit=>git(remote,['ls-tree','-r','--name-only',commit])
+      .split('\n').filter(Boolean).sort();
+    const receiptFiles=()=>existsSync(receipts)?readdirSync(receipts)
+      .filter(name=>name.endsWith('.json')).map(name=>JSON.parse(
+        readFileSync(join(receipts,name),'utf8'))):[];
+
+    // Two independent collectors staged from the same old remote snapshot.
+    // Publishing them sequentially must merge per-key measurements, not reject
+    // or roll back the newer evidence. Publishing source B after the old source
+    // A snapshot also models a dropped scheduled wake: the next reconciliation
+    // discovers and merges current evidence without any cursor or history scan.
+    const candidate1=candidate(sourceB,'2026-12-15T02:00:00.000Z',{
+      'rust-test-unit':{sample:sample('rust-test-unit',sourceB,'2026-12-15T02:00:00Z',10,12),
+        latest_attempt:attempt(sourceB,'2026-12-15T02:00:00Z',10)},
+    });
+    const one=prepareCandidateCommit('one',candidate1,seedStaged.metrics,sourceB);
+    const published1=runCas(one.repo,one.file,sourceB);
+    assert.equal(published1.replayed,false);
+    assert.equal(published1.projection_reconciled,true);
+    assert.notEqual(published1.commit_sha,seedHead);
+    assert.equal(git(remote,['show','-s','--format=%P',published1.commit_sha]),seedHead);
+    const metrics1=remoteMetrics(published1.commit_sha);
+    assert.equal(metrics1.health['rust-test-unit'].sample.source_sha,sourceB);
+    assert.equal(metrics1.health['rust-test-unit'].sample.run_id,10);
+    assert.equal(metrics1.health['web-test-unit'].sample.source_sha,sourceA);
+    assert.equal(metrics1.health['web-test-unit'].sample.run_id,2);
+    assert.equal(metrics1.health['rust-test-unit'].status,'fresh');
+    assert.equal(metrics1.health['web-test-unit'].status,'stale');
+
+    const candidate2=candidate(sourceB,'2026-12-15T03:00:00.000Z',{
+      'web-test-unit':{sample:sample('web-test-unit',sourceB,'2026-12-15T03:00:00Z',20,21),
+        latest_attempt:attempt(sourceB,'2026-12-15T03:00:00Z',20)},
+    });
+    const two=prepareCandidateCommit('two',candidate2,seedStaged.metrics,sourceB);
+    // An unrelated Metrics writer appends its own projection before this
+    // candidate publishes; the CAS commit must preserve that history and file.
+    const other=cloneMetrics('other-writer');
+    writeFileSync(join(other,'agent-metrics.json'),'{"schema_version":1,"owner":"other"}\n');
+    git(other,['add','agent-metrics.json']);
+    git(other,['commit','-q','-m','metrics: unrelated agent telemetry projection']);
+    git(other,['push','-q','origin','HEAD:refs/heads/metrics']);
+    const agentHead=git(remote,['rev-parse','refs/heads/metrics']);
+    assert.notEqual(agentHead,published1.commit_sha);
+    const published2=runCas(two.repo,two.file,sourceB);
+    assert.equal(published2.replayed,false);
+    assert.equal(published2.projection_reconciled,true);
+    assert.equal(git(remote,['show','-s','--format=%P',published2.commit_sha]),agentHead);
+    const metrics2=remoteMetrics(published2.commit_sha);
+    assert.equal(metrics2.health['rust-test-unit'].sample.run_id,10);
+    assert.equal(metrics2.health['web-test-unit'].sample.run_id,20);
+    assert.equal(metrics2.health['web-test-unit'].status,'fresh');
+    assert.equal(git(remote,['show',published2.commit_sha+':agent-metrics.json']),
+      '{"schema_version":1,"owner":"other"}');
+    assert.deepEqual(remoteFileNames(published2.commit_sha),
+      ['agent-metrics.json','metrics.json','repo-metrics-dark.svg','repo-metrics-light.svg']);
+
+    // Stale projection replay: remote advanced to a newer source generation
+    // while this candidate was queued. Reuse remote bytes -> no extra commit,
+    // no per-run archive, and an idempotent receipt binding remote bytes.
+    const three=cloneMetrics('three');
+    writeProjection(buildStagedProjection(candidate1,seedStaged.metrics,sourceB,
+      isRealAncestor).metrics,three);
+    git(three,['add','metrics.json','repo-metrics-light.svg','repo-metrics-dark.svg']);
+    assert.notEqual(git(three,['status','--porcelain']),'');
+    git(three,['commit','-q','-m','metrics: stale queued projection']);
+    const staleCandidateFile=join(tmp,'stale-generation.json');
+    writeFileSync(staleCandidateFile,JSON.stringify(candidate1,null,2)+'\n');
+    const replayed=runCas(three,staleCandidateFile,sourceB);
+    assert.equal(replayed.replayed,true);
+    assert.equal(replayed.commit_sha,published2.commit_sha);
+    assert.equal(replayed.projection_reconciled,true);
+    assert.equal(git(remote,['rev-parse','refs/heads/metrics']),published2.commit_sha);
+    const replayReceipt=receiptFiles().find(x=>x.commit_sha===published2.commit_sha&&
+      x.status==='idempotent-replay');
+    assert.ok(replayReceipt);
+    const replayVerified=JSON.parse(execFileSync(process.execPath,
+      [verifier,join(receipts,readdirSync(receipts).find(name=>{
+        const value=JSON.parse(readFileSync(join(receipts,name),'utf8'));
+        return value.commit_sha===published2.commit_sha&&
+          value.status==='idempotent-replay';
+      })),three,'metrics'],{
+        encoding:'utf8',stdio:['ignore','pipe','pipe'],env:cleanEnv(),
+      }).trim());
+    assert.equal(replayVerified.checked_records,replayReceipt.records.length);
+    assert.equal(replayVerified.commit_sha,published2.commit_sha);
+
+    // Stale source after main advanced: skip the old projection regardless of a
+    // newer candidate generated_at, and keep the newer retained measurements.
+    git(source,['checkout','-q','--detach',sourceA]);
+    try {
+      const staleSourceCandidate=candidate(sourceA,'2026-12-15T09:00:00.000Z',{
+        'rust-test-unit':{sample:sample('rust-test-unit',sourceA,'2026-12-15T09:00:00Z',30,13),
+          latest_attempt:attempt(sourceA,'2026-12-15T09:00:00Z',30)},
+      });
+      const staleSourceStaged=buildStagedProjection(staleSourceCandidate,
+        {schema_version:3,health:{}},sourceA,
+        (a,b)=>a===b||(a===sourceA&&b===sourceB));
+      assert.equal(staleSourceStaged.skipped,false);
+      const four=cloneMetrics('four');
+      writeProjection(staleSourceStaged.metrics,four);
+      git(four,['add','metrics.json','repo-metrics-light.svg','repo-metrics-dark.svg']);
+      git(four,['commit','-q','-m','metrics: stale source candidate']);
+      const staleSourceFile=join(tmp,'stale-source.json');
+      writeFileSync(staleSourceFile,JSON.stringify(staleSourceCandidate,null,2)+'\n');
+      const skipped=runCas(four,staleSourceFile,sourceA);
+      assert.equal(skipped.replayed,true);
+      assert.equal(skipped.commit_sha,published2.commit_sha);
+      assert.equal(remoteMetrics(published2.commit_sha)
+        .health['rust-test-unit'].sample.run_id,10);
+    } finally {
+      git(source,['checkout','-q','main']);
+    }
+
+    // Bounded retry: reject the first server-side push, then complete on the
+    // second attempt with the same candidate and linear remote ancestry.
+    const hook=join(remote,'hooks','pre-receive');
+    const marker=join(tmp,'reject-once');
+    writeFileSync(hook,`#!/bin/sh
+if [ ! -f '${marker}' ]; then
+  : > '${marker}'
+  echo 'fixture reject once' >&2
+  exit 1
+fi
+exit 0
+`);
+    chmodSync(hook,0o755);
+    const candidate3=candidate(sourceB,'2026-12-15T04:00:00.000Z',{
+      'web-test-unit':{sample:sample('web-test-unit',sourceB,'2026-12-15T04:00:00Z',40,22),
+        latest_attempt:attempt(sourceB,'2026-12-15T04:00:00Z',40)},
+    });
+    const five=prepareCandidateCommit('five',candidate3,metrics2,sourceB);
+    const retried=runCas(five.repo,five.file,sourceB);
+    assert.equal(retried.replayed,false);
+    assert.equal(retried.attempt,2);
+    assert.equal(git(remote,['show','-s','--format=%P',retried.commit_sha]),
+      published2.commit_sha);
+    assert.equal(remoteMetrics(retried.commit_sha)
+      .health['web-test-unit'].sample.run_id,40);
+
+    // Exhaustion fails closed at the configured bounded attempt count.
+    writeFileSync(hook,"#!/bin/sh\necho 'fixture reject always' >&2\nexit 1\n");
+    chmodSync(hook,0o755);
+    const candidate4=candidate(sourceB,'2026-12-15T05:00:00.000Z',{
+      'web-test-unit':{sample:sample('web-test-unit',sourceB,'2026-12-15T05:00:00Z',50,23),
+        latest_attempt:attempt(sourceB,'2026-12-15T05:00:00Z',50)},
+    });
+    const six=prepareCandidateCommit('six',candidate4,
+      remoteMetrics(retried.commit_sha),sourceB);
+    let exhausted=false;
+    try {
+      runCas(six.repo,six.file,sourceB);
+    } catch(error) {
+      exhausted=true;
+      assert.match(String(error.stderr??''),/bounded CAS retry exhausted/);
+    }
+    assert.equal(exhausted,true);
+    assert.equal(git(remote,['rev-parse','refs/heads/metrics']),retried.commit_sha);
+  } finally {
+    rmSync(tmp,{recursive:true,force:true});
+  }
+}
+
+export const PROJECTION_FILES = Object.freeze([
+  'metrics.json',
+  'repo-metrics-light.svg',
+  'repo-metrics-dark.svg',
+]);
+function projectionFiles(metrics) {
+  return {
+    'metrics.json': `${JSON.stringify(metrics, null, 2)}\n`,
+    'repo-metrics-light.svg': renderSvg(metrics, 'light'),
+    'repo-metrics-dark.svg': renderSvg(metrics, 'dark'),
+  };
+}
 function writeProjection(metrics, outputDir) {
   mkdirSync(outputDir, { recursive: true });
-  writeFileSync(
-    resolve(outputDir, 'metrics.json'),
-    `${JSON.stringify(metrics, null, 2)}\n`,
-  );
-  writeFileSync(
-    resolve(outputDir, 'repo-metrics-light.svg'),
-    renderSvg(metrics, 'light'),
-  );
-  writeFileSync(
-    resolve(outputDir, 'repo-metrics-dark.svg'),
-    renderSvg(metrics, 'dark'),
-  );
-
-
+  for (const [name, content] of Object.entries(projectionFiles(metrics))) {
+    writeFileSync(resolve(outputDir, name), content);
+  }
+}
+// Pure stage merge: the owner of monotonic replacement and per-key health
+// retention. Both the initial stage and a CAS contention retry consume this
+// same projection so the published bytes are identical for identical inputs.
+export function buildStagedProjection(candidate, previous, sha, isAncestor = ancestor) {
+  assert.ok(candidate && typeof candidate === 'object' && !Array.isArray(candidate));
+  assert.ok(previous && typeof previous === 'object' && !Array.isArray(previous));
+  assert.equal(candidate.schema_version, 3);
+  assert.equal(candidate.repository_name, 'BestNathan/nession');
+  assert.equal(candidate.branch, 'main');
+  assert.equal(candidate.commit_sha, sha);
+  assert.ok(Number.isFinite(Date.parse(candidate.generated_at)));
+  // Another publisher may have completed while this read-only collection was
+  // queued. Never replace a newer projection or roll back its evidence.
+  if (previous.commit_sha && previous.commit_sha !== sha &&
+      isAncestor(sha, previous.commit_sha)) {
+    return { skipped: true, message: 'A newer source projection is already published' };
+  }
+  if (previous.commit_sha === sha &&
+      Date.parse(previous.generated_at) > Date.parse(candidate.generated_at)) {
+    return { skipped: true, message: 'A newer projection at this source is already published' };
+  }
+  const health = mergeHealth(previous.schema_version === 3 ? previous.health : {},
+    candidate.health, sha, isAncestor);
+  const metrics = {
+    ...candidate,
+    health,
+    repository: assembleRepository(candidate.repository.source, health,
+      candidate.repository.protocols),
+  };
+  return { skipped: false, metrics, files: projectionFiles(metrics) };
+}
+// A CAS contention retry re-reads the latest remote snapshot and rebuilds the
+// projection from the unchanged candidate. History/ancestry is checked in the
+// source main checkout, not in the orphan metrics clone.
+export function reconcileRepoMetricsProjection({ candidate, previous, sourceRepo }) {
+  assert.ok(typeof sourceRepo === 'string' && sourceRepo.length > 0 &&
+    !sourceRepo.startsWith('-'), 'invalid source repository');
+  assert.ok(previous && typeof previous === 'object' && !Array.isArray(previous),
+    'invalid previous metrics snapshot');
+  const sha = git(['rev-parse', 'HEAD'], sourceRepo);
+  const staged = buildStagedProjection(candidate, previous, sha,
+    (earlier, later) => isAncestorAt(sourceRepo, earlier, later));
+  return staged.skipped
+    ? { skipped: true, message: staged.message }
+    : { skipped: false, files: staged.files };
 }
 function stageProjection(candidateFile, previousFile, outputDir) {
   const candidate=readSnapshot(candidateFile),previous=readSnapshot(previousFile);
   const sha=git(['rev-parse','HEAD']);
-  assert.equal(candidate.schema_version,3);
-  assert.equal(candidate.repository_name,'BestNathan/nession');
-  assert.equal(candidate.branch,'main');
-  assert.equal(candidate.commit_sha,sha);
-  assert.ok(Number.isFinite(Date.parse(candidate.generated_at)));
-  // Another publisher may have completed while this read-only collection was
-  // queued. Never replace a newer projection or roll back its evidence.
-  if (previous.commit_sha && previous.commit_sha!==sha && ancestor(sha,previous.commit_sha)) {
-    console.log('A newer source projection is already published');return;
+  const staged=buildStagedProjection(candidate,previous,sha);
+  if(staged.skipped){
+    console.log(staged.message);
+    return;
   }
-  if (previous.commit_sha===sha && Date.parse(previous.generated_at)>Date.parse(candidate.generated_at)) {
-    console.log('A newer projection at this source is already published');return;
-  }
-  const health=mergeHealth(previous.schema_version===3?previous.health:{},candidate.health,sha);
-  const metrics={...candidate,health,repository:assembleRepository(candidate.repository.source,health,candidate.repository.protocols)};
-  writeProjection(metrics,outputDir);
+  writeProjection(staged.metrics,outputDir);
 }
 
 async function main() {
@@ -1028,9 +1470,11 @@ async function main() {
   );
 }
 
-main().catch((error) => {
-  console.error(
-    `✗ Repository Metrics generation failed: ${error?.message ?? error}`,
-  );
-  process.exit(1);
-});
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(
+      `✗ Repository Metrics generation failed: ${error?.message ?? error}`,
+    );
+    process.exit(1);
+  });
+}

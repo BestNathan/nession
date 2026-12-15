@@ -17,9 +17,14 @@ const date=s=>typeof s==='string'&&Number.isFinite(Date.parse(s));
 const pathOf=s=>String(s??'').replace(/@refs\/heads\/main$/,'');
 const apiPath='/repos/'+REPO;
 const MAX_RUNS=25, MAX_FULL_RUNS=25, MAX_JOB_PAGES=4, MAX_ARTIFACT_PAGES=4;
-function api(endpoint,max=8*1024*1024){
+function api(endpoint,max=8*1024*1024,allowEscape=false){
   // gh follows GitHub's signed artifact/log redirect. No token in argv.
-  return execFileSync('gh',['api','--method','GET',apiPath+endpoint],
+  // Job logs contain ANSI/terminal escapes; gh refuses to print them unless
+  // explicitly allowed. The log is parsed as bounded data below, never run.
+  const args=['api','--method','GET'];
+  if(allowEscape)args.push('--allow-escape-sequences');
+  args.push(apiPath+endpoint);
+  return execFileSync('gh',args,
     {maxBuffer:max,timeout:30000,stdio:['ignore','pipe','pipe']});
 }
 const json=endpoint=>JSON.parse(api(endpoint));
@@ -96,11 +101,16 @@ function workflowId(path){
   assert.ok(positive(w.id)&&w.path===path,'unexpected source workflow identity');
   return w.id;
 }
-function listRuns(id,event,max){
-  const result=json('/actions/workflows/'+id+'/runs?branch=main&event='+event+'&status=completed&per_page='+max);
+export function listDiscoveryRuns(id,event,max,request=json){
+  assert.ok(positive(id)&&['push','schedule'].includes(event)&&positive(max)&&max<=100);
+  const result=request('/actions/workflows/'+id+'/runs?branch=main&event='+event+
+    '&status=completed&per_page='+max);
   assert.ok(Array.isArray(result.workflow_runs)&&result.workflow_runs.length<=max);
+  // GitHub returns the bounded workflow-run window newest-first; preserve that
+  // order and never request a historical page/cursor beyond the window.
   return result.workflow_runs;
 }
+function listRuns(id,event,max){return listDiscoveryRuns(id,event,max);}
 function exactRun(hint){
   const r=json('/actions/runs/'+hint.id+'/attempts/'+hint.run_attempt);
   assert.equal(r.id,hint.id);assert.equal(r.run_attempt,hint.run_attempt);
@@ -196,7 +206,7 @@ function discoverFull(slot,main){
       step(job,'Observe complete failed Full measurement')?.conclusion==='success';
     if(!failed&&(job.conclusion!=='success'||!trustedJob(job,run,'Verify complete per-ID assertions')))continue;
     try{
-      const log=api('/actions/jobs/'+job.id+'/logs',32*1024*1024).toString('utf8');
+      const log=api('/actions/jobs/'+job.id+'/logs',32*1024*1024,true).toString('utf8');
       const pattern=failed?/^20\d\d-\d\d-\d\dT\S+Z\s+REPO_HEALTH_E2E_V1 (\{.*\})\s*$/:/^20\d\d-\d\d-\d\dT\S+Z\s+E2E_FULL_PER_ID_V1 (\{.*\})\s*$/;
       const rows=log.split(/\r?\n/).map(x=>x.match(pattern)).filter(Boolean);
       assert.equal(rows.length,1,'missing or ambiguous Full receipt');
@@ -239,6 +249,33 @@ function selfTest(){
   assert.equal(failedE2eSample(failed,fullJob,fullRun,sha,isAncestor).value.failed,1);
   assert.throws(()=>failedE2eSample({...failed,run_attempt:2},fullJob,fullRun,sha,isAncestor));
   assert.throws(()=>failedE2eSample(failed,{...fullJob,steps:fullJob.steps.slice(0,1)},fullRun,sha,isAncestor));
+  const fullSuccessJob={...job,id:790,name:'full',conclusion:'success',steps:[
+    {name:'Run full canonical Playwright suite at pinned SHA',status:'completed',conclusion:'success'},
+    {name:'Verify complete per-ID assertions',status:'completed',conclusion:'success'}]};
+  const fullReceipt={schema_version:1,kind:'e2e_full_per_id',sha,status:'Pass',run_id:fullRun.id,
+    run_attempt:fullRun.run_attempt,catalog_digest:'d'.repeat(64),id_count:2,tests:5,assertions:42,
+    results:[
+      {id:'alpha',result:'Pass',discovered:2,passed:2,failed:0,skipped:0,flaky:0,assertions:20},
+      {id:'beta',result:'Pass',discovered:3,passed:3,failed:0,skipped:0,flaky:0,assertions:22},
+    ]};
+  const complete=e2eSample(fullReceipt,fullSuccessJob,fullRun,sha,isAncestor);
+  assert.equal(complete.completeness,'complete');
+  assert.deepEqual(complete.value,execution(5,0,0));
+  assert.throws(()=>e2eSample({...fullReceipt,status:'Fail'},fullSuccessJob,fullRun,sha,isAncestor));
+  assert.throws(()=>e2eSample({...fullReceipt,id_count:1},fullSuccessJob,fullRun,sha,isAncestor));
+  assert.throws(()=>e2eSample(fullReceipt,fullSuccessJob,{...fullRun,event:'push'},sha,isAncestor));
+  const requests=[];
+  const bounded=listDiscoveryRuns(456,'push',MAX_RUNS,endpoint=>{
+    requests.push(endpoint);
+    return {workflow_runs:[{id:3},{id:2},{id:1}]};
+  });
+  assert.equal(requests.length,1);
+  assert.match(requests[0],/\/actions\/workflows\/456\/runs\?branch=main&event=push&status=completed&per_page=25$/);
+  assert.deepEqual(bounded.map(r=>r.id),[3,2,1]);
+  assert.throws(()=>listDiscoveryRuns(456,'push',MAX_RUNS,()=>({
+    workflow_runs:Array.from({length:MAX_RUNS+1},()=>({id:1})),
+  })),/assert|workflow_runs/);
+  assert.throws(()=>listDiscoveryRuns(456,'push',101,()=>({workflow_runs:[]})));
   console.log('Latest repository health source verification fixtures passed');
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
