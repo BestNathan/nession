@@ -630,11 +630,20 @@ async fn run<F>(
     }
     drop(permit);
     counters.completed.fetch_add(1, Ordering::Relaxed);
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
     metrics::record(
         "ws_request_duration",
         lane_labels_with(identity, Domain::Request, Direction::Internal)
             .result(ResultKind::Completed),
-        started.elapsed().as_secs_f64() * 1_000.0,
+        elapsed_ms,
+    );
+    crate::telemetry_sink::record_request_correlation(
+        identity
+            .map(|id| id.runtime)
+            .unwrap_or(metrics::RuntimeKind::Server),
+        Domain::Request,
+        ResultKind::Completed,
+        elapsed_ms,
     );
 }
 

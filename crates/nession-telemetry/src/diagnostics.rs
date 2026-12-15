@@ -79,11 +79,15 @@ pub struct DestinationStatus {
     pub queue_depth: usize,
     pub queue_bytes: usize,
     pub queue_high_water: usize,
+    #[serde(default)]
+    pub queue_bytes_high_water: usize,
     pub exported_batches: u64,
     pub exported_items: u64,
     pub dropped_items: u64,
     pub retry_count: u64,
     pub timeout_count: u64,
+    #[serde(default)]
+    pub connection_failure_count: u64,
     pub partial_success_count: u64,
     pub partial_rejected_items: u64,
     pub last_success_at: Option<SystemTime>,
@@ -142,11 +146,13 @@ pub(crate) struct DestinationDiagnostics {
     queue_depth: AtomicUsize,
     queue_bytes: AtomicUsize,
     queue_high_water: AtomicUsize,
+    queue_bytes_high_water: AtomicUsize,
     exported_batches: AtomicU64,
     exported_items: AtomicU64,
     dropped_items: AtomicU64,
     retry_count: AtomicU64,
     timeout_count: AtomicU64,
+    connection_failure_count: AtomicU64,
     partial_success_count: AtomicU64,
     partial_rejected_items: AtomicU64,
     health: Mutex<DestinationHealth>,
@@ -169,11 +175,13 @@ impl DestinationDiagnostics {
             queue_depth: AtomicUsize::new(0),
             queue_bytes: AtomicUsize::new(0),
             queue_high_water: AtomicUsize::new(0),
+            queue_bytes_high_water: AtomicUsize::new(0),
             exported_batches: AtomicU64::new(0),
             exported_items: AtomicU64::new(0),
             dropped_items: AtomicU64::new(0),
             retry_count: AtomicU64::new(0),
             timeout_count: AtomicU64::new(0),
+            connection_failure_count: AtomicU64::new(0),
             partial_success_count: AtomicU64::new(0),
             partial_rejected_items: AtomicU64::new(0),
             health: Mutex::new(DestinationHealth::default()),
@@ -182,19 +190,10 @@ impl DestinationDiagnostics {
 
     pub(crate) fn record_enqueue(&self, bytes: usize) {
         let depth = self.queue_depth.fetch_add(1, Ordering::Relaxed) + 1;
-        self.queue_bytes.fetch_add(bytes, Ordering::Relaxed);
-        let mut prev = self.queue_high_water.load(Ordering::Relaxed);
-        while depth > prev {
-            match self.queue_high_water.compare_exchange_weak(
-                prev,
-                depth,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => prev = actual,
-            }
-        }
+        let queued_bytes = self.queue_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.queue_high_water.fetch_max(depth, Ordering::Relaxed);
+        self.queue_bytes_high_water
+            .fetch_max(queued_bytes, Ordering::Relaxed);
     }
 
     pub(crate) fn record_dequeue(&self, bytes: usize) {
@@ -238,6 +237,11 @@ impl DestinationDiagnostics {
         self.record_failure_class(FailureClass::Timeout);
     }
 
+    pub(crate) fn record_connection_failure(&self) {
+        self.connection_failure_count
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn record_failure_class(&self, class: FailureClass) {
         if let Ok(mut health) = self.health.lock() {
             health.last_failure_class = Some(class);
@@ -259,15 +263,54 @@ impl DestinationDiagnostics {
             queue_depth: self.queue_depth.load(Ordering::Relaxed),
             queue_bytes: self.queue_bytes.load(Ordering::Relaxed),
             queue_high_water: self.queue_high_water.load(Ordering::Relaxed),
+            queue_bytes_high_water: self.queue_bytes_high_water.load(Ordering::Relaxed),
             exported_batches: self.exported_batches.load(Ordering::Relaxed),
             exported_items: self.exported_items.load(Ordering::Relaxed),
             dropped_items: self.dropped_items.load(Ordering::Relaxed),
             retry_count: self.retry_count.load(Ordering::Relaxed),
             timeout_count: self.timeout_count.load(Ordering::Relaxed),
+            connection_failure_count: self.connection_failure_count.load(Ordering::Relaxed),
             partial_success_count: self.partial_success_count.load(Ordering::Relaxed),
             partial_rejected_items: self.partial_rejected_items.load(Ordering::Relaxed),
             last_success_at,
             last_failure_class,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delivery_peaks_and_failures_remain_observable_after_drain(
+    ) -> Result<(), crate::TelemetryError> {
+        let diag = DestinationDiagnostics::new(
+            DestinationId::parse("fixture")?,
+            "otlp",
+            None,
+            SignalSet::ALL,
+            Duration::from_secs(1),
+        );
+        diag.record_enqueue(24);
+        diag.record_enqueue(40);
+        diag.record_timeout();
+        diag.record_connection_failure();
+        diag.record_dequeue(24);
+        diag.record_dequeue(40);
+        diag.record_export_success(1);
+
+        let drained = diag.snapshot();
+        assert_eq!((drained.queue_depth, drained.queue_bytes), (0, 0));
+        assert_eq!(
+            (drained.queue_high_water, drained.queue_bytes_high_water),
+            (2, 64)
+        );
+        assert_eq!(
+            (drained.timeout_count, drained.connection_failure_count),
+            (1, 1)
+        );
+        assert_eq!(drained.exported_batches, 1);
+        Ok(())
     }
 }

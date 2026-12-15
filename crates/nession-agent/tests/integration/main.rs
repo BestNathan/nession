@@ -4,6 +4,7 @@ mod connection;
 mod control_mode;
 mod full_chain; // ← e2e_test.rs renamed (spec: Rust has no E2E layer)
 mod git_telemetry;
+mod git_telemetry_sc04;
 mod mcp;
 mod server;
 mod session_env_4080;
@@ -24,6 +25,13 @@ use nession_agent::server::websocket::{
 use rand::Rng;
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+/// Process-global `nession_runtime::metrics` sink serialization lock.
+///
+/// Any integration test in this binary that calls `nession_runtime::metrics::set_sink`
+/// must hold this lock across install..teardown so parallel tests never clobber
+/// each other's metric sink.
+pub(crate) static METRIC_SINK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Prefix shared by every tmux session these tests create, so the contents of
 /// a run directory left behind by a crashed run are recognizable at a glance.
