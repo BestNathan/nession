@@ -698,7 +698,9 @@ jobs:
     # is unavailable to this repository. The Case only needs cargo and
     # /usr/bin/sandbox-exec, both present on the Intel image.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    # Intel tmux dependencies can build from source on a cold runner.
+    # Leave time for the native runtime after bounded provisioning.
+    timeout-minutes: 75
     env:
       RUSTC_WRAPPER: ""
       NESSION_ACCEPTANCE_TRUSTED_ROOT: ${{ github.workspace }}/trusted
@@ -922,7 +924,15 @@ jobs:
       # Ubuntu job before the batch starts.
       - name: Install tmux
         if: steps.select.outputs.count != '0'
-        run: brew install tmux
+        timeout-minutes: 45
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          set -euo pipefail
+          if ! command -v tmux >/dev/null; then
+            brew install tmux
+          fi
+          tmux -V
 
       - name: Install Web preview dependencies
         if: steps.select.outputs.count != '0'
