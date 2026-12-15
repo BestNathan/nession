@@ -317,6 +317,49 @@ test('unified receipts map every retired inline executor to planned Gate evidenc
   assert.throws(() => verifyCompletedAttempt(reseal(unmapped)), /unmapped inline obligation/);
 });
 
+test('trusted-main analytics observation is admitted only with its planned Gate receipt', () => {
+  const analyticsStep = 'Verify locked native repository analytics grammars';
+  const addExecutedAnalyticsGate = fx => {
+    const gate = 'repository-analytics-grammar';
+    const old = fx.report.reportDigest;
+    const ids = [...fx.report.selectedIds, gate];
+    fx.report.selectedIds = ids;
+    fx.report.baseline = {...fx.report.baseline, selectedIds:[...ids]};
+    fx.report.candidate = {...fx.report.candidate, selectedIds:[...ids]};
+    fx.report.matrix = {...fx.report.matrix,
+      include:[...fx.report.matrix.include, {kind:'gate', ids:[gate], id:gate, runsOn:'ubuntu-24.04'}]};
+    const payload = {...fx.report};
+    delete payload.reportDigest;
+    fx.report.reportDigest = fx.expected.reportDigest = digest(payload);
+    const scope = fx.jobs.find(job => job.name === 'scope');
+    const preserve = scope.steps.find(step => step.name.startsWith('Preserve exact-source Quality plan ['));
+    preserve.name = 'Preserve exact-source Quality plan [' + fx.report.reportDigest + ']';
+    for (const job of fx.jobs.filter(item => item.name.startsWith('Gate '))) {
+      job.name = job.name.replace(old, fx.report.reportDigest);
+    }
+    const template = fx.jobs.find(job => job.name.startsWith('Gate '));
+    fx.jobs.push({...template, id:1200, name:`Gate ${gate} [${fx.report.reportDigest}]`,
+      steps: template.steps.map((step, index) => index === 1 ? {...step, name:'Execute Gate '+gate} : {...step})});
+    return fx;
+  };
+  const withoutGate = unifiedFixture();
+  withoutGate.jobs.find(job => job.name === 'tooling-check').steps.push(
+    {...withoutGate.jobs[0].steps[0], name:analyticsStep});
+  assert.throws(() => verifyCompletedAttempt(withoutGate), /retired inline executor executed/);
+  const withGate = addExecutedAnalyticsGate(unifiedFixture());
+  withGate.jobs.find(job => job.name === 'tooling-check').steps.push(
+    {...withGate.jobs[0].steps[0], name:analyticsStep});
+  assert.equal(verifyCompletedAttempt(withGate).decision, 'executed');
+  const wrongJob = structuredClone(withGate);
+  wrongJob.jobs.find(job => job.name === 'workflow-check').steps.push(
+    {...wrongJob.jobs[0].steps[0], name:analyticsStep});
+  assert.throws(() => verifyCompletedAttempt(wrongJob), /retired inline executor executed/);
+  const verification = structuredClone(withGate);
+  verification.jobs.find(job => job.name === 'tooling-check').steps.push(
+    {...verification.jobs[0].steps[0], name:'Compare real repository revision with independent LOC tools'});
+  assert.throws(() => verifyCompletedAttempt(verification), /retired inline executor executed/);
+});
+
 test('inline qualification requires exact-source positive steps even if an unrelated ordinary Gate failed', () => {
   const f = fixture();
   Object.assign(f.run,{status:'completed',conclusion:'failure'});
