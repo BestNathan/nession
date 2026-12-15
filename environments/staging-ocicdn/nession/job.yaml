@@ -2,13 +2,16 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: nession-image-pull-benchmark
+  namespace: nession
+  labels:
+    env: staging-ocicdn
   annotations:
-    argocd.argoproj.io/sync-options: Prune=false
     nession.dev/benchmark: "ghcr-vs-ocicdn"
     nession.dev/issue: "3669"
 spec:
   backoffLimit: 0
   activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
   template:
     metadata:
       labels:
