@@ -7,7 +7,7 @@
   },
   "spec": {
     "encryptedData": {
-      "auth-token": "AgBii43FZf0twNobaDfJ+CFTQXhZuniWi3AsAfFz6O/UqZGbyWyCKWlrF6wXTGUX9nEvkhHwr03Imf9ql+/Cur6NR/Vd1t/QGATXDqUOttGoU0XVp+QVZQuYBvYmcukW/eOuZdf4mqiPieA+AJyM8bP5Ho6nxb8sDlB+LqNhq/Upm8+vHqE3vB6TfLF109tQ4OI0+kFNWEsOIOOZSPvbVP42BE+RNsRET6+Oba8AizEjQtWsajh48V9GYN1oyDC7n4EwZLT/I493QF5o4jgVDQFhU64AilIUGgn6IN4VFd5/tlIXTgMiZTQAQNCu1Ajj9O4s8YMz1gqHSBaNkWy+1y+2/HQYfqKCONo+uSpM4NY1W1uFHtBkG6ocms7eW5Hw2hExyavxc7Xgvm+NfTSLDWo4jK+93b8B8zvuwB7s28U5lSdL9rsHy6RGirYEYOcRbdBOW/WjDDa9LhbTph4yWbrypc5ri/ZqF2SElrLKYqzUXlZIUa6j+XEFTNGDsNJawXz1sE1CY3BT8jL0IJMm4Y7eo9lhFtCNInOKkgLGzZewHV00kiNC1IVI2G2rZdkTJkA1OTdFvevm1HioIr8MXMKJKVGsFMlblpqwFXsJ3WS3lEDmMHaV+RyptFsdxubN8LDlH5kC8ovAFP74KSrIqpxLhuN4EQKWVDhNjdks1rQjC4WD1P3hIeTTs7S42wq/VCdwPfnBn6DsZ+xy4MlBjRGACHKyVZH74ooLAvhNExn7qQCZwx0TM+karIJY74xybeZSkbTJLEJq5ClpgjkDRWYH"
+      "auth-token": "AgBF1lcb0gCZOwQ0W2BsCcmdrtFAxS63cQUvuPVUSgz5od4WKQIrxqReDfpVDksSQvpZQk3SSnguYqbtDfsGj0r4Ubth5dq6+sZpFhFfVxQ0nQ/z30wt6zBsGDpMzAu/8V9AAMeogratPwAdL3276aDaibLymty4hzHEpn+tE3mIM/mqnhuY1gZXtZgzNP833mXt1Pe4YkUBtisNhFttbQ+Qv6XEBWpqmkOwrexlxlKZ0o3PUQGXpzdKLcuphESiQCZR19wTeTLdYs2F6cX324qAbRs/u53Tn9z/9lZ16mm5NAD/JYqU2GwAg8oyhlS1hSjpGp20p0Y0BZ8HahRiRTUDp/hz1mv1NneqVJQyp5DdlLtdeGMr1T/cQlyVIHt2y0deKe1j+IYykBOD0DiPyNWskHuM+IUz6VoNbyVD9N2J2pgeQ695Hdv9ZmJSSKPqA4PIP/MaBilLdgBRxE4TvmurdjRftODvddbmO0i7y897hmmok7mwHjrUUAc0+/MmGymMunFjXL12+iAFp8EK5w6eJNJh8WNBA39jhSmAMXMoSHtL9AJZeOI4UnRtTKFSdzJzt3qdq1cSVmzGJu+0niRe+6BcP6pbwqjUf13754kHjDiSpkMJ8gYJtCAq85r+NKzEHwgv3md0SSP+ENf+fE1uLEEPGZlMEqm2h0HAv6GUBogikz3kCVKQALjYDCIEWSeOTKvhWRC7+3mHGkIMvTvvS0QtSLkAGxmCJnp4LDSqeI15aixLm9EVj+ivywKExZ491Lb6N1RjEw0m28Cco6vV"
     },
     "template": {
       "type": "Opaque",
@@ -16,7 +16,7 @@
         "namespace": "nession",
         "annotations": {
           "nession.dev/allocation-id": "9b6b9036-fc31-438a-93cc-d201b39502a5",
-          "nession.dev/credential-digest": "sha256:6fc98a99b7fd9c3fcd37df84f1fc5fc5424b42eb2194d0b79122a15943d9f1bf"
+          "nession.dev/credential-digest": "sha256:cd068788fa18c80e9ef2d2848e76449e74f3de586c442e9b4a1897db6f11c214"
         }
       }
     }
