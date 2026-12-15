@@ -109,7 +109,7 @@ case "${1:-}" in
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG PACKAGES
 ARG TMUX_WORKLOAD
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=3 update && DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends $PACKAGES && rm -rf /var/lib/apt/lists/*
 # tmux and the Agent both resolve the account shell with SHELL absent.
 RUN if [ "$TMUX_WORKLOAD" = true ]; then usermod --home /work/home --shell /bin/bash nobody; fi
 # Seed anonymous workload volumes with the unprivileged user's ownership.
@@ -267,6 +267,14 @@ DOCKERFILE
       client_path=/work/agent-clients/bin:
     fi
 
+    prometheus_env=''
+    if [[ " ${gates[*]} " == *' rust-test-integration '* || " ${gates[*]} " == *' rust-coverage '* ]]; then
+      prometheus_tool="${NESSION_PROMETHEUS_BIN:-$RUNNER_TEMP/quality-prometheus/prometheus}"
+      test -x "$prometheus_tool"
+      mounts+=(--mount "type=bind,source=$prometheus_tool,target=/opt/bin/prometheus,readonly")
+      prometheus_env=/opt/bin/prometheus
+    fi
+
     # Lifecycle tests leave orphaned children for PID 1 to reap.
     container="$(docker create --init --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
       --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
@@ -282,6 +290,7 @@ DOCKERFILE
       docker exec "$container" env -i HOME=/work/home CARGO_HOME=/work/cargo \
         PATH="${client_path}${analytics_path}/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin" \
         CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers \
+        NESSION_PROMETHEUS_BIN="$prometheus_env" \
         QUALITY_BASE_SHA="${QUALITY_BASE_SHA:-}" QUALITY_HEAD_SHA="${QUALITY_HEAD_SHA:-}" \
         /bin/bash -ceuo pipefail "$@"
     }

@@ -242,6 +242,19 @@ jobs:
             "https://github.com/rhysd/actionlint/releases/download/v${version}/$archive"
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum --check --status
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/quality-actionlint" actionlint
+      - name: Install pinned Prometheus for isolated Rust runtime tests
+        if: matrix.runsOn == 'ubuntu-24.04' && (contains(matrix.ids, 'rust-test-integration') || contains(matrix.ids, 'rust-coverage'))
+        run: |
+          set -euo pipefail
+          version=3.2.1
+          archive="prometheus-${version}.linux-amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/quality-prometheus"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${version}/$archive"
+          echo "a622e3007c9109a7f470e1433cbd29bf392596715cf7eea8b81b37fa9d26b7be  $RUNNER_TEMP/$archive" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/quality-prometheus" "prometheus-${version}.linux-amd64/prometheus"
+          chmod 755 "$RUNNER_TEMP/quality-prometheus/prometheus"
       - name: Install pinned repository analytics LOC tools
         if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'analytics-tools')
         run: |
