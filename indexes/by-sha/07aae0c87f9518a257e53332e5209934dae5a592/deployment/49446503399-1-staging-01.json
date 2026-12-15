@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "mode": "deployment",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 49446503399,
+    "run_attempt": 1,
+    "workflow_id": 395306893,
+    "head_sha": "dd9a90e20425e523cfd2124e5a442f6794d18356",
+    "head_branch": "main"
+  },
+  "target_sha": "07aae0c87f9518a257e53332e5209934dae5a592",
+  "environment_id": "staging-01",
+  "gitops_revision": "10a0886cfd932e08a96c61b9e4bb44672c889e2b",
+  "remote_profile": "remote-staging",
+  "record": "runs/2026-12-15/49446503399-1/deployment/staging-01.json",
+  "execution_id": "ce0cdb26adb967c7979dcd98c9873e8097942ebc631b4e784bf9cca1956be4d4"
+}
