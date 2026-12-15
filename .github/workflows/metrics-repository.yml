@@ -54,111 +54,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  rust-health:
-    needs: authorize-replay
-    if: needs.authorize-replay.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession'
-    runs-on: ubuntu-24.04
-    env:
-      RUSTC_WRAPPER: ""
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with: { cache-workspaces: ".", cache-all-crates: "true" }
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/cargo-llvm-cov
-          key: cargo-llvm-cov-v1
-      - run: which cargo-llvm-cov || cargo install cargo-llvm-cov
-      - run: rustup component add llvm-tools-preview
-      - name: Collect Rust health
-        run: node scripts/collect-repo-health.mjs rust "${RUNNER_TEMP}/rust-health.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rust-health
-          path: ${{ runner.temp }}/rust-health.json
-          retention-days: 1
 
-  web-health:
+  collect:
     needs: authorize-replay
     if: needs.authorize-replay.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
-      - run: cd web && npm ci
-      - name: Collect Web health
-        run: node scripts/collect-repo-health.mjs web "${RUNNER_TEMP}/web-health.json"
-      - uses: actions/upload-artifact@v4
+      - name: Checkout latest metrics projection
+        uses: actions/checkout@v4
         with:
-          name: web-health
-          path: ${{ runner.temp }}/web-health.json
-          retention-days: 1
-
-  e2e-health:
-    needs: authorize-replay
-    if: needs.authorize-replay.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession'
-    runs-on: ubuntu-24.04
-    env:
-      RUSTC_WRAPPER: ""
-      PLAYWRIGHT_BROWSERS_PATH: ~/.cache/ms-playwright
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
+          ref: metrics
+          path: metrics-store
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with: { cache-workspaces: ".", cache-all-crates: "true" }
-      - uses: actions/setup-node@v4
+      - name: Discover latest canonical Gate measurements
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          node scripts/repository-health-latest.mjs "$GITHUB_SHA" "$RUNNER_TEMP/repository-health-latest.json"
+      - name: Generate repository metrics
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_METRICS_HEALTH_FILE: ${{ runner.temp }}/repository-health-latest.json
+          REPO_METRICS_PREVIOUS_FILE: ${{ github.workspace }}/metrics-store/metrics.json
+          METRICS_OUTPUT_DIR: ${{ runner.temp }}/repo-metrics
+        run: node scripts/generate-repo-metrics.mjs
+      - name: Preserve data-only repository metrics candidate
+        uses: actions/upload-artifact@v4
         with:
-          node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: |
-            web/package-lock.json
-            e2e/package-lock.json
-      - run: sudo apt-get update && sudo apt-get install -y tmux
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
-      - run: cd e2e && npm ci && npx playwright install chromium --with-deps
-      - run: cd web && npm ci && npm run build
-      - run: cargo build -p nession-server -p nession-agent
-      - name: Collect E2E health
-        run: node scripts/collect-repo-health.mjs e2e "${RUNNER_TEMP}/e2e-health.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: e2e-health
-          path: ${{ runner.temp }}/e2e-health.json
+          name: repository-metrics-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repo-metrics/metrics.json
+          if-no-files-found: error
           retention-days: 1
 
   publish:
-    # Do not mint the privileged App token unless every health dependency passed.
-    # `always()` previously allowed a publish attempt after failed/skipped health jobs.
-    if: ${{ success() && needs.authorize-replay.result == 'success' && needs.rust-health.result == 'success' && needs.web-health.result == 'success' && needs.e2e-health.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession' }}
-    needs: [authorize-replay, rust-health, web-health, e2e-health]
-    # Only the job that actually CAS-pushes the `metrics` orphan branch joins the
-    # shared writer group. `metrics-agent-telemetry.yml` holds the same group for
-    # its ingest job; both rewrite `agent-metrics*.{json,svg}`, so cross-workflow
-    # serialization is still required. Authorization and health collection are
-    # read-only and must never queue behind this group.
+    if: ${{ success() && needs.authorize-replay.result == 'success' && needs.collect.result == 'success' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession' }}
+    needs: [authorize-replay, collect]
     concurrency:
       group: metrics-writer
       cancel-in-progress: false
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: write
@@ -168,12 +120,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-          persist-credentials: false
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Checkout durable metrics history
+      - name: Checkout durable metrics projection
         uses: actions/checkout@v4
         with:
           ref: metrics
@@ -182,27 +134,38 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: '*-health'
-          path: ${{ runner.temp }}/repo-health
-          merge-multiple: true
-      - name: Verify metric tooling
+          name: repository-metrics-candidate-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-metrics-candidate
+      - name: Validate and stage latest repository projection
+        id: stage
         run: |
-          ./gates/run repo-health-selftest repo-metrics-selftest agent-workflow-telemetry protocol-integrity
-      - name: Generate repository metrics
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          REPO_METRICS_HEALTH_DIR: ${{ runner.temp }}/repo-health
-          METRICS_OUTPUT_DIR: ${{ runner.temp }}/repo-metrics
-        run: node scripts/generate-repo-metrics.mjs
-      - name: Generate Agent workflow metrics
-        env:
-          METRICS_NOW: ''
-        run: |
-          node scripts/agent-workflow-telemetry.mjs aggregate             "${GITHUB_WORKSPACE}/metrics-store/raw/workflows"             "${RUNNER_TEMP}/agent-metrics"
-
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          out="$RUNNER_TEMP/repository-metrics-stage"
+          node scripts/generate-repo-metrics.mjs --stage \
+            "$RUNNER_TEMP/repository-metrics-candidate/metrics.json" \
+            "$GITHUB_WORKSPACE/metrics-store/metrics.json" "$out"
+          if [[ ! -s "$out/metrics.json" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cd "$GITHUB_WORKSPACE/metrics-store"
+          for file in metrics.json repo-metrics-light.svg repo-metrics-dark.svg; do
+            [[ -s "$out/$file" ]]
+            cp "$out/$file" .
+          done
+          git add metrics.json repo-metrics-light.svg repo-metrics-dark.svg
+          node "${GITHUB_WORKSPACE}/scripts/run-store-integrity.mjs" staged metrics "${GITHUB_WORKSPACE}/metrics-store"
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "metrics: update repository telemetry projections"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Mint scoped App token for orphan Run Store updates
-        if: (vars.RUN_STORE_WRITER_MODE == '' || vars.RUN_STORE_WRITER_MODE == 'app')
+        if: (vars.RUN_STORE_WRITER_MODE == '' || vars.RUN_STORE_WRITER_MODE == 'app') && steps.stage.outputs.changed == 'true'
         id: store_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -211,6 +174,7 @@ jobs:
           repositories: nession
           permission-contents: write
       - name: Reject unrecognized writer mode or unavailable App token
+        if: steps.stage.outputs.changed == 'true'
         env:
           WRITER_MODE: ${{ vars.RUN_STORE_WRITER_MODE }}
           APP_TOKEN: ${{ steps.store_app.outputs.token }}
@@ -221,66 +185,26 @@ jobs:
             ''|app) [[ -n "$APP_TOKEN" ]] || { echo "::error::No App token; refuse legacy fallback" >&2; exit 1; } ;;
             *) echo "::error::Unsupported RUN_STORE_WRITER_MODE" >&2; exit 1 ;;
           esac
-
       - name: Publish durable metrics branch
+        if: steps.stage.outputs.changed == 'true'
         env:
-          OUT_DIR: ${{ runner.temp }}/repo-metrics
-          AGENT_OUT_DIR: ${{ runner.temp }}/agent-metrics
           STORE_PUSH_TOKEN: ${{ vars.RUN_STORE_WRITER_MODE == 'legacy' && secrets.GITHUB_TOKEN || steps.store_app.outputs.token }}
         run: |
           set -euo pipefail
-          for file in metrics.json repo-metrics-light.svg repo-metrics-dark.svg; do
-            if [[ ! -s "${OUT_DIR}/${file}" ]]; then
-              echo "✗ generated metric artifact is missing or empty: ${file}"
-              exit 1
-            fi
-          done
-          for file in agent-metrics.json agent-metrics-light.svg agent-metrics-dark.svg; do
-            if [[ ! -s "${AGENT_OUT_DIR}/${file}" ]]; then
-              echo "✗ generated Agent metric artifact is missing or empty: ${file}"
-              exit 1
-            fi
-          done
-
-          cd "${GITHUB_WORKSPACE}/metrics-store"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          cp "${OUT_DIR}/metrics.json" .
-          cp "${OUT_DIR}/repo-metrics-light.svg" .
-          cp "${OUT_DIR}/repo-metrics-dark.svg" .
-          cp "${AGENT_OUT_DIR}/agent-metrics.json" .
-          cp "${AGENT_OUT_DIR}/agent-metrics-light.svg" .
-          cp "${AGENT_OUT_DIR}/agent-metrics-dark.svg" .
-
-          git add metrics.json repo-metrics-light.svg repo-metrics-dark.svg             agent-metrics.json agent-metrics-light.svg agent-metrics-dark.svg
-
-          # The shared Run Store policy allows only declared derived Metrics
-          # projections to change; never publish raw/history deletion or
-          # unexpected paths from a privileged scheduled writer.
-          node "${GITHUB_WORKSPACE}/scripts/run-store-integrity.mjs" staged metrics "${GITHUB_WORKSPACE}/metrics-store"
-
-          if git diff --cached --quiet; then
-            echo "Metrics projections are unchanged."
-            exit 0
-          fi
-
-          git commit -m "metrics: update repository telemetry projections"
+          cd "$GITHUB_WORKSPACE/metrics-store"
+          trap 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
           git remote set-url origin "https://x-access-token:${STORE_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store"
-          git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"
       - name: Verify immutable Git bytes before uploading Run Store receipts
-        if: success()
+        if: steps.stage.outputs.changed == 'true'
         run: |
           set -euo pipefail
-          count=0
-          for file in "${RUNNER_TEMP}"/run-store-receipts/*.json; do
-            [[ -f "$file" ]] || continue
-            node "${GITHUB_WORKSPACE}/scripts/run-store-receipt-verify.mjs" "$file" "${GITHUB_WORKSPACE}/metrics-store" metrics
-            count=$((count + 1))
+          shopt -s nullglob
+          receipts=("$RUNNER_TEMP"/run-store-receipts/*.json)
+          (( ${#receipts[@]} > 0 ))
+          for file in "${receipts[@]}"; do
+            node scripts/run-store-receipt-verify.mjs "$file" "$GITHUB_WORKSPACE/metrics-store" metrics
           done
-          echo "Read-only exact Git-byte receipts verified: ${count}; no independent signing/anchor claimed" >> "$GITHUB_STEP_SUMMARY"
-
       - name: Preserve Run Store post-commit receipts
         if: always()
         uses: actions/upload-artifact@v4

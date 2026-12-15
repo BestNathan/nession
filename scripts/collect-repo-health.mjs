@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 
 function fail(message, fix) {
   throw new Error(`${message}\n  Fix: ${fix}`);
@@ -12,27 +14,8 @@ function gitSha() {
   return execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 }
 
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    cwd: options.cwd,
-    env: { ...process.env, ...options.env },
-    encoding: 'utf8',
-    maxBuffer: 128 * 1024 * 1024,
-  });
-  if (result.error) {
-    fail(
-      `${command} could not start: ${result.error.message}`,
-      options.fix ?? `verify ${command} is installed.`,
-    );
-  }
-  return {
-    code: result.status ?? 1,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-  };
-}
-
-function execution(passed, failed, skipped) {
+export function execution(passed, failed, skipped) {
+  assert.ok([passed, failed, skipped].every(n => Number.isSafeInteger(n) && n >= 0));
   const denominator = passed + failed;
   return {
     total: passed + failed + skipped,
@@ -43,35 +26,8 @@ function execution(passed, failed, skipped) {
   };
 }
 
-function unavailableCoverage(reason, includeCrates = false) {
-  return {
-    status: 'unavailable',
-    reason,
-    lines: { covered: null, total: null, rate: null },
-    ...(includeCrates ? { crates: {} } : {}),
-  };
-}
-
 function stripAnsi(text) {
   return text.replace(/\u001b\[[0-9;]*m/g, '');
-}
-
-function parseCargoSummaries(text) {
-  text = stripAnsi(text);
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
-  let matches = 0;
-  for (const match of text.matchAll(
-    /test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;/g,
-  )) {
-    passed += Number(match[1]);
-    failed += Number(match[2]);
-    skipped += Number(match[3]);
-    matches += 1;
-  }
-  if (matches === 0) return null;
-  return execution(passed, failed, skipped);
 }
 
 function rustThresholds() {
@@ -113,10 +69,14 @@ function parseRustCoverage(payload, thresholds) {
       ) {
         continue;
       }
-      covered += Number(file?.summary?.lines?.covered ?? 0);
-      total += Number(file?.summary?.lines?.count ?? 0);
+      const l = file?.summary?.lines;
+      assert.ok(Number.isSafeInteger(l?.covered) && Number.isSafeInteger(l?.count) &&
+        l.covered >= 0 && l.count >= l.covered, 'invalid LLVM coverage counts');
+      covered += l.covered;
+      total += l.count;
     }
 
+    assert.ok(total > 0, 'missing crate coverage');
     crates[crate] = {
       lines: {
         covered,
@@ -139,321 +99,189 @@ function parseRustCoverage(payload, thresholds) {
   };
 }
 
-function parseVitestJson(path) {
-  if (!existsSync(path)) return null;
-  const payload = JSON.parse(readFileSync(path, 'utf8'));
-  const total = Number(payload.numTotalTests ?? 0);
-  const passed = Number(payload.numPassedTests ?? 0);
-  const failed = Number(payload.numFailedTests ?? 0);
-  const skipped = Number(
-    payload.numPendingTests ??
-      payload.numTodoTests ??
-      Math.max(0, total - passed - failed),
-  );
-  return execution(passed, failed, skipped);
+export const KEYS = Object.freeze(['rust-test-unit','rust-test-integration','rust-coverage',
+  'web-test-unit','web-test-integration','web-coverage','e2e-playwright']);
+export const REPO = 'BestNathan/nession';
+export const SHA = /^[a-f0-9]{40}$/;
+const hash = data => createHash('sha256').update(data).digest('hex');
+const positive = n => Number.isSafeInteger(n) && n > 0;
+const timestamp = s => typeof s === 'string' && Number.isFinite(Date.parse(s));
+
+export function parseCargoReport(text, inventory, rc) {
+  assert.equal(inventory?.schema, 'nession.rust-test-route.v1');
+  assert.ok(positive(inventory.target_count));
+  const matches = [...stripAnsi(text).matchAll(
+    /^test result:\s+\w+\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;\s+\d+ measured;\s+(\d+) filtered out/gm)];
+  assert.equal(matches.length, inventory.target_count, 'incomplete Rust target execution');
+  assert.ok(matches.every(m => Number(m[4]) === 0), 'filtered Rust execution');
+  const sums = [1,2,3].map(i => matches.reduce((n,m) => n+Number(m[i]),0));
+  assert.ok(rc === 0 ? sums[1] === 0 : rc === 101 && sums[1] > 0, 'unproven Rust outcome');
+  const value = execution(...sums);
+  assert.ok(positive(value.total));
+  return value;
 }
-
-function playwrightTests(suites, out = []) {
-  for (const suite of suites ?? []) {
-    for (const spec of suite.specs ?? []) {
-      for (const test of spec.tests ?? []) out.push(test);
-    }
-    playwrightTests(suite.suites, out);
-  }
-  return out;
+export function parseVitestReport(report, rc) {
+  const {numTotalTests:total,numPassedTests:passed,numFailedTests:failed} = report;
+  assert.ok([total,passed,failed].every(n=>Number.isSafeInteger(n)&&n>=0) && positive(total) && passed+failed<=total);
+  assert.ok(Array.isArray(report.testResults) && report.testResults.length>0);
+  assert.equal(report.testResults.reduce((n,file)=>{
+    assert.ok(Array.isArray(file.assertionResults) && file.assertionResults.length>0);
+    return n+file.assertionResults.length;
+  },0),total,'incomplete Vitest report');
+  assert.ok(rc===0 ? failed===0 && report.success===true : rc===1 && failed>0 && report.success===false,
+    'unproven Vitest outcome');
+  return execution(passed,failed,total-passed-failed);
 }
-
-function parsePlaywrightJson(path) {
-  if (!existsSync(path)) return null;
-  const payload = JSON.parse(readFileSync(path, 'utf8'));
-  let passed = 0;
-  let failed = 0;
-  let skipped = 0;
-
-  for (const test of playwrightTests(payload.suites)) {
-    const result = Array.isArray(test.results) ? test.results.at(-1) : null;
-    const status = result?.status ?? test.status ?? test.expectedStatus;
-    if (status === 'passed' || status === 'expected') passed += 1;
-    else if (status === 'skipped') skipped += 1;
-    else failed += 1;
-  }
-
-  return execution(passed, failed, skipped);
+function lineCounts(covered,total) {
+  assert.ok(Number.isSafeInteger(covered)&&covered>=0&&positive(total)&&covered<=total);
+  return {covered,total,rate:covered/total};
 }
-
-function write(path, value) {
-  writeFileSync(resolve(path), `${JSON.stringify(value, null, 2)}\n`);
+function bounded(path, max=128*1024*1024) {
+  const b=readFileSync(path);
+  assert.ok(b.length>0&&b.length<=max,'missing/oversized report');
+  return b;
 }
-
-function collectRust(output) {
-  const unitRun = run('bash', [
-    './scripts/filtered-test.sh',
-    '--no-fail-fast',
-    '--lib',
-  ]);
-  const integrationRun = run('bash', [
-    './scripts/filtered-test.sh',
-    '--no-fail-fast',
-    '--test',
-    'integration',
-  ]);
-
-  const unit = parseCargoSummaries(
-    `${unitRun.stdout}\n${unitRun.stderr}`,
-  );
-  const integration = parseCargoSummaries(
-    `${integrationRun.stdout}\n${integrationRun.stderr}`,
-  );
-
-  if (!unit) {
-    fail(
-      'Rust unit tests produced no libtest summaries',
-      'run `cargo test --workspace --lib` and restore standard libtest summary output.',
-    );
-  }
-  if (!integration) {
-    fail(
-      'Rust integration tests produced no libtest summaries',
-      'run `cargo test --workspace --test integration` and restore standard libtest summary output.',
-    );
-  }
-
-  const thresholds = rustThresholds();
-  const coveragePath = resolve(
-    mkdtempSync(join(tmpdir(), 'nession-rust-coverage-')),
-    'coverage.json',
-  );
-  const coverageRun = run('bash', ['./scripts/check-coverage.sh'], {
-    env: { NSESSION_COVERAGE_JSON: coveragePath },
-  });
-
-  let coverage;
+function emit(key,report,inventory,rc,out) {
+  assert.ok(KEYS.includes(key)&&key!=='e2e-playwright');
+  const source_sha=gitSha(),run_id=Number(process.env.GITHUB_RUN_ID),run_attempt=Number(process.env.GITHUB_RUN_ATTEMPT);
+  assert.ok(SHA.test(source_sha)&&positive(run_id)&&positive(run_attempt));
+  const result={schema_version:1,repository:REPO,gate_id:key,scope:'full',source_sha,run_id,run_attempt,
+    measured_at:new Date().toISOString(),outcome:rc===0?'success':'failure',
+    completeness:'unavailable',report_digest:null,value:null};
   try {
-    if (!existsSync(coveragePath)) {
-      throw new Error('canonical coverage gate produced no JSON artifact');
+    const bytes=bounded(report);
+    if(key.startsWith('rust-test-')){
+      const inv=JSON.parse(bounded(inventory,1024*1024));
+      assert.equal(inv.mode,key==='rust-test-unit'?'unit':'integration');
+      result.value=parseCargoReport(bytes.toString('utf8'),inv,rc);
+    }else if(key.startsWith('web-test-')){
+      result.value=parseVitestReport(JSON.parse(bytes),rc);
+    }else if(key==='rust-coverage'){
+      assert.ok(rc===0||rc===1);
+      result.value={...parseRustCoverage(JSON.parse(bytes),rustThresholds()),
+        definition:hash(readFileSync('scripts/check-coverage.sh'))};
+    }else{
+      assert.equal(rc,0,'unproven Web coverage execution');
+      const l=JSON.parse(bytes)?.total?.lines;
+      result.value={lines:lineCounts(l?.covered,l?.total),definition:hash(readFileSync('web/vite.config.ts'))};
     }
-    coverage = parseRustCoverage(
-      JSON.parse(readFileSync(coveragePath, 'utf8')),
-      thresholds,
-    );
-  } catch (error) {
-    if (unit.failed > 0 || integration.failed > 0) {
-      coverage = unavailableCoverage(
-        'coverage unavailable because the measured Rust test revision has failing tests',
-        true,
-      );
-    } else {
-      fail(
-        `cargo llvm-cov did not produce usable JSON: ${error?.message ?? error}`,
-        'install cargo-llvm-cov + llvm-tools-preview and inspect its stderr output.',
-      );
-    }
+    result.report_digest=hash(bytes);
+    result.completeness='complete';
+    assert.ok(validSample(result,key),'invalid normalized measurement');
+  }catch(error){
+    result.value=null;result.report_digest=null;result.completeness='unavailable';
+    console.warn('Repository health report unavailable for '+key+': '+error.message.slice(0,180));
   }
-
-  write(output, {
-    schema_version: 1,
-    collector: 'rust',
-    commit_sha: gitSha(),
-    measured_at: new Date().toISOString(),
-    tests: { unit, integration },
-    coverage,
-    commands: {
-      unit_exit_code: unitRun.code,
-      integration_exit_code: integrationRun.code,
-      coverage_exit_code: coverageRun.code,
-    },
-  });
+  mkdirSync(dirname(resolve(out)),{recursive:true});
+  writeFileSync(out,JSON.stringify(result)+'\n');
 }
-
-function collectWeb(output) {
-  const temp = mkdtempSync(join(tmpdir(), 'nession-web-metrics-'));
-  const unitPath = join(temp, 'unit.json');
-  const integrationPath = join(temp, 'integration.json');
-
-  const unitRun = run(
-    'npx',
-    [
-      'vitest',
-      'run',
-      '--project',
-      'unit',
-      '--reporter=json',
-      `--outputFile=${unitPath}`,
-    ],
-    { cwd: 'web' },
-  );
-  const integrationRun = run(
-    'npx',
-    [
-      'vitest',
-      'run',
-      '--project',
-      'integration',
-      '--reporter=json',
-      `--outputFile=${integrationPath}`,
-    ],
-    { cwd: 'web' },
-  );
-
-  const unit = parseVitestJson(unitPath);
-  const integration = parseVitestJson(integrationPath);
-  if (!unit) {
-    fail(
-      'Vitest unit reporter JSON is missing',
-      'run the unit project with the built-in JSON reporter.',
-    );
-  }
-  if (!integration) {
-    fail(
-      'Vitest integration reporter JSON is missing',
-      'run the integration project with the built-in JSON reporter.',
-    );
-  }
-
-  const coverageRun = run(
-    'npx',
-    ['vitest', 'run', '--coverage', '--reporter=dot'],
-    { cwd: 'web' },
-  );
-  const summaryPath = resolve('web/coverage/coverage-summary.json');
-  let coverage;
-
-  if (existsSync(summaryPath)) {
-    try {
-      const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
-      const lines = summary?.total?.lines;
-      if (!lines) throw new Error('coverage summary has no total.lines');
-
-      coverage = {
-        lines: {
-          covered: Number(lines.covered ?? 0),
-          total: Number(lines.total ?? 0),
-          rate:
-            Number(lines.total ?? 0) === 0
-              ? null
-              : Number(lines.covered ?? 0) / Number(lines.total),
-        },
-      };
-    } catch (error) {
-      if (unit.failed === 0 && integration.failed === 0) {
-        fail(
-          `Vitest coverage summary is invalid: ${error?.message ?? error}`,
-          'verify @vitest/coverage-v8 JSON summary output.',
-        );
+export function validSample(s,key){
+  if(!s||s.schema_version!==1||s.repository!==REPO||s.gate_id!==key||s.scope!=='full'||
+     !SHA.test(s.source_sha??'')||!positive(s.run_id)||!positive(s.run_attempt)||!timestamp(s.measured_at)||
+     !['success','failure'].includes(s.outcome)||s.completeness!=='complete'||
+     !/^[a-f0-9]{64}$/.test(s.report_digest??''))return false;
+  try{
+    const v=s.value;
+    if(key.endsWith('coverage')){
+      assert.deepEqual(v.lines,lineCounts(v.lines.covered,v.lines.total));
+      assert.match(v.definition,/^[a-f0-9]{64}$/);
+      if(key==='rust-coverage'){
+        assert.ok(v.crates&&Object.keys(v.crates).length>0&&Object.keys(v.crates).length<=100);
+        let covered=0,total=0;
+        for(const [crate,c] of Object.entries(v.crates)){
+          assert.match(crate,/^[a-zA-Z0-9_-]+$/);
+          assert.deepEqual(c.lines,lineCounts(c.lines.covered,c.lines.total));
+          assert.ok(Number.isFinite(c.threshold)&&c.threshold>=0&&c.threshold<=1);
+          covered+=c.lines.covered;total+=c.lines.total;
+        }
+        assert.equal(covered,v.lines.covered);assert.equal(total,v.lines.total);
       }
+    }else{
+      assert.deepEqual(v,execution(v.passed,v.failed,v.skipped));assert.ok(positive(v.total));
+      assert.equal(s.outcome==='success',v.failed===0);
     }
-  }
-
-  if (!coverage) {
-    if (unit.failed > 0 || integration.failed > 0) {
-      coverage = unavailableCoverage(
-        'coverage unavailable because the measured Web test revision has failing tests',
-      );
-    } else {
-      fail(
-        'Vitest coverage-summary.json is missing',
-        'keep `json-summary` in web/vite.config.ts coverage reporters.',
-      );
-    }
-  }
-
-  write(output, {
-    schema_version: 1,
-    collector: 'web',
-    commit_sha: gitSha(),
-    measured_at: new Date().toISOString(),
-    tests: { unit, integration },
-    coverage,
-    commands: {
-      unit_exit_code: unitRun.code,
-      integration_exit_code: integrationRun.code,
-      coverage_exit_code: coverageRun.code,
-    },
-  });
+    return true;
+  }catch{return false;}
 }
-
-function collectE2e(output) {
-  const report = resolve(
-    mkdtempSync(join(tmpdir(), 'nession-e2e-metrics-')),
-    'playwright.json',
-  );
-  const e2eRun = run('npx', ['playwright', 'test', '--reporter=json'], {
-    cwd: 'e2e',
-    env: {
-      CI: 'true',
-      PLAYWRIGHT_JSON_OUTPUT_FILE: report,
-    },
-  });
-
-  const tests = parsePlaywrightJson(report);
-  if (!tests) {
-    fail(
-      'Playwright JSON report is missing',
-      'run Playwright with its built-in JSON reporter and PLAYWRIGHT_JSON_OUTPUT_FILE.',
-    );
-  }
-
-  write(output, {
-    schema_version: 1,
-    collector: 'e2e',
-    commit_sha: gitSha(),
-    measured_at: new Date().toISOString(),
-    tests,
-    commands: { e2e_exit_code: e2eRun.code },
-  });
+// Strip all undeclared fields from persisted measurements. Artifacts are
+// data-only and must never become a channel for arbitrary public text.
+export function canonicalSample(s,key){
+  const v=s.value;
+  const value=key.endsWith('coverage')?{
+    lines:lineCounts(v.lines.covered,v.lines.total),definition:v.definition,
+    ...(key==='rust-coverage'?{crates:Object.fromEntries(Object.entries(v.crates).map(([id,c])=>[id,{
+      lines:lineCounts(c.lines.covered,c.lines.total),threshold:c.threshold
+    }]))}:{})
+  }:execution(v.passed,v.failed,v.skipped);
+  return {schema_version:1,repository:REPO,gate_id:key,scope:'full',source_sha:s.source_sha,
+    workflow_id:s.workflow_id,run_id:s.run_id,run_attempt:s.run_attempt,job_id:s.job_id,
+    ...(positive(s.artifact_id)?{artifact_id:s.artifact_id}:{}),measured_at:s.measured_at,
+    outcome:s.outcome,completeness:'complete',report_digest:s.report_digest,value};
 }
-
-function selfTest() {
-  const cargo = parseCargoSummaries(
-    'test result: ok. 10 passed; 1 failed; 2 ignored; 0 measured; 0 filtered out;\n' +
-      'test result: ok. 3 passed; 0 failed; 1 ignored;',
-  );
-  if (
-    cargo?.passed !== 13 ||
-    cargo?.failed !== 1 ||
-    cargo?.skipped !== 3
-  ) {
-    fail(
-      'self-test failed: cargo summary aggregation',
-      'fix parseCargoSummaries.',
-    );
-  }
-
-  const ex = execution(8, 2, 5);
-  if (ex.total !== 15 || ex.pass_rate !== 0.8) {
-    fail(
-      'self-test failed: pass-rate semantics',
-      'keep skipped tests outside the denominator.',
-    );
-  }
-
-  console.log('✓ Repository health collector self-test passed');
+export function ancestor(a,b){
+  if(!SHA.test(a??'')||!SHA.test(b??''))return false;
+  try{execFileSync('git',['merge-base','--is-ancestor',a,b],{stdio:'ignore'});return true;}
+  catch{return false;}
 }
-
-try {
-  if (process.argv.includes('--self-test')) {
-    selfTest();
-  } else {
-    const mode = process.argv[2];
-    const output = process.argv[3];
-
-    if (!mode || !output) {
-      fail(
-        'usage: collect-repo-health.mjs <rust|web|e2e> <output.json>',
-        'provide a collector mode and output path.',
-      );
-    }
-
-    if (mode === 'rust') collectRust(output);
-    else if (mode === 'web') collectWeb(output);
-    else if (mode === 'e2e') collectE2e(output);
-    else fail(`unknown collector mode: ${mode}`, 'use rust, web, or e2e.');
-
-    console.log(`✓ ${mode} repository health written to ${output}`);
+export function newer(a,b,isAncestor=ancestor){
+  if(!b)return true;
+  if(a.source_sha!==b.source_sha){
+    if(isAncestor(b.source_sha,a.source_sha))return true;
+    if(isAncestor(a.source_sha,b.source_sha))return false;
   }
-} catch (error) {
-  console.error(
-    `✗ Repository health collection failed: ${error?.message ?? error}`,
-  );
-  process.exit(1);
+  return Date.parse(a.measured_at)>Date.parse(b.measured_at)||
+    (a.measured_at===b.measured_at&&(a.run_id>b.run_id||(a.run_id===b.run_id&&a.run_attempt>b.run_attempt)));
+}
+export function mergeHealth(previous,candidates,main,isAncestor=ancestor){
+  const result={};
+  for(const key of KEYS){
+    const old=previous?.[key]?.sample,next=candidates?.[key]?.sample;
+    const valid=x=>validSample(x,key)&&positive(x.workflow_id)&&positive(x.job_id)&&isAncestor(x.source_sha,main);
+    let sample=valid(old)?canonicalSample(old,key):null;
+    if(valid(next)&&newer(next,sample,isAncestor))sample=canonicalSample(next,key);
+    const oldAttempt=previous?.[key]?.latest_attempt,nextAttempt=candidates?.[key]?.latest_attempt;
+    const validAttempt=x=>x&&SHA.test(x.source_sha??'')&&isAncestor(x.source_sha,main)&&
+      positive(x.run_id)&&positive(x.run_attempt)&&timestamp(x.measured_at)&&
+      ['success','failure','cancelled','timed_out','skipped','neutral','action_required','startup_failure'].includes(x.outcome);
+    let latest_attempt=validAttempt(oldAttempt)?oldAttempt:null;
+    if(validAttempt(nextAttempt)&&newer(nextAttempt,latest_attempt,isAncestor))latest_attempt=nextAttempt;
+    if(latest_attempt)latest_attempt={source_sha:latest_attempt.source_sha,run_id:latest_attempt.run_id,run_attempt:latest_attempt.run_attempt,
+      workflow_id:positive(latest_attempt.workflow_id)?latest_attempt.workflow_id:null,job_id:positive(latest_attempt.job_id)?latest_attempt.job_id:null,
+      measured_at:latest_attempt.measured_at,outcome:latest_attempt.outcome};
+    result[key]={status:sample?(sample.source_sha===main?'fresh':'stale'):'unavailable',sample,latest_attempt,
+      discovery:candidates?.[key]?.discovery==='complete'?'complete':'incomplete'};
+  }
+  return result;
+}
+function selfTest(){
+  const inv={schema:'nession.rust-test-route.v1',target_count:2};
+  const row='test result: ok. 10 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out';
+  assert.deepEqual(parseCargoReport(row+'\n'+row,inv,0),execution(20,0,4));
+  assert.throws(()=>parseCargoReport(row,inv,0),/incomplete/);
+  assert.throws(()=>parseCargoReport(row.replace('0 filtered','1 filtered')+'\n'+row,inv,0),/filtered/);
+  assert.deepEqual(parseCargoReport(row+'\n'+row.replace('ok. 10 passed; 0 failed','FAILED. 9 passed; 1 failed'),inv,101),execution(19,1,4));
+  const web={numTotalTests:2,numPassedTests:1,numFailedTests:1,success:false,testResults:[{assertionResults:[{},{}]}]};
+  assert.deepEqual(parseVitestReport(web,1),execution(1,1,0));
+  assert.throws(()=>parseVitestReport({...web,testResults:[]},1));
+  const a='a'.repeat(40),b='b'.repeat(40);
+  const sample={schema_version:1,repository:REPO,gate_id:'rust-test-unit',scope:'full',source_sha:a,run_id:1,
+    run_attempt:1,workflow_id:2,job_id:3,measured_at:'2026-12-07T00:00:00Z',outcome:'success',
+    completeness:'complete',report_digest:'c'.repeat(64),value:execution(9,0,1)};
+  const isAncestor=(x,y)=>x===y||(x===a&&y===b);
+  const old={'rust-test-unit':{sample}};
+  assert.equal(mergeHealth(old,{},b,isAncestor)['rust-test-unit'].status,'stale');
+  assert.equal(mergeHealth(old,{},a,isAncestor)['rust-test-unit'].status,'fresh');
+  assert.equal(mergeHealth({}, {},b,isAncestor)['e2e-playwright'].status,'unavailable');
+  assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,source_sha:b,run_id:2}}},b,isAncestor)['rust-test-unit'].status,'fresh');
+  assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,repository:'foreign/repo'}}},b,isAncestor)['rust-test-unit'].sample.run_id,1);
+  assert.equal(mergeHealth(old,{'rust-test-unit':{sample:{...sample,source_sha:'f'.repeat(40)}}},b,isAncestor)['rust-test-unit'].sample.source_sha,a);
+  assert.equal(mergeHealth({}, {'rust-test-unit':{sample:{...sample,secret:'do not publish'}}},a,isAncestor)['rust-test-unit'].sample.secret,undefined);
+  console.log('Repository health report and latest snapshot self-tests passed');
+}
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  if(process.argv[2]==='--self-test')selfTest();
+  else if(process.argv[2]==='emit'){
+    const [key,report,inventory,rc,out]=process.argv.slice(3);
+    emit(key,report,inventory,Number(rc),out);
+  }else throw Error('usage: collect-repo-health.mjs --self-test | emit GATE REPORT INVENTORY EXIT OUTPUT');
 }

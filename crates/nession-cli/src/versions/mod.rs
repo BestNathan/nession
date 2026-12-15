@@ -507,6 +507,9 @@ pub fn prepare<I: IntoIterator<Item = OsString>>(raw_args: I) -> Result<Prepared
     // predates the shared lock/PID/single-active contract: it would look in
     // its own home and could start a second daemon (#3232 F2).
     if let Some((family, action)) = lifecycle_command(&args) {
+        if matches!(action.as_str(), "install-service" | "uninstall-service") {
+            bail!("service registration belongs to Current; run nession {family} {action} without a release selector");
+        }
         verify_archived_lifecycle_contract(&cli, &version, &home, &family, &action)?;
     }
     // Client connection profiles (#4682): the installation's client context
@@ -527,6 +530,10 @@ pub fn prepare<I: IntoIterator<Item = OsString>>(raw_args: I) -> Result<Prepared
     command
         .args(args.get(1..).unwrap_or(&[]))
         .env(nession_common::paths::NESSION_HOME_ENV, home)
+        .env(
+            nession_common::paths::INSTALLATION_HOME_ENV,
+            nession_common::paths::installation_home()?,
+        )
         .env_remove(NESSION_VERSION_ENV)
         .env(NESSION_VERSION_DISPATCHED_ENV, "1")
         .env("NESSION_NO_UPDATE_CHECK", "1");
@@ -669,9 +676,13 @@ fn dispatch_logs_read_only(args: &[OsString], version: &Version, home: &Path) ->
     }
 }
 
-/// The `(family, action)` pair when the command is a dangerous lifecycle
-/// command that the selected release must share a contract for.
-fn lifecycle_command(args: &[OsString]) -> Option<(String, String)> {
+/// Whether the invocation is a read-only lifecycle observation.
+pub fn is_lifecycle_status(args: &[OsString]) -> bool {
+    lifecycle_command(args).is_some_and(|(_, action)| action == "status")
+}
+
+/// The Agent/Server command pair requiring lifecycle scope.
+pub(crate) fn lifecycle_command(args: &[OsString]) -> Option<(String, String)> {
     let mut tokens = Vec::new();
     let mut index = 1;
     while let Some(value) = args.get(index) {
@@ -680,7 +691,7 @@ fn lifecycle_command(args: &[OsString]) -> Option<(String, String)> {
             index += 2;
             continue;
         }
-        if token.starts_with('-') {
+        if token.starts_with(['-', '+']) {
             index += 1;
             continue;
         }
@@ -696,7 +707,10 @@ fn lifecycle_command(args: &[OsString]) -> Option<(String, String)> {
     if !matches!(family.as_str(), "agent" | "server") {
         return None;
     }
-    if !matches!(action.as_str(), "start" | "restart" | "status" | "stop") {
+    if !matches!(
+        action.as_str(),
+        "start" | "restart" | "status" | "stop" | "install-service" | "uninstall-service"
+    ) {
         return None;
     }
     Some((family.clone(), action.clone()))
@@ -940,8 +954,8 @@ mod tests {
         assert_eq!(lifecycle_command(&args(&["sessions", "list"])), None);
         assert_eq!(
             lifecycle_command(&args(&["agent", "install-service"])),
-            None,
-            "service registration is not a direct lifecycle action"
+            Some(("agent".into(), "install-service".into())),
+            "an archive must be refused before it can change service registrations"
         );
     }
 

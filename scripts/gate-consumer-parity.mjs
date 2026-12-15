@@ -99,12 +99,9 @@ const required = [
       "./gates/run agent-workflow-telemetry"
     ]
   ],
-  [
-    wf('metrics-repository'),
-    [
-      "./gates/run repo-health-selftest repo-metrics-selftest agent-workflow-telemetry protocol-integrity"
-    ]
-  ],
+  // Repository Health consumes evidence; these verification Gates are owned
+  // by Quality's tooling/Rust suites, not the periodic collector.
+  ['gates/suites/quality-tooling.gates', ['repo-health-selftest','repo-metrics-selftest','agent-workflow-telemetry']],
   [
     "justfile",
     [
@@ -116,11 +113,9 @@ const required = [
 ];
 const legacy = /(?:^|\n)\s*(?:-\s*)?(?:run:\s*)?(?:node|bash)\s+(?:scripts|e2e)\/[^\n]*(?:\s(?:self-test|--self-test))(?:\s|$)/m;
 // Bounded transitional allowlist for #5230: ci-quality.yml retains legacy inline
-// producers until #5231 retires them after accepted activation; metrics-repository-analytics.yml
-// retains its independent scheduled parser check until migrated.
+// producers until #5231 retires them after accepted activation.
 const rawBlockingAllowlist = new Set([
   wf('ci-quality'),
-  wf('metrics-repository-analytics'),
 ]);
 const rawBlockingCheck = /(?:^|\n)\s*(?:-\s*)?(?:run:\s*)?(?:(?:bash\s+)?\.?\/?scripts\/native-macos-runtime-check\.sh|cargo\s+test\s+-p\s+nession-runtime\s+--test\s+ws_runtime_baseline|node\s+--test\s+scripts\/repository-analytics\/native-parser-check\.mjs|node\s+scripts\/repository-analytics\/verify-real\.mjs|(?:"\$RUNNER_TEMP\/actionlint"|actionlint)\s+-shellcheck=)(?:\s|$)/m;
 

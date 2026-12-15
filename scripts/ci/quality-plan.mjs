@@ -25,13 +25,18 @@ export function atomicQualityPlan(input) {
 
 // Independent qualification uses trusted planner code and reads both policy
 // and source revisions as Git objects, without running the baseline planner.
-export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,repo,event,runId,attempt}) {
+export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,repo,event,runId,attempt,baselinePolicy}) {
   assert.match(repo,/^[\w.-]+\/[\w.-]+$/);
   assert.ok(['push','pull_request'].includes(event),'unsupported source event');
   for (const id of [runId,attempt]) assert.match(id,/^[1-9]\d*$/);
   for (const sha of [policySha,base,head]) assert.match(sha,/^[a-f0-9]{40}$/);
+  if (baselinePolicy!==undefined) assert.match(baselinePolicy,/^[a-f0-9]{40}$/,'invalid baseline policy');
   const paths = changedPaths(sourceRoot,base,head);
-  const original = loadQualityPolicy(policyRoot,policySha);
+  // A registry activation exercise qualifies the candidate against the policy
+  // it would replace. A Gate declaration already merged into Main after that
+  // protected baseline is still an unqualified change, so the comparison owner
+  // is that baseline rather than the candidate itself.
+  const original = loadQualityPolicy(policyRoot,baselinePolicy??policySha);
   const target = loadQualityPolicy(sourceRoot,head);
   const comparison = comparePolicies(original,target);
   assert.deepEqual(comparison.blockers,[],'incompatible policy migration: '+JSON.stringify(comparison.blockers));
@@ -64,19 +69,22 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const exists = file => git(sourceRoot,'ls-tree',head,'--',file).startsWith('100');
   const inline = inlineObligations(flags,event,exists);
   const report = {schemaVersion:1,enforcement:'atomic',repo,event,runId,attempt,base,head,policySha,
+    ...(baselinePolicy && {baselinePolicy}),
     baseline,candidate,comparison,selectedIds,groups,matrix,producerDecisions:producers.decisions,flags,inline};
   return {...report,reportDigest:digest(report)};
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [sourceRoot,output] = process.argv.slice(2);
-  const {GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt}=process.env;
+  const {GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,
+    QUALITY_BASELINE_POLICY:baselinePolicy}=process.env;
   const identity = {repo,event,runId,attempt};
   let report, outputs;
   try {
     const {policy:policySha,base,head}=JSON.parse(process.env.QUALITY_SCOPE);
     Object.assign(identity,{policySha,base,head});
-    report = atomicQualityPlan({...identity,policyRoot:fileURLToPath(new URL('../../',import.meta.url)),sourceRoot});
+    report = atomicQualityPlan({...identity,policyRoot:fileURLToPath(new URL('../../',import.meta.url)),sourceRoot,
+      ...(baselinePolicy && {baselinePolicy})});
     outputs = qualityJobOutputs(report);
     console.log('Quality atomic plan: '+JSON.stringify({...identity,selected:report.selectedIds.length,digest:report.reportDigest}));
   } catch (error) {
