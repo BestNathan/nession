@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateRunStoreChange} from './run-store-integrity.mjs';
+import {PROJECTION_FILES,reconcileRepoMetricsProjection} from './generate-repo-metrics.mjs';
 
 const HEX40=/^[0-9a-f]{40}$/;
 const STORE_REF=/^(acceptance-results|task-results|metrics|agent-store)$/;
@@ -21,6 +22,21 @@ function git(root,args,options={}){
     // Do not surface stderr: an authenticated origin URL may contain credentials.
     fail('git '+args[0]+' failed ('+(e.status??'unknown')+')');
   }
+}
+function writeBlob(root,content){
+  try {return execFileSync('git',['-C',root,'hash-object','-w','--stdin'],{
+    encoding:'utf8',input:content,stdio:['pipe','pipe','pipe'],maxBuffer:8*1024*1024,
+    timeout:30000,env:{...process.env,GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1'},
+  }).trim();}catch(e){fail('git hash-object failed ('+(e.status??'unknown')+')');}
+}
+function remoteMetricsSnapshot(root,commit){
+  const text=git(root,['show',commit+':metrics.json'],{allowFailure:true});
+  if(text===null)fail('remote metrics projection snapshot missing; refuse projection replacement');
+  try{
+    const value=JSON.parse(text);
+    if(!value||typeof value!=='object'||Array.isArray(value))throw Error('not an object');
+    return value;
+  }catch{fail('remote metrics projection snapshot is invalid');}
 }
 function treeEntry(root,commit,filename){
   const line=git(root,['ls-tree',commit,'--',filename]);
@@ -138,7 +154,7 @@ function receipt(root,store,head,changed,replayed,sourceRun){
   fs.writeFileSync(path.join(dest,store+'-'+Date.now()+'-'+process.pid+'.json'),
     JSON.stringify(body,null,2)+'\n',{flag:'wx',mode:0o600});
 }
-export function publish(store,root,maxAttempts=4,sourceRun){
+export function publish(store,root,maxAttempts=4,sourceRun,options={}){
   if(!STORE_REF.test(store)||!fs.statSync(root).isDirectory())fail('invalid store or checkout');
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>8)fail('invalid retry limit');
   if(sourceRun!==undefined&&(!sourceRun||sourceRun.status!=='completed'||
@@ -146,30 +162,80 @@ export function publish(store,root,maxAttempts=4,sourceRun){
     ![sourceRun.id,sourceRun.run_attempt,sourceRun.workflow_id].every(n=>Number.isSafeInteger(n)&&n>0)||
     typeof sourceRun.path!=='string'||typeof sourceRun.event!=='string'||
     !sourceRun.head_repository?.full_name))fail('invalid verified upstream Run');
+  const metricsReconcile=options?.metricsCandidate!==undefined||options?.sourceRepo!==undefined;
+  if(metricsReconcile&&(store!=='metrics'||
+    typeof options?.metricsCandidate!=='string'||!path.isAbsolute(options.metricsCandidate)||
+    typeof options?.sourceRepo!=='string'||!path.isAbsolute(options.sourceRepo)||
+    !fs.existsSync(options.metricsCandidate)))
+    fail('invalid repo metrics projection reconcile options');
   if(git(root,['status','--porcelain']))fail('uncommitted changes; refuse publish');
   const head=git(root,['rev-parse','HEAD']);
   const base=git(root,['rev-parse','HEAD^'],{allowFailure:true});
   if(!HEX40.test(head)||!HEX40.test(base??''))fail('single-parent candidate required; no new orphan root');
   if(git(root,['show','-s','--format=%P',head])!==base)fail('candidate must have one parent');
   const changed=delta(root,base,head,store);
+  if(metricsReconcile&&changed.some(entry=>!PROJECTION_FILES.includes(entry.path)))
+    fail('repo metrics projection reconcile only accepts projection changes');
   const message=git(root,['log','-1','--format=%B']);
   for(let attempt=0;attempt<maxAttempts;attempt++){
     const remote=remoteHead(root,store);
     requireLinearAdvance(root,base,remote,store);
+    let effective=changed;
+    if(metricsReconcile){
+      const candidate=JSON.parse(fs.readFileSync(options.metricsCandidate,'utf8'));
+      const previous=remoteMetricsSnapshot(root,remote);
+      let reconciled;
+      try{
+        reconciled=reconcileRepoMetricsProjection({candidate,previous,
+          sourceRepo:options.sourceRepo});
+      }catch(error){
+        fail('repo metrics projection reconcile failed: '+
+          String(error?.message??error).split('\n')[0].slice(0,240));
+      }
+      if(reconciled.skipped){
+        // Remote already holds a newer source/generation: reuse its projection
+        // bytes so the candidate becomes an idempotent no-op, never a rollback.
+        effective=changed.map(entry=>{
+          const current=treeEntry(root,remote,entry.path);
+          if(!current)fail('divergent record, index or projection collision: '+entry.path);
+          return {...entry,status:'M',before:current,after:current};
+        });
+      }else{
+        const files=reconciled.files;
+        if(!files||PROJECTION_FILES.some(name=>typeof files[name]!=='string')||
+          Object.keys(files).some(name=>!PROJECTION_FILES.includes(name)))
+          fail('invalid reconciled repo metrics projection file set');
+        for(const entry of changed){
+          if(entry.status==='M'&&treeEntry(root,remote,entry.path)===null)
+            fail('divergent record, index or projection collision: '+entry.path);
+        }
+        const blobs=new Map(PROJECTION_FILES.map(name=>
+          [name,writeBlob(root,files[name])]));
+        effective=PROJECTION_FILES.map(name=>{
+          const current=treeEntry(root,remote,name);
+          return {status:current===null?'A':'M',path:name,before:current,after:blobs.get(name)};
+        });
+      }
+    }
     const pending=[];
-    for(const entry of changed){
+    for(const entry of effective){
       const current=treeEntry(root,remote,entry.path);
       if(current===entry.after)continue;
-      if(current!==entry.before)fail('divergent record, index or projection collision: '+entry.path);
+      if(!metricsReconcile&&current!==entry.before)
+        fail('divergent record, index or projection collision: '+entry.path);
       pending.push(entry);
     }
     if(!pending.length){
       if(remoteHead(root,store)!==remote)continue;
       git(root,['reset','--hard',remote]);
-      receipt(root,store,remote,changed,true,sourceRun);
-      return {commit_sha:remote,replayed:true,attempt:attempt+1};
+      receipt(root,store,remote,effective,true,sourceRun);
+      return {commit_sha:remote,replayed:true,attempt:attempt+1,
+        ...(metricsReconcile?{projection_reconciled:true}:{})};
     }
-    const proposed=remote===base?head:makeCommit(root,remote,pending,message);
+    const sameAsCandidate=remote===base&&pending.length===changed.length&&
+      pending.every((entry,index)=>entry.path===changed[index].path&&
+        entry.after===changed[index].after);
+    const proposed=sameAsCandidate?head:makeCommit(root,remote,pending,message);
     if(!proposed)fail('nonempty candidate delta collapsed unexpectedly');
     // Non-fast-forward rejection happens server-side; no force flag or ref reset.
     if(git(root,['push','origin',proposed+':refs/heads/'+store],{allowFailure:true})===null){
@@ -178,18 +244,29 @@ export function publish(store,root,maxAttempts=4,sourceRun){
     }
     if(remoteHead(root,store)!==proposed)fail('post-push remote SHA verification failed');
     git(root,['reset','--hard',proposed]);
-    receipt(root,store,proposed,changed,false,sourceRun);
-    return {commit_sha:proposed,replayed:false,attempt:attempt+1};
+    receipt(root,store,proposed,effective,false,sourceRun);
+    return {commit_sha:proposed,replayed:false,attempt:attempt+1,
+      ...(metricsReconcile?{projection_reconciled:true}:{})};
   }
   fail('bounded CAS retry exhausted');
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
   try{
-    const [store,root,sourceRunPath]=process.argv.slice(2);
-    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR [VERIFIED_SOURCE_RUN_JSON]');
+    const positional=[],flags={};
+    const argv=process.argv.slice(2);
+    for(let i=0;i<argv.length;i++){
+      if(argv[i]==='--metrics-candidate')flags.metricsCandidate=argv[++i];
+      else if(argv[i]==='--source-repo')flags.sourceRepo=argv[++i];
+      else if(argv[i].startsWith('--'))fail('unknown option '+argv[i]);
+      else positional.push(argv[i]);
+    }
+    const [store,root,sourceRunPath]=positional;
+    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR [VERIFIED_SOURCE_RUN_JSON] [--metrics-candidate ABS_JSON --source-repo ABS_GIT_DIR]');
+    if((flags.metricsCandidate===undefined)!==(flags.sourceRepo===undefined))
+      fail('both --metrics-candidate and --source-repo are required');
     // The privileged caller supplies its independently verified upstream Run
     // when the GitHub trigger does not carry a workflow_run payload.
     const sourceRun=sourceRunPath?JSON.parse(fs.readFileSync(sourceRunPath,'utf8')):undefined;
-    console.log(JSON.stringify(publish(store,root,4,sourceRun)));
+    console.log(JSON.stringify(publish(store,root,4,sourceRun,flags)));
   }catch(e){console.error('::error::'+String(e.message));process.exitCode=1;}
 }

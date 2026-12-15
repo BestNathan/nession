@@ -422,7 +422,7 @@ fn repository_discovery_ignores_an_inherited_git_dir() {
     // run concurrently (#4597 F10). The child is this test binary, filtered to
     // the ignored probe below, with GIT_DIR set in its own environment.
     let elsewhere = tempfile::tempdir().unwrap();
-    let status = Command::new(std::env::current_exe().unwrap())
+    let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
             "--exact",
@@ -431,9 +431,18 @@ fn repository_discovery_ignores_an_inherited_git_dir() {
         ])
         .env("GIT_DIR", elsewhere.path())
         .env("NESION_GIT_DIR_PROBE", "1")
-        .status()
+        .output()
         .expect("spawn the GIT_DIR probe");
-    assert!(status.success(), "the inherited-GIT_DIR probe failed");
+    // The child is a nested libtest process. Inheriting stdout/stderr would
+    // print its own `test result:` summary into this target's captured output,
+    // which makes the canonical library report contain two summaries for one
+    // integration target. Assert on status only; the probe writes no expected
+    // output of its own.
+    assert!(
+        output.status.success(),
+        "the inherited-GIT_DIR probe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// Runs only as the child of [`repository_discovery_ignores_an_inherited_git_dir`],

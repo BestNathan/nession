@@ -47,9 +47,16 @@ export function RepositoryPage({snapshot}: {snapshot: SiteSnapshot}): ReactEleme
             const metric=health[key];
             if(!metric)return null;
             const url=metric.run_id?'https://github.com/BestNathan/nession/actions/runs/'+metric.run_id:null;
+            const latestUrl=metric.latest_run_id?'https://github.com/BestNathan/nession/actions/runs/'+metric.latest_run_id:null;
             const value=key.endsWith('coverage')?pct(metric.value):fmt(metric.value)+' tests';
             return <Entry key={key} title={label} url={url}
-              subtitle={metric.status+' · '+(metric.sha?.slice(0,12)??'no measurement')+' · '+date(metric.measured_at)+(metric.latest_outcome?' · latest attempt '+metric.latest_outcome:'')}
+              subtitle={<>
+                {metric.status+' · '+(metric.sha?.slice(0,12)??'no measurement')+' · '+date(metric.measured_at)}
+                {metric.latest_outcome && ' · latest attempt '}
+                {metric.latest_outcome && (latestUrl
+                  ? <GitHubLink text={metric.latest_outcome} url={latestUrl}/>
+                  : metric.latest_outcome)}
+              </>}
               value={metric.status==='unavailable'?'N/A':value}
               stamp={metric.pass_rate===null?'':pct(metric.pass_rate)+' pass'}/>;
           })}

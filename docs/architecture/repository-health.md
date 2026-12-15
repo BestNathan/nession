@@ -14,7 +14,12 @@ step outcomes, artifact association, digest, tested SHA and main ancestry.
 Full E2E consumes the canonical scheduled Full Regression per-ID receipt.
 Incomplete/cancelled results are diagnostic and cannot replace a complete
 measurement. A complete failing test report is a measurement, not a
-qualification decision. No metric dispatches another test.
+qualification decision. No metric dispatches another test. Discovery scans a
+bounded, newest-first window of main runs per workflow and treats a missing or
+expired artifact as unavailable while retaining any verified compact sample
+already present in the snapshot. When the current main SHA is unchanged, a
+repeated discovery is idempotent; a missed wake is recovered by the next
+scheduled or replay reconciliation.
 
 The schema 3 `metrics.json` holds at most one complete sample and one latest
 attempt per metric key. There is no per-run metrics archive, new orphan
@@ -34,7 +39,9 @@ independently of the last complete sample.
 
 Repository structure and engineering activity are recomputed independently
 of test data. The existing Metrics writer concurrency, scoped App, staged
-Run Store validation and exact-byte CAS receipt remain authoritative. The
-publisher re-reads the current snapshot and rejects older projection
-replacements; a missed schedule is repaired by the next reconciliation.
+Run Store validation and exact-byte CAS receipt remain authoritative. Under
+CAS contention the publisher re-reads the latest remote snapshot, uses the
+same monotonic per-key merge owner to rebuild the projection, and either
+publishes or linearly retries; a stale source/generation becomes an
+idempotent replay of remote bytes without rolling back newer evidence.
 Analytics daily immutable facts and Agent telemetry remain separate owners.
