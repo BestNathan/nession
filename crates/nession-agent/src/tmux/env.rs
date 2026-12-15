@@ -222,6 +222,19 @@ pub(crate) struct ZshUserConfiguration {
     pub degraded_reason: Option<&'static str>,
 }
 
+/// Typed per-key pre-binding restoration state (#4904 F03).
+///
+/// Distinguishes an explicitly set value (`Set`, including `""`), a session
+/// removal marker (`Masked`, written via `set-environment -r`), and true
+/// absence (`Absent`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "value", rename_all = "snake_case")]
+enum BaselineEntry {
+    Set(String),
+    Masked,
+    Absent,
+}
+
 /// The durable half of a Session's binding, written after every materialization.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredBinding {
@@ -229,8 +242,13 @@ struct StoredBinding {
     applied_revision: u64,
     profiles: Vec<StoredProfile>,
     /// For every key the binding manages, what tmux held before Nession began
-    /// managing it. `None` means it was absent.
+    /// managing it. `None` means it was absent or masked (see `typed_baseline`).
     baseline: BTreeMap<String, Option<String>>,
+    /// Typed per-key restoration state distinguishing `Set(value)`, `Masked`
+    /// (`-r`), and `Absent` (#4904 F03). Additive and backward-compatible with
+    /// legacy `baseline` records.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    typed_baseline: BTreeMap<String, BaselineEntry>,
     /// The profile that last set each key at `applied_revision`. Absent from
     /// records written before this field existed; an observation reports those
     /// keys as `unknown` provenance rather than inferring one.
@@ -270,7 +288,7 @@ struct StoredProfile {
 
 /// What one binding materialization produced, for the caller's reply.
 #[derive(Debug, Clone)]
-pub(crate) struct BindingApplyOutcome {
+pub struct BindingApplyOutcome {
     pub warnings: Vec<String>,
     pub observed: SessionEnvObservedState,
 }
@@ -482,7 +500,7 @@ impl EnvManager {
     /// managed, every previously managed key that is no longer present is
     /// restored to its captured base value or unset, and the shell overlay is
     /// rewritten. There are no per-file apply/unset calls to compose.
-    pub(crate) async fn apply_binding(
+    pub async fn apply_binding(
         &self,
         session_name: &str,
         revision: u64,
@@ -504,6 +522,7 @@ impl EnvManager {
                 applied_revision: 0,
                 profiles: Vec::new(),
                 baseline: BTreeMap::new(),
+                typed_baseline: BTreeMap::new(),
                 provenance: BTreeMap::new(),
                 shell: None,
                 adapter: false,
@@ -532,19 +551,38 @@ impl EnvManager {
         // record a baseline we did not observe, and removal would then restore
         // a value nobody measured.
         let mut baseline = state.baseline.clone();
+        let mut typed_baseline = state.typed_baseline.clone();
         for (key, _) in &overlay.vars {
             if baseline.contains_key(key) {
                 continue;
             }
-            let value = self
+            let entry = self
                 .tmux
                 .ops()
-                .show_environment(session_name, key)
+                .show_environment_entry(session_name, key)
                 .await
                 .with_context(|| {
                     format!("capturing the base value of {key} for session {session_name}")
                 })?;
-            baseline.insert(key.clone(), value);
+            match entry {
+                nession_tmux::ops::SessionEnvEntry::Set(value) => {
+                    baseline.insert(key.clone(), Some(value.clone()));
+                    typed_baseline.insert(key.clone(), BaselineEntry::Set(value));
+                }
+                nession_tmux::ops::SessionEnvEntry::Removed => {
+                    baseline.insert(key.clone(), None);
+                    typed_baseline.insert(key.clone(), BaselineEntry::Masked);
+                }
+                nession_tmux::ops::SessionEnvEntry::Absent => {
+                    baseline.insert(key.clone(), None);
+                    let typed = if super::env_baseline::is_never_forwarded_inherited_key(key) {
+                        BaselineEntry::Masked
+                    } else {
+                        BaselineEntry::Absent
+                    };
+                    typed_baseline.insert(key.clone(), typed);
+                }
+            }
         }
 
         let new_keys: HashSet<&str> = overlay.vars.iter().map(|(k, _)| k.as_str()).collect();
@@ -571,19 +609,34 @@ impl EnvManager {
         let mut runtime_ops: Vec<(String, Option<String>)> = Vec::new();
         let mut restored_ok: HashSet<String> = HashSet::new();
         for key in &removed {
-            let restore = baseline.get(key).cloned().flatten();
+            let typed_entry = typed_baseline.get(key).cloned().unwrap_or_else(|| {
+                match baseline.get(key).cloned().flatten() {
+                    Some(value) => BaselineEntry::Set(value),
+                    None if super::env_baseline::is_never_forwarded_inherited_key(key) => {
+                        BaselineEntry::Masked
+                    }
+                    None => BaselineEntry::Absent,
+                }
+            });
             // The shell overlay gets the operation even when the tmux
             // restoration failed: the failure is about future processes, and
             // the current shell can still converge at its next prompt.
-            runtime_ops.push((key.clone(), restore.clone()));
-            let result = match &restore {
-                Some(value) => {
+            let shell_restore = match &typed_entry {
+                BaselineEntry::Set(value) => Some(value.clone()),
+                BaselineEntry::Masked | BaselineEntry::Absent => None,
+            };
+            runtime_ops.push((key.clone(), shell_restore));
+            let result = match &typed_entry {
+                BaselineEntry::Set(value) => {
                     self.tmux
                         .ops()
                         .set_environment(session_name, key, value)
                         .await
                 }
-                None => self.tmux.ops().unset_environment(session_name, key).await,
+                BaselineEntry::Masked => {
+                    self.tmux.ops().remove_environment(session_name, key).await
+                }
+                BaselineEntry::Absent => self.tmux.ops().unset_environment(session_name, key).await,
             };
             match result {
                 Ok(()) => {
@@ -597,10 +650,12 @@ impl EnvManager {
         // can still restore it; a key that was restored releases it. A key the
         // binding still manages keeps its baseline too: it is still the value
         // to restore whenever the key is eventually released. The exact base
-        // value — including `None` for an originally absent key — is durable,
-        // so a later apply retries it even when the desired binding no longer
-        // names the key.
+        // value — including `None` for an originally absent/masked key — is
+        // durable, so a later apply retries it even when the desired binding no
+        // longer names the key.
         baseline.retain(|key, _| new_keys.contains(key.as_str()) || !restored_ok.contains(key));
+        typed_baseline
+            .retain(|key, _| new_keys.contains(key.as_str()) || !restored_ok.contains(key));
 
         // The shell overlay contains only this binding's own operations, plus
         // restoration for keys the previous revision managed. The adapter
@@ -630,6 +685,7 @@ impl EnvManager {
             })
             .collect();
         state.baseline = baseline;
+        state.typed_baseline = typed_baseline;
         state.provenance = overlay.origins.clone();
         state.status = status;
         state.last_error = last_error.clone();
@@ -674,6 +730,7 @@ impl EnvManager {
                 applied_revision: 0,
                 profiles: Vec::new(),
                 baseline: BTreeMap::new(),
+                typed_baseline: BTreeMap::new(),
                 provenance: BTreeMap::new(),
                 shell: None,
                 adapter: false,
@@ -796,6 +853,20 @@ impl EnvManager {
             .await?;
         write_atomic(&dir.join(SHELL_REVISION_FILE), format!("{revision}\n")).await?;
 
+        let typed_baseline: BTreeMap<String, BaselineEntry> = baseline
+            .iter()
+            .map(|(key, val)| {
+                let entry = match val {
+                    Some(v) => BaselineEntry::Set(v.clone()),
+                    None if super::env_baseline::is_never_forwarded_inherited_key(key) => {
+                        BaselineEntry::Masked
+                    }
+                    None => BaselineEntry::Absent,
+                };
+                (key.clone(), entry)
+            })
+            .collect();
+
         let state = StoredBinding {
             session_name: session_name.to_string(),
             applied_revision: revision,
@@ -807,6 +878,7 @@ impl EnvManager {
                 })
                 .collect(),
             baseline,
+            typed_baseline,
             provenance: overlay.origins.clone(),
             shell: adapter.shell.clone(),
             adapter: adapter.supported,

@@ -262,6 +262,15 @@ impl AgentEnvironmentBaseline {
             sanitized_env.insert(key.clone(), value.clone());
         }
 
+        // #4904 F01: when launched nested inside a Nession-managed Session,
+        // strip keys injected by the parent Session's bound Profile(s) and
+        // restore any recorded pre-binding clean baseline value (e.g. host
+        // toolchain PATH) from the parent's durable binding metadata inside
+        // `state_dir`. Never dump raw ENV on disk.
+        if launch_classification == LaunchClassification::ManagedNested {
+            reconcile_nested_parent_binding_env(&inputs.raw_env, state_dir, &mut sanitized_env);
+        }
+
         let mut warnings: Vec<String> = Vec::new();
         let existing_record = match inputs.record_path.as_deref() {
             Some(path) => {
@@ -409,6 +418,91 @@ pub(crate) fn classify_launch(
         }
     }
     LaunchClassification::CleanHost
+}
+
+#[derive(Debug, Deserialize)]
+struct ParentBindingKeys {
+    #[serde(default)]
+    baseline: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    provenance: BTreeMap<String, serde_json::Value>,
+}
+
+/// On a `ManagedNested` launch, reconcile any keys managed by the parent
+/// Session's bound Profile(s) inside `state_dir`:
+/// - Keys that were absent/masked before the parent Profile (`None`) are
+///   stripped from `sanitized_env` so parent proxy/model/credential canaries
+///   cannot contaminate the next Agent baseline.
+/// - Keys that had a pre-binding clean value (`Some(clean_val)`, e.g. host
+///   toolchain `PATH`) are restored to `clean_val`.
+fn reconcile_nested_parent_binding_env(
+    raw_env: &[(String, String)],
+    state_dir: &Path,
+    sanitized_env: &mut BTreeMap<String, String>,
+) {
+    let mut candidate_dir: Option<PathBuf> = None;
+    for (key, value) in raw_env {
+        if key == "ZDOTDIR" {
+            if let Some(dir) = managed_zsh_adapter_session_dir(Path::new(value.trim()), state_dir) {
+                candidate_dir = Some(dir);
+                break;
+            }
+        }
+    }
+    if candidate_dir.is_none() {
+        for (key, value) in raw_env {
+            if key == SESSION_ID_ENV {
+                let name = value.trim();
+                if !name.is_empty()
+                    && !name.contains('/')
+                    && !name.contains('\\')
+                    && name != "."
+                    && name != ".."
+                {
+                    let dir = state_dir.join(name);
+                    if dir.is_dir() {
+                        candidate_dir = Some(dir);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let Some(session_dir) = candidate_dir else {
+        return;
+    };
+    let binding_path = session_dir.join("binding.json");
+    let Ok(meta) = std::fs::symlink_metadata(&binding_path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(&binding_path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_slice::<ParentBindingKeys>(&bytes) else {
+        return;
+    };
+    for (key, pre_binding) in &parsed.baseline {
+        if is_never_forwarded_inherited_key(key) {
+            sanitized_env.remove(key);
+            continue;
+        }
+        match pre_binding {
+            Some(clean_value) => {
+                sanitized_env.insert(key.clone(), clean_value.clone());
+            }
+            None => {
+                sanitized_env.remove(key);
+            }
+        }
+    }
+    for key in parsed.provenance.keys() {
+        if !parsed.baseline.contains_key(key) {
+            sanitized_env.remove(key);
+        }
+    }
 }
 
 fn resolve_zsh_provenance(
@@ -1062,7 +1156,7 @@ fn now_secs() -> u64 {
 
 /// Result of composing one Session's pre-binding and final launch environment.
 #[derive(Debug, Clone)]
-pub(crate) struct AssembledSessionEnvironment {
+pub struct AssembledSessionEnvironment {
     /// Pre-binding values (sanitized Agent baseline + image defaults +
     /// composed `PATH`) for every key in the Session Binding overlay.
     /// Used directly as `StoredBinding.baseline` — no second `std::env` read.
@@ -1091,7 +1185,7 @@ pub(crate) struct AssembledSessionEnvironment {
 /// 7. Typed pre-start extension derived ENV (validated against final selection)
 /// 8. Reserved RuntimeControls (adapter, tmux/Session identity, creation fence,
 ///    Claude binding, Sandbox prepared env) — always last, never overridable.
-pub(crate) fn assemble_session_environment(
+pub fn assemble_session_environment(
     baseline: &AgentEnvironmentBaseline,
     image: &nession_sandbox::ImageRuntimeEnvironment,
     plugin_defaults: &[(String, String)],
