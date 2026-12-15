@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "6bd9960c4c17a7ae57fb6779289a56547f96dfb63bed65b1475eb9930497cbf8",
+  "run_id": 49622176231,
+  "run_attempt": 1,
+  "issue": 4904,
+  "criterion": "SC-05",
+  "criterion_text": "Shell and target contract: compare real Bash/Zsh native control vs adapter startup (login/interactive/noninteractive/logout, dynamic ZDOTDIR, nested shells/hooks, prompt sync). Verify target HOME and mapping using canonical Sandbox owner and create path for mapped/unmapped/missing cases; no Native downgrade. Use existing authorized Sandbox lane only if actual namespace enforcement is claimed; otherwise explicitly bound proof to mapping/launch contract. Cover macOS and Linux where supported.",
+  "stage": "post-merge",
+  "target_sha": "e42774d808a73e68de5cf8cb28f8debf5ad0dd63",
+  "contract_sha256": "cdf786fd82fea0ad37b0b03a8b57f9c531255777b4afef5b1eeca2bfecb357de",
+  "case_revision": "e42774d808a73e68de5cf8cb28f8debf5ad0dd63",
+  "case_tree_sha": "5588d6e5e54ed2a86f4f5af47737f93a6095a643",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T20:11:40.092Z",
+  "finished_at": "2026-12-15T20:14:01.577Z",
+  "duration_ms": 141483,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real Bash/Zsh native parity against live nession-agent adapters and canonical Sandbox mapping contract verified",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "post-merge e42774d808a73e68de5cf8cb28f8debf5ad0dd63 (zsh 5.9 (x86_64-apple-darwin24.0); GNU bash, version 3.2.57(1)-release (x86_64-apple-darwin24); tmux 3.8): live nession-server + nession-agent verified native Zsh dynamic ZDOTDIR startup/logout phases matched Agent-generated adapter once each with __nession_env_sync precmd hook and nested zsh -c intact, live Bash session applied profile sync, and nession-sandbox policy tests verified target HOME/PATH mapping and fail-closed contract without Native downgrade"
+        }
+      ],
+      "duration_ms": 120214,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49622176231,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e42774d808a73e68de5cf8cb28f8debf5ad0dd63",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49622176231",
+    "record_path": "runs/2026-12-15/49622176231-1/4904/SC-05.json",
+    "source_result_sha256": "62503419bbd7a1c341bd9af10b5056490f945f18fa69b5154ef94756bc730b6c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49622176231-1",
+    "sha256": "62503419bbd7a1c341bd9af10b5056490f945f18fa69b5154ef94756bc730b6c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49622176231",
+    "durability": "time-limited; object archival not configured"
+  }
+}
