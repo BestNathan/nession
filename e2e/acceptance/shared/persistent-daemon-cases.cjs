@@ -60,8 +60,19 @@ async function launchOld(f, children, config = f.config, record = f.state) {
   const child = spawnBinary(f.old, [f.role, 'start', '--foreground', '--config', config,
     '--pid-file', record], f.env);
   children.push(child);
-  await waitFor(() => fs.existsSync(record) && readIdentity(record).pid === child.pid,
-    12000, 'old daemon PID record');
+  try {
+    await waitFor(() => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error('legacy child exited before publishing its record');
+      }
+      return fs.existsSync(record) && readIdentity(record).pid === child.pid;
+    }, 12000, 'old daemon PID record');
+  } catch (error) {
+    const diagnostic = (child.errors || child.output).trim().slice(-1400);
+    throw new Error(`${f.role} v${OLD_RELEASE} startup: ${error.message} ` +
+      `(exit=${child.exitCode}, signal=${child.signalCode})` +
+      (diagnostic ? '\n' + diagnostic : ''), { cause: error });
+  }
   assert.equal(readIdentity(record).release_version, OLD_RELEASE);
   return child;
 }
