@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a6c5fe3d7816ddfdfbca3ce759431720e30161534f2a07d1cf27b97f189a97fb",
+  "run_id": 49522376777,
+  "run_attempt": 1,
+  "issue": 5312,
+  "criterion": "SC-05",
+  "criterion_text": ": Only latest valid measurement and latest attempt metadata per metric key are retained; the snapshot survives artifact expiry. Verify bounded newest-first discovery, idempotence, CAS contention, monotonic replacement and dropped-wake recovery. No per-run evidence archive, ingestion cursor or historical backfill; no rewrite of unrelated existing history.",
+  "stage": "post-merge",
+  "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "contract_sha256": "9b358b863144bea3934d5179fd213b60cd265b6f61faab62a4e758f2c55add7d",
+  "case_revision": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "case_tree_sha": "90ee7f8d00deda818d122eb248ba562f8345fbb8",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T10:51:36.915Z",
+  "finished_at": "2026-12-15T10:51:47.971Z",
+  "duration_ms": 11056,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Target 716db3c64de1 deterministic fixtures and live metrics projection 9a23e980bb4c prove latest-only retention, discovery/CAS idempotence and monotonic replacement without an evidence archive or history rewrite.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target scripts/generate-repo-metrics.mjs executed its deterministic projection/CAS reconcile fixtures against /home/runner/work/nession/nession/workspace and passed"
+        },
+        {
+          "type": "runtime",
+          "value": "target scripts/repository-health-latest.mjs executed its deterministic bounded discovery fixtures against /home/runner/work/nession/nession/workspace and passed"
+        },
+        {
+          "type": "runtime",
+          "value": "target scripts/run-store-cas-push-selftest.mjs executed its deterministic generic CAS store fixtures against /home/runner/work/nession/nession/workspace and passed"
+        },
+        {
+          "type": "runtime",
+          "value": "target scripts/run-store-integrity-selftest.mjs executed its deterministic projection integrity paths fixtures against /home/runner/work/nession/nession/workspace and passed"
+        },
+        {
+          "type": "runtime",
+          "value": "target 716db3c64de1161d870f3258c8f97878373f3c1b verified against public BestNathan/nession metrics branch head 2ce3d2c72f85a56f9b1afbd9041c17d03cacef05: latest projection commit 9a23e980bb4ca1db7bd51eb3a84b4406f373f8ce (linear parent f0c1f9864f2087770221bce6ecd00d8d9c018040, files metrics.json,repo-metrics-dark.svg,repo-metrics-light.svg)"
+        },
+        {
+          "type": "runtime",
+          "value": "schema 3 snapshot generated 2026-12-15T05:03:04.100Z for main ee91955f9cd424471edcef8f1c0e03bc90e800b6 retains exactly 5/7 complete samples and 7/7 latest-attempt records; per-key status {\"rust-test-unit\":\"stale@9726e28103d8#run49461866894\",\"rust-test-integration\":\"unavailable#latestsuccess\",\"rust-coverage\":\"stale@9726e28103d8#run49461866894\",\"web-test-unit\":\"stale@9726e28103d8#run49461866894\",\"web-test-integration\":\"stale@9726e28103d8#run49461866894\",\"web-coverage\":\"stale@3d55ab903897#run48803520106\",\"e2e-playwright\":\"unavailable#latestsuccess\"}"
+        },
+        {
+          "type": "runtime",
+          "value": "previous snapshot at f0c1f9864f2087770221bce6ecd00d8d9c018040 was generated 2026-12-14T06:26:46.507Z; no per-run archive/ingestion-cursor path was added and no unrelated metrics-branch history was rewritten"
+        }
+      ],
+      "duration_ms": 5101,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49522376777,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49522376777",
+    "record_path": "runs/2026-12-15/49522376777-1/5312/SC-05.json",
+    "source_result_sha256": "efa43bd4df9a4c6d5ee9e85380356cfe82a1d365dcaef4ba972b1e9912ef1b88"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49522376777-1",
+    "sha256": "efa43bd4df9a4c6d5ee9e85380356cfe82a1d365dcaef4ba972b1e9912ef1b88",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49522376777",
+    "durability": "time-limited; object archival not configured"
+  }
+}

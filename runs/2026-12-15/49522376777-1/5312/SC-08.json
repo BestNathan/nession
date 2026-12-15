@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "cc7db3b770ba0cf5eaf8ad9875f1b67080c22755b95a8ceb13bcfa505fe7efd4",
+  "run_id": 49522376777,
+  "run_attempt": 1,
+  "issue": 5312,
+  "criterion": "SC-08",
+  "criterion_text": ": Actual owner replay produces verified metrics branch write/readback and public Pages/SVG evidence with source links; observe a real scheduled run and report scheduling gaps separately. Capture run IDs, commit SHA, receipt and before/after freshness; no claim of success based only on local fixtures.",
+  "stage": "post-merge",
+  "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "contract_sha256": "9b358b863144bea3934d5179fd213b60cd265b6f61faab62a4e758f2c55add7d",
+  "case_revision": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "case_tree_sha": "73bb71839ba22b66c29eb18ce524413914fd5336",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T10:51:47.971Z",
+  "finished_at": "2026-12-15T10:51:54.931Z",
+  "duration_ms": 6960,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "no successful owner replay workflow_run Metrics run after target 716db3c64de1 yet",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target scripts/metrics-replay-source.mjs re-ran owner/exact-SHA/actor/attempt/trigger/fallback authorization fixtures and passed"
+        }
+      ],
+      "duration_ms": 1066,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49522376777,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49522376777",
+    "record_path": "runs/2026-12-15/49522376777-1/5312/SC-08.json",
+    "source_result_sha256": "bba5c6b2a1f0787dea29a7d7d34a1122f1db9be4a8d0c6c94aba02d3c6a099ef"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49522376777-1",
+    "sha256": "bba5c6b2a1f0787dea29a7d7d34a1122f1db9be4a8d0c6c94aba02d3c6a099ef",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49522376777",
+    "durability": "time-limited; object archival not configured"
+  }
+}
