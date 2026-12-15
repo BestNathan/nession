@@ -208,6 +208,10 @@ write_issue_environment() {
   [[ "$(git ls-remote origin refs/heads/gitops | cut -f1)" == "$head" ]] ||
     { echo "GitOps state advanced before Issue environment readback" >&2; return 1; }
   jq --arg revision "$head" '. + {gitops_revision:$revision}' "$transaction" > "$output"
+  if [[ "$operation" == release-proof && -n "$receipt" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '\nRelease receipt `%s` is durable at GitOps `%s`. After Argo observes manifest removal, run the authorized Job reclamation readback.\n' \
+      "$receipt" "$head" >> "$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 if [[ "${1:-}" == --issue-environment ]]; then
