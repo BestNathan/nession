@@ -524,6 +524,40 @@ ok(() => {
   ]) {
     assert.deepEqual(nativeManagerEnvironment({ ...request, ...override }, host, 'darwin'), {});
   }
+  const installerRequest = {
+    issueNumber: 5178, criterion: 'SC-05', stage: 'staging', targetSha,
+    verifierLane: 'standard', verifierType: 'runtime',
+  };
+  const installerHost = {
+    ...host,
+    GITHUB_REF: 'refs/heads/staging',
+    GITHUB_WORKFLOW_REF: 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/staging',
+  };
+  assert.deepEqual(nativeManagerEnvironment(installerRequest, installerHost, 'darwin'), {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1', GITHUB_ACTIONS: 'true',
+    RUNNER_TEMP: '/runner/tmp', NESSION_ACCEPTANCE_MANAGER_HOME: '/runner/home',
+  });
+  const installerLinux = nativeManagerEnvironment(installerRequest, installerHost, 'linux');
+  assert.equal(installerLinux.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1001/bus');
+  assert.equal(installerLinux.GH_TOKEN, undefined);
+  assert.equal(installerLinux.HOME, undefined);
+  for (const override of [
+    { GITHUB_REF: 'refs/heads/main' },
+    { GITHUB_WORKFLOW_REF: 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/unowned/bus' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment(installerRequest, { ...installerHost, ...override }, 'linux'), {});
+  }
+  for (const override of [
+    { issueNumber: 5086 }, { criterion: 'SC-03' }, { stage: 'post-merge' },
+    { verifierLane: 'live-cli' }, { verifierType: 'browser' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment({ ...installerRequest, ...override }, installerHost, 'darwin'), {});
+  }
 });
 
 ok(() => {

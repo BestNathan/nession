@@ -5,12 +5,20 @@ import path from 'node:path';
 export function nativeManagerEnvironment({
   issueNumber, criterion, stage, targetSha, verifierLane, verifierType,
 }, host = process.env, platform = process.platform) {
-  if (issueNumber !== 5086 || criterion !== 'SC-05' || stage !== 'post-merge' ||
+  const authorized = (
+    issueNumber === 5086 && criterion === 'SC-05' && stage === 'post-merge' &&
+    host.GITHUB_REF === 'refs/heads/main' &&
+    host.GITHUB_WORKFLOW_REF === 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main'
+  ) || (
+    issueNumber === 5178 && criterion === 'SC-05' && stage === 'staging' &&
+    host.GITHUB_REF === 'refs/heads/staging' &&
+    host.GITHUB_WORKFLOW_REF === 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/staging'
+  );
+  if (!authorized ||
       verifierLane !== 'standard' || verifierType !== 'runtime' ||
       host.NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER !== '1' ||
       host.GITHUB_ACTIONS !== 'true' || host.GITHUB_EVENT_NAME !== 'push' ||
-      host.GITHUB_REF !== 'refs/heads/main' || host.RUNNER_ENVIRONMENT !== 'github-hosted' ||
-      host.GITHUB_WORKFLOW_REF !== 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main' ||
+      host.RUNNER_ENVIRONMENT !== 'github-hosted' ||
       !/^[0-9a-f]{40}$/.test(targetSha) || host.GITHUB_SHA !== targetSha ||
       !path.isAbsolute(host.RUNNER_TEMP || '') || !path.isAbsolute(host.HOME || '') ||
       !['linux', 'darwin'].includes(platform)) {
