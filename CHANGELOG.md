@@ -1548,3 +1548,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the terminal release Job reclamation boundary and native GitOps retirement evidence
 - Source: https://github.com/BestNathan/nession/issues/5342
+
+## 2026-12-15T06:01:00Z | update | Nession runtime directories and daemon process state ownership
+- Path: topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, security, storage
+- Reason: Record the persistent Darwin default, installation anchor and native instance discovery.
+- Source: https://github.com/BestNathan/nession/issues/5086
+
+## 2026-12-15T06:01:00Z | update | Nession CLI release versioning and single-active daemons
+- Path: topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, release, storage
+- Reason: Record lifecycle v2, ordered transitional locks and the service-aware installer boundary.
+- Source: https://github.com/BestNathan/nession/issues/5086

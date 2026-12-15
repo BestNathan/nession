@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "cli", "lifecycle", "process", "release", "storage"]
 status: verified
 created_at: 2026-11-10T15:06:36Z
-updated_at: 2026-11-30T14:47:07Z
-sources: ["https://github.com/BestNathan/nession/issues/3173", "https://github.com/BestNathan/nession/pull/3214", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/release_config.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/policy.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/commands/version/recover.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/pull/4616", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/cli-logs.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/local_logs/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/4660", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4791", "https://github.com/BestNathan/nession/pull/4792", "https://github.com/BestNathan/nession/blob/e6d6db53268abdc4572ace5796151a57e1ba5bbd/docs/architecture/cli-connection-profiles.md"]
+updated_at: 2026-12-15T06:01:00Z
+sources: ["https://github.com/BestNathan/nession/issues/3173", "https://github.com/BestNathan/nession/pull/3214", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/release_config.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/policy.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/commands/version/recover.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/pull/4616", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/cli-logs.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/local_logs/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/4660", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4791", "https://github.com/BestNathan/nession/pull/4792", "https://github.com/BestNathan/nession/blob/e6d6db53268abdc4572ace5796151a57e1ba5bbd/docs/architecture/cli-connection-profiles.md", "https://github.com/BestNathan/nession/issues/5086", "https://github.com/BestNathan/nession/blob/baeaa4c25a2fd2fbc44c5d466f848c9193dc38c4/docs/architecture/cli-release-versioning.md"]
 ---
 
 # Nession CLI release versioning and single-active daemons
@@ -32,8 +32,9 @@ Upgrading Current retains them in place; an archive under
 with that directory as its `NESSION_HOME`. This supersedes the earlier rule
 (#3173/#3232) that an upgrade moves config/state into the archive and the new
 Current starts from built-in defaults; single-active, archive isolation and
-transaction recovery still hold. PID/readiness state stays in the shared OS
-runtime directory owned by [Nession runtime directories and daemon process state ownership](nession-runtime-directories-and-daemon-process-state-ownership.md), so every release observes the same live process.
+transaction recovery still hold. PID and readiness records stay in the
+installation-scoped paths owned by [Nession runtime directories and daemon process state ownership](nession-runtime-directories-and-daemon-process-state-ownership.md).
+Supported cross-release invocations can observe the same live process.
 
 ## Install and archive
 
@@ -282,33 +283,41 @@ and bounded startup diagnostics are owned by
 
 Before `agent|server start|restart|status|stop` is dispatched to an archived
 release, the dispatcher runs `<archive>/bin/nession --lifecycle-contract`. A
-contract-aware release prints `nession-lifecycle-v1 <its release>`; both the
+contract-aware release prints `nession-lifecycle-v2 <its release>`; both the
 token and the release named by the archive directory must match. Releases that
-predate the shared lock, PID identity and single-active gate — or mislabeled
-archives — are refused with a migration hint. Other archived commands still run.
+lack the current cross-release lifecycle contract, including older contract
+versions and mislabeled archives, are refused with a migration hint. Other archived commands still run.
 Only a complete (three-binary) archive is dispatched at all.
 
 ## Lifecycle
 
-- `start` is idempotent: a live component is reported with its PID and release
-  and left alone, even when the selected release differs.
-- `restart` is the only command that replaces a running process; it stops the
-  verified identity, waits for exit, starts the selected release and waits for
-  READY.
-- A peer component running another release (or one that recorded no release) is
-  refused as a mixed-release environment. Nession never restarts the other
-  component implicitly.
-- An advisory `lifecycle.lock` in the shared runtime directory serialises
-  start/stop/restart and Current-replacing installs across releases. Stop and
-  restart still use `pid + started_at + kind` ownership and never signal a
-  reused PID.
-- The process identity records the writing release; that is what Running
-  reports and what the mixed-release check compares.
-- Stop re-reads the recorded identity immediately before the timeout escalates
-  to SIGKILL. The start field is compared exactly (a rewritten record is not the
-  same instance, even if the pid matches), and the OS tolerance still applies in
-  the ownership read. A changed/reused/unreadable identity is never signalled;
-  the ordinary timeout still force-kills the recorded instance.
+Start reports a verified running instance without replacing it. Restart
+validates the replacement configuration and intended listener, stops the
+verified instance and waits for serving readiness in background mode. An
+unresolved peer or a peer on an incompatible release blocks a new start.
+
+Lifecycle commands acquire installation and runtime locks, plus the historical
+Darwin lock for default-path macOS invocations. They order all locks by
+device and inode and take aliased inodes once. Independently launched
+historical binaries with arbitrary runtime overrides are outside this
+coordination contract. Process-record and native-instance safety are owned by
+[Nession runtime directories and daemon process state ownership](nession-runtime-directories-and-daemon-process-state-ownership.md).
+
+### Installer boundary
+
+The #5086 transaction acquires `LifecycleLock` and observes both roles with
+`discovery::observe_installation`. A verified Running observation reports the
+instance, selected state path and supervision status. Missing records can be
+recovered without a known release or replayable configuration. Ambiguous
+ownership fails closed. The landed #5086 installer requires both roles stopped
+before snapshot and Current replacement.
+
+`terminate::stop_instance` gives a service-aware caller bounded graceful
+termination for a proven unmanaged instance. The caller observes
+both roles again and checks listener release. The #5178 installer owns consent,
+restart recipes, readiness and rollback. Manager-owned launches require a
+validated manager recipe before service-aware replacement. A PID record alone
+proves neither a replayable launch nor service readiness.
 
 ## State and limits
 
@@ -318,8 +327,8 @@ originals. The Server DB schema evolves through the Server's own migrations at
 startup — there is no implicit database downgrade. An archived release
 selected later uses its own snapshotted configuration/state through its version
 home (only when the coverage gate proves it safe), while process discovery
-still uses the shared runtime directory. tmux Sessions live on the Agent's
-socket under the stable home and survive an upgrade; their instance metadata is
+still uses the installation anchor and its runtime paths. tmux Sessions live
+on the Agent's socket under the stable home and survive an upgrade; their instance metadata is
 retained at Current and snapshotted into the archive. A Session is reattached
 only when instance and execution ownership are compatible; an incompatible
 owner blocks recovery explicitly rather than recreating or silently taking
