@@ -1,0 +1,101 @@
+'use strict';
+
+// Consumes independent observations from a disposable native fixture. The
+// trusted caller must supply the Run/Attempt, SHA, and artifact identities.
+// This module neither admits a run nor invokes the installer or launchctl.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+function processInstance(instance) {
+  assert.ok(Number.isSafeInteger(instance.pid) && instance.pid > 1, 'invalid PID');
+  assert.ok(typeof instance.boot === 'string' && instance.boot.length > 0, 'missing boot identity');
+  assert.match(instance.start, /^[1-9][0-9]*$/, 'missing native start identity');
+  assert.ok(Number.isSafeInteger(instance.pgid) && instance.pgid > 1, 'invalid process group');
+}
+
+function serving(sample, release) {
+  assert.equal(sample.jobs.length, 1, 'expected a unique loaded job');
+  const [job] = sample.jobs;
+  processInstance(sample.agent);
+  assert.ok(path.isAbsolute(job.statePath || ''), 'missing absolute manager state pin');
+  assert.deepEqual(job.instance, sample.agent, 'launchd and the native process disagree');
+  assert.equal(job.registrationPath, sample.registration.path, 'wrong loaded registration');
+  assert.deepEqual(sample.listenerOwners, [sample.agent], 'expected one owning listener');
+  assert.deepEqual(sample.current, release, 'wrong Current release or executable digest');
+  assert.equal(job.executableSha256, release.executableSha256, 'wrong loaded executable');
+  assert.equal(sample.servingRelease, release.version, 'wrong serving release');
+  return job;
+}
+
+function preserved(baseline, sample) {
+  assert.deepEqual(sample.registration, baseline.registration, 'registration or enablement changed');
+  assert.deepEqual(sample.tmux, baseline.tmux, 'tmux server, pane, or sentinel changed');
+  assert.equal(sample.configSha256, baseline.configSha256, 'configuration changed');
+  assert.equal(sample.stateSha256, baseline.stateSha256, 'identity or credential state changed');
+}
+
+function verifyInstallerLaunchdEvidence(expected, observed) {
+  assert.match(expected.source.sha, /^[a-f0-9]{40}$/);
+  assert.equal(expected.source.platform, 'darwin');
+  for (const id of [expected.source.run, expected.source.attempt, expected.uid]) {
+    assert.ok(Number.isSafeInteger(id) && id > 0, 'missing trusted run, attempt, or UID');
+  }
+  assert.deepEqual(observed.source, expected.source, 'wrong source, platform, run or attempt');
+  assert.notEqual(expected.current.version, expected.candidate.version, 'expected cross-release install');
+  assert.notEqual(expected.current.executableSha256, expected.candidate.executableSha256);
+  for (const release of [expected.current, expected.candidate]) {
+    assert.match(release.executableSha256, /^[a-f0-9]{64}$/);
+  }
+
+  const target = `gui/${expected.uid}/com.nession.agent`;
+  assert.ok(path.isAbsolute(expected.registrationPath || ''), 'missing trusted registration path');
+  assert.ok(path.isAbsolute(expected.statePath || ''), 'missing trusted state pin');
+  for (const scenario of ['upgrade', 'rollback']) {
+    const { before, quiesced, after, result } = observed[scenario];
+    assert.ok(Number.isSafeInteger(before.sequence) && Number.isSafeInteger(quiesced.sequence) &&
+      Number.isSafeInteger(after.sequence) && before.sequence < quiesced.sequence &&
+      quiesced.sequence < after.sequence, 'observations are out of order');
+    assert.equal(result.installerSha256, expected.candidate.executableSha256, 'wrong installer binary');
+    const initial = serving(before, expected.current);
+    assert.equal(initial.target, target, 'wrong launchd domain or label');
+    assert.equal(initial.registrationPath, expected.registrationPath, 'registration outside the fixture');
+    assert.equal(initial.statePath, expected.statePath, 'state pin outside the fixture');
+    assert.equal(before.tmux.createdThroughAgent, true, 'pane must originate through the Agent');
+    for (const instance of [before.tmux.server, before.tmux.pane]) {
+      processInstance(instance);
+      assert.equal(instance.boot, before.agent.boot);
+      assert.notEqual(instance.pgid, before.agent.pgid, 'tmux shares the Agent launchd process group');
+    }
+    for (const digest of [before.registration.sha256, before.configSha256,
+      before.stateSha256, before.tmux.sentinelSha256]) {
+      assert.match(digest, /^[a-f0-9]{64}$/);
+    }
+    assert.ok(['default', 'enabled'].includes(before.registration.enablement), 'unverified enablement');
+    assert.equal(before.journal, null, 'unexpected pending transaction at baseline');
+
+    preserved(before, quiesced);
+    assert.deepEqual(quiesced.jobs, [], 'job is still loaded or respawned');
+    assert.deepEqual(quiesced.listenerOwners, [], 'listener is still owned');
+    assert.equal(quiesced.originalInstanceAlive, false, 'original process instance survived');
+    assert.equal(quiesced.listenerRebindSucceeded, true, 'listener did not release');
+    assert.deepEqual(quiesced.current, expected.current, 'Current changed before quiescence');
+    assert.equal(quiesced.journal.phase, 'staging', 'expected pre-publication journal');
+    assert.equal(quiesced.journal.managerTarget, target, 'journal bound a different job');
+    assert.equal(quiesced.journal.agentStep, 'stopped', 'manager stop was not durably recorded');
+
+    const rollback = scenario === 'rollback';
+    const final = serving(after, rollback ? expected.current : expected.candidate);
+    assert.equal(final.target, target, 'manager target changed during restoration');
+    assert.equal(final.statePath, initial.statePath, 'manager state pin changed');
+    assert.equal(after.agent.boot, before.agent.boot);
+    assert.notDeepEqual(after.agent, before.agent, 'expected a different native instance');
+    assert.notEqual(after.agent.start, before.agent.start, 'process group alone cannot prove restart');
+    assert.equal(after.journal, null, 'transaction remained pending');
+    preserved(before, after);
+    assert.equal(result.receiptCount, 1, 'expected exactly one authoritative outcome');
+    assert.equal(result.outcome, rollback ? 'rolled-back' : 'committed');
+    assert.equal(result.abortAfter, rollback ? 'service-stopped' : null);
+  }
+}
+
+module.exports = { verifyInstallerLaunchdEvidence };

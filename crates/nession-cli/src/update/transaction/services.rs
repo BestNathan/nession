@@ -524,8 +524,10 @@ pub(in crate::update) async fn replace(
                     .await?
                     .context("planned daemon exited before stop")?;
                 ensure!(
-                    role.recipe.identity.matches(&running.identity),
-                    "planned daemon instance changed"
+                    role.recipe.identity.matches(&running.identity)
+                        && running.managed == role.manager.is_some()
+                        && running.state_path == role.state_path,
+                    "planned daemon instance, supervisor, or state path changed before stop"
                 );
                 role_at_mut(&mut journal, index)?.step = Step::StopIssued;
                 super::write_journal(&path, &journal)?;

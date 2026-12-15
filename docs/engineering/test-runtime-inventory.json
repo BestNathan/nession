@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2117,
+    "entries": 2118,
     "references": 1303,
     "unresolved": 0
   },
@@ -8062,6 +8062,11 @@
     },
     {
       "file": "e2e/acceptance/cases/845/SC-16/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/shared/installer-launchd-evidence.test.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
