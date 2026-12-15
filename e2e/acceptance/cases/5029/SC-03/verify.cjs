@@ -317,7 +317,7 @@ async function discoverSlotWitness(options = {}) {
     'the slot witness has no observation time');
   if (ordered.length > 1 &&
       ordered[0].stored.item.observed_at === ordered[1].stored.item.observed_at &&
-      ordered[0].stored.item.execution_id !== ordered[1].stored.item.execution_id) {
+      ordered[0].stored.execution_id !== ordered[1].stored.execution_id) {
     throw new Error('the slot witness is ambiguous at one observation time');
   }
   return ordered[0];
@@ -349,7 +349,7 @@ async function verifySlot(target, evidence, options = {}) {
   assert.equal(item.environment_id, SLOT_ENVIRONMENT,
     'the discovered witness belongs to a different environment');
   gitopsRevisionOf(witness);
-  assert.match(String(item.execution_id || ''), EXECUTION);
+  assert.match(String(witness.stored.execution_id || ''), EXECUTION);
   evidence.push({
     type: 'runtime',
     value: 'independent staging-01 slot Issue ' + slot.issue_number +
