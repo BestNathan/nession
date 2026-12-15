@@ -481,7 +481,9 @@ jobs:
       - name: Build Rust runtime
         id: runtime-build
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
-        run: cd workspace && cargo build -p nession-server -p nession-agent -p nession-cli
+        # Installer Cases hash and extract ~300 MB binaries synchronously;
+        # optimize those codecs while keeping Cargo's dev build semantics.
+        run: cd workspace && cargo build --config profile.dev.package.sha2.opt-level=3 --config profile.dev.package.miniz_oxide.opt-level=3 --config profile.dev.package.flate2.opt-level=3 --config profile.dev.package.tar.opt-level=3 -p nession-server -p nession-agent -p nession-cli
 
       - name: Verify dual-native evidence combiner
         if: steps.select.outputs.both_count != '0'
@@ -951,7 +953,9 @@ jobs:
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'
-        run: cd workspace && cargo build -p nession-server -p nession-agent -p nession-cli
+        # Must match the installer fixture's Cargo profile overrides so its
+        # seeded candidate target reuses dependency artifacts.
+        run: cd workspace && cargo build --config profile.dev.package.sha2.opt-level=3 --config profile.dev.package.miniz_oxide.opt-level=3 --config profile.dev.package.flate2.opt-level=3 --config profile.dev.package.tar.opt-level=3 -p nession-server -p nession-agent -p nession-cli
 
       - name: Authorize isolated native launchd Case
         if: >-
