@@ -282,39 +282,53 @@ pub async fn run(
             .with_agent_id(agent_id.clone());
         // Binding state has to outlive this process: a tmux Session does, and
         // the Agent must still know a managed key's base value after a
-        // restart. The directory is created here, where the Agent's state
-        // directories come into existence, and secured by the manager on first
-        // write.
-        if let Ok(state_dir) = nession_common::paths::agent_env_bindings_dir() {
-            if let Err(e) = std::fs::create_dir_all(&state_dir) {
-                tracing::warn!(
-                    "could not create env binding state dir {}: {e}",
-                    state_dir.display()
-                );
-            } else {
-                // Build one immutable Agent environment baseline per startup
-                // generation (#4800), after Agent identity and state root
-                // resolution and before accepting Session creates.
-                let baseline =
-                    Arc::new(crate::tmux::env_baseline::AgentEnvironmentBaseline::build(
-                        crate::tmux::env_baseline::BaselineInputs {
-                            agent_id: agent_id.clone(),
-                            config_scope: crate::tmux::env_baseline::agent_config_scope(
-                                &config_path,
-                                &state_dir,
-                            ),
-                            state_dir: state_dir.clone(),
-                            record_path: nession_common::paths::agent_env_baseline_path().ok(),
-                            config: config.session_env.clone(),
-                            raw_env: std::env::vars().collect(),
-                        },
-                    ));
-                baseline.log_startup_warning();
-                mgr = mgr
-                    .with_env_state_dir(state_dir)
-                    .with_env_baseline(baseline);
-            }
+        // restart. The canonical AgentEnvironmentBaseline is ALWAYS built with
+        // explicit Agent identity/config regardless of durable dir health
+        // (#4904 F05); if durable persistence is unavailable, record_path stays
+        // None and Session binding mutations fail closed rather than silently
+        // treating a temp dir as durable.
+        let (env_state_dir_for_baseline, env_dir_ready) =
+            match nession_common::paths::agent_env_bindings_dir() {
+                Ok(state_dir) => match std::fs::create_dir_all(&state_dir) {
+                    Ok(()) => (state_dir, true),
+                    Err(e) => {
+                        tracing::warn!(
+                            "could not create env binding state dir {}: {e}",
+                            state_dir.display()
+                        );
+                        (state_dir, false)
+                    }
+                },
+                Err(e) => {
+                    tracing::warn!("could not resolve env binding state dir: {e:#}");
+                    (
+                        std::path::PathBuf::from(".nession/agent/env-bindings"),
+                        false,
+                    )
+                }
+            };
+        let baseline = Arc::new(crate::tmux::env_baseline::AgentEnvironmentBaseline::build(
+            crate::tmux::env_baseline::BaselineInputs {
+                agent_id: agent_id.clone(),
+                config_scope: crate::tmux::env_baseline::agent_config_scope(
+                    &config_path,
+                    &env_state_dir_for_baseline,
+                ),
+                state_dir: env_state_dir_for_baseline.clone(),
+                record_path: if env_dir_ready {
+                    nession_common::paths::agent_env_baseline_path().ok()
+                } else {
+                    None
+                },
+                config: config.session_env.clone(),
+                raw_env: std::env::vars().collect(),
+            },
+        ));
+        baseline.log_startup_warning();
+        if env_dir_ready {
+            mgr = mgr.with_env_state_dir(env_state_dir_for_baseline);
         }
+        mgr = mgr.with_env_baseline(baseline);
         // The effective-environment observation never reveals a value unless
         // the operator named that exact key here (#4711).
         mgr = mgr.with_env_value_allowlist(config.session_env.value_allowlist.clone());

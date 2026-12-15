@@ -573,6 +573,42 @@ impl SessionManager {
         self
     }
 
+    /// Create a `SessionManager` bound from construction to an explicit private
+    /// [`cmd::TmuxCmd`] without consulting the process-wide global tmux socket.
+    pub fn for_tmux_cmd(tmux_cmd: cmd::TmuxCmd) -> Self {
+        static NEXT_STATE_DIR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT_STATE_DIR.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut env = EnvManager::new(
+            std::env::temp_dir().join(format!("nession-env-bindings-{}-{id}", std::process::id())),
+        );
+        env.with_tmux(crate::tmux::ops::TmuxDep::injected(tmux_cmd.clone()));
+        Self {
+            env,
+            cmd: tmux_cmd,
+            list_timeout: TMUX_LIST_TIMEOUT,
+            kill_timeout: TMUX_KILL_TIMEOUT,
+            create_timeout: TMUX_CREATE_TIMEOUT,
+            memory_threshold_percent: None,
+            sandbox: None,
+            workspaces: None,
+            image_mounts: None,
+            server_url: String::new(),
+            server_auth_token: nession_common::SecretString::new(String::new()),
+            agent_id: String::new(),
+            extensions: Arc::new(std::sync::OnceLock::new()),
+        }
+    }
+
+    /// Bind this `SessionManager` and its `EnvManager` to an explicit private
+    /// [`cmd::TmuxCmd`] (for isolated private tmux sockets or failure-injection
+    /// harnesses without touching the process-wide socket).
+    pub fn with_tmux(mut self, tmux_cmd: cmd::TmuxCmd) -> Self {
+        self.env
+            .with_tmux(crate::tmux::ops::TmuxDep::injected(tmux_cmd.clone()));
+        self.cmd = tmux_cmd;
+        self
+    }
+
     /// State the inherited zsh selection used by this manager's env
     /// operations.
     ///
@@ -1015,6 +1051,7 @@ impl SessionManager {
             None,
             None,
             None,
+            None,
         )
         .await
         .map(|_| ())
@@ -1050,6 +1087,36 @@ impl SessionManager {
             None,
             None,
             None,
+            None,
+        )
+        .await
+    }
+
+    /// Create a Session through the canonical `create_session_inner` owner with
+    /// an explicit prepared [`nession_sandbox::ImageRuntimeEnvironment`]
+    /// (#4904 SC-06).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_with_prepared_image_env(
+        &self,
+        name: &str,
+        width: u16,
+        height: u16,
+        working_dir: &str,
+        binding: Option<SessionBindingInput<'_>>,
+        prepared_image_env: nession_sandbox::ImageRuntimeEnvironment,
+    ) -> Result<SessionCreateOutcome> {
+        self.create_session_inner(
+            name,
+            width,
+            height,
+            working_dir,
+            &[],
+            binding,
+            None,
+            None,
+            None,
+            None,
+            Some(prepared_image_env),
         )
         .await
     }
@@ -1089,6 +1156,7 @@ impl SessionManager {
             None,
             initial_metadata,
             parent,
+            None,
         )
         .await
     }
@@ -1125,6 +1193,7 @@ impl SessionManager {
             Some(sandbox_working_dir),
             initial_metadata,
             parent,
+            None,
         )
         .await
     }
@@ -1142,6 +1211,7 @@ impl SessionManager {
         sandbox_working_dir: Option<&str>,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
         parent: Option<&SessionRef>,
+        prepared_image_env: Option<nession_sandbox::ImageRuntimeEnvironment>,
     ) -> Result<SessionCreateOutcome> {
         // Creation-time name policy (#4614). Read, attach, kill and metadata
         // routes keep accepting names created before this policy; only a new
@@ -1222,6 +1292,7 @@ impl SessionManager {
                 &progress,
                 initial_metadata,
                 parent,
+                prepared_image_env,
             )
             .await
         };
@@ -1276,6 +1347,7 @@ impl SessionManager {
         progress: &CreateProgress,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
         parent: Option<&SessionRef>,
+        prepared_image_env: Option<nession_sandbox::ImageRuntimeEnvironment>,
     ) -> Result<SessionCreateOutcome> {
         nession_common::config::validate_terminal_cols(width).map_err(anyhow::Error::msg)?;
 
@@ -1421,6 +1493,7 @@ impl SessionManager {
         let image_environment = sandbox_prepared
             .as_ref()
             .map(nession_sandbox::PreparedSandbox::image_environment)
+            .or(prepared_image_env)
             .unwrap_or_default();
         let has_ps1 = overlay.vars.iter().any(|(key, _)| key == "PS1");
 
@@ -1472,6 +1545,29 @@ impl SessionManager {
             // Non-zsh / unbound Session must never inherit a stale managed
             // ZDOTDIR from tmux's global environment.
             extra_masks.push("ZDOTDIR".to_string());
+        }
+        // #4904: mask any stale Nession runtime/control keys present in tmux's
+        // global environment without mutating global tmux state (skipping
+        // tmux-native TMUX/TMUX_PANE). If no server is running yet, there are
+        // no global variables to mask.
+        if let Ok(global_out) = self
+            .cmd
+            .tokio()
+            .args(["show-environment", "-g"])
+            .output()
+            .await
+        {
+            if global_out.status.success() {
+                for line in String::from_utf8_lossy(&global_out.stdout).lines() {
+                    if let Some((key, _)) = line.split_once('=') {
+                        if !matches!(key, "TMUX" | "TMUX_PANE" | "TMUX_TMPDIR")
+                            && crate::tmux::env_baseline::is_never_forwarded_inherited_key(key)
+                        {
+                            extra_masks.push(key.to_string());
+                        }
+                    }
+                }
+            }
         }
 
         // Pre-pass to compute the pre-RuntimeControls effective environment so
@@ -1551,9 +1647,10 @@ impl SessionManager {
 
         // Required shell bootstrap, Sandbox, Profile/overlay delivery, and
         // required extension defaults/derived keys must never fall back to
-        // post-start `send-keys export` (#4800, #5238). Bare unbound generic
-        // creates without required plugin defaults retain the SDK's proven
-        // legacy compatibility path.
+        // post-start `send-keys export` (#4800, #4904, #5238). Bare unbound
+        // generic creates without an adapter or required plugin defaults retain
+        // the SDK's proven stage-2 compatibility path (only after proving stage
+        // 1 created no session).
         let require_prestart_env = binding.is_some()
             || sandbox_prepared.is_some()
             || adapter.supported

@@ -643,6 +643,17 @@ fn client_name_for_pid_in(listing: &[u8], pid: u32) -> Option<String> {
 }
 
 /// The tmux semantic owner: typed operations over one [`TmuxCommand`].
+/// Typed observation of one variable in a tmux session's environment (#4904).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionEnvEntry {
+    /// Explicitly set to `String` (including empty string `""`).
+    Set(String),
+    /// Marked for removal via `set-environment -r` (printed as `-NAME`).
+    Removed,
+    /// Absent from the session environment table (`unknown variable`).
+    Absent,
+}
+
 #[derive(Debug, Clone)]
 pub struct TmuxOps {
     command: TmuxCommand,
@@ -1167,7 +1178,17 @@ impl TmuxOps {
     /// leading and trailing whitespace inside a value (measured on tmux 3.6b —
     /// `set-environment -t p K 'v '` reads back as `K=v \n`), so a `trim()`
     /// here would answer with a value the caller never wrote.
-    pub async fn show_environment(&self, session: &str, name: &str) -> Result<Option<String>> {
+    /// Typed observation of one variable in a session's tmux environment (#4904).
+    ///
+    /// Distinguishes an explicitly set value (`Set`), a session-level removal
+    /// marker (`Removed`, written by `set-environment -r` and printed as
+    /// `-NAME` with exit 0), and an absent session entry (`Absent`, printed as
+    /// `unknown variable` with exit 1).
+    pub async fn show_environment_entry(
+        &self,
+        session: &str,
+        name: &str,
+    ) -> Result<SessionEnvEntry> {
         let output = self
             .command
             .output(&show_environment_args(session, name))
@@ -1179,7 +1200,7 @@ impl TmuxOps {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
             if stderr.contains(UNKNOWN_VARIABLE) {
-                return Ok(None);
+                return Ok(SessionEnvEntry::Absent);
             }
             anyhow::bail!(
                 "tmux show-environment -t {session} {name} failed: {} ({})",
@@ -1191,16 +1212,24 @@ impl TmuxOps {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout.trim_end_matches(['\r', '\n']);
         // tmux prints `-NAME` (exit 0) for a variable marked for removal via
-        // `set-environment -r`; that means the variable is masked/absent in
-        // this session (#4800).
+        // `set-environment -r`; preserve that distinction from `Absent` (#4904).
         if line.strip_prefix('-') == Some(name) {
-            return Ok(None);
+            return Ok(SessionEnvEntry::Removed);
         }
-        value_from_line(line).map(Some).with_context(|| {
-            format!(
-                "tmux show-environment -t {session} {name} printed no NAME=VALUE line: {line:?}"
-            )
-        })
+        value_from_line(line)
+            .map(SessionEnvEntry::Set)
+            .with_context(|| {
+                format!(
+                    "tmux show-environment -t {session} {name} printed no NAME=VALUE line: {line:?}"
+                )
+            })
+    }
+
+    pub async fn show_environment(&self, session: &str, name: &str) -> Result<Option<String>> {
+        match self.show_environment_entry(session, name).await? {
+            SessionEnvEntry::Set(value) => Ok(Some(value)),
+            SessionEnvEntry::Removed | SessionEnvEntry::Absent => Ok(None),
+        }
     }
 
     /// The session's whole tmux environment, as ordered `NAME=VALUE` pairs.
