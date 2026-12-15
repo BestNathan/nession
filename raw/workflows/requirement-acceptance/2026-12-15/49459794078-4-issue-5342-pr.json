@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 49459794078,
+    "github_run_attempt": 4,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "pull_request_target",
+    "unique_run_name": "49459794078-4-issue-5342-pr"
+  },
+  "task": {
+    "id": "issue-5342-pr",
+    "type": "acceptance",
+    "issue": 5342,
+    "stage": "pr",
+    "target_ref": "294a1f07eae2264c002516a23fd41a8e7651f5a0",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "72955946-a344-41a3-ad81-5876aa761e05",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 84,
+    "output": 7222,
+    "cache_read": 1294485,
+    "cache_write": 98748,
+    "reasoning": null,
+    "total": 1400539
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-15T04:21:12.067Z",
+    "finished_at": "2026-12-15T04:25:10.643Z",
+    "agent_duration_ms": 21020,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 1,
+    "pending": 1,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "Acceptance Sources: SC-02 supplied an undeclared source citation",
+      "started_at": "2026-12-15T04:17:56.944Z",
+      "finished_at": "2026-12-15T04:21:12.067Z",
+      "turns": 13,
+      "tokens": {
+        "input": 78,
+        "output": 6144,
+        "cache_read": 1185148,
+        "cache_write": 95290,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-15T04:21:12.067Z",
+      "finished_at": "2026-12-15T04:25:10.644Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 1078,
+        "cache_read": 109337,
+        "cache_write": 3458,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
