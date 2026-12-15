@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "kind": "nession_issue_environment_release",
+  "environment_id": "staging-01",
+  "owner_issue": 5317,
+  "allocation_id": "d33cb977-a4c7-477f-bea9-40f4bd9800b2",
+  "release_revision": "1a33706921abb94458f70fe1e9776ebb69859eaa",
+  "observed_gitops_revision": "b1249c6602dc7e9266ab1ee496ef0638e9f78985",
+  "claim_uid": "1db5c367-f619-4795-b7d8-70230c39c4f7",
+  "volume_name": "nession-nfs-staging-server",
+  "volume_uid": "5bb28700-da22-4469-90d7-e304acd2e09e",
+  "cleanup_job_uid": "17834ac9-efc3-4d4c-a9ab-8600310a0356",
+  "cleanup_pod_uid": "4e1ad0de-6d93-4314-80ca-3e9ed2d0dd63",
+  "credential_job_uid": "3a0b9c82-210b-4524-928c-c7ae0fe89b1a",
+  "credential_pod_uid": "880edf3f-2aa8-4274-9d5f-ca8dc3ddeae7",
+  "credential_transition_id": "sha256:9888989c447576608f67ca6a77274d4d6931cd6a35ab8ea8ecb6ddf3d8474f06",
+  "workloads_removed": true,
+  "data_reset": true,
+  "access_revoked": true,
+  "evidence_retained": true,
+  "superseded_jobs": [
+    {
+      "role": "cleanup",
+      "name": "n-cln-e99e913088df24d3efd0eb10c5808364-staging-01-isolated",
+      "uid": "f43306f7-ec90-4c0e-b65f-4c083872ea34"
+    }
+  ],
+  "platform_proof": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 447117537,
+    "run_id": 49482150073,
+    "run_attempt": 1,
+    "actor_id": 26139217,
+    "head_sha": "803f707e0c3365852547f3743767ab9556a87037",
+    "dispatched_at": "2026-12-15T06:46:52Z",
+    "receipt_sha256": "91064465c7ba19c6a6053d52e6e400a96096a59030eac7277c0d46096776dfe7",
+    "observed_at": "2026-12-15T06:46:48.205Z"
+  },
+  "cleanup_platform_proof": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 447117537,
+    "run_id": 49481391563,
+    "run_attempt": 1,
+    "actor_id": 26139217,
+    "head_sha": "803f707e0c3365852547f3743767ab9556a87037",
+    "dispatched_at": "2026-12-15T06:41:32Z",
+    "receipt_sha256": "eec887dcb11778c9fcad95f48e12884b47124ee70bf0430cc304fcfe9904cbdf",
+    "observed_at": "2026-12-15T06:41:27.878Z"
+  },
+  "cleanup_deadline": 1797317007,
+  "retained_deployments": [
+    {
+      "execution_id": "75c0728d371e3c96b84294fbb4618749160e5118208a15ffa68d537caa6f3aec",
+      "source_sha": "582505da16e77f029e7a661d8b3053ff17376a08",
+      "gitops_revision": "7410dfc9708986beb443eefed2427262d9a4bcb6"
+    },
+    {
+      "execution_id": "ce0cdb26adb967c7979dcd98c9873e8097942ebc631b4e784bf9cca1956be4d4",
+      "source_sha": "07aae0c87f9518a257e53332e5209934dae5a592",
+      "gitops_revision": "10a0886cfd932e08a96c61b9e4bb44672c889e2b"
+    },
+    {
+      "execution_id": "caa303079452c545be75e60433103821bdaf0a66542137c74e42a4b3b797fa5c",
+      "source_sha": "c10dff807e49196eb0541946ef1ae498cce4b74e",
+      "gitops_revision": "d71ce835711d5812c516546782ce68bf7005b78e"
+    }
+  ]
+}
