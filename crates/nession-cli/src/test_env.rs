@@ -8,7 +8,7 @@
 //! across `.await` (a std guard there would be both a clippy violation and a
 //! deadlock risk); sync tests take it with [`lock_blocking`].
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use tokio::sync::{Mutex, MutexGuard};
 
 static ENV_LOCK: Mutex<()> = Mutex::const_new(());
@@ -31,7 +31,7 @@ pub struct EnvSetting {
 }
 
 impl EnvSetting {
-    pub fn set(key: &'static str, value: &str) -> Self {
+    pub fn set(key: &'static str, value: impl AsRef<OsStr>) -> Self {
         let previous = std::env::var_os(key);
         std::env::set_var(key, value);
         Self { key, previous }
