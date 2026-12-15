@@ -41,7 +41,6 @@ function slotItem(overrides = {}) {
     environment_id: 'staging-01',
     source_sha: SLOT_SHA,
     observed_at: '2026-12-11T10:00:00Z',
-    execution_id: '3'.repeat(64),
     status: 'Attested',
     issue_deployment: {
       issue_number: 5317,
@@ -70,11 +69,11 @@ function slotItem(overrides = {}) {
   };
 }
 
-function slotWitness(item, { gitopsRevision = SLOT_REV } = {}) {
+function slotWitness(item, { gitopsRevision = SLOT_REV, execution_id = '3'.repeat(64) } = {}) {
   return {
     revision: STORE_REV,
     index: { gitops_revision: gitopsRevision },
-    stored: { item, record_path: 'runs/x' },
+    stored: { item, execution_id, record_path: 'runs/x' },
   };
 }
 
@@ -243,12 +242,18 @@ function storeReader(entries, { revision = STORE_REV } = {}) {
   return read;
 }
 
-function authenticator(records) {
+function authenticator(records, executions = {}) {
   const calls = [];
   const authenticate = async (request) => {
     calls.push(request);
     assert.ok(records[request.recordPath], 'authenticated an unknown record');
-    return { stored: { item: records[request.recordPath] } };
+    return {
+      stored: {
+        item: records[request.recordPath],
+        execution_id: executions[request.recordPath] ?? '3'.repeat(64),
+        record_path: request.recordPath,
+      },
+    };
   };
   authenticate.calls = calls;
   return authenticate;
@@ -305,7 +310,6 @@ test('fails closed when two witnessed records disagree about their images', asyn
   const first = slotItem();
   const second = slotItem({
     observed_at: '2026-12-11T12:00:00Z',
-    execution_id: '4'.repeat(64),
     images: slotItem().images.map((image) => ({
       ...image, digest: digest('9'), pinned_digest: digest('9'),
     })),
@@ -329,10 +333,8 @@ test('fails closed when two witnessed records disagree about their images', asyn
 });
 
 test('picks the newest agreeing re-attestation', async () => {
-  const older = slotItem({ observed_at: '2026-12-11T10:00:00Z',
-    execution_id: '3'.repeat(64) });
-  const newer = slotItem({ observed_at: '2026-12-11T12:00:00Z',
-    execution_id: '4'.repeat(64) });
+  const older = slotItem({ observed_at: '2026-12-11T10:00:00Z' });
+  const newer = slotItem({ observed_at: '2026-12-11T12:00:00Z' });
   const witness = await discover({
     api: discoveryApi([
       { name: '48653527944-1-staging-01.json' },
@@ -346,14 +348,17 @@ test('picks the newest agreeing re-attestation', async () => {
     }),
     assertDeploymentRecord: authenticator({
       [RECORD_A]: older, [RECORD_B]: newer,
+    }, {
+      [RECORD_A]: '3'.repeat(64), [RECORD_B]: '4'.repeat(64),
     }),
   });
   assert.equal(witness.stored.item.observed_at, '2026-12-11T12:00:00Z');
+  assert.equal(witness.stored.execution_id, '4'.repeat(64));
 });
 
 test('fails closed when two executions claim the same newest observation time', async () => {
-  const first = slotItem({ execution_id: '3'.repeat(64) });
-  const second = slotItem({ execution_id: '4'.repeat(64) });
+  const first = slotItem();
+  const second = slotItem();
   await assert.rejects(discover({
     api: discoveryApi([
       { name: '48653527944-1-staging-01.json' },
@@ -367,8 +372,49 @@ test('fails closed when two executions claim the same newest observation time', 
     }),
     assertDeploymentRecord: authenticator({
       [RECORD_A]: first, [RECORD_B]: second,
+    }, {
+      [RECORD_A]: '3'.repeat(64), [RECORD_B]: '4'.repeat(64),
     }),
   }), /ambiguous at one observation time/);
+});
+
+test('verifies the stored execution identity rather than an attestation item field', async () => {
+  const item = slotItem();
+  assert.equal(item.execution_id, undefined);
+  const witness = await discover({
+    api: discoveryApi([{ name: '48799000000-1-staging-01.json' }]),
+    storeJson: storeReader({
+      [INDEX_B]: indexFor({ runId: 48799000000, recordPath: RECORD_B }),
+      [RECORD_B]: item,
+    }),
+    assertDeploymentRecord: authenticator({ [RECORD_B]: item }),
+  });
+  assert.ok(await verifySlot(TARGET, [], {
+    slot: SLOT,
+    api: discoveryApi([{ name: '48799000000-1-staging-01.json' }]),
+    storeJson: storeReader({
+      [INDEX_B]: indexFor({ runId: 48799000000, recordPath: RECORD_B }),
+      [RECORD_B]: item,
+    }),
+    assertDeploymentRecord: authenticator({ [RECORD_B]: item }),
+  }));
+  assert.equal(witness.stored.execution_id, '3'.repeat(64));
+});
+
+test('rejects a stored witness without a canonical execution identity', async () => {
+  const item = slotItem();
+  const authenticate = async () => ({
+    stored: { item, execution_id: '', record_path: RECORD_B },
+  });
+  await assert.rejects(verifySlot(TARGET, [], {
+    slot: SLOT,
+    api: discoveryApi([{ name: '48799000000-1-staging-01.json' }]),
+    storeJson: storeReader({
+      [INDEX_B]: indexFor({ runId: 48799000000, recordPath: RECORD_B }),
+      [RECORD_B]: item,
+    }),
+    assertDeploymentRecord: authenticate,
+  }), /^AssertionError.*|regular expression/);
 });
 
 test('does not bind the witness to the target commit wall clock', async () => {
