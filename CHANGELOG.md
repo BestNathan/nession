@@ -1562,3 +1562,10 @@
 - Categories: architecture, cli, lifecycle, process, release, storage
 - Reason: Record lifecycle v2, ordered transitional locks and the service-aware installer boundary.
 - Source: https://github.com/BestNathan/nession/issues/5086
+
+## 2026-12-15T07:13:19Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the completed #5317 canary closure and close guard, exact release archive revisions and the merged #5311 Quality association reader
+- Source: https://github.com/BestNathan/nession/issues/5029

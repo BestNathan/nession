@@ -5,8 +5,8 @@ topic: workflows
 categories: ["architecture","agent","ci","security","workflows"]
 status: verified
 created_at: 2026-11-03T09:34:15Z
-updated_at: 2026-12-15T03:59:19Z
-sources: ["https://github.com/BestNathan/nession/blob/5eaaf2cf07d50ed805b8961a012127f60dba9111/.claude/skills/nession-workflows/SKILL.md","https://github.com/BestNathan/nession/blob/5eaaf2cf07d50ed805b8961a012127f60dba9111/scripts/workflow-conventions.mjs","https://github.com/BestNathan/nession/issues/1649","https://github.com/BestNathan/nession/issues/2953","https://github.com/BestNathan/nession/issues/4482","https://github.com/BestNathan/nession/issues/4525","https://github.com/BestNathan/nession/issues/4526","https://github.com/BestNathan/nession/issues/4527","https://github.com/BestNathan/nession/blob/7f128a115d1278fa555877566664a0da037b6e2b/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/7f128a115d1278fa555877566664a0da037b6e2b/scripts/lib/agent/workflow/recovery.mjs","https://github.com/BestNathan/nession/blob/a03b997b19207c2a0d5516f12ffce76d22469e57/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/a03b997b19207c2a0d5516f12ffce76d22469e57/scripts/lib/agent/workflow/apply.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/facts.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/scan.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/diagnostic.mjs","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/scripts/lib/agent/workflow/lifecycle.mjs","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/scripts/lib/agent/workflow/reconcile.mjs","https://github.com/BestNathan/nession/blob/8352d3abb6f3c73b07db2fed1357566aa17f74b2/scripts/staging-convergence-batch.mjs","https://github.com/BestNathan/nession/blob/4c4e903b670a8b1c9b5ec67c5b7fde6982b27c6e/.github/workflows/release-staging-convergence.yml","https://github.com/BestNathan/nession/blob/cb81cd3469b9824d88adc26193ac30655e8070d5/.github/workflows/agent-staging-convergence-review.yml","https://github.com/BestNathan/nession/issues/4528","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/ci-policy.mjs","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/ci-evidence.mjs","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/worker-input.mjs","https://github.com/BestNathan/nession/blob/94088c864d0b5efd0b19653c049c99ead93da958/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/issues/4603","https://github.com/BestNathan/nession/pull/4604","https://github.com/BestNathan/nession/blob/2b33981fbd31a5ee452ba62a3b6be3838228bd0f/scripts/gitops-commit.sh","https://github.com/BestNathan/nession/blob/2b33981fbd31a5ee452ba62a3b6be3838228bd0f/.github/workflows/release-production.yml","https://github.com/BestNathan/nession/blob/3b1b17a6f38e1e45fef3fca12a3bfb5e9b6262e4/environments/production/mcp/kustomization.yaml","https://github.com/BestNathan/nession/pull/4678","https://github.com/BestNathan/nession/issues/4798","https://github.com/BestNathan/nession/pull/4804","https://github.com/BestNathan/nession/pull/4807","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/scripts/deployment-identity-policy.mjs","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/scripts/deployment-promotion-identity.mjs","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/docs/architecture/deployment-identity.md","https://github.com/BestNathan/nession/blob/e466e04fa3efc23d6bc0addf7bf2f1524d4db5e7/.github/workflows/deploy-identity.yml","https://github.com/BestNathan/nession/blob/e466e04fa3efc23d6bc0addf7bf2f1524d4db5e7/.github/workflows/release-staging-convergence.yml","https://github.com/BestNathan/nession/issues/5027","https://github.com/BestNathan/nession/blob/cacd0dad1a72a8cdc414116ddbe2be9d7915ea50/docs/architecture/deployment-identity.md","https://github.com/BestNathan/nession/blob/cacd0dad1a72a8cdc414116ddbe2be9d7915ea50/.github/workflows/release-snapshot.yml","https://github.com/BestNathan/nession/pull/5141","https://github.com/BestNathan/nession/pull/5123","https://github.com/BestNathan/nession/blob/4032ddc262d3593338c4d21756fd632c0df4ee85/docs/architecture/development-environment-storage.md","https://github.com/BestNathan/nession/issues/5028","https://github.com/BestNathan/nession/blob/76b202d4acec9c1241259fa721825c600fc38365/docs/architecture/development-environment-storage.md","https://github.com/BestNathan/nession/blob/06a5b009897e421cc2c11befd5dd047c5d872006/environments/issue-pool.json","https://github.com/BestNathan/nession/issues/5342","https://github.com/BestNathan/nession/blob/56809db4527dc8ed64b29c837b123cfbdf3ab233/environments/staging-01/shared-rwx/kustomization.yaml"]
+updated_at: 2026-12-15T07:13:19Z
+sources: ["https://github.com/BestNathan/nession/blob/5eaaf2cf07d50ed805b8961a012127f60dba9111/.claude/skills/nession-workflows/SKILL.md","https://github.com/BestNathan/nession/blob/5eaaf2cf07d50ed805b8961a012127f60dba9111/scripts/workflow-conventions.mjs","https://github.com/BestNathan/nession/issues/1649","https://github.com/BestNathan/nession/issues/2953","https://github.com/BestNathan/nession/issues/4482","https://github.com/BestNathan/nession/issues/4525","https://github.com/BestNathan/nession/issues/4526","https://github.com/BestNathan/nession/issues/4527","https://github.com/BestNathan/nession/blob/7f128a115d1278fa555877566664a0da037b6e2b/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/7f128a115d1278fa555877566664a0da037b6e2b/scripts/lib/agent/workflow/recovery.mjs","https://github.com/BestNathan/nession/blob/a03b997b19207c2a0d5516f12ffce76d22469e57/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/a03b997b19207c2a0d5516f12ffce76d22469e57/scripts/lib/agent/workflow/apply.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/facts.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/scan.mjs","https://github.com/BestNathan/nession/blob/4e30776748531bb03d6751585ee5ddc87a7c12af/scripts/lib/agent/workflow/diagnostic.mjs","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/scripts/lib/agent/workflow/lifecycle.mjs","https://github.com/BestNathan/nession/blob/8783ecf6ab88322aa996e1614870a30d97f2ec58/scripts/lib/agent/workflow/reconcile.mjs","https://github.com/BestNathan/nession/blob/8352d3abb6f3c73b07db2fed1357566aa17f74b2/scripts/staging-convergence-batch.mjs","https://github.com/BestNathan/nession/blob/4c4e903b670a8b1c9b5ec67c5b7fde6982b27c6e/.github/workflows/release-staging-convergence.yml","https://github.com/BestNathan/nession/blob/cb81cd3469b9824d88adc26193ac30655e8070d5/.github/workflows/agent-staging-convergence-review.yml","https://github.com/BestNathan/nession/issues/4528","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/ci-policy.mjs","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/ci-evidence.mjs","https://github.com/BestNathan/nession/blob/e5e41991d90c54a4cb4f0a37fbab9b6ff412d861/scripts/lib/agent/workflow/worker-input.mjs","https://github.com/BestNathan/nession/blob/94088c864d0b5efd0b19653c049c99ead93da958/docs/architecture/agent-workflow-durability.md","https://github.com/BestNathan/nession/issues/4603","https://github.com/BestNathan/nession/pull/4604","https://github.com/BestNathan/nession/blob/2b33981fbd31a5ee452ba62a3b6be3838228bd0f/scripts/gitops-commit.sh","https://github.com/BestNathan/nession/blob/2b33981fbd31a5ee452ba62a3b6be3838228bd0f/.github/workflows/release-production.yml","https://github.com/BestNathan/nession/blob/3b1b17a6f38e1e45fef3fca12a3bfb5e9b6262e4/environments/production/mcp/kustomization.yaml","https://github.com/BestNathan/nession/pull/4678","https://github.com/BestNathan/nession/issues/4798","https://github.com/BestNathan/nession/pull/4804","https://github.com/BestNathan/nession/pull/4807","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/scripts/deployment-identity-policy.mjs","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/scripts/deployment-promotion-identity.mjs","https://github.com/BestNathan/nession/blob/509cd9144c05a50386aae9e41f55a72a05b75a92/docs/architecture/deployment-identity.md","https://github.com/BestNathan/nession/blob/e466e04fa3efc23d6bc0addf7bf2f1524d4db5e7/.github/workflows/deploy-identity.yml","https://github.com/BestNathan/nession/blob/e466e04fa3efc23d6bc0addf7bf2f1524d4db5e7/.github/workflows/release-staging-convergence.yml","https://github.com/BestNathan/nession/issues/5027","https://github.com/BestNathan/nession/blob/cacd0dad1a72a8cdc414116ddbe2be9d7915ea50/docs/architecture/deployment-identity.md","https://github.com/BestNathan/nession/blob/cacd0dad1a72a8cdc414116ddbe2be9d7915ea50/.github/workflows/release-snapshot.yml","https://github.com/BestNathan/nession/pull/5141","https://github.com/BestNathan/nession/pull/5123","https://github.com/BestNathan/nession/blob/4032ddc262d3593338c4d21756fd632c0df4ee85/docs/architecture/development-environment-storage.md","https://github.com/BestNathan/nession/issues/5028","https://github.com/BestNathan/nession/blob/76b202d4acec9c1241259fa721825c600fc38365/docs/architecture/development-environment-storage.md","https://github.com/BestNathan/nession/blob/06a5b009897e421cc2c11befd5dd047c5d872006/environments/issue-pool.json","https://github.com/BestNathan/nession/issues/5342","https://github.com/BestNathan/nession/blob/56809db4527dc8ed64b29c837b123cfbdf3ab233/environments/staging-01/shared-rwx/kustomization.yaml","https://github.com/BestNathan/nession/issues/5029","https://github.com/BestNathan/nession/pull/5326","https://github.com/BestNathan/nession/blob/d843a903017e2c04d3f8f1ca58bbab3e5c21eaed/docs/engineering/single-trunk-cutover.md","https://github.com/BestNathan/nession/blob/d843a903017e2c04d3f8f1ca58bbab3e5c21eaed/docs/engineering/single-trunk-canary-issue.md","https://github.com/BestNathan/nession/issues/5311","https://github.com/BestNathan/nession/pull/5318","https://github.com/BestNathan/nession/issues/5317","https://github.com/BestNathan/nession/pull/5319","https://github.com/BestNathan/nession/pull/5341","https://github.com/BestNathan/nession/blob/9c59d8651565ef124b15c1b01c62dc7e584bc668/scripts/evidence/quality-attempt.mjs"]
 ---
 
 # Nession GitHub Actions workflow domains and trust boundaries
@@ -171,6 +171,8 @@ fixtures are not that execution evidence.
 
 ## Source-bound Staging convergence and Issue E2E authority (#2953)
 
+> **Superseded for new delivery after the #5029 Phase 3 cutover (2026-12-15):** ordinary product changes target protected `main` and squash-merge, and legacy `Release / Staging Convergence` no longer creates staging sync or promotion PRs. The mechanisms below remain historical provenance for pre-cutover integration PRs and read-only compatibility; see [Single-trunk cutover and Issue-driven delivery](#single-trunk-cutover-and-issue-driven-delivery-5029).
+
 The trusted-Main `Release / Staging Convergence` controller discovers deploy-eligible **branches** from existing staging deployment triggers. It pins `main_sha`, `lane_sha` and a checked two-parent integration head (Staging first, Main second); no force pushes or direct-Main-to-diverged-Staging merge bypasses. An exact batch reuses or creates one open Requirement with a stable source marker, and the integration PR links that Issue with the canonical `Refs #N` association.
 
 The main-owned E2E planner derives New/Regression browser `.spec.ts` IDs from the **actual first-parent commit history and the integration tree**, not merely the final net diff. A browser spec touched and restored still remains a regression obligation. Absent or malformed Issues, stale refs, missing IDs, unknown risks and untrusted result receipts stay fail-closed. The general path-impact classifier does not grant an Issue E2E waiver: the current Issue Audit plus an exact head/declaration-digest owner approval is required for unknown or mixed scope; only positively tooling-only **zero-ID** batches can receive a separate authenticated main-owned Audit attestation. The model can propose and review, but cannot independently create E2E/Acceptance Pass evidence.
@@ -198,10 +200,12 @@ reviewed GitOps revision. It pins each lane's required roles by digest.
 Deploy / Identity then binds the intended GitOps revision and ready workload
 digests to the exact source SHA in the existing Acceptance Store.
 
-The existing staging branch retains its delivery path during migration.
+Before the Phase 3 cutover the existing staging branch retained its delivery
+path during migration; after the #5029 cutover ordinary product delivery is
+main-only and staging is a shared deployment lane, not an integration trunk.
 Production continues through versioned, qualified main releases. Phase 2
 owns environment allocation and isolation. Phase 3 owns trunk cutover and
-global deployment-evidence admission.
+global deployment-evidence admission; its #5029 cutover is now active (see below).
 
 The [implementation contract](https://github.com/BestNathan/nession/blob/cacd0dad1a72a8cdc414116ddbe2be9d7915ea50/docs/architecture/deployment-identity.md) and
 [approved requirement](https://github.com/BestNathan/nession/issues/5027) establish the design.
@@ -271,6 +275,65 @@ runs. A fresh isolated release needs its own runtime and slot reuse evidence.
 
 [Native historical readback](https://github.com/BestNathan/nession/issues/5342#issuecomment-7722851288) ·
 [GitOps benchmark retirement](https://github.com/BestNathan/nession/pull/5344)
+
+## Single-trunk cutover and Issue-driven delivery (#5029)
+
+The Phase 3 single-trunk cutover is active. The executed cutover PR #5326
+(`90d7caa518df332b751359e95c2b79a7519af6fe` head, squash-merged as
+`d843a903017e2c04d3f8f1ca58bbab3e5c21eaed` on 2026-12-14T15:06:41Z) retired
+the Quality policy registry from live CI and restored `main`'s original three
+required checks: `rust-check`, `web-check` and
+`nession/convergence-qualification` (strict, admins enforced, zero required
+reviews). Ordinary product changes target protected `main`, pass exact-head
+checks, and squash-merge once. The former owner-comment/per-digest cutover
+gates are superseded by GitHub-native protection and ordinary reviewed PRs;
+[the cutover inventory](https://github.com/BestNathan/nession/blob/803f707e0c3365852547f3743767ab9556a87037/docs/engineering/single-trunk-cutover.md)
+and [canary runbook](https://github.com/BestNathan/nession/blob/803f707e0c3365852547f3743767ab9556a87037/docs/engineering/single-trunk-canary-issue.md)
+are the operational owners. Legacy `Release / Staging Convergence` creates no
+staging-sync or promotion PRs anymore and remains read-only compatibility
+while still publishing `nession/convergence-qualification` on ordinary PRs.
+Shared staging is a deployment lane for exact main snapshots (`Deploy / Manual`
+plus `Deploy / Identity`); Issue environments allocate and release through the
+fenced `Deploy / Issue Environment` writer.
+
+The controlled disposable canary (#5317) exercised that path end to end. PR
+#5319 failed required `rust-check` on earlier HEAD
+`000d2f76ef438f4d771ebbc522f6561069695c96` and was repaired on the same PR to
+head `c10dff807e49196eb0541946ef1ae498cce4b74e`, squash-merged as
+`8e55ec2d2f4ba7392fc6bbce26f57b7a39cb3ff8`. Post-merge SC-02 Case `Fail` at
+that merge was continued by main-based PR #5341
+(`b5ce5ba0b5099dc07dcf88c38238e7fb18ac90be` merged as
+`429f38ccb2bfbe3d56befcadadbebc8d5d15a1d2`), which passed the post-merge
+Case. Issue #5317 closed as completed at `2026-12-15T07:06:06Z`; the
+`Acceptance / Orchestrator` close-guard Run `49484972829`/attempt 1 succeeded
+without reopening it. The same Issue's `staging-01` allocation
+`d33cb977-a4c7-477f-bea9-40f4bd9800b2` released through trusted `release-proof`
+Run `49482150073`/attempt 1, with release revision
+`1a33706921abb94458f70fe1e9776ebb69859eaa` and observed GitOps revision
+`b1249c6602dc7e9266ab1ee496ef0638e9f78985`. The archive at `acceptance-results`
+commit `8dc974928b91f4f1335d4b18013ba0570570a3c9`
+(`environments/issue-environment-releases/d33cb977-a4c7-477f-bea9-40f4bd9800b2.json`)
+records all four release flags, three retained deployments, cleanup Run
+`49481391563`/attempt 1 and credential Job UID
+`3a0b9c82-210b-4524-928c-c7ae0fe89b1a`.
+
+Durable exact-head PR Quality association recovery (#5311) is implemented by
+PR #5318 (head `174539f37a096664b3bf19fb0a8ab99c0d3b8c7a`, squash-merged as
+`9c59d8651565ef124b15c1b01c62dc7e584bc668` on 2026-12-15T06:57:17Z). The
+canonical reader
+`scripts/evidence/quality-attempt.mjs` derives a closed merged PR from
+GitHub's immutable commit-to-PR association plus the sealed
+`quality-impact-<run>-<attempt>` plan base, then accepts only exact protected
+merge lineage: historical two-parent `[base, head]`, or post-cutover
+single-parent squash `[base]` whose merge tree equals the reviewed head tree.
+Every other parent or tree mismatch fails closed, and reviewed historical rows
+keep precedence as the fallback. Deterministic fixtures plus the five related
+Gates pass; read-only production reconstruction returns `pass` for #5319 heads
+`79efeec9b6488b99708347bcb8f140977ba54aec` and
+`c10dff807e49196eb0541946ef1ae498cce4b74e`, and qualifies #5317's source with
+successor `c10dff80...`. The shared staging SC-03 witness remains source
+`ee91955f9cd424471edcef8f1c0e03bc90e800b6` (Identity Run `49476925573`,
+deployed Case Run `49477210655`).
 
 ## Related knowledge
 
