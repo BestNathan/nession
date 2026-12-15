@@ -16,18 +16,18 @@ resources:
 
 # Approved baseline from the first isolated slot.
 images:
-- digest: sha256:0f446baa5643b4622659774f4a1d60af58733e5eb8ada53380c3da037d8141d8
+- digest: sha256:24a490e88d4b40c96b9857d1213b9eee7d9240744d3920e656b5e34dc20c7031
   name: ghcr.io/bestnathan/nession-agent
   newName: ghcr.io/bestnathan/nession
-  newTag: agent-snapshot-a16ad438dd2eb4c9e54c5e1405a695e6dcd2bce8-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
-- digest: sha256:67193f0a4166756d6ad5fb5595aecc442e2dd35a468a1c26519c569b46a70442
+  newTag: agent-snapshot-3e455485c6106449b82b27a87f50ba811b68ceac-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
+- digest: sha256:bfb702dd5aeb64b6bb969ef30ad7b4340f29b79acadcff1dc155c40e45a6784b
   name: ghcr.io/bestnathan/nession-server
   newName: ghcr.io/bestnathan/nession
-  newTag: server-snapshot-a16ad438dd2eb4c9e54c5e1405a695e6dcd2bce8-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
-- digest: sha256:d86d91b798648c42ece871e80ee24011ff663f34788037a64ce038d519f72091
+  newTag: server-snapshot-3e455485c6106449b82b27a87f50ba811b68ceac-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
+- digest: sha256:897e33d291eec6147f9c281b326833be7d3b453d39cdddc3d7cbecc43720b325
   name: ghcr.io/bestnathan/nession-ui
   newName: ghcr.io/bestnathan/nession
-  newTag: ui-snapshot-a16ad438dd2eb4c9e54c5e1405a695e6dcd2bce8-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
+  newTag: ui-snapshot-3e455485c6106449b82b27a87f50ba811b68ceac-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
 
 replicas:
 - count: 1
@@ -41,6 +41,33 @@ replicas:
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
             # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
@@ -217,4 +244,4 @@ patches:
 - path: patch-server.yaml
 - path: credential-references.yaml
 commonAnnotations:
-  nession.dev/snapshot-artifact-id: "16827839970"
+  nession.dev/snapshot-artifact-id: "16862988684"
