@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
-  assertIssueEnvironmentPool, planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
-  retryingGithubReader, stageReleaseCredentialRevocations, verifyRenderInvariance,
+  ISSUE_ENVIRONMENT_RUNTIME_PATCH, ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT,
+  assertIssueEnvironmentPool, normalizeIssueEnvironmentRuntimeKustomization,
+  normalizeIssueEnvironmentRuntimeOverlay, planBoundCommentTransaction, planCommentTransaction, planQuiescence,
+  planReconcileTransaction, retryingGithubReader, stageReleaseCredentialRevocations, verifyRenderInvariance,
 } from './issue-environment-writer.mjs';
+import { parseYamlDocuments } from './gitops-storage-contract.mjs';
 import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence, planIssueEnvironmentReleaseStep } from './issue-environment-release.mjs';
 import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
 
@@ -297,4 +303,152 @@ test('a selective apply may move only updated PodTemplates and must scope identi
   assert.throws(() => verifyRenderInvariance({
     slot: { environment_id: 'staging-01', desired: { updated_roles: [] } },
   }, before, after), /requires a role-selective deploy/);
+});
+
+
+const handoffOverlay = [
+  'apiVersion: kustomize.config.k8s.io/v1beta1',
+  'kind: Kustomization',
+  '',
+  'namespace: nession',
+  'nameSuffix: -staging-01-isolated',
+  '',
+  'resources:',
+  '- ../../../base/nession',
+  '',
+  'images:',
+  '- name: ghcr.io/bestnathan/nession-server',
+  '  newName: ghcr.io/bestnathan/nession',
+  '  newTag: server-snapshot-' + 'a'.repeat(40) + '-' + 'b'.repeat(64),
+  '',
+  'patches:',
+  '- path: patch-agent.yaml',
+  '- path: patch-server.yaml',
+  '- path: patch-agent-handoff.yaml',
+  '- path: patch-server-handoff-rolling.yaml',
+  '- path: credential-references.yaml',
+  'commonAnnotations:',
+  '  nession.dev/snapshot-artifact-id: "1"',
+  '',
+].join('\n');
+
+test('trusted apply normalizes pooled staging-01 handoff overlay to single-writer runtime', () => {
+  const normalized = normalizeIssueEnvironmentRuntimeKustomization(handoffOverlay);
+  assert.equal(normalized.changed, true);
+  assert.equal(normalized.text.includes('patch-agent-handoff.yaml'), false);
+  assert.equal(normalized.text.includes('patch-server-handoff-rolling.yaml'), false);
+  assert.equal(normalized.text.match(/- path: issue-environment-server-runtime\.yaml/g)?.length, 1);
+  assert.match(normalized.text,
+    /- path: patch-agent\.yaml\n- path: patch-server\.yaml\n- path: credential-references\.yaml\n- path: issue-environment-server-runtime\.yaml\ncommonAnnotations:/);
+  assert.match(normalized.text, /\n  nession\.dev\/snapshot-artifact-id: "1"\n$/);
+
+  // The generated runtime patch carries only the truthful HTTP readiness probe
+  // for the Server container and no cooperative-handoff runtime fields.
+  const patch = parseYamlDocuments(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT)[0];
+  assert.equal(patch.kind, 'Deployment');
+  assert.equal(patch.metadata?.name, 'nession-server');
+  assert.deepEqual(patch.spec?.template?.spec?.containers, [{
+    name: 'nession-server',
+    readinessProbe: {
+      httpGet: { path: '/api/ready', port: '10080', scheme: 'HTTP' },
+      initialDelaySeconds: '1', periodSeconds: '2', failureThreshold: '2',
+    },
+  }]);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+port: 10080\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+initialDelaySeconds: 1\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+periodSeconds: 2\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+failureThreshold: 2\n/);
+  assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('lifecycle'), false);
+  assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('RUNTIME_HANDOFF'), false);
+  assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('startupProbe'), false);
+
+  // A second pass over the normalized overlay is byte-identical and adds no
+  // duplicate runtime patch entry.
+  const again = normalizeIssueEnvironmentRuntimeKustomization(normalized.text);
+  assert.deepEqual(again, { changed: false, text: normalized.text });
+
+  // Overlays that never carried the rehearsal patches are untouched.
+  const plain = handoffOverlay
+    .replace('- path: patch-agent-handoff.yaml\n', '')
+    .replace('- path: patch-server-handoff-rolling.yaml\n', '');
+  assert.deepEqual(normalizeIssueEnvironmentRuntimeKustomization(plain), { changed: false, text: plain });
+
+  // A partial stale entry is removed and the runtime patch is still added once.
+  const partial = handoffOverlay.replace('- path: patch-agent-handoff.yaml\n', '');
+  const partialNormalized = normalizeIssueEnvironmentRuntimeKustomization(partial);
+  assert.equal(partialNormalized.changed, true);
+  assert.equal(partialNormalized.text.includes('patch-server-handoff-rolling.yaml'), false);
+  assert.equal(partialNormalized.text.match(/- path: issue-environment-server-runtime\.yaml/g)?.length, 1);
+
+  // Relative handoff entries are recognized and removed like exact names.
+  const relative = handoffOverlay
+    .replace('- path: patch-agent-handoff.yaml', '- path: ./patch-agent-handoff.yaml');
+  const relativeNormalized = normalizeIssueEnvironmentRuntimeKustomization(relative);
+  assert.equal(relativeNormalized.changed, true);
+  assert.equal(relativeNormalized.text.includes('patch-agent-handoff.yaml'), false);
+  assert.equal(relativeNormalized.text.includes('patch-server-handoff-rolling.yaml'), false);
+
+  // An overlay already carrying the runtime patch updates without duplication.
+  const existingRuntime = handoffOverlay
+    .replace('- path: patch-server-handoff-rolling.yaml',
+      '- path: issue-environment-server-runtime.yaml');
+  const existingNormalized = normalizeIssueEnvironmentRuntimeKustomization(existingRuntime);
+  assert.equal(existingNormalized.changed, true);
+  assert.equal(existingNormalized.text.includes('patch-agent-handoff.yaml'), false);
+  assert.equal(existingNormalized.text.match(/- path: issue-environment-server-runtime\.yaml/g)?.length, 1);
+
+  // Duplicate runtime entries fail closed even on a non-handoff overlay.
+  const duplicatedRuntime = handoffOverlay
+    .replace('- path: patch-agent-handoff.yaml\n', '')
+    .replace('- path: patch-server-handoff-rolling.yaml\n', '')
+    .replace('- path: credential-references.yaml\n',
+      '- path: credential-references.yaml\n' +
+      '- path: issue-environment-server-runtime.yaml\n' +
+      '- path: issue-environment-server-runtime.yaml\n');
+  assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(duplicatedRuntime),
+    /duplicate Issue environment runtime patch entry/);
+
+  // A handoff reference outside the normalized patches section fails closed.
+  assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(
+    'resources:\n- ../../../base/nession\npatchesStrategicMerge:\n- patch-agent-handoff.yaml\n'),
+  /unhandled cooperative handoff patch reference/);
+  assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(
+    'patchesJson6902:\n- target: {kind: Deployment}\n  path: patch-agent-handoff.yaml\n'),
+  /unhandled cooperative handoff patch reference/);
+});
+
+test('overlay normalization writes one canonical runtime patch and skips non-handoff overlays', () => {
+  const root = mkdtempSync(join(tmpdir(), 'nession-handoff-overlay-'));
+  try {
+    const overlayPath = 'environments/staging-01/shared-rwx/kustomization.yaml';
+    const patchPath = 'environments/staging-01/shared-rwx/' + ISSUE_ENVIRONMENT_RUNTIME_PATCH;
+    mkdirSync(join(root, overlayPath, '..'), { recursive: true });
+    writeFileSync(join(root, overlayPath), handoffOverlay);
+    const first = normalizeIssueEnvironmentRuntimeOverlay(root, 'staging-01');
+    assert.deepEqual(first, {
+      changed: true, overlay_path: overlayPath, runtime_patch_path: patchPath,
+    });
+    assert.equal(readFileSync(join(root, patchPath), 'utf8'), ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT);
+    assert.equal(readFileSync(join(root, overlayPath), 'utf8').includes('patch-agent-handoff.yaml'), false);
+    const second = normalizeIssueEnvironmentRuntimeOverlay(root, 'staging-01');
+    assert.deepEqual(second, { changed: false, overlay_path: overlayPath, runtime_patch_path: null });
+
+    const other = mkdtempSync(join(tmpdir(), 'nession-plain-overlay-'));
+    try {
+      mkdirSync(join(other, overlayPath, '..'), { recursive: true });
+      const plain = handoffOverlay
+        .replace('- path: patch-agent-handoff.yaml\n', '')
+        .replace('- path: patch-server-handoff-rolling.yaml\n', '');
+      writeFileSync(join(other, overlayPath), plain);
+      assert.deepEqual(normalizeIssueEnvironmentRuntimeOverlay(other, 'staging-01'), {
+        changed: false, overlay_path: overlayPath, runtime_patch_path: null,
+      });
+      assert.equal(readFileSync(join(other, overlayPath), 'utf8'), plain);
+      assert.throws(() => readFileSync(join(other, patchPath), 'utf8'), /ENOENT/);
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

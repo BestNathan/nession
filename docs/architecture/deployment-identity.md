@@ -212,6 +212,23 @@ The existing staging release and automatic deployment path retains its
 version 1 provenance. Production remains in the qualified, versioned
 release flow and the snapshot writer rejects it before any GitOps change.
 
+### First-party shared-staging observation dispatch
+
+The canonical `E2E / Staging Lanes` workflow on trusted `main` may dispatch a
+read-only shared-staging `Deploy / Identity` observation with the exact pinned
+GitOps revision and its own run/attempt provenance. `Deploy / Identity`
+re-reads the caller and source runs, source job, and dispatch step through
+GitHub's API before accepting the `first-party-snapshot` route. The route is
+limited to `staging` snapshots, rejects Issue/allocation inputs, and denies
+non-canonical workflows, wrong branches/events/refs, mismatched run identities,
+and missing or malformed provenance. `scripts/ci/snapshot-provenance.mjs`
+accepts this first-party context only for read-only `read` and
+`read-components` after the policy selects `first-party-snapshot`; snapshot
+creation (`prepare`/`emit`), `mirror`, and owner/Issue routes retain their
+existing authorization boundaries. Owner manual routes, Issue routes,
+`staging-01`, and production boundaries are unchanged. This dispatch is
+read-only observation; it never deploys or expands the identity boundary.
+
 ## Role-selective component identity (#5169)
 
 A role-selective update moves selected components (normally `server`) to a new

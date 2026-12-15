@@ -228,7 +228,41 @@ function exactDeploymentCandidate(environment, sourceSha, candidates) {
   return newestDeploymentCandidate(environment, exact);
 }
 
-// The Staging scheduler reads desired state from the legacy overlay.
+// Scheduled shared coverage uses the newest observation of the registered
+// overlay. Never search backward for a record that happens to match desired.
+export function scheduledDeploymentBinding({ overlay, snapshot, sourceSha, records }) {
+  const environment = overlay.environment_id;
+  const candidates = candidatesForEnvironment(environment, records)
+    .filter(candidate => candidate.overlay === overlay.role_contract.overlays[0]);
+  const { item } = newestDeploymentCandidate(environment, candidates);
+  if (item.issue_deployment || item.storage) {
+    fail('an allocation-scoped attestation cannot authorize shared scheduling');
+  }
+  const observedContract = item.role_contract;
+  const sameContract = observedContract &&
+    JSON.stringify(observedContract.overlays) === JSON.stringify(overlay.role_contract.overlays) &&
+    JSON.stringify(observedContract.roles) === JSON.stringify(overlay.roles);
+  const matches = sameContract && item.namespace === overlay.namespace &&
+    item.source_sha === sourceSha && overlay.roles.every(role => {
+      const declared = overlay.images[role];
+      const observed = item.images.find(image => image.role === role);
+      const workload = item.workloads.find(workload => workload.role === role);
+      if (observed?.tag !== declared.tag || observed.declared_repository !== declared.repository ||
+          workload?.name !== overlay.expected_workloads[role]) return false;
+      const reference = snapshot?.roles[role];
+      // The trusted observer validates the actual imageID against the pinned
+      // manifest or its platform digest. Compare the authenticated pin here.
+      const identity = componentIdentity(item, role);
+      return reference ? Boolean(identity &&
+        identity.source_sha === reference.source_sha &&
+        identity.build_config_digest === reference.build_config_digest &&
+        identity.artifact_id === reference.artifact_id &&
+        identity.image_digest === declared.digest) : !identity;
+    });
+  return { source_sha: item.source_sha, gitops_revision: item.gitops_revision, matches };
+}
+
+// Historical readers keep the legacy overlay lookup.
 export function latestDeploymentBinding({ environmentId, records }) {
   const candidates = candidatesForEnvironment(environmentId, records);
   const overlay = environmentOverlayPath(environmentId);

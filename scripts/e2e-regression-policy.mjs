@@ -282,8 +282,10 @@ export function stagingEligibility({ ready, attested, mainSha, deployedSha, ahea
   if (!Number.isSafeInteger(ahead) || ahead < 0 || !Number.isSafeInteger(behind) || behind < 0) {
     return { decision: 'INDETERMINATE', reason: 'ancestry cannot be proven' };
   }
-  if (ahead === 0) return { decision: 'SKIPPED_NOT_AHEAD', ahead, behind };
-  return { decision: 'ELIGIBLE', ahead, behind, diverged: behind > 0 };
+  if (ahead !== 0) {
+    return { decision: 'INDETERMINATE', ahead, behind, reason: 'deployed source is outside pinned Main history' };
+  }
+  return { decision: 'ELIGIBLE', ahead, behind };
 }
 
 export function countAncestry(mainSha, deployedSha, exec = execFileSync) {
@@ -606,7 +608,7 @@ export function stagingLaneAdmission({
           reason: 'GitOps desired SHA is invalid' });
         continue;
       }
-      if (lane.desired_sha !== deployedSha) {
+      if (lane.desired_sha !== deployedSha || lane.matches_desired === false) {
         decisions.push({ environment_id: environmentId, decision: 'STALE_ATTESTATION',
           attested_source_sha: deployedSha, desired_source_sha: lane.desired_sha });
         continue;
@@ -696,9 +698,9 @@ async function selfTest(){
 
   const a='a'.repeat(40),b='b'.repeat(40);
   const eligible=data=>stagingEligibility({ready:true,attested:true,mainSha:a,deployedSha:b,...data});
-  assert.equal(eligible({ahead:0,behind:0}).decision,'SKIPPED_NOT_AHEAD');
-  assert.equal(eligible({ahead:0,behind:2}).decision,'SKIPPED_NOT_AHEAD');
-  assert.deepEqual(eligible({ahead:3,behind:1}),{decision:'ELIGIBLE',ahead:3,behind:1,diverged:true});
+  assert.equal(eligible({ahead:0,behind:0}).decision,'ELIGIBLE');
+  assert.equal(eligible({ahead:0,behind:2}).decision,'ELIGIBLE');
+  assert.equal(eligible({ahead:3,behind:1}).decision,'INDETERMINATE');
   assert.equal(eligible({ahead:2,behind:0,attested:false}).decision,'INDETERMINATE');
   assert.equal(eligible({ahead:null,behind:0}).decision,'INDETERMINATE');
   assert.deepEqual(countAncestry(a,b,(_,args)=>args[2]===a+'..'+b?'4\n':'2\n'),{ahead:4,behind:2});
@@ -711,19 +713,19 @@ async function selfTest(){
       { environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: true },
       { environment_id: 'staging-01', deployed_source_sha: 'b'.repeat(40), attested: true },
     ],
-    ancestry: { staging: { ahead: 3, behind: 0 }, 'staging-01': { ahead: 0, behind: 0 } },
+    ancestry: { staging: { ahead: 0, behind: 3 }, 'staging-01': { ahead: 0, behind: 0 } },
   };
   const admission = stagingLaneAdmission(laneBase);
-  assert.deepEqual(admission.admitted, ['staging']);
+  assert.deepEqual(admission.admitted, ['staging', 'staging-01']);
   assert.equal(admission.lanes[0].decision, 'ADMIT');
-  assert.equal(admission.lanes[1].decision, 'SKIPPED_NOT_AHEAD');
+  assert.equal(admission.lanes[1].decision, 'ADMIT');
   assert.equal(stagingLaneAdmission({ ...laneBase,
     lanes: [{ environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: false }],
   }).lanes[0].decision, 'INDETERMINATE');
   const stale = stagingLaneAdmission({ ...laneBase,
     lanes: [{ environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: true,
       desired_sha: 'b'.repeat(40) }],
-    ancestry: { staging: { ahead: 3, behind: 0 } },
+    ancestry: { staging: { ahead: 0, behind: 3 } },
   }).lanes[0];
   assert.equal(stale.decision, 'STALE_ATTESTATION');
   assert.equal(stale.attested_source_sha, 'a'.repeat(40));
@@ -731,7 +733,7 @@ async function selfTest(){
   assert.equal(stagingLaneAdmission({ ...laneBase,
     lanes: [{ environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: true,
       desired_sha: 'a'.repeat(40) }],
-    ancestry: { staging: { ahead: 3, behind: 0 } },
+    ancestry: { staging: { ahead: 0, behind: 3 } },
   }).lanes[0].decision, 'ADMIT');
   assert.equal(stagingLaneAdmission({ ...laneBase,
     lanes: [{ environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: true, ready: false }],
@@ -754,8 +756,7 @@ async function selfTest(){
     lanes: [{ environment_id: 'staging', deployed_source_sha: 'a'.repeat(40), attested: true }],
     ancestry: { staging: { ahead: 2, behind: 2 } },
   }).lanes[0];
-  assert.equal(diverged.decision, 'ADMIT');
-  assert.equal(diverged.diverged, true);
+  assert.equal(diverged.decision, 'INDETERMINATE');
   assert.throws(() => stagingLaneAdmission({ ...laneBase, mainSha: 'main' }), /40-character/);
   assert.throws(() => stagingLaneAdmission({ ...laneBase, lanes: [] }), /at least one/);
   assert.throws(() => stagingLaneAdmission({ ...laneBase,
