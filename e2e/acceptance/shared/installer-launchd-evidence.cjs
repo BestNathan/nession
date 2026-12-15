@@ -34,6 +34,31 @@ function preserved(baseline, sample) {
   assert.equal(sample.stateSha256, baseline.stateSha256, 'identity or credential state changed');
 }
 
+function verifyManagerActions(actions, result, before, quiesced, after, target, registrationPath, rollback) {
+  processInstance(result.installer);
+  const restorer = rollback ? result.recoveryInstaller : result.installer;
+  processInstance(restorer);
+  assert.equal(result.installer.boot, before.agent.boot, 'installer is outside the fixture boot');
+  assert.equal(restorer.boot, before.agent.boot, 'restorer is outside the fixture boot');
+  if (rollback) {
+    assert.notEqual(restorer.start, result.installer.start, 'rollback requires a separate recovery instance');
+  }
+  assert.equal(actions.length, 2, 'expected only the two launchd control actions');
+  const [stop, start] = actions;
+  const domain = path.posix.dirname(target);
+  for (const [action, args, parent, earlier, later] of [
+    [stop, ['bootout', target], result.installer, before, quiesced],
+    [start, ['bootstrap', domain, registrationPath], restorer, quiesced, after],
+  ]) {
+    assert.equal(action.executable, '/bin/launchctl', 'wrong manager executable');
+    assert.deepEqual(action.args, args, 'unexpected launchd control arguments');
+    assert.deepEqual(action.parent, parent, 'manager action was not issued by the installer instance');
+    assert.equal(action.exitCode, 0, 'launchd control action failed');
+    assert.ok(Number.isSafeInteger(action.sequence) && earlier.sequence < action.sequence &&
+      action.sequence < later.sequence, 'launchd action is outside the observed transaction interval');
+  }
+}
+
 function verifyInstallerLaunchdEvidence(expected, observed) {
   assert.match(expected.source.sha, /^[a-f0-9]{40}$/);
   assert.equal(expected.source.platform, 'darwin');
@@ -51,7 +76,7 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
   assert.ok(path.isAbsolute(expected.registrationPath || ''), 'missing trusted registration path');
   assert.ok(path.isAbsolute(expected.statePath || ''), 'missing trusted state pin');
   for (const scenario of ['upgrade', 'rollback']) {
-    const { before, quiesced, after, result } = observed[scenario];
+    const { before, quiesced, after, result, actions } = observed[scenario];
     assert.ok(Number.isSafeInteger(before.sequence) && Number.isSafeInteger(quiesced.sequence) &&
       Number.isSafeInteger(after.sequence) && before.sequence < quiesced.sequence &&
       quiesced.sequence < after.sequence, 'observations are out of order');
@@ -84,6 +109,7 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
     assert.equal(quiesced.journal.agentStep, 'stopped', 'manager stop was not durably recorded');
 
     const rollback = scenario === 'rollback';
+    verifyManagerActions(actions, result, before, quiesced, after, target, expected.registrationPath, rollback);
     const final = serving(after, rollback ? expected.current : expected.candidate);
     assert.equal(final.target, target, 'manager target changed during restoration');
     assert.equal(final.statePath, initial.statePath, 'manager state pin changed');

@@ -20,6 +20,8 @@ function instance(pid, pgid = pid) {
 
 function syntheticScenario(rollback) {
   const target = 'gui/501/com.nession.agent';
+  const installer = instance(75);
+  const recoveryInstaller = rollback ? instance(92) : null;
   const stable = {
     registration: { path: expected.registrationPath, sha256: digest('d'), enablement: 'enabled' },
     configSha256: digest('e'), stateSha256: digest('f'),
@@ -34,12 +36,18 @@ function syntheticScenario(rollback) {
   return {
     before: sample(1, expected.current, instance(74)),
     quiesced: {
-      ...structuredClone(stable), sequence: 2, jobs: [], listenerOwners: [], current: expected.current,
+      ...structuredClone(stable), sequence: 3, jobs: [], listenerOwners: [], current: expected.current,
       originalInstanceAlive: false, listenerRebindSucceeded: true,
       journal: { phase: 'staging', managerTarget: target, agentStep: 'stopped' },
     },
-    after: sample(3, rollback ? expected.current : expected.candidate, instance(93)),
+    after: sample(5, rollback ? expected.current : expected.candidate, instance(93)),
+    actions: [
+      { sequence: 2, executable: '/bin/launchctl', args: ['bootout', target], parent: installer, exitCode: 0 },
+      { sequence: 4, executable: '/bin/launchctl', args: ['bootstrap', 'gui/501', expected.registrationPath],
+        parent: recoveryInstaller ?? installer, exitCode: 0 },
+    ],
     result: {
+      installer, recoveryInstaller,
       installerSha256: expected.candidate.executableSha256, receiptCount: 1,
       outcome: rollback ? 'rolled-back' : 'committed', abortAfter: rollback ? 'service-stopped' : null,
     },
@@ -65,6 +73,12 @@ for (const [name, mutate, failure] of [
   ['lost original pane', sample => { sample.rollback.after.tmux.pane = instance(96); }, /pane/],
   ['stale journal', sample => { sample.rollback.after.journal = { phase: 'staging' }; }, /remained pending/],
   ['incorrect fault point', sample => { sample.rollback.result.abortAfter = 'service-start-issued'; }, /service-stopped/],
+  ['external manager intervention', sample => { sample.upgrade.actions[0].parent = instance(112); }, /installer instance/],
+  ['persistent enablement action', sample => { sample.upgrade.actions.push({ args: ['enable'] }); }, /two launchd control actions/],
+  ['bootstrap before quiescence', sample => { sample.rollback.actions[1].sequence = 2; }, /transaction interval/],
+  ['bootstrap in the wrong domain', sample => { sample.rollback.actions[1].args[1] = 'user/501'; }, /control arguments/],
+  ['failed bootout', sample => { sample.rollback.actions[0].exitCode = 5; }, /control action failed/],
+  ['rollback with no fresh recovery process', sample => { sample.rollback.result.recoveryInstaller = sample.rollback.result.installer; }, /separate recovery instance/],
 ]) {
   test(`rejects ${name}`, () => {
     const sample = { source: structuredClone(expected.source), upgrade: syntheticScenario(false), rollback: syntheticScenario(true) };
