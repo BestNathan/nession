@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "0e863ecb83e3bd10e2792ca6a292c9e80751d2660ee0a8812566f7c85f828641",
+  "run_id": 49474752210,
+  "run_attempt": 1,
+  "issue": 5086,
+  "criterion": "SC-02",
+  "criterion_text": "In isolated real macOS and Linux process fixtures for both roles, delete PID records while a proven old daemon is serving. Status identifies the still-running process, start is idempotent, stop/restart can safely recover a uniquely owned instance and replacement serves with the selected release. Test actual different release binaries including the 1.2.0 lost-record → fixed CLI path; original tmux session survives Agent restart and no duplicate listener remains.",
+  "stage": "post-merge",
+  "target_sha": "803f707e0c3365852547f3743767ab9556a87037",
+  "contract_sha256": "c5a8ccb02e39fc2cdfde692c304310239e49773039d6ee091de5e62dd7027734",
+  "case_revision": "803f707e0c3365852547f3743767ab9556a87037",
+  "case_tree_sha": "aaff5586fbf3891fed6d4b930e4e970e5917020a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T07:54:59.185Z",
+  "finished_at": "2026-12-15T07:55:15.160Z",
+  "duration_ms": 15973,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: linux x64 published v1.2.0 lost-record recovery at 803f707e0c3365852547f3743767ab9556a87037",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "agent v1.2.0 PID 3925 recovered and replaced by 3955; replacement record loss recovered on stop, listener released, same tmux pane and sentinel retained"
+        },
+        {
+          "type": "runtime",
+          "value": "server v1.2.0 PID 4009 recovered and replaced by 4034; replacement record loss recovered on stop, listener released"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 4317,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "macOS: darwin x64 published v1.2.0 lost-record recovery at 803f707e0c3365852547f3743767ab9556a87037",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "agent v1.2.0 PID 15573 recovered and replaced by 15699; replacement record loss recovered on stop, listener released, same tmux pane and sentinel retained"
+        },
+        {
+          "type": "runtime",
+          "value": "server v1.2.0 PID 15903 recovered and replaced by 15946; replacement record loss recovered on stop, listener released"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 7557,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49474752210,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "803f707e0c3365852547f3743767ab9556a87037",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "completed_native_pair": {
+        "linux_job_id": 152327089938,
+        "macos_job_id": 152329664006
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49474752210",
+    "record_path": "runs/2026-12-15/49474752210-1/5086/SC-02.json",
+    "source_result_sha256": "fb908c1a5d3e795d748d5b20d440576d6d6ebda08a2435143d4c6ee83a649b71"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49474752210-1",
+    "sha256": "fb908c1a5d3e795d748d5b20d440576d6d6ebda08a2435143d4c6ee83a649b71",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49474752210",
+    "durability": "time-limited; object archival not configured"
+  }
+}
