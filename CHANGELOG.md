@@ -1541,3 +1541,10 @@
 - Categories: architecture, websocket, observability, telemetry, runtime, reliability
 - Reason: Link the landed shared telemetry SDK foundation and clarify that WS process wiring remains #4505
 - Source: https://github.com/BestNathan/nession/issues/5291
+
+## 2026-12-15T03:59:19Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the terminal release Job reclamation boundary and native GitOps retirement evidence
+- Source: https://github.com/BestNathan/nession/issues/5342
