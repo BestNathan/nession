@@ -6,7 +6,7 @@
 // same/older no-restart semantics, and --no-restart refusal.
 const { spawnSync } = require('node:child_process');
 const {
-  assert, fs, path, targetSha, mkdirPrivate, freePort, readIdentity,
+  assert, fs, path, targetSha, mkdirPrivate, freePort, waitForTcp, readIdentity,
   sha256File, realBinaryPath, makeRealReleaseTarball, startInstallerFixture,
   runBinary, BINARIES,
 } = require('../../../shared/release-hardening-cases.cjs');
@@ -18,7 +18,6 @@ const {
 const {
   createRunRoot, removeRunRoot, sanitizedEnv,
 } = require('../../../../runner/runtime/test-runtime.js');
-const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
 
 const TOPOLOGIES = ['stopped', 'agent-only', 'server-only', 'both'];
 

@@ -6,7 +6,7 @@
 // concurrent lifecycle contention without deadlock or tmux loss.
 const { spawnSync } = require('node:child_process');
 const {
-  assert, fs, path, targetSha, mkdirPrivate, freePort, readIdentity,
+  assert, fs, path, targetSha, mkdirPrivate, freePort, waitForTcp, readIdentity,
   sha256File, realBinaryPath, startInstallerFixture, runBinary, BINARIES,
 } = require('../../../shared/release-hardening-cases.cjs');
 const {
@@ -17,7 +17,6 @@ const {
 const {
   createRunRoot, removeRunRoot, sanitizedEnv,
 } = require('../../../../runner/runtime/test-runtime.js');
-const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
 
 const PRE_ACTIVATION_FAULTS = ['staging', 'snapshot-config', 'service-stopped', 'binary-swap', 'commit'];
 
@@ -59,14 +58,42 @@ async function exerciseFaultBoundary(phase, mode, currentVersion, candidate, mir
     assert.notEqual(injected.status, 0, `${phase}/${mode} should fail or abort`);
 
     const journal = path.join(home, '.install-transaction.json');
-    if (mode === 'abort' && fs.existsSync(journal)) {
-      // Repeat recovery via CLI install --no-restart (reconciles pending journal without advancing)
-      const rec1 = await runCliInstall(cli, env, dir, candidate.version, mirror, ['--no-restart'], null);
-      assert.notEqual(rec1.status, 0);
-      assert.match(receiptOf(rec1.output), /outcome=(rolled-back|unchanged) result=failed/);
+    if (mode === 'abort') {
+      assert.ok(fs.existsSync(journal), `${phase}/abort: hard kill must leave a recovery journal`);
+      const retained = fs.readFileSync(journal, 'utf8');
+      // --no-restart explicitly refuses pending service recovery and must
+      // retain the journal and preimages without reporting a false outcome.
+      const refused = await runCliInstall(cli, env, dir, candidate.version, mirror, ['--no-restart'], null);
+      assert.notEqual(refused.status, 0, `${phase}/abort: --no-restart must refuse recovery`);
+      assert.match(receiptOf(refused.output), /outcome=recovery-blocked result=failed/);
+      assert.equal(fs.readFileSync(journal, 'utf8'), retained,
+        `${phase}/abort: refused recovery changed the journal`);
+
+      // Normal shell recovery rolls back the interrupted pre-activation
+      // transaction and reconciles by committing the requested candidate
+      // cleanly. The staged target runs outside Current, so even a partially
+      // swapped Current CLI cannot misreport itself as the running release.
+      const recovered = await runShellInstall(env, dir, candidate.version, mirror, [], null);
+      assert.equal(recovered.status, 0, `${phase}/abort recovery failed:\n${recovered.output.slice(-1500)}`);
+      assert.match(receiptOf(recovered.output), /outcome=committed result=ok/);
+      assert.match(recovered.output, /Recovered an interrupted install/);
+      assert.deepEqual(binaries(dir), candidate.digests, `${phase}/abort: candidate binaries not installed`);
+      assert.deepEqual(state.retained.map(sha256File), state.retainedDigests, `${phase}/abort: state hashes changed`);
+      assert.ok(!fs.existsSync(journal), `${phase}/abort: journal remained after recovery`);
+      await waitForTcp(agentPort, 15_000);
+      const after = readIdentity(started.pidFile);
+      assert.equal(after.serving, true);
+      assert.equal(after.release_version, candidate.version, `${phase}/abort: wrong serving release`);
+      assert.equal(
+        runTmux(fixture.tmuxSocket, env, 'display-message', '-p', '-t', 'sc04-sentinel', '#{pane_pid}'),
+        panePid,
+        `${phase}/abort: tmux pane lost`,
+      );
+      assert.match(runTmux(fixture.tmuxSocket, env, 'capture-pane', '-p', '-t', 'sc04-sentinel'), /sc04-sentinel-ok/);
+      return;
     }
 
-    // Old healthy topology restored cleanly after rollback.
+    // Old healthy topology restored cleanly after automatic rollback.
     assert.deepEqual(binaries(dir), oldDigests, `${phase}/${mode}: old binaries not restored`);
     assert.deepEqual(state.retained.map(sha256File), state.retainedDigests, `${phase}/${mode}: state hashes changed`);
     assert.ok(!fs.existsSync(journal), `${phase}/${mode}: journal remained after rollback`);

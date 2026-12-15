@@ -7,13 +7,22 @@ const { execFile, execFileSync, spawnSync } = require('node:child_process');
 const http = require('node:http');
 const { promisify } = require('node:util');
 const {
-  assert, fs, path, root, mkdirPrivate, freePort, waitFor, readIdentity,
-  sha256File, realBinaryPath, startInstallerFixture, runBinary, BINARIES,
-  platformString,
+  assert, fs, path, root, mkdirPrivate, freePort, waitFor, waitForTcp,
+  readIdentity, sha256File, realBinaryPath, startInstallerFixture, runBinary,
+  BINARIES, platformString,
 } = require('./release-hardening-cases.cjs');
-const { waitForTcp } = require('../../runner/runtime/full-stack.js');
 
 const exec = promisify(execFile);
+// Installer handoff hashes and extracts ~300 MB of binaries before and after
+// activation. Keep those synchronous codecs optimized in the dev test profile;
+// the workflow setup build uses the same overrides so a seeded target reuses
+// dependencies.
+const CARGO_PROFILE_CONFIGS = [
+  'profile.dev.package.sha2.opt-level=3',
+  'profile.dev.package.miniz_oxide.opt-level=3',
+  'profile.dev.package.flate2.opt-level=3',
+  'profile.dev.package.tar.opt-level=3',
+];
 
 function bumpPatch(version) {
   const clean = String(version).replace(/^v/, '');
@@ -60,15 +69,34 @@ function buildNextReleaseTarball(workRoot, currentVersion) {
   fs.writeFileSync(path.join(srcDir, 'Cargo.toml'), cargoToml.replace(needle, `version = "${nextVersion}"`));
   fs.copyFileSync(path.join(root, 'Cargo.lock'), path.join(srcDir, 'Cargo.lock'));
 
+  // On macOS (APFS), seed the temporary target directory with a cheap
+  // copy-on-write clone of the prebuilt runtime target so unchanged external
+  // dependencies stay Fresh instead of rebuilding from scratch inside a Case.
+  // The clone never shares inodes with the checkout target, and the build
+  // profile (env + CARGO_PROFILE_CONFIGS) matches the workflow setup build.
+  if (process.platform === 'darwin') {
+    const sourceDebug = path.join(root, 'target', 'debug');
+    const seededDebug = path.join(targetDir, 'debug');
+    if (fs.existsSync(path.join(sourceDebug, 'deps'))) {
+      const clone = spawnSync('/bin/cp', ['-cR', sourceDebug, seededDebug], { encoding: 'utf8', timeout: 120_000 });
+      if (!(clone.status === 0 && fs.existsSync(path.join(seededDebug, 'deps')))) {
+        fs.rmSync(seededDebug, { recursive: true, force: true });
+      }
+    }
+  }
+
   const buildEnv = {
     ...process.env,
-    CARGO_TARGET_DIR: targetDir,
+    RUSTC_WRAPPER: '',
     CARGO_INCREMENTAL: '0',
     CARGO_PROFILE_DEV_DEBUG: '0',
+    CARGO_TARGET_DIR: targetDir,
   };
   const build = spawnSync(
     'cargo',
-    ['build', '--manifest-path', path.join(srcDir, 'Cargo.toml'),
+    ['build',
+      ...CARGO_PROFILE_CONFIGS.flatMap((value) => ['--config', value]),
+      '--manifest-path', path.join(srcDir, 'Cargo.toml'),
       '-p', 'nession-cli', '-p', 'nession-agent', '-p', 'nession-server'],
     { env: buildEnv, encoding: 'utf8', timeout: 600_000 },
   );
@@ -115,6 +143,7 @@ function writeFixtureHome(home, tmuxSocket, { serverPort, agentPort }) {
   fs.writeFileSync(agentConfig, [
     'agent_id = "acceptance-5178-v2-agent"',
     'server_url = "ws://127.0.0.1:1"',
+    'auth_token = "acceptance-5178-v2-token"',
     'agent_token = "acceptance-5178-v2-token"',
     `listen_address = "127.0.0.1:${agentPort}"`,
     `tmux_socket_path = ${JSON.stringify(tmuxSocket)}`,
@@ -189,7 +218,7 @@ async function runShellInstall(env, dir, version, mirror, extraArgs = [], expect
 async function runCliInstall(cli, env, dir, version, mirror, extraArgs = [], expectTransfers = 1) {
   const args = ['install', version, '--dir', dir, ...extraArgs];
   const options = {
-    env: { ...env, NESSION_UPDATE_API_URL: mirror.apiBase },
+    env: { ...env, NESSION_UPDATE_API_URL: mirror.base },
     timeout: 180_000,
     maxBuffer: 2 * 1024 * 1024,
   };
@@ -224,7 +253,7 @@ async function startDelayedInstallerFixture(release, delayMs) {
       assetStartedResolve = null;
     }
     const forward = () => {
-      const targetUrl = new URL(req.url, inner.releaseBase);
+      const targetUrl = new URL(req.url, inner.base);
       const upstream = http.get(targetUrl, upRes => {
         res.writeHead(upRes.statusCode, upRes.headers);
         upRes.pipe(res);
@@ -238,7 +267,8 @@ async function startDelayedInstallerFixture(release, delayMs) {
   const { port } = proxy.address();
   const base = `http://127.0.0.1:${port}`;
   return {
-    releaseBase: base,
+    base,
+    releaseBase: base + '/releases/download',
     counts: inner.counts,
     assetStarted,
     async close() {
