@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 49639155073,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "49639155073-1-issue-5178-pr"
+  },
+  "task": {
+    "id": "issue-5178-pr",
+    "type": "acceptance",
+    "issue": 5178,
+    "stage": "pr",
+    "target_ref": "56bf5e5b7c35142ee5122956d507282efd50b07c",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "58aae3a7-8320-455d-957e-8ae6c3090aa2",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 25,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 60,
+    "output": 10041,
+    "cache_read": 1133375,
+    "cache_write": 126564,
+    "reasoning": null,
+    "total": 1270040
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-15T20:33:35.350Z",
+    "finished_at": "2026-12-15T20:36:33.644Z",
+    "agent_duration_ms": 176829,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 3,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "Acceptance Sources: SC-07 Pass requires a source citation",
+      "started_at": "2026-12-15T20:26:17.028Z",
+      "finished_at": "2026-12-15T20:33:35.350Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 573,
+        "cache_read": 130211,
+        "cache_write": 5897,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-15T20:33:35.350Z",
+      "finished_at": "2026-12-15T20:36:33.645Z",
+      "turns": 25,
+      "tokens": {
+        "input": 54,
+        "output": 9468,
+        "cache_read": 1003164,
+        "cache_write": 120667,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
