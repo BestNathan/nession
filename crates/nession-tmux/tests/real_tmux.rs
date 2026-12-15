@@ -272,3 +272,76 @@ async fn a_literal_line_is_delivered_verbatim_and_submitted_after_a_settle_delay
     ops.kill_session(&name).await?;
     Ok(())
 }
+
+/// Force only the pre-start transport to fail and let the real tmux parse
+/// the fallback argv. Both exports must reach the original pane's shell.
+#[cfg(unix)]
+#[tokio::test]
+async fn legacy_create_submits_all_environment_exports() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use nession_tmux::{NewSession, TmuxOps};
+
+    let dir = tempfile::tempdir()?;
+    let wrapper = dir.path().join("tmux-without-prestart");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+for arg do
+    if [ "$arg" = start-server ]; then
+        echo 'fixture refuses pre-start transport' >&2
+        exit 1
+    fi
+done
+real_tmux=tmux
+exec "$real_tmux" "$@"
+"#,
+    )?;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+    let command = TmuxCommand::new(wrapper.to_string_lossy(), dir.path().join("tmux.sock"))
+        .with_config_file("/dev/null");
+    let ops = TmuxOps::new(command.clone());
+    let name = unique_name("env-fallback");
+
+    let result = async {
+        let outcome = ops
+            .new_session(&NewSession {
+                name: name.clone(),
+                working_dir: dir.path().to_string_lossy().into_owned(),
+                width: 80,
+                height: 24,
+                env: vec![
+                    ("NS_FALLBACK_FIRST".into(), "one; 'two'".into()),
+                    ("NS_FALLBACK_LAST".into(), "three;".into()),
+                ],
+                command: vec!["/bin/sh".into(), "-i".into()],
+            })
+            .await?;
+        anyhow::ensure!(!outcome.used_e, "the test must take the legacy fallback");
+        ops.send_keys(
+            &name,
+            r#"printf 'fallback:%s:%s\n' "$NS_FALLBACK_FIRST" "$NS_FALLBACK_LAST""#,
+        )
+        .await?;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let captured = ops.capture_pane(&name, 100).await?.unwrap_or_default();
+            if String::from_utf8_lossy(&captured)
+                .lines()
+                .any(|line| line == "fallback:one; 'two':three;")
+            {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "both literal export values must reach the original shell"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    .await;
+
+    kill_session(&command, &name).await;
+    result
+}
