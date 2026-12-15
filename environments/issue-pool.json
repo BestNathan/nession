@@ -41,10 +41,10 @@
       "issue_epoch": null,
       "credential_digest": "sha256:6fc98a99b7fd9c3fcd37df84f1fc5fc5424b42eb2194d0b79122a15943d9f1bf",
       "intent": {
-        "source_sha": "a16ad438dd2eb4c9e54c5e1405a695e6dcd2bce8",
+        "source_sha": "3e455485c6106449b82b27a87f50ba811b68ceac",
         "request": {
-          "id": "github:comment:7718946470",
-          "created_at": "2026-12-15T00:39:07Z"
+          "id": "github:comment:7729679976",
+          "created_at": "2026-12-15T09:13:23Z"
         }
       },
       "desired": {
@@ -66,8 +66,8 @@
   ],
   "last_requests": {
     "4505": {
-      "id": "github:comment:7718946470",
-      "created_at": "2026-12-15T00:39:07Z",
+      "id": "github:comment:7729679976",
+      "created_at": "2026-12-15T09:13:23Z",
       "allocation_id": "9b6b9036-fc31-438a-93cc-d201b39502a5"
     },
     "4904": {
