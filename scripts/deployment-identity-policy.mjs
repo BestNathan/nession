@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 import { lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
+import { validateFirstPartyDispatchSource } from './deployment-identity-dispatch.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -117,8 +118,47 @@ export function deploymentIdentityRoute({
   ISSUE_ENV_PUBLISHER: publisher, ALLOCATION_ID: allocation, GITHUB_EVENT_NAME: event,
   GITHUB_RUN_ATTEMPT: attempt, GITHUB_ACTOR_ID: actorId, GITHUB_ACTOR: actor,
   GITHUB_TRIGGERING_ACTOR: triggeringActor,
+  PROVENANCE_RUN_ID: provenanceRunId = '', PROVENANCE_RUN_ATTEMPT: provenanceRunAttempt = '',
+  DISPATCH_PROVENANCE: dispatchProvenance = '', GITHUB_RUN_ID: runId = '',
+  GITHUB_SHA: headSha = '',
 }) {
   if (revision && !SHA.test(revision)) fail('Identity requires an exact GitOps revision');
+  const positiveRun = /^[1-9][0-9]{0,15}$/;
+  if (provenanceRunId || provenanceRunAttempt || dispatchProvenance) {
+    if (issue || comment || publisher || allocation) {
+      fail('first-party dispatch provenance cannot authorize Issue deployments');
+    }
+    if (environmentId !== 'staging') {
+      fail('first-party dispatch provenance is limited to shared staging');
+    }
+    if (!revision) fail('first-party dispatch requires an exact GitOps revision');
+    if (event !== 'workflow_dispatch' || attempt !== '1' || actorId !== '41898282' ||
+        actor !== 'github-actions[bot]' || triggeringActor !== actor) {
+      fail('untrusted first-party Identity dispatch');
+    }
+    if (!positiveRun.test(provenanceRunId ?? '') ||
+        !positiveRun.test(provenanceRunAttempt ?? '') ||
+        !positiveRun.test(runId ?? '') || !SHA.test(headSha ?? '')) {
+      fail('first-party dispatch requires exact source and caller run identity');
+    }
+    let verified;
+    try {
+      verified = JSON.parse(dispatchProvenance);
+    } catch {
+      fail('verified first-party dispatch provenance is invalid');
+    }
+    validateFirstPartyDispatchSource(verified, {
+      callerRunId: Number(runId),
+      callerRunAttempt: Number(attempt),
+      callerHeadSha: headSha,
+      sourceRunId: Number(provenanceRunId),
+      sourceRunAttempt: Number(provenanceRunAttempt),
+    });
+    return {
+      mode: 'first-party-snapshot',
+      overlay_path: snapshotEnvironmentOverlayPath(environmentId, ''),
+    };
+  }
   if (issue || comment || publisher || allocation) {
     const positiveId = /^[1-9][0-9]{0,15}$/;
     const developerPublisher = /^[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/;
@@ -132,6 +172,11 @@ export function deploymentIdentityRoute({
     return { mode: 'issue', overlay_path: issueEnvironmentOverlayPath(environmentId) };
   }
   if (!Object.hasOwn(LANE_CONTRACTS, environmentId)) fail('environment is not approved for non-Issue Identity');
+  if (event === 'workflow_dispatch' &&
+      (actorId === '41898282' || actor === 'github-actions[bot]' ||
+       triggeringActor === 'github-actions[bot]')) {
+    fail('automated Identity dispatch requires authenticated first-party provenance');
+  }
   if (environmentId === 'staging-01' && revision && approvedLane === 'staging-01') {
     if (triggeringActor !== 'BestNathan') fail('manual snapshots require the owner');
     return { mode: 'manual-snapshot', overlay_path: snapshotEnvironmentOverlayPath(environmentId, approvedLane) };

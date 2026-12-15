@@ -2,8 +2,8 @@ name: E2E / Staging Lanes
 
 # Async early-regression discovery (#2323 SC-10). Enumerates the trusted
 # staging lanes, reads each lane's authenticated deployed revision from the
-# append-only store, and admits a Full run only for a due lane that is ahead of
-# pinned Main. Named lanes must exist in the trusted GitOps inventory.
+# append-only store, and admits due shared lanes at the attested SHA on Main.
+# Issue allocations have their own deployment and verification lifecycle.
 #
 # Remote deployed-environment coverage is owned by #1616 / SC-11. Until that
 # executor exists, an admitted lane runs the source-aligned full-stack suite at
@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  STAGING_LANES: staging,staging-01
+  STAGING_LANES: staging
   # Repository Variables are not automatic process env; map them explicitly so
   # the policy reads the effective cadence without a code/Git change.
   E2E_STAGING_INTERVAL_HOURS: ${{ vars.E2E_STAGING_INTERVAL_HOURS }}
@@ -41,12 +41,13 @@ env:
 
 jobs:
   admit:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -57,24 +58,11 @@ jobs:
       - name: Fetch trusted GitOps inventory and history
         run: |
           set -euo pipefail
-          git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
-          git fetch --no-tags origin gitops
-          echo "MAIN_SHA=$(git rev-parse origin/main)" >> "$GITHUB_ENV"
-          desired='{}'
-          for lane in ${STAGING_LANES//,/ }; do
-            overlay="environments/${lane}/nession/kustomization.yaml"
-            git cat-file -e "origin/gitops:${overlay}" 2>/dev/null \
-              || { echo "::error::lane ${lane} is not registered in trusted GitOps"; exit 1; }
-            short=$(git show "origin/gitops:${overlay}" \
-              | awk '/newTag: server-/{sub(/.*server-/,""); print; exit}')
-            [[ "$short" =~ ^[0-9a-f]{7,40}$ ]] \
-              || { echo "::error::lane ${lane} desired tag is not a commit prefix"; exit 1; }
-            full=$(git rev-parse --verify --quiet "${short}^{commit}") \
-              || { echo "::error::lane ${lane} desired SHA is not uniquely resolvable"; exit 1; }
-            desired=$(jq -c --arg lane "$lane" --arg sha "$full" '. + {($lane): $sha}' <<< "$desired")
-          done
-          echo "$desired" > "$RUNNER_TEMP/desired-shas.json"
-          echo "DESIRED_SHAS_JSON=$RUNNER_TEMP/desired-shas.json" >> "$GITHUB_ENV"
+          git fetch --no-tags origin '+refs/heads/gitops:refs/remotes/origin/gitops'
+          echo "MAIN_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          gitops_sha="$(git rev-parse origin/gitops)"
+          echo "Pinned GitOps: $gitops_sha"
+          echo "GITOPS_SHA=$gitops_sha" >> "$GITHUB_ENV"
 
       - name: Read authenticated deployment records
         run: |
@@ -123,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/staging-lane-scheduler.mjs plan \
-            "$STAGING_LANES" "$MAIN_SHA" \
+            "$STAGING_LANES" "$MAIN_SHA" "$GITOPS_SHA" \
             "$RUNNER_TEMP/deployment-records.json" \
             "$RUNNER_TEMP/previous-admission.json" \
             "$RUNNER_TEMP/admission.json"
@@ -150,11 +138,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$GITOPS_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::exact GitOps revision is unavailable for stale refresh"; exit 1; }
           jq -r '.lanes[] | select(.decision == "STALE_ATTESTATION") | .environment_id' \
             "$RUNNER_TEMP/admission.json" | while IFS= read -r lane; do
             [[ -n "${lane}" ]] || continue
             echo "Refreshing stale attestation for ${lane}"
-            gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment="${lane}"
+            gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main \
+              -f environment="${lane}" \
+              -f gitops_revision="${GITOPS_SHA}" \
+              -f provenance_run_id="${GITHUB_RUN_ID}" \
+              -f provenance_run_attempt="${GITHUB_RUN_ATTEMPT}"
           done
 
       # A new trusted identity verifier must prove it can still reach the real
@@ -172,6 +166,8 @@ jobs:
             || { echo "::error::identity revalidation requires trusted main push"; exit 1; }
           [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] \
             || { echo "::error::identity refresh requires exact source and destination SHAs"; exit 1; }
+          [[ "$GITOPS_SHA" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::identity refresh requires an exact GitOps revision"; exit 1; }
           git cat-file -e "${PUSH_BEFORE}^{commit}" \
             || { echo "::error::missing trusted main parent for identity refresh"; exit 1; }
           git cat-file -e "${GITHUB_SHA}^{commit}" \
@@ -201,7 +197,11 @@ jobs:
             exit 0
           fi
           echo "Trusted identity verifier changed; requesting read-only Staging validation on main."
-          gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment=staging
+          gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f environment=staging \
+            -f gitops_revision="${GITOPS_SHA}" \
+            -f provenance_run_id="${GITHUB_RUN_ID}" \
+            -f provenance_run_attempt="${GITHUB_RUN_ATTEMPT}"
 
       - name: Dispatch admitted lane Full runs
         env:
@@ -218,7 +218,7 @@ jobs:
               "$RUNNER_TEMP/admission.json")"
             echo "Dispatching full-stack Full at ${sha} for lanes: ${lanes}"
             gh workflow run e2e-full-regression.yml --repo "$GITHUB_REPOSITORY" --ref main \
-              -f target_ref=staging -f target_sha="${sha}"
+              -f target_ref=main -f target_sha="${sha}"
           done < <(jq -r '[.admitted[] as $lane | .admitted_shas[$lane]] | unique[]' \
             "$RUNNER_TEMP/admission.json")
 

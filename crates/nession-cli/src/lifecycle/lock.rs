@@ -21,7 +21,7 @@ pub const LOCK_FILE_NAME: &str = "lifecycle.lock";
 ///
 /// The parent holds the lock across spawn/readiness. Without this marker the
 /// child would try to take the same lock and deadlock against its own parent.
-pub const LOCK_HELD_BY_PARENT_ENV: &str = "NESSION_START_LOCK_HELD";
+const LOCK_HELD_BY_PARENT_ENV: &str = "NESSION_START_LOCK_FDS";
 
 /// An acquired exclusive lifecycle lock.
 ///
@@ -30,15 +30,146 @@ pub const LOCK_HELD_BY_PARENT_ENV: &str = "NESSION_START_LOCK_HELD";
 /// keep the advisory lock after this process is done.
 #[derive(Debug)]
 pub struct LifecycleLock {
-    _file: File,
+    files: Vec<File>,
+    unlock: bool,
 }
 
 impl LifecycleLock {
     /// Acquire the exclusive lock, blocking until another command releases it.
     pub fn acquire() -> Result<Self> {
-        let file = open_lock_file()?;
-        lock_exclusive(&file).context("failed to acquire the lifecycle lock")?;
-        Ok(Self { _file: file })
+        let mut guard = Self {
+            files: Vec::new(),
+            unlock: true,
+        };
+        for file in open_lock_files()? {
+            lock_exclusive(&file).context("failed to acquire the lifecycle lock")?;
+            guard.files.push(file);
+        }
+        Ok(guard)
+    }
+
+    /// The re-executed startup child must either acquire exclusion itself or
+    /// inherit the parent's actual locked file descriptions.
+    pub fn for_start(foreground: bool) -> Result<Self> {
+        let guard = match (foreground, std::env::var(LOCK_HELD_BY_PARENT_ENV).ok()) {
+            (true, Some(descriptors)) => Self::inherit(&descriptors)?,
+            _ => Self::acquire()?,
+        };
+        guard.require_no_pending_install()?;
+        Ok(guard)
+    }
+
+    pub fn require_no_pending_install(&self) -> Result<()> {
+        let home = nession_common::paths::installation_home()?;
+        let journal = crate::update::transaction::journal_path(&home);
+        match std::fs::symlink_metadata(&journal) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+            Ok(_) => anyhow::bail!(
+                "installation recovery at {} is unresolved; finish recovery first",
+                journal.display()
+            ),
+        }
+    }
+
+    #[cfg(unix)]
+    fn inherit(descriptors: &str) -> Result<Self> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::fs::MetadataExt;
+        let expected = open_lock_files()?;
+        let given = descriptors
+            .split(',')
+            .map(str::parse::<i32>)
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        anyhow::ensure!(
+            given.len() == expected.len(),
+            "invalid startup lock descriptor count"
+        );
+        anyhow::ensure!(
+            expected
+                .iter()
+                .all(|file| !given.contains(&file.as_raw_fd())),
+            "startup lock descriptors were not inherited"
+        );
+        let mut files = Vec::new();
+        for (raw, expected) in given.into_iter().zip(expected) {
+            anyhow::ensure!(raw > 2, "invalid startup lock descriptor");
+            // SAFETY: fcntl validates raw and returns an independently owned descriptor.
+            let copy = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 3) };
+            anyhow::ensure!(copy >= 0, "missing inherited startup lock");
+            // SAFETY: the successful duplication transferred ownership of copy.
+            let file = unsafe { File::from_raw_fd(copy) };
+            let actual = file.metadata()?;
+            let expected_metadata = expected.metadata()?;
+            anyhow::ensure!(
+                actual.dev() == expected_metadata.dev() && actual.ino() == expected_metadata.ino(),
+                "inherited startup lock refers to a different runtime"
+            );
+            anyhow::ensure!(
+                lock_exclusive_nonblocking(&file)?,
+                "inherited startup lock has no exclusion"
+            );
+            // SAFETY: raw is the inherited descriptor; file retains its description.
+            // Mark it close-on-exec so unrelated descendants cannot retain the lock.
+            let rc = unsafe { libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC) };
+            anyhow::ensure!(
+                rc == 0 && file.as_raw_fd() != raw,
+                "cannot secure inherited startup lock"
+            );
+            // SAFETY: raw is the inherited descriptor just validated above.
+            unsafe { libc::close(raw) };
+            files.push(file);
+        }
+        Ok(Self {
+            files,
+            unlock: false,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn inherit(_: &str) -> Result<Self> {
+        anyhow::bail!("startup lock inheritance is unsupported")
+    }
+
+    #[cfg(unix)]
+    pub fn handoff(&self, child: &mut std::process::Command) {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let descriptors: Vec<_> = self.files.iter().map(AsRawFd::as_raw_fd).collect();
+        let marker = descriptors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        child.env(LOCK_HELD_BY_PARENT_ENV, marker);
+        // SAFETY: the closure only changes descriptor flags in the forked child.
+        unsafe {
+            child.pre_exec(move || {
+                for fd in &descriptors {
+                    if libc::fcntl(*fd, libc::F_SETFD, 0) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub fn handoff(&self, _: &mut std::process::Command) {}
+
+    pub fn inherited(&self) -> bool {
+        !self.unlock
+    }
+
+    /// Record serialization is independent of lifecycle exclusion so a
+    /// terminating daemon can clean up while its stopper waits for exit.
+    pub fn record(state: &std::path::Path) -> Result<Self> {
+        let file = open_private_lock(&record_lock_path(state))?;
+        lock_exclusive(&file)?;
+        Ok(Self {
+            files: vec![file],
+            unlock: true,
+        })
     }
 
     /// Try to acquire without blocking.
@@ -46,7 +177,7 @@ impl LifecycleLock {
     /// CLI startup uses this to recover an interrupted install only when no
     /// install is currently running; tests use it to prove exclusion.
     pub fn try_acquire() -> Result<Option<Self>> {
-        Self::try_acquire_file(open_lock_file()?)
+        Self::try_acquire_files(open_lock_files()?)
     }
 
     /// Acquire with a bounded wait for the upgrade path (#4592 §8.3).
@@ -84,12 +215,18 @@ impl LifecycleLock {
         }
     }
 
-    fn try_acquire_file(file: File) -> Result<Option<Self>> {
-        match lock_exclusive_nonblocking(&file) {
-            Ok(true) => Ok(Some(Self { _file: file })),
-            Ok(false) => Ok(None),
-            Err(error) => Err(error).context("failed to try the lifecycle lock"),
+    fn try_acquire_files(files: Vec<File>) -> Result<Option<Self>> {
+        let mut guard = Self {
+            files: Vec::new(),
+            unlock: true,
+        };
+        for file in files {
+            if !lock_exclusive_nonblocking(&file).context("failed to try the lifecycle lock")? {
+                return Ok(None);
+            }
+            guard.files.push(file);
         }
+        Ok(Some(guard))
     }
 
     /// Try to acquire a lock rooted at an explicit directory.
@@ -99,7 +236,7 @@ impl LifecycleLock {
     /// foreign test's spawn can hold the lock this assertion is about.
     #[cfg(test)]
     fn try_acquire_in(dir: &std::path::Path) -> Result<Option<Self>> {
-        Self::try_acquire_file(open_lock_file_in(dir)?)
+        Self::try_acquire_files(vec![open_lock_file_in(dir)?])
     }
 }
 
@@ -115,28 +252,83 @@ impl LifecycleLock {
 impl Drop for LifecycleLock {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
-        // SAFETY: `self._file` owns a valid descriptor for the duration of the call.
-        let _ = unsafe { libc::flock(self._file.as_raw_fd(), libc::LOCK_UN) };
+        if !self.unlock {
+            return;
+        }
+        for file in self.files.iter().rev() {
+            // SAFETY: the guard owns the valid descriptor.
+            let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
     }
 }
 
-fn open_lock_file() -> Result<File> {
+fn open_lock_files() -> Result<Vec<File>> {
     let dir = nession_common::paths::ensure_runtime_dir()?;
-    open_lock_file_in(&dir)
+    let anchor_runtime = nession_common::paths::ensure_installation_runtime_dir()?;
+    let mut files = vec![open_lock_file_in(&dir)?];
+    if anchor_runtime != dir {
+        files.push(open_lock_file_in(&anchor_runtime)?);
+    }
+    if let Some(legacy) = nession_common::paths::legacy_runtime_dir(true).context(
+        "cannot coordinate with historical lifecycle commands; verify the old runtime directory",
+    )? {
+        files.push(open_lock_file_in(&legacy)?);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let mut ordered = files
+            .into_iter()
+            .map(|file| {
+                let metadata = file.metadata()?;
+                Ok(((metadata.dev(), metadata.ino()), file))
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        ordered.sort_by_key(|(key, _)| *key);
+        ordered.dedup_by_key(|(key, _)| *key);
+        files = ordered.into_iter().map(|(_, file)| file).collect();
+    }
+    Ok(files)
+}
+
+pub(crate) const RECORD_LOCK_SUFFIX: &str = ".lifecycle-record.lock";
+
+pub(crate) fn record_lock_path(state: &std::path::Path) -> std::path::PathBuf {
+    let mut name = state.as_os_str().to_owned();
+    name.push(RECORD_LOCK_SUFFIX);
+    name.into()
 }
 
 fn open_lock_file_in(dir: &std::path::Path) -> Result<File> {
-    let path = dir.join(LOCK_FILE_NAME);
+    open_private_lock(&dir.join(LOCK_FILE_NAME))
+}
+
+fn open_private_lock(path: &std::path::Path) -> Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    options
-        .open(&path)
-        .with_context(|| format!("failed to open the lifecycle lock at {}", path.display()))
+    let file = options
+        .open(path)
+        .with_context(|| format!("failed to open the lifecycle lock at {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        // SAFETY: geteuid reads the current effective user.
+        let uid = unsafe { libc::geteuid() };
+        anyhow::ensure!(
+            metadata.is_file() && metadata.uid() == uid && metadata.mode() & 0o077 == 0,
+            "lifecycle lock at {} must be an owner-private regular file",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 #[cfg(unix)]
@@ -180,43 +372,28 @@ fn lock_exclusive_nonblocking(_file: &File) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::test_env::{self, EnvSetting};
+    use nession_common::paths::NESSION_RUNTIME_DIR_ENV;
 
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
-
-    /// The lock path comes from `NESSION_RUNTIME_DIR`; keep every test on its
-    /// own directory so parallel tests do not serialise each other by accident.
+    /// Opening the lock resolves both the runtime directory and installation
+    /// home, so hold the same lock as other tests that set either variable.
     struct IsolatedRuntime {
-        _guard: std::sync::MutexGuard<'static, ()>,
+        // Restore the variable before removing the directory and unlocking.
+        _runtime: EnvSetting,
         dir: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
+        _guard: tokio::sync::MutexGuard<'static, ()>,
     }
 
     impl IsolatedRuntime {
         fn new() -> Self {
-            let guard = ENV_MUTEX
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = test_env::lock_blocking();
             let dir = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os(nession_common::paths::NESSION_RUNTIME_DIR_ENV);
-            std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, dir.path());
+            let runtime = EnvSetting::set(NESSION_RUNTIME_DIR_ENV, dir.path());
             Self {
-                _guard: guard,
+                _runtime: runtime,
                 dir,
-                previous,
+                _guard: guard,
             }
-        }
-    }
-
-    impl Drop for IsolatedRuntime {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => {
-                    std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, value)
-                }
-                None => std::env::remove_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV),
-            }
-            let _ = &self.dir;
         }
     }
 
@@ -260,7 +437,7 @@ mod tests {
         let _runtime = IsolatedRuntime::new();
         let held = LifecycleLock::try_acquire().unwrap().expect("first lock");
         // SAFETY: `held._file` owns a valid descriptor for the duration of the call.
-        let shared = unsafe { libc::dup(held._file.as_raw_fd()) };
+        let shared = unsafe { libc::dup(held.files[0].as_raw_fd()) };
         assert!(
             shared >= 0,
             "dup failed: {}",

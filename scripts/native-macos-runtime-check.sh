@@ -167,8 +167,16 @@ EOF
   created="$(tmux -S "$socket" list-sessions -F '#{session_name}' | wc -l | tr -d ' ')"
   [[ "$created" == "$count" ]] || { echo "inventory setup: expected $count sessions, got $created" >&2; return 1; }
 
-  # Start the real local Server.
-  "$BIN_DIR/nession-server" "$server_cfg" >"$server_log" 2>&1 &
+  # In CLI scenarios both daemons use the CLI lifecycle contract, including
+  # the release identity the Agent must verify. The standalone scenario still
+  # exercises both standalone entry points and their existing reconnect path.
+  local -a server_command
+  if [[ "$mode" == "cli" ]]; then
+    server_command=("$BIN_DIR/nession" server start -f --config "$server_cfg")
+  else
+    server_command=("$BIN_DIR/nession-server" "$server_cfg")
+  fi
+  "${server_command[@]}" >"$server_log" 2>&1 &
   SERVER_PID=$!
   wait_for_log "$server_log" "listening|Listening|started|Started" 20 || {
     echo "server did not start; log:" >&2; tail -30 "$server_log" >&2; return 1; }
@@ -207,7 +215,7 @@ EOF
   kill -TERM "$SERVER_PID" 2>/dev/null || true
   wait "$SERVER_PID" 2>/dev/null || true
   SERVER_PID=""
-  "$BIN_DIR/nession-server" "$server_cfg" >"$server_log.restart" 2>&1 &
+  "${server_command[@]}" >"$server_log.restart" 2>&1 &
   SERVER_PID=$!
   wait_for_log "$agent_log" "registration accepted" 40 || true
   local regs_after=0 waited2=0

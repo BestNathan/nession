@@ -103,6 +103,7 @@ import { collectHistoricalBrowserDesignProof }
   from '../acceptance-browser-design-history.mjs';
 import { collectVerifiedCiCostStudy } from '../acceptance-ci-cost-study.mjs';
 import { collectQualityProbe4672 } from '../acceptance-quality-probe-4672.mjs';
+import { collectQualityPolicyReadback } from '../acceptance-quality-policy-readback.mjs';
 import {
   collectMetricsReplayLineage,
   collectMetricsReplayAdmissionProof,
@@ -563,6 +564,14 @@ const CODECS = new Map([
     targetSha: ctx.sha,
     get: ctx.get,
     getLog: ctx.getText,
+  })],
+
+  ['quality-policy-readback', async (ctx) => collectQualityPolicyReadback({
+    repository: ctx.repository,
+    sha: ctx.sha,
+    get: ctx.get,
+    binding: ctx.binding,
+    issueNumber: ctx.issueNumber,
   })],
 
   ['metrics-4342-audit', async (ctx) => collect4342AuditMetrics({

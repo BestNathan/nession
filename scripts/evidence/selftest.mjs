@@ -51,6 +51,7 @@ import { readReleasePublicationAtSha } from './production-release.mjs';
 import { sourceContext } from './source-context.mjs';
 
 import { executeBindings } from './codecs.mjs';
+import { selfTestQualityPolicyReadback } from '../acceptance-quality-policy-readback.mjs';
 
 const workflowBinding = {
   id: 'fixture-job',
@@ -1430,4 +1431,5 @@ await testSc03CompatibilityAndAdversarialGuards();
 await testHistoricalArtifactIsolation();
 await testReleasePublicationAtSha();
 await testSc04InventoryAndDiagnostics();
+selfTestQualityPolicyReadback();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');

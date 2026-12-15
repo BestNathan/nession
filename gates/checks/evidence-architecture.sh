@@ -17,6 +17,7 @@ GATE_INPUTS=(
   'scripts/acceptance-pr-ci-triad.mjs'
   'scripts/acceptance-pr-pages-migration-evidence.mjs'
   'scripts/acceptance-pr-web-quality-receipt.mjs'
+  'scripts/acceptance-quality-policy-readback.mjs'
   'scripts/acceptance-staging-batch-pr-evidence.mjs'
   'scripts/lib/agent/tasks/acceptance.mjs'
   'scripts/repository-analytics-acceptance-evidence.mjs'
