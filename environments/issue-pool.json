@@ -16,20 +16,21 @@
         }
       },
       "desired": {
-        "source_sha": "c3dc83d172dba4d3e45e78df51c85e493578691a",
-        "manifest_artifact_id": 16855173527,
-        "manifest_artifact_digest": "sha256:6a3dab5d23cb2f1bcbc789a426b6ee6c250c8422cf738f70e598e0747ea98c20",
+        "source_sha": "2766c57fdc8b519e4805ccf64952ad1dff4733ce",
+        "manifest_artifact_id": 16859048137,
+        "manifest_artifact_digest": "sha256:398e7a3aa41af1a7e3717277b692b921ea9345e6108412cc48ce467ec509fe18",
         "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
         "image_digests": {
-          "agent": "sha256:76a1bcb28677fca8a174a0d4b8d6a0238fb66b5748636895c8a12fccecbd6933",
-          "server": "sha256:1c74092147501fca5298ee8462c980b2b9129edba9f998c4aabcd57ab1435f7a",
-          "ui": "sha256:0fd391c2874f7de378726d3826990f3dae0998ded251bb4bf1aea3ea0d3daae6"
+          "agent": "sha256:c917832f9eb55c7472d2b196ec2a16680823af97ce15b4cf85aa983059e3c524",
+          "server": "sha256:f799816316dbb25a08fe54e1c7000c010fb3bc8ad32bdae40fadb067da5fa968",
+          "ui": "sha256:c74891401e4193e40cc6bb726f2029737db8cc604ee5c558ea36716f9b8be6c2"
         }
       },
-      "desired_request_id": "github:comment:7727843193",
+      "desired_request_id": "github:comment:7728420379",
       "applied_sources": [
         "517e847ffc2679219e21c240efa210fa8571c5f1",
-        "c3dc83d172dba4d3e45e78df51c85e493578691a"
+        "c3dc83d172dba4d3e45e78df51c85e493578691a",
+        "2766c57fdc8b519e4805ccf64952ad1dff4733ce"
       ]
     },
     {
