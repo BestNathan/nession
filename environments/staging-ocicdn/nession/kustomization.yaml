@@ -8,4 +8,3 @@ commonLabels:
   env: staging-ocicdn
 resources:
   - configmap.yaml
-  - job.yaml

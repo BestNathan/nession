@@ -6,12 +6,17 @@ metadata:
     # Preserve the failed diagnostic after storage-mount-proof.yaml passed.
     argocd.argoproj.io/ignore-healthcheck: "true"
   namespace: nession
+  labels:
+    env: staging-01-isolated
   name: nession-slot-storage-diagnostic-staging-01-isolated
 spec:
   activeDeadlineSeconds: 240
   ttlSecondsAfterFinished: 86400
   backoffLimit: 0
   template:
+    metadata:
+      labels:
+        env: staging-01-isolated
     metadata:
       annotations:
         nession.dev/storage-claim-uid: 1db5c367-f619-4795-b7d8-70230c39c4f7
