@@ -14,7 +14,22 @@
           "id": "github:comment:7726623916",
           "created_at": "2026-12-15T07:01:17Z"
         }
-      }
+      },
+      "desired": {
+        "source_sha": "517e847ffc2679219e21c240efa210fa8571c5f1",
+        "manifest_artifact_id": 16853802887,
+        "manifest_artifact_digest": "sha256:13dbaaea7ed7060e64c88167e10df8f238783c09e51cc83739cd8ad56f76a272",
+        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
+        "image_digests": {
+          "agent": "sha256:27f0236ccddceb8414c9528b1bf67c6753216067c707fb83e4a08308cd59aa40",
+          "server": "sha256:4931257b643852f02825abdb27743c1688c58cd8509bec5b6cca255d3a4cbacc",
+          "ui": "sha256:ab091e1cc268eaf80f25402a9d47fa91102dd763b88e34f4ebb620efc55e2d46"
+        }
+      },
+      "desired_request_id": "github:comment:7726623916",
+      "applied_sources": [
+        "517e847ffc2679219e21c240efa210fa8571c5f1"
+      ]
     },
     {
       "environment_id": "staging-02",
