@@ -6,6 +6,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { readProvenanceArchive } from './ci/snapshot-provenance.mjs';
+import {
+  BOT_ID, BOT_LOGIN, DISPATCH_EVENTS, DISPATCH_JOB, DISPATCH_KIND, DISPATCH_NAME, DISPATCH_PATH,
+  DISPATCH_STEPS, IDENTITY_NAME, IDENTITY_PATH, matchesWorkflowDefinition,
+  validateFirstPartyDispatchSource,
+} from './deployment-identity-dispatch.mjs';
 
 const REPO = 'BestNathan/nession';
 const DEPLOY_NAME = 'Deploy / Staging GHCR';
@@ -13,19 +18,6 @@ const DEPLOY_PATH = '.github/workflows/deploy-staging-ghcr.yml';
 const BUILD_NAME = 'Release / Staging Artifacts';
 const BUILD_PATH = '.github/workflows/release-staging.yml';
 const BUILD_ARTIFACT = 'nession-build-provenance';
-const IDENTITY_NAME = 'Deploy / Identity (staging)';
-const IDENTITY_PATH = '.github/workflows/deploy-identity.yml';
-const DISPATCH_KIND = 'nession_first_party_dispatch_source';
-const DISPATCH_NAME = 'E2E / Staging Lanes';
-const DISPATCH_PATH = '.github/workflows/e2e-staging-lanes.yml';
-const DISPATCH_JOB = 'admit';
-const DISPATCH_STEPS = Object.freeze([
-  'Refresh stale lane attestations',
-  'Revalidate Staging after trusted identity verifier changes',
-]);
-const DISPATCH_EVENTS = Object.freeze(['push', 'schedule', 'workflow_dispatch']);
-const BOT_ID = 41898282;
-const BOT_LOGIN = 'github-actions[bot]';
 const SHA = /^[a-f0-9]{40}$/;
 const ARTIFACT_DIGEST = /^sha256:[a-f0-9]{64}$/;
 const POSITIVE_INPUT = /^[1-9][0-9]{0,15}$/;
@@ -44,12 +36,6 @@ const STAGING_01_BASELINE = Object.freeze({
 
 function reject(reason) { throw Error('deployment-identity-trigger: ' + reason); }
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
-
-function matchesWorkflowDefinition(value, path) {
-  const text = String(value ?? '');
-  return text === path || text === path + '@refs/heads/main' ||
-    text === REPO + '/' + path || text === REPO + '/' + path + '@refs/heads/main';
-}
 
 function positiveInput(value) {
   return typeof value === 'string' && POSITIVE_INPUT.test(value) &&
@@ -179,45 +165,6 @@ export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha, envi
     artifact_id: artifact.id,
     artifact_name: BUILD_ARTIFACT,
     artifact_digest: artifact.digest,
-  });
-}
-
-export function validateFirstPartyDispatchSource(value, expected = {}) {
-  const bad = (reason) => reject('first-party dispatch provenance ' + reason);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) bad('is missing');
-  if (value.schema_version !== 1 || value.kind !== DISPATCH_KIND) bad('kind is invalid');
-  if (value.repository !== REPO) bad('repository mismatch');
-  if (!positive(value.caller_run_id) || !positive(value.caller_run_attempt) ||
-      !positive(value.caller_workflow_id) || !SHA.test(String(value.caller_head_sha ?? ''))) {
-    bad('caller run identity is invalid');
-  }
-  if (value.caller_run_attempt !== 1) bad('caller run is not the first attempt');
-  if (!positive(value.source_run_id) || !positive(value.source_run_attempt) ||
-      !positive(value.source_workflow_id) || !DISPATCH_EVENTS.includes(value.source_event) ||
-      value.source_head_branch !== 'main' || !SHA.test(String(value.source_head_sha ?? ''))) {
-    bad('source run identity is invalid');
-  }
-  if (value.source_workflow_name !== DISPATCH_NAME || value.source_workflow_path !== DISPATCH_PATH ||
-      value.source_job !== DISPATCH_JOB) {
-    bad('source workflow is not the canonical staging lane workflow');
-  }
-  if (!Array.isArray(value.source_dispatch_steps) || value.source_dispatch_steps.length === 0 ||
-      value.source_dispatch_steps.some((step) => !DISPATCH_STEPS.includes(step)) ||
-      new Set(value.source_dispatch_steps).size !== value.source_dispatch_steps.length) {
-    bad('source dispatch steps are invalid');
-  }
-  for (const [key, field] of [
-    ['callerRunId', 'caller_run_id'], ['callerRunAttempt', 'caller_run_attempt'],
-    ['callerHeadSha', 'caller_head_sha'], ['sourceRunId', 'source_run_id'],
-    ['sourceRunAttempt', 'source_run_attempt'],
-  ]) {
-    if (expected[key] !== undefined && value[field] !== expected[key]) {
-      bad(field + ' disagrees');
-    }
-  }
-  return Object.freeze({
-    ...value,
-    source_dispatch_steps: Object.freeze([...value.source_dispatch_steps]),
   });
 }
 
