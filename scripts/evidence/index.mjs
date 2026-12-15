@@ -127,6 +127,7 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_protected_quality_preflight',
   'verified_closure_readback',
   'verified_quality_policy_readback',
+  'verified_quality_association_reproduction',
 ]));
 
 function camelCaseField(field) {
