@@ -1,0 +1,20 @@
+# Single-writer Server runtime for pooled Issue environments.
+# Removes the #5169 cooperative handoff rehearsal patch dependency while
+# keeping readiness bound to the real Rust /api/ready endpoint behind nginx.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: 10080
+              scheme: HTTP
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 2
