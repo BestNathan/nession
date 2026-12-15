@@ -58,6 +58,7 @@ test('release retains an exact credential transition and cleanup receipt before 
     revocation_digest: 'sha256:' + 'b'.repeat(64), release: {
       revision: sha, cleanup_attempt: 123, credential_attempt: 124,
       cleanup: { job_uid: 'cleanup-job', pod_uid: 'cleanup-pod' },
+      superseded_jobs: [{ role: 'cleanup', name: 'previous-cleanup', uid: 'failed-job' }],
     } };
   const current = { schema_version: 1, slots: [release] };
   const fence = issueEnvironmentReleaseFence(release, 'c'.repeat(40));
@@ -76,6 +77,7 @@ test('release retains an exact credential transition and cleanup receipt before 
   assert.deepEqual(completed.slots, free());
   assert.equal(completed.receipt.credential_transition_id, transition);
   assert.equal(completed.receipt.credential_job_uid, credentials.job_uid);
+  assert.deepEqual(completed.receipt.superseded_jobs, release.release.superseded_jobs);
   assert.equal(completed.receipt.retained_deployments[0].execution_id, proof.retained[0].execution_id);
   assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
     ...proof, credentials: { ...credentials, cleanup_job_uid: 'another-job' },

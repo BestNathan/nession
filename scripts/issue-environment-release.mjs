@@ -2,7 +2,7 @@
 import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, transitionPool, validatePool } from './issue-environment-lifecycle.mjs';
 import { issueEnvironmentCleanupJobName, renderIssueEnvironmentCleanupJob } from './issue-environment-cleanup-job.mjs';
-import { verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
+import { CLEANUP_FENCE, verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
 import { IssueEnvironmentPlatformScopePending } from './issue-environment-release-observe.mjs';
 import { ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE } from './issue-environment-platform-receipt.mjs';
 
@@ -11,6 +11,15 @@ const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const EXECUTION = /^[a-f0-9]{64}$/;
 const UID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const isPositive = value => Number.isSafeInteger(value) && value > 0;
+
+function supersededJobs(checkpoint, role, name, job, fence) {
+  const previous = checkpoint?.superseded_jobs ?? [];
+  if (!name || jobCondition(job) !== 'failed') return previous;
+  check(job.metadata?.name === name && UID.test(job.metadata?.uid ?? '') &&
+    Object.entries(CLEANUP_FENCE).every(([field, key]) => job.metadata.annotations?.[key] === String(fence[field])),
+    'superseded release Job must have its observed name and UID');
+  return [...previous, { role, name, uid: job.metadata.uid }];
+}
 
 function check(condition, message) {
   if (!condition) throw new Error('Issue environment release: ' + message);
@@ -83,6 +92,7 @@ export function bindIssueEnvironmentRelease(pool, issue, fence, proof) {
     credential_job_uid: credentials.job_uid, credential_pod_uid: credentials.pod_uid,
     credential_transition_id: expectedCredentialTransition,
     workloads_removed: true, data_reset: true, access_revoked: true, evidence_retained: true,
+    ...(slot.release.superseded_jobs?.length ? { superseded_jobs: slot.release.superseded_jobs } : {}),
     ...(platformSource ? { platform_proof: platformSource } : {}),
     ...(slot.release.cleanup_platform_proof ? {
       cleanup_platform_proof: slot.release.cleanup_platform_proof,
@@ -152,18 +162,20 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
     });
     return replaceRelease(pool, slot, {
       revision: fence.release_revision, cleanup_attempt: attemptId,
+      superseded_jobs: supersededJobs(checkpoint, 'cleanup', cleanupName && cleanupName + topology.name_suffix, observation.job, fence),
       ...(deadline ? { cleanup_deadline: deadline, cleanup_platform_proof: observation.platformSource } : {}),
     }, job, 'cleanup');
   }
 
   const credentialsInput = { ...registry, expected: releaseIdentity(fence), networkPolicies: observation.networkPolicies };
-  let credentialObservation;
+  let credentialObservation, credentialName;
   if (checkpoint.credential_attempt) {
     const jobName = credentialProof.jobName({ ...credentialsInput,
       cleanup: { ...releaseIdentity(fence), ...checkpoint.cleanup, data_reset: true, workloads_removed: true },
       credential_attempt_id: checkpoint.credential_attempt,
     });
-    credentialObservation = await observe({ ...fence, job_name: jobName + topology.name_suffix });
+    credentialName = jobName + topology.name_suffix;
+    credentialObservation = await observe({ ...fence, job_name: credentialName });
     if (credentialObservation.job && jobCondition(credentialObservation.job) === 'pending') return pending;
     if (!credentialObservation.job && !credentialObservation.platformSource) return pending;
   }
@@ -184,6 +196,7 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
     check(!checkpoint.cleanup || identitiesMatch(cleanup, checkpoint.cleanup), 'credential retry cannot change the cleanup receipt');
     const job = credentialProof.renderJob({ ...credentialsInput, cleanup, credential_attempt_id: attemptId });
     return replaceRelease(pool, slot, { ...checkpoint, cleanup: { job_uid: cleanup.job_uid, pod_uid: cleanup.pod_uid },
+      superseded_jobs: supersededJobs(checkpoint, 'credential', credentialName, credentialObservation?.job, fence),
       credential_attempt: attemptId }, job, 'credential');
   }
   const inputs = { ...credentialsInput, cleanup, credential_attempt_id: checkpoint.credential_attempt };

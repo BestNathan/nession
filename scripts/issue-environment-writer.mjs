@@ -427,6 +427,7 @@ async function verifyRenderedRelease(checkout, pool, transaction) {
   for (const field of ['activeDeadlineSeconds', 'backoffLimit', 'completions', 'parallelism']) {
     assert.equal(job.spec[field], expectedSpec[field], 'Kustomize altered the release Job execution limit');
   }
+  assert.equal(job.spec.ttlSecondsAfterFinished, undefined, 'retain release Jobs until receipt and desired-state readback');
   for (const key of ['argocd.argoproj.io/sync-options', 'argocd.argoproj.io/compare-options']) {
     assert.equal(job.metadata.annotations[key], staged.metadata.annotations[key], 'require retained release execution');
   }
