@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a668ef5703c6f7362c4aa0c0328ed469b8117238b284f369ea66d5c065580e6b",
+  "run_id": 49512207455,
+  "run_attempt": 1,
+  "issue": 4505,
+  "criterion": "SC-02",
+  "criterion_text": "An isolated staging CI protocol/runtime Case starts actual Server and Agent entrypoints with a loopback OTLP receiver; drives real correlated request, stream and connection traffic, observes emitted records from both runtimes with bounded labels and redacted correlation, then stalls/disconnects receiver and verifies healthy message progress plus bounded exporter memory/queue and recovery or explicit loss.",
+  "stage": "post-merge",
+  "target_sha": "36bf67ef0d12546377d43ecfbddea266a71f4e2b",
+  "contract_sha256": "fb59b23dfa2d2a83e04b9c7f05f3846eab53ea4a88f3e9cc9598a38b36fa5fec",
+  "case_revision": "36bf67ef0d12546377d43ecfbddea266a71f4e2b",
+  "case_tree_sha": "cc5549ed59c7c33b4235ae8a45ab6eec7a3d918c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T09:55:41.803Z",
+  "finished_at": "2026-12-15T10:01:21.274Z",
+  "duration_ms": 339471,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Actual Server and Agent processes streamed terminal output during slow and unreachable collector faults, recovered OTLP exports, and reported bounded delivery queues",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "{\"agent\":{\"connection_failure_count\":11,\"dropped_items\":82,\"exported_batches\":12,\"queue_bytes_high_water\":4640,\"queue_high_water\":16,\"shutdown\":\"completed\",\"timeout_count\":3},\"bounded_metric_labels\":true,\"matched_trace_and_span_ids\":true,\"max_item_estimated_bytes\":262144,\"queue_capacity_per_signal\":8,\"recovered_roles_after_each_fault\":[\"nession-server\",\"nession-agent\"],\"redacted_fixture_values\":true,\"schema_version\":1,\"server\":{\"connection_failure_count\":12,\"dropped_items\":93,\"exported_batches\":10,\"queue_bytes_high_water\":4570,\"queue_high_water\":16,\"shutdown\":\"completed\",\"timeout_count\":3},\"stream_ms\":{\"baseline\":101,\"outage_end\":2,\"recovered\":2,\"slow\":1,\"unreachable\":1},\"ten_requests_ms\":{\"slow\":{\"agent\":35,\"server\":23},\"unreachable\":{\"agent\":38,\"server\":24}},\"source_sha\":\"36bf67ef0d12546377d43ecfbddea266a71f4e2b\"}"
+        }
+      ],
+      "duration_ms": 327934,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49512207455,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "36bf67ef0d12546377d43ecfbddea266a71f4e2b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49512207455",
+    "record_path": "runs/2026-12-15/49512207455-1/4505/SC-02.json",
+    "source_result_sha256": "35750d47b9efe8f17cb3ef95cb027fb4e3e6bbd71644b7d07581793d177b2159"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49512207455-1",
+    "sha256": "35750d47b9efe8f17cb3ef95cb027fb4e3e6bbd71644b7d07581793d177b2159",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49512207455",
+    "durability": "time-limited; object archival not configured"
+  }
+}
