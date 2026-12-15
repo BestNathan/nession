@@ -4,9 +4,9 @@
 // repository-health-rust-test-integration artifact, and that the latest
 // published schema-4 metrics snapshot accepts it as a complete sample.
 const assert = require('node:assert/strict');
+const { targetSha } = require('../../../shared/mcp-cases.cjs');
 const {
   REPOSITORY,
-  SHA,
   api,
   isAncestor,
   latestProjectionCommit,
@@ -17,13 +17,13 @@ const { TransientReadbackError } = require('../../../shared/single-trunk-readbac
 
 const QUALITY_WORKFLOW = '.github/workflows/ci-quality.yml';
 
-function pending(summary, evidence = {}) {
-  console.log(JSON.stringify({ status: 'Pending', summary, evidence }));
+function emit(status, summary, evidence) {
+  process.stdout.write(JSON.stringify({ status, summary, evidence }) + '\n');
 }
 
 async function main() {
-  const targetSha = process.env.ACCEPTANCE_TARGET_SHA || '';
-  assert.match(targetSha, SHA, 'ACCEPTANCE_TARGET_SHA must be a 40-char commit SHA');
+  const target = targetSha();
+  const evidence = [];
 
   const runs = await listWorkflowRuns(QUALITY_WORKFLOW, 'branch=main&event=push&status=completed');
   let matchedRun = null;
@@ -33,7 +33,7 @@ async function main() {
   for (const run of runs) {
     if (run.path !== QUALITY_WORKFLOW || run.head_branch !== 'main' || run.event !== 'push') continue;
     if (run.repository?.full_name !== REPOSITORY || run.head_repository?.full_name !== REPOSITORY) continue;
-    if (!(await isAncestor(targetSha, run.head_sha))) continue;
+    if (!(await isAncestor(target, run.head_sha))) continue;
     const jobBody = await api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
     const job = (jobBody?.jobs || []).find((j) =>
       typeof j.name === 'string' && j.name.startsWith('Gate rust-test-integration [') && j.status === 'completed');
@@ -52,22 +52,20 @@ async function main() {
   }
 
   if (!matchedRun) {
-    pending(`no main CI / Quality Gate rust-test-integration artifact at or after ${targetSha.slice(0, 12)} yet`, {
-      target_sha: targetSha,
-    });
+    emit('pending', `no main CI / Quality Gate rust-test-integration artifact at or after ${target.slice(0, 12)} yet`, evidence);
     return;
   }
+
+  evidence.push({
+    type: 'runtime',
+    value: `canonical main Quality run ${matchedRun.id}/${matchedRun.run_attempt} (head ${matchedRun.head_sha}, job ${matchedJob.id}) uploaded artifact ${matchedArtifact.id} (${matchedArtifact.name}, digest ${matchedArtifact.digest})`,
+  });
 
   const latest = await latestProjectionCommit();
   const snapshot = await readMetricsSnapshot(latest.sha);
   const slot = snapshot.health['rust-test-integration'];
-  if (!slot?.sample || !(await isAncestor(targetSha, slot.sample.source_sha))) {
-    pending(`metrics snapshot ${latest.sha.slice(0, 12)} has not yet published rust-test-integration sample from >= ${targetSha.slice(0, 12)}`, {
-      target_sha: targetSha,
-      quality_run_id: matchedRun.id,
-      artifact_id: matchedArtifact.id,
-      metrics_commit: latest.sha,
-    });
+  if (!slot?.sample || !(await isAncestor(target, slot.sample.source_sha))) {
+    emit('pending', `metrics snapshot ${latest.sha.slice(0, 12)} has not yet published rust-test-integration sample from >= ${target.slice(0, 12)}`, evidence);
     return;
   }
 
@@ -78,27 +76,20 @@ async function main() {
   assert.match(String(slot.sample.report_digest), /^[a-f0-9]{64}$/);
   assert.ok(Number.isSafeInteger(slot.sample.artifact_id) && slot.sample.artifact_id > 0);
 
-  console.log(JSON.stringify({
-    status: 'Pass',
-    summary: `verified canonical main rust-test-integration sample (${slot.sample.value.total} tests, run ${slot.sample.run_id}, artifact ${slot.sample.artifact_id})`,
-    evidence: {
-      target_sha: targetSha,
-      quality_run_id: matchedRun.id,
-      quality_job_id: matchedJob.id,
-      artifact_id: matchedArtifact.id,
-      artifact_digest: matchedArtifact.digest,
-      metrics_commit: latest.sha,
-      sample_run_id: slot.sample.run_id,
-      sample_total: slot.sample.value.total,
-    },
-  }));
+  evidence.push({
+    type: 'runtime',
+    value: `metrics projection ${latest.sha} accepted complete rust-test-integration sample (${slot.sample.value.total} tests, passed=${slot.sample.value.passed}, failed=${slot.sample.value.failed}, skipped=${slot.sample.value.skipped}, run ${slot.sample.run_id}, artifact ${slot.sample.artifact_id}, digest ${slot.sample.report_digest})`,
+  });
+
+  emit('pass', `verified canonical main rust-test-integration sample (${slot.sample.value.total} tests, run ${slot.sample.run_id}, artifact ${slot.sample.artifact_id})`, evidence);
 }
 
 main().catch((error) => {
-  if (error instanceof TransientReadbackError) {
-    pending(error.message);
+  const message = String(error && error.message ? error.message : error);
+  if (error instanceof TransientReadbackError || error?.transient) {
+    emit('pending', `Public readback temporarily unavailable: ${message.slice(-4000)}`, []);
     return;
   }
-  console.error(error?.stack || String(error));
-  process.exit(1);
+  emit('fail', message.slice(-4400), [{ type: 'runtime', value: message.slice(-1000) }]);
+  process.exitCode = 1;
 });
