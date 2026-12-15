@@ -240,6 +240,10 @@ export function normalizeAcceptanceCaseResult(context, record, source = 'case-ru
     evidence.push({ type: 'record', value: String(record.provenance.record_path) });
   }
 
+  const summary = caseResult === 'Error'
+    ? 'Acceptance Case infrastructure error: ' + String(record.infrastructure_error ?? 'unknown error')
+    : (record.verifiers ?? []).map((item) => item.summary).filter(Boolean).join(' | ') || caseResult;
+
   return {
     schema_version: 1,
     issue: context.issue.number,
@@ -254,9 +258,8 @@ export function normalizeAcceptanceCaseResult(context, record, source = 'case-ru
       criterion,
       result: projected,
       evidence,
-      summary: caseResult === 'Error'
-        ? 'Acceptance Case infrastructure error: ' + String(record.infrastructure_error ?? 'unknown error')
-        : String((record.verifiers ?? []).map((item) => item.summary).filter(Boolean).join(' | ') || caseResult),
+      // Preserve the run's diagnostic in its durable record and render it in one Issue row.
+      summary: summary.split(/[\r\n]+/).map((line) => line.trim()).filter(Boolean).join(' '),
     })],
   };
 }
@@ -2416,7 +2419,7 @@ async function selfTest() {
     runId: 300,
   });
   assert.deepEqual(multiContext.criteria.map((item) => item.criterion), ['SC-01', 'SC-02']);
-  const caseProjection = normalizeAcceptanceCaseResult(multiContext, {
+  const caseRecord = {
     issue: 1360,
     criterion: 'SC-01',
     stage: 'staging',
@@ -2432,7 +2435,8 @@ async function selfTest() {
       summary: 'runtime proof',
       evidence: [{ type: 'runtime', value: 'proof=ok' }],
     }],
-  });
+  };
+  const caseProjection = normalizeAcceptanceCaseResult(multiContext, caseRecord);
   assert.deepEqual(caseProjection.selected_criteria, ['SC-01']);
   const partialBody = applyAcceptanceResultToBody(multiBody, caseProjection);
   assert.match(partialBody, /\| SC-01 \| staging \| Pass \| run 300;/);
@@ -2441,6 +2445,26 @@ async function selfTest() {
     () => applyAcceptanceResultToBody(multiBody, { ...caseProjection, selected_criteria: ['SC-99'] }),
     /unknown or belongs to another stage/,
   );
+
+  const failedCase = {
+    ...caseRecord,
+    result: 'Fail',
+    verifiers: [
+      caseRecord.verifiers[0],
+      { type: 'runtime', result: 'Fail', summary: 'macOS: socket rejected\n\n    at launchOld\r\n    at verify' },
+    ],
+  };
+  const failedCaseProjection = normalizeAcceptanceCaseResult(multiContext, failedCase);
+  assert.equal(failedCaseProjection.criteria[0].summary, 'runtime proof | macOS: socket rejected at launchOld at verify');
+  assert.match(applyAcceptanceResultToBody(multiBody, failedCaseProjection), /\| SC-01 \| staging \| Fail \| run 300;/);
+  assert.match(failedCase.verifiers[1].summary, /\n\n/);
+  const unavailableCase = normalizeAcceptanceCaseResult(multiContext, {
+    ...caseRecord,
+    result: 'Error',
+    infrastructure_error: 'runtime setup failed\rpermission denied',
+  });
+  assert.equal(unavailableCase.criteria[0].result, 'Pending');
+  assert.equal(unavailableCase.criteria[0].summary, 'Acceptance Case infrastructure error: runtime setup failed permission denied');
 
   // Explicit SC plan: Agent-only and executable proofs are disjoint.
   // Deployed cases must NOT be verified merely by a main merged SHA.

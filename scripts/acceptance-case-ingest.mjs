@@ -192,7 +192,7 @@ export function validateCaseRecord(raw) {
 
 // Bind untrusted JSON to the actual GitHub workflow_run event before ANY write.
 // A digest of user-controlled fields alone is not an attestation.
-export function sourceRunIdentity(event, repository) {
+export function sourceRunIdentity(event, repository, { readCompletedPair = false } = {}) {
   const run = event?.workflow_run;
   // GitHub's completed workflow_run event reports the dynamic run-name in
   // workflow_run.name, not the source workflow's static declaration name.
@@ -210,7 +210,10 @@ export function sourceRunIdentity(event, repository) {
   if (commentRun && (run.event !== 'workflow_dispatch' || run.head_branch !== 'main')) {
     throw new Error('comment-named Case source requires trusted main workflow_dispatch');
   }
-  if (run.status !== 'completed' || !['success', 'failure'].includes(run.conclusion) ||
+  const cancelledMainPair = readCompletedPair && run.conclusion === 'cancelled' &&
+    run.name === 'Acceptance / Cases' && run.event === 'push' && run.head_branch === 'main';
+  if (run.status !== 'completed' ||
+      (!['success', 'failure'].includes(run.conclusion) && !cancelledMainPair) ||
       (prSmoke && run.conclusion !== 'success')) {
     throw new Error('Case source has no authenticated successful PR Smoke or supported terminal Cases conclusion');
   }
@@ -255,6 +258,64 @@ export function sourceRunIdentity(event, repository) {
   };
 }
 
+// GitHub can cancel the unused comment waker after both trusted native jobs
+// succeed. In that case require the exact completed attempt and its pair,
+// including the ordered combine and artifact upload, from GitHub Jobs.
+async function attestCaseRun(event, { repository, token, request }) {
+  const source = sourceRunIdentity(event, repository, { readCompletedPair: true });
+  if (event.workflow_run.conclusion !== 'cancelled') return source;
+
+  const attempt = '/repos/' + repository + '/actions/runs/' + source.run_id +
+    '/attempts/' + source.run_attempt;
+  const run = await request(attempt, { token });
+  const observed = sourceRunIdentity({ workflow_run: run }, repository, { readCompletedPair: true });
+  if (run.conclusion !== 'cancelled' ||
+      Object.keys(source).some(key => source[key] !== observed[key])) {
+    throw new Error('cancelled Case source attempt disagrees with GitHub');
+  }
+
+  const { jobs, total_count: total } = await request(attempt + '/jobs?per_page=100', { token });
+  if (total !== 3 || !Array.isArray(jobs) || jobs.length !== total || jobs.some(job =>
+    job.run_id !== source.run_id || job.run_attempt !== source.run_attempt ||
+    job.head_sha !== source.head_sha || job.status !== 'completed' ||
+    !Number.isSafeInteger(job.id) || job.id < 1 || !Array.isArray(job.steps)
+  ) || new Set(jobs.map(job => job.id)).size !== total) {
+    throw new Error('cancelled Case source lacks an exact completed native pair');
+  }
+
+  const linux = jobs.find(job => job.name === 'execute');
+  const mac = jobs.find(job => job.name === 'execute-macos');
+  const wake = jobs.find(job => job.name === 'wake-comment-ingest');
+  if (!wake || !['skipped', 'cancelled'].includes(wake.conclusion) ||
+      wake.runner_id != null || wake.runner_name != null || wake.steps.length !== 0) {
+    throw new Error('cancelled Case source has no unexecuted auxiliary job');
+  }
+  const checkout = 'Checkout exact target SHA';
+  const execute = 'Execute selected Cases in one job-scoped batch';
+  const upload = 'Upload compact Case results';
+  for (const [job, label, steps] of [
+    [linux, 'ubuntu-24.04', [checkout, execute, upload]],
+    [mac, 'macos-15-intel', [checkout, 'Authorize isolated native launchd Case', execute, 'Download same-run Linux native proof',
+      'Combine exact-SHA native Linux and macOS proofs', upload]],
+  ]) {
+    if (job?.conclusion !== 'success' || job.runner_group_name !== 'GitHub Actions' ||
+        !job.runner_name || job.labels?.length !== 1 || job.labels[0] !== label) {
+      throw new Error('cancelled Case source lacks a successful GitHub-hosted native job: ' + label);
+    }
+    let previous = 0;
+    for (const name of steps) {
+      const matches = job.steps.filter(step => step.name === name);
+      const [step] = matches;
+      if (matches.length !== 1 || step.status !== 'completed' || step.conclusion !== 'success' ||
+          !Number.isSafeInteger(step.number) || step.number <= previous) {
+        throw new Error('cancelled Case source lacks an ordered successful native step: ' + name);
+      }
+      previous = step.number;
+    }
+  }
+  return { ...source, completed_native_pair: { linux_job_id: linux.id, macos_job_id: mac.id } };
+}
+
 /**
  * Convert a bot-origin explicit wake into an authenticated source event.
  * GITHUB_TOKEN dispatches do not produce a recursive workflow_run event; the
@@ -266,7 +327,7 @@ export async function resolveCaseIngestSourceEvent(event, {
   actor = process.env.GITHUB_ACTOR, ref = process.env.GITHUB_REF,
 } = {}) {
   if (event?.workflow_run) {
-    const source = sourceRunIdentity(event, repository);
+    const source = await attestCaseRun(event, { repository, token, request });
     return { event, source };
   }
 
@@ -650,7 +711,7 @@ async function attestCaseRecord(record, {
   event, repository, token, request = githubRequest, deploymentRecords = null,
 }) {
   const candidate = validateCaseRecord(record);
-  const original = sourceRunIdentity(event, repository);
+  const original = await attestCaseRun(event, { repository, token, request });
   const source = original.source_kind === 'pr-smoke'
     ? await attestPrSmokeSource(candidate, original, { repository, token, request })
     : await attestManualStagingSource(candidate, original, { repository, token, request });
@@ -1224,6 +1285,59 @@ async function selfTest() {
     path: '.github/workflows/acceptance-cases.yml',
     id: 100, run_attempt: 1, workflow_id: 9,
   }};
+  const cancelledRun = { ...fixtureEvent.workflow_run, head_branch: 'main', conclusion: 'cancelled' };
+  const completedNativeJob = {
+    run_id: 100, run_attempt: 1, head_sha: valid.target_sha, status: 'completed',
+    runner_group_name: 'GitHub Actions', runner_name: 'GitHub Actions 12', runner_id: 12,
+    conclusion: 'success',
+  };
+  const successfulSteps = names => names.map((name, index) => ({
+    name, number: index + 1, status: 'completed', conclusion: 'success',
+  }));
+  const pairedJobs = [
+    { ...completedNativeJob, id: 901, name: 'execute', labels: ['ubuntu-24.04'],
+      steps: successfulSteps(['Checkout exact target SHA', 'Execute selected Cases in one job-scoped batch',
+        'Upload compact Case results']) },
+    { ...completedNativeJob, id: 902, name: 'execute-macos', labels: ['macos-15-intel'],
+      steps: successfulSteps(['Checkout exact target SHA', 'Authorize isolated native launchd Case',
+        'Execute selected Cases in one job-scoped batch', 'Download same-run Linux native proof', 'Combine exact-SHA native Linux and macOS proofs',
+        'Upload compact Case results']) },
+    { ...completedNativeJob, id: 903, name: 'wake-comment-ingest', conclusion: 'cancelled',
+      runner_group_name: null, runner_name: null, runner_id: null, steps: [] },
+  ];
+  const recoverCancelledPair = ({
+    original = cancelledRun, readback = cancelledRun, jobs = pairedJobs, total = jobs.length,
+  } = {}) => resolveCaseIngestSourceEvent({ workflow_run: original }, {
+    repository: 'BestNathan/nession',
+    request: async apiPath => {
+      const endpoint = '/repos/BestNathan/nession/actions/runs/100/attempts/1';
+      if (apiPath === endpoint) return readback;
+      assert.equal(apiPath, endpoint + '/jobs?per_page=100');
+      return { jobs, total_count: total };
+    },
+  });
+  assert.throws(() => sourceRunIdentity({ workflow_run: cancelledRun }, 'BestNathan/nession'), /terminal/);
+  assert.deepEqual((await recoverCancelledPair()).source.completed_native_pair,
+    { linux_job_id: 901, macos_job_id: 902 });
+  for (const [overrides, error] of [
+    [{ original: { ...cancelledRun, event: 'workflow_dispatch' } }, /terminal/],
+    [{ original: { ...cancelledRun, head_branch: 'staging' } }, /terminal/],
+    [{ readback: { ...cancelledRun, run_attempt: 2 } }, /disagrees/],
+    [{ jobs: pairedJobs.slice(1) }, /exact completed native pair/],
+    [{ total: 4 }, /exact completed native pair/],
+    [{ jobs: [{ ...pairedJobs[0], head_sha: 'e'.repeat(40) }, ...pairedJobs.slice(1)] }, /exact completed native pair/],
+    [{ jobs: [pairedJobs[0], { ...pairedJobs[1], conclusion: 'cancelled' }, pairedJobs[2]] }, /successful GitHub-hosted/],
+    [{ jobs: [pairedJobs[0], { ...pairedJobs[1], runner_group_name: 'self-hosted' }, pairedJobs[2]] }, /successful GitHub-hosted/],
+    [{ jobs: [pairedJobs[0], { ...pairedJobs[1], steps: pairedJobs[1].steps.filter(step =>
+      step.name !== 'Combine exact-SHA native Linux and macOS proofs') }, pairedJobs[2]] }, /successful native step/],
+    [{ jobs: [pairedJobs[0], { ...pairedJobs[1], steps: successfulSteps(['Checkout exact target SHA', 'Authorize isolated native launchd Case',
+      'Execute selected Cases in one job-scoped batch', 'Upload compact Case results',
+      'Download same-run Linux native proof', 'Combine exact-SHA native Linux and macOS proofs']) },
+      pairedJobs[2]] }, /ordered successful native step/],
+    [{ jobs: [...pairedJobs.slice(0, 2), { ...pairedJobs[2], runner_id: 213 }] }, /unexecuted auxiliary/],
+  ]) {
+    await assert.rejects(() => recoverCancelledPair(overrides), error);
+  }
   // Dynamic comment run names are GitHub-owned dispatch metadata, never an
   // alternative source Workflow/path/branch identity. Test both good and
   // hostile completed workflow_run payloads with the original Case record.

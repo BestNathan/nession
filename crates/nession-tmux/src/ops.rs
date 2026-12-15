@@ -2011,10 +2011,14 @@ impl TmuxOps {
             );
         }
 
-        let mut init_cmd = String::new();
-        for (key, value) in &request.env {
-            init_cmd.push_str(&format!("export {key}='{}';", value.replace('\'', "'\\''")));
-        }
+        // A semicolon at the end of an argv item starts a new tmux command.
+        // Keep separators inside the shell line so Enter remains a key.
+        let init_cmd = request
+            .env
+            .iter()
+            .map(|(key, value)| format!("export {key}='{}'", value.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join("; ");
         if !init_cmd.is_empty() {
             self.send_keys(&request.name, &init_cmd)
                 .await
