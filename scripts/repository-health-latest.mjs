@@ -149,7 +149,10 @@ function discoverQuality(slots,main){
       try{
         const sample=attestGateSample(readArtifact(candidates[0],key),candidates[0],job,run,key,main);
         best(slots[key],'sample',sample);
-      }catch(error){console.warn('Rejected '+key+' evidence from '+run.id+': '+error.message.slice(0,140));}
+      }catch(error){
+        slots[key].rejected_report=true;
+        console.warn('Rejected '+key+' evidence from '+run.id+': '+error.message.slice(0,140));
+      }
     }
   }
   // No claim that bounded search exhausted all history. Missing measurements

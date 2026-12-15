@@ -1,0 +1,104 @@
+'use strict';
+// #5357 SC-02 post-merge Case: verify a real main CI / Quality Gate run at or
+// after target_sha executed Gate rust-test-integration and uploaded a verified
+// repository-health-rust-test-integration artifact, and that the latest
+// published schema-4 metrics snapshot accepts it as a complete sample.
+const assert = require('node:assert/strict');
+const {
+  REPOSITORY,
+  SHA,
+  api,
+  isAncestor,
+  latestProjectionCommit,
+  listWorkflowRuns,
+  readMetricsSnapshot,
+} = require('../../../shared/repository-metrics-readback.cjs');
+const { TransientReadbackError } = require('../../../shared/single-trunk-readback.cjs');
+
+const QUALITY_WORKFLOW = '.github/workflows/ci-quality.yml';
+
+function pending(summary, evidence = {}) {
+  console.log(JSON.stringify({ status: 'Pending', summary, evidence }));
+}
+
+async function main() {
+  const targetSha = process.env.ACCEPTANCE_TARGET_SHA || '';
+  assert.match(targetSha, SHA, 'ACCEPTANCE_TARGET_SHA must be a 40-char commit SHA');
+
+  const runs = await listWorkflowRuns(QUALITY_WORKFLOW, 'branch=main&event=push&status=completed');
+  let matchedRun = null;
+  let matchedJob = null;
+  let matchedArtifact = null;
+
+  for (const run of runs) {
+    if (run.path !== QUALITY_WORKFLOW || run.head_branch !== 'main' || run.event !== 'push') continue;
+    if (run.repository?.full_name !== REPOSITORY || run.head_repository?.full_name !== REPOSITORY) continue;
+    if (!(await isAncestor(targetSha, run.head_sha))) continue;
+    const jobBody = await api(`actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+    const job = (jobBody?.jobs || []).find((j) =>
+      typeof j.name === 'string' && j.name.startsWith('Gate rust-test-integration [') && j.status === 'completed');
+    if (!job) continue;
+    const upload = (job.steps || []).find((s) =>
+      s.name === 'Preserve repository health measurement' && s.conclusion === 'success');
+    if (!upload) continue;
+    const artBody = await api(`actions/runs/${run.id}/artifacts?per_page=100`);
+    const art = (artBody?.artifacts || []).find((a) =>
+      a.name === `repository-health-rust-test-integration-${run.run_attempt}` && a.expired === false);
+    if (!art || !/^sha256:[a-f0-9]{64}$/.test(art.digest || '')) continue;
+    matchedRun = run;
+    matchedJob = job;
+    matchedArtifact = art;
+    break;
+  }
+
+  if (!matchedRun) {
+    pending(`no main CI / Quality Gate rust-test-integration artifact at or after ${targetSha.slice(0, 12)} yet`, {
+      target_sha: targetSha,
+    });
+    return;
+  }
+
+  const latest = await latestProjectionCommit();
+  const snapshot = await readMetricsSnapshot(latest.sha);
+  const slot = snapshot.health['rust-test-integration'];
+  if (!slot?.sample || !(await isAncestor(targetSha, slot.sample.source_sha))) {
+    pending(`metrics snapshot ${latest.sha.slice(0, 12)} has not yet published rust-test-integration sample from >= ${targetSha.slice(0, 12)}`, {
+      target_sha: targetSha,
+      quality_run_id: matchedRun.id,
+      artifact_id: matchedArtifact.id,
+      metrics_commit: latest.sha,
+    });
+    return;
+  }
+
+  assert.equal(slot.sample.completeness, 'complete');
+  assert.equal(slot.sample.gate_id, 'rust-test-integration');
+  assert.ok(Number.isSafeInteger(slot.sample.value?.total) && slot.sample.value.total > 0,
+    'rust-test-integration sample total must be positive');
+  assert.match(String(slot.sample.report_digest), /^[a-f0-9]{64}$/);
+  assert.ok(Number.isSafeInteger(slot.sample.artifact_id) && slot.sample.artifact_id > 0);
+
+  console.log(JSON.stringify({
+    status: 'Pass',
+    summary: `verified canonical main rust-test-integration sample (${slot.sample.value.total} tests, run ${slot.sample.run_id}, artifact ${slot.sample.artifact_id})`,
+    evidence: {
+      target_sha: targetSha,
+      quality_run_id: matchedRun.id,
+      quality_job_id: matchedJob.id,
+      artifact_id: matchedArtifact.id,
+      artifact_digest: matchedArtifact.digest,
+      metrics_commit: latest.sha,
+      sample_run_id: slot.sample.run_id,
+      sample_total: slot.sample.value.total,
+    },
+  }));
+}
+
+main().catch((error) => {
+  if (error instanceof TransientReadbackError) {
+    pending(error.message);
+    return;
+  }
+  console.error(error?.stack || String(error));
+  process.exit(1);
+});

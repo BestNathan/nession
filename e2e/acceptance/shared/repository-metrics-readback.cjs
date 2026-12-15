@@ -122,7 +122,8 @@ async function validateMetricsSnapshot(snapshot, label = 'metrics snapshot') {
     'branch', 'commit_sha', 'efficiency', 'generated_at', 'health',
     'repository', 'repository_name', 'schema_version',
   ].sort(), label + ' has unexpected archive/cursor fields');
-  assert.equal(snapshot.schema_version, 3, label + ' is not schema 3');
+  assert.ok([3, 4].includes(snapshot.schema_version),
+    label + ' is not schema 3 or 4');
   assert.equal(snapshot.repository_name, REPOSITORY, label + ' repository mismatch');
   assert.equal(snapshot.branch, 'main', label + ' branch mismatch');
   assert.match(String(snapshot.commit_sha), SHA, label + ' commit_sha invalid');
@@ -137,8 +138,10 @@ async function validateMetricsSnapshot(snapshot, label = 'metrics snapshot') {
     const slot = snapshot.health[key];
     assert.ok(slot && typeof slot === 'object' && !Array.isArray(slot),
       label + ' ' + key + ' slot invalid');
-    assert.deepEqual(Object.keys(slot).sort(),
-      ['discovery', 'latest_attempt', 'sample', 'status'],
+    const expectedSlotKeys = snapshot.schema_version === 4
+      ? ['age', 'applicability', 'availability', 'discovery', 'latest_attempt', 'revision', 'sample', 'status']
+      : ['discovery', 'latest_attempt', 'sample', 'status'];
+    assert.deepEqual(Object.keys(slot).sort(), expectedSlotKeys,
       label + ' ' + key + ' must retain only latest measurement/attempt metadata');
     assert.ok(['fresh', 'stale', 'unavailable'].includes(slot.status),
       label + ' ' + key + ' status invalid');
@@ -414,7 +417,15 @@ async function assertPublicSvg(ref, snapshot, label) {
     for (const key of HEALTH_KEYS) {
       const slot = snapshot.health[key];
       if (slot.sample) {
-        const suffix = slot.status === 'fresh' ? '' : ' · ' + slot.status;
+        let suffix;
+        if (snapshot.schema_version === 4) {
+          const app = slot.applicability && slot.applicability.state;
+          const stateLabel = app && app !== 'current' ? app : (slot.status === 'fresh' ? '' : slot.status);
+          const overdue = slot.age && slot.age.overdue === true ? ' · overdue' : '';
+          suffix = (stateLabel ? ' · ' + stateLabel : '') + overdue;
+        } else {
+          suffix = slot.status === 'fresh' ? '' : ' · ' + slot.status;
+        }
         assert.ok(svg.includes(SOURCE_LABELS[key] + ': ' + slot.sample.run_id + suffix),
           'public ' + theme + ' SVG mislabels ' + key + ' source');
       } else {

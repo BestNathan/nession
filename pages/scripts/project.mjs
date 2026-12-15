@@ -34,6 +34,10 @@ function sourceFreshness(sourceTime, builtAt, hours=8) {
 function safeSha(value) { return typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) ? value : null; }
 function safeDate(value) { return typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : null; }
 const healthKeys=['rust-test-unit','rust-test-integration','rust-coverage','web-test-unit','web-test-integration','web-coverage','e2e-playwright'];
+const AVAILABILITY_REASONS=new Set(['verified_sample','no_sample','rejected_or_incomplete_report','discovery_incomplete','not_applicable']);
+const APPLICABILITY_STATES=new Set(['current','unchanged','changed','unknown','unavailable']);
+const APPLICABILITY_REASONS=new Set(['exact_sha','inputs_unchanged','inputs_changed','contract_changed','loose_or_always_uncertain','unknown_dependency_closure','missing_tree','diff_budget_exceeded','no_sample']);
+const OBSERVED_GROUP_KEYS=['unit','integration','e2e','all'];
 function publicHealth(snapshot,mainSha) {
   const health={};
   for (const key of healthKeys) {
@@ -43,18 +47,74 @@ function publicHealth(snapshot,mainSha) {
     const verified=sha&&measured_at&&run_id&&sample?.completeness==='complete'&&['success','failure'].includes(sample?.outcome);
     const value=verified?(key.endsWith('coverage')?number(sample?.value?.lines?.rate):number(sample?.value?.total)):null;
     const pass_rate=verified&&!key.endsWith('coverage')?number(sample?.value?.pass_rate):null;
+    const skipped=verified&&!key.endsWith('coverage')&&Number.isSafeInteger(sample?.value?.skipped)&&sample.value.skipped>=0?sample.value.skipped:null;
     const valid=verified&&value!==null&&(!key.endsWith('coverage')||value<=1);
     const latest=slot?.latest_attempt;
+    const exactMatch=valid&&sha===safeSha(mainSha);
+    const rawApp=slot?.applicability?.state;
+    const applicability=valid
+      ? (exactMatch ? 'current' : (APPLICABILITY_STATES.has(rawApp)&&rawApp!=='current'&&rawApp!=='unavailable' ? rawApp : 'unknown'))
+      : 'unavailable';
+    const rawAppReason=slot?.applicability?.reason;
+    const applicability_reason=valid
+      ? (exactMatch ? 'exact_sha' : (APPLICABILITY_REASONS.has(rawAppReason)&&rawAppReason!=='exact_sha'&&rawAppReason!=='no_sample' ? rawAppReason : 'unknown_dependency_closure'))
+      : 'no_sample';
+    const rawAvailReason=slot?.availability?.reason;
+    const availability_reason=valid
+      ? 'verified_sample'
+      : (AVAILABILITY_REASONS.has(rawAvailReason)&&rawAvailReason!=='verified_sample' ? rawAvailReason : (latest ? 'rejected_or_incomplete_report' : 'no_sample'));
+    const age_hours=valid&&number(slot?.age?.hours)!==null?slot.age.hours:null;
+    const overdue=valid&&typeof slot?.age?.overdue==='boolean'?slot.age.overdue:null;
     health[key]={
-      status:valid?(sha===safeSha(mainSha)?'fresh':'stale'):'unavailable',
+      status:valid?(exactMatch?'fresh':'stale'):'unavailable',
       sha:valid?sha:null,measured_at:valid?measured_at:null,run_id:valid?run_id:null,
       outcome:valid?sample.outcome:null,value:valid?value:null,
       pass_rate:valid&&pass_rate!==null&&pass_rate<=1?pass_rate:null,
+      skipped,
+      availability_reason,
+      applicability,
+      applicability_reason,
+      age_hours,
+      overdue,
       latest_outcome:['success','failure','cancelled','timed_out','neutral','action_required','startup_failure'].includes(latest?.outcome)?latest.outcome:null,
       latest_run_id:Number.isSafeInteger(latest?.run_id)&&latest.run_id>0?latest.run_id:null,
     };
   }
   return health;
+}
+function publicObservedGroup(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!['complete','partial','unavailable'].includes(raw.status)) return null;
+  const measured=observedCount(raw.measured_domains), expected=observedCount(raw.expected_domains);
+  if (measured===null || expected===null || expected<1 || measured>expected) return null;
+  const complete=raw.status==='complete'&&measured===expected;
+  const partial=raw.status==='partial'&&measured>0&&measured<expected;
+  const pass_rate=complete&&raw.pass_rate!==null?number(raw.pass_rate):null;
+  if (pass_rate!==null&&pass_rate>1) return null;
+  return {
+    status:raw.status,
+    measured_domains:measured,
+    expected_domains:expected,
+    mixed_revision:raw.mixed_revision===true,
+    total:complete?observedCount(raw.total):null,
+    known_subtotal:(complete||partial)?observedCount(raw.known_subtotal):null,
+    passed:complete?observedCount(raw.passed):null,
+    failed:complete?observedCount(raw.failed):null,
+    skipped:complete?observedCount(raw.skipped):null,
+    pass_rate,
+    oldest_measured_at:safeDate(raw.oldest_measured_at),
+    newest_measured_at:safeDate(raw.newest_measured_at),
+  };
+}
+function publicObserved(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out={};
+  for (const key of OBSERVED_GROUP_KEYS) {
+    const group=publicObservedGroup(raw[key]);
+    if (!group) return undefined;
+    out[key]=group;
+  }
+  return out;
 }
 function canonIssue(entry, type) {
   if (!entry || !Number.isSafeInteger(entry.number) || entry.number <= 0) return null;
@@ -293,7 +353,7 @@ export function lineageLookupScope(issues,pulls,attested){
    ...activePulls.filter(x=>!historicalPrs.has(x.number))].slice(0,12)};
 }
 export function makeProjection({ repository, repositoryAnalytics, repositoryAnalyticsIndex, agent, registry, issues, pulls, workflowRuns, issueTimelines, prReviews, issueRunSource, acceptanceE2E, agentStoreSource, lineageEvidence, agentResultObservations, refs={}, storeMeta={}, meta={} }) {
-  const r = [2,3].includes(repository?.schema_version) ? repository : null;
+  const r = [2,3,4].includes(repository?.schema_version) ? repository : null;
   const a = agent?.schema_version === 1 && agent?.kind === 'agent_metrics_aggregate' ? agent : null;
   const current = r?.repository || {}, efficiency = r?.efficiency || {};
   const aw = a?.windows?.['7d'] || {};
@@ -332,7 +392,8 @@ export function makeProjection({ repository, repositoryAnalytics, repositoryAnal
       ...(repositoryAnalytics === undefined ? {} : {analytics:repositoryAnalytics}),
       ...(repositoryAnalyticsIndex === undefined ? {} : {analytics_index:repositoryAnalyticsIndex}),
       available:!!r,
-      ...(r?.schema_version===3?{health:publicHealth(r.health,meta.main_sha)}:{}),
+      ...([3,4].includes(r?.schema_version)?{health:publicHealth(r.health,meta.main_sha)}:{}),
+      ...(r?.schema_version===4&&publicObserved(current.tests?.observed)?{observed:publicObserved(current.tests.observed)}:{}),
       sha:safeSha(r?.commit_sha),
       generated_at:safeDate(r?.generated_at),
       freshness:sourceFreshness(r?.generated_at,meta.generated_at),
@@ -426,7 +487,7 @@ export function validateProjection(p) {
   // Schema is constructed by an allowlist. These keys would imply an accidental raw-data leak.
   allowedFields(p,['schema_version','generated_at','source','repository','agents','work','evidence'],'root');
   allowedFields(p.source,['repository','main_sha','metrics_sha','acceptance_results_sha','issues_status','pulls_status','workflow_runs_status'],'source');
-  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency','analytics','analytics_index','health'],'repository');
+  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency','analytics','analytics_index','health','observed'],'repository');
   allowedFields(p.agents,['available','generated_at','freshness','roster','outcomes','distribution','summary'],'agents');
   allowedFields(p.work,['issues_status','pulls_status','workflow_runs_status','agent_run_source','lineage','acceptance_e2e','agent_store_readiness','agent_result_observations','issues','pulls'],'work');
   validateLineageProjection(p.work.lineage);
@@ -451,17 +512,38 @@ export function validateProjection(p) {
     allowedFields(p.repository.health,healthKeys,'repository.health');
     for(const key of healthKeys){
       const x=p.repository.health[key];
-      allowedFields(x,['status','sha','measured_at','run_id','outcome','value','pass_rate','latest_outcome','latest_run_id'],'repository.health metric');
+      allowedFields(x,['status','sha','measured_at','run_id','outcome','value','pass_rate','skipped','availability_reason','applicability','applicability_reason','age_hours','overdue','latest_outcome','latest_run_id'],'repository.health metric');
       if(!['fresh','stale','unavailable'].includes(x.status)||
-         (x.status==='unavailable'?[x.sha,x.measured_at,x.run_id,x.outcome,x.value,x.pass_rate].some(v=>v!==null):
+         (x.status==='unavailable'?[x.sha,x.measured_at,x.run_id,x.outcome,x.value,x.pass_rate,x.skipped,x.age_hours,x.overdue].some(v=>v!==null):
            !safeSha(x.sha)||!safeDate(x.measured_at)||!Number.isSafeInteger(x.run_id)||x.run_id<=0||
            !['success','failure'].includes(x.outcome)||number(x.value)===null||
            (key.endsWith('coverage')&&x.value>1)||
            (x.status==='fresh'&&x.sha!==p.source.main_sha))||
          (x.pass_rate!==null&&(number(x.pass_rate)===null||x.pass_rate>1))||
+         (x.skipped!==null&&!validCount(x.skipped))||
+         !AVAILABILITY_REASONS.has(x.availability_reason)||
+         !APPLICABILITY_STATES.has(x.applicability)||
+         !APPLICABILITY_REASONS.has(x.applicability_reason)||
+         (x.age_hours!==null&&number(x.age_hours)===null)||
+         (x.overdue!==null&&typeof x.overdue!=='boolean')||
          (x.latest_run_id!==null&&(!Number.isSafeInteger(x.latest_run_id)||x.latest_run_id<=0))||
          (x.latest_outcome!==null&&!['success','failure','cancelled','timed_out','neutral','action_required','startup_failure'].includes(x.latest_outcome)))
         throw Error('invalid public repository health metric');
+    }
+  }
+  if(p.repository.observed!==undefined){
+    allowedFields(p.repository.observed,OBSERVED_GROUP_KEYS,'repository.observed');
+    for(const key of OBSERVED_GROUP_KEYS){
+      const g=p.repository.observed[key];
+      allowedFields(g,['status','measured_domains','expected_domains','mixed_revision','total','known_subtotal','passed','failed','skipped','pass_rate','oldest_measured_at','newest_measured_at'],'repository.observed group');
+      if(!['complete','partial','unavailable'].includes(g.status)||
+         !validCount(g.measured_domains)||!validCount(g.expected_domains)||g.expected_domains<1||g.measured_domains>g.expected_domains||
+         typeof g.mixed_revision!=='boolean'||
+         (g.status==='complete'&&(g.measured_domains!==g.expected_domains||!validCount(g.total)||!validCount(g.known_subtotal)||!validCount(g.passed)||!validCount(g.failed)||!validCount(g.skipped)))||
+         (g.status==='partial'&&(g.total!==null||g.pass_rate!==null||!validCount(g.known_subtotal)))||
+         (g.status==='unavailable'&&(g.total!==null||g.known_subtotal!==null||g.pass_rate!==null))||
+         (g.pass_rate!==null&&(number(g.pass_rate)===null||g.pass_rate>1)))
+        throw Error('invalid public repository observed aggregate');
     }
   }
   allowedFields(p.repository.efficiency,['commits_7d','additions_7d','deletions_7d','merged_7d','open_issues','open_prs'],'repository.efficiency');

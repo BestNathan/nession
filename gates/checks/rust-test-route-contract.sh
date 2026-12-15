@@ -27,6 +27,9 @@ GATE_INPUTS=(
   'scripts/check-coverage.sh'
   'scripts/filtered-test.sh'
   'scripts/rust-test-route.mjs'
+  'scripts/rust-test-target-runner.sh'
+  'scripts/collect-repo-health.mjs'
+  'scripts/repository-health-applicability.mjs'
   'scripts/test-runtime.sh'
   'scripts/tmux-run-socket.sh'
 )

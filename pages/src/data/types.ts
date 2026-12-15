@@ -95,11 +95,38 @@ export interface RepositoryHealthMetric {
   outcome: 'success' | 'failure' | null;
   value: number | null;
   pass_rate: number | null;
+  skipped?: number | null;
+  availability_reason?: string;
+  applicability?: 'current' | 'unchanged' | 'changed' | 'unknown' | 'unavailable';
+  applicability_reason?: string;
+  age_hours?: number | null;
+  overdue?: boolean | null;
   latest_outcome: string | null;
   latest_run_id: number | null;
 }
+export interface RepositoryObservedGroup {
+  status: 'complete' | 'partial' | 'unavailable';
+  measured_domains: number;
+  expected_domains: number;
+  mixed_revision: boolean;
+  total: number | null;
+  known_subtotal: number | null;
+  passed: number | null;
+  failed: number | null;
+  skipped: number | null;
+  pass_rate: number | null;
+  oldest_measured_at: string | null;
+  newest_measured_at: string | null;
+}
+export interface RepositoryObservedTests {
+  unit: RepositoryObservedGroup;
+  integration: RepositoryObservedGroup;
+  e2e: RepositoryObservedGroup;
+  all: RepositoryObservedGroup;
+}
 export interface RepositorySection {
   health?: Record<string, RepositoryHealthMetric>;
+  observed?: RepositoryObservedTests;
   analytics?: RepositoryAnalytics;
   analytics_index?:RepositoryAnalyticsIndex;
   available?: boolean;
