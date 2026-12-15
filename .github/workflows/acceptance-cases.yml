@@ -698,9 +698,10 @@ jobs:
     # is unavailable to this repository. The Case only needs cargo and
     # /usr/bin/sandbox-exec, both present on the Intel image.
     runs-on: macos-15-intel
-    # Intel tmux dependencies can build from source on a cold runner.
-    # Leave time for the native runtime after bounded provisioning.
-    timeout-minutes: 75
+    # Intel tmux dependencies can build from source on a cold runner. Leave
+    # time for bounded provisioning plus the full native Case batch, including
+    # installer Cases that each compile a version-bumped candidate.
+    timeout-minutes: 120
     env:
       RUSTC_WRAPPER: ""
       NESSION_ACCEPTANCE_TRUSTED_ROOT: ${{ github.workspace }}/trusted
