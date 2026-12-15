@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2116,
-    "references": 1296,
+    "references": 1293,
     "unresolved": 0
   },
   "crates": [
@@ -19551,27 +19551,9 @@
       "line": 20,
       "kind": "process-spawn",
       "effect": "execute",
-      "disposition": "case-owned-root",
+      "disposition": "case-explicit-child",
       "reference": "execFileSync('tmux', ['-S', f.socket, ...args], { env: f.env, encoding: 'utf8', timeout: 10_000 });",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/5086/SC-02/verify.cjs",
-      "line": 71,
-      "kind": "delete",
-      "effect": "delete",
-      "disposition": "case-owned-root",
-      "reference": "fs.rmSync(root, { recursive: true, force: true });",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/5086/SC-03/verify.cjs",
-      "line": 71,
-      "kind": "delete",
-      "effect": "delete",
-      "disposition": "case-owned-root",
-      "reference": "try { await reap(children); } finally { fs.rmSync(root, { recursive: true, force: true }); }",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
     },
     {
       "file": "e2e/acceptance/cases/5086/SC-04/verify.cjs",
@@ -19585,15 +19567,6 @@
     {
       "file": "e2e/acceptance/cases/5086/SC-04/verify.cjs",
       "line": 110,
-      "kind": "delete",
-      "effect": "delete",
-      "disposition": "case-owned-root",
-      "reference": "fs.rmSync(root, { recursive: true, force: true });",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/5086/SC-05/verify.cjs",
-      "line": 191,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",

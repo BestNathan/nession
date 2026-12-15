@@ -1,17 +1,17 @@
 'use strict';
 
 const {
-  assert, fs, path, targetSha, makeRoot, mkdirPrivate, waitForTcp, waitForExit,
+  assert, fs, path, targetSha, mkdirPrivate, waitForTcp, waitForExit,
   sha256File, makeRealReleaseTarball, BINARIES, main,
 } = require('../../../shared/release-hardening-cases.cjs');
-const { fixture, command, configure, launchOld, reap } =
+const { makeDaemonFixtureRoot, removeRunRoot, fixture, command, configure, launchOld, reap } =
   require('../../../shared/persistent-daemon-cases.cjs');
 
 main(async () => {
   const sha = targetSha();
   const evidence = [];
   for (const role of ['agent', 'server']) {
-    const root = makeRoot('5086-upgrade-' + role);
+    const root = makeDaemonFixtureRoot();
     const children = [];
     try {
       const f = fixture(role, root);
@@ -68,7 +68,7 @@ main(async () => {
       evidence.push({ type: 'runtime', value: `${role} custom lost record held Current and archive unchanged; stopped replacement verified by binary and config digests` +
         (role === 'server' ? '; two live candidates refused without terminating either' : ', Agent identity retained') });
     } finally {
-      try { await reap(children); } finally { fs.rmSync(root, { recursive: true, force: true }); }
+      try { await reap(children); } finally { removeRunRoot(root); }
     }
   }
   return { summary: `${process.platform} ${process.arch} live-writer and stopped installation barriers at ${sha}`, evidence };
