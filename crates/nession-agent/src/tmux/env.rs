@@ -6266,16 +6266,24 @@ export ZDOTDIR
 
         // 1. Native Bash control comparison.
         let bash_log = dir.path().join("bash-ctrl.log");
-        let bash_status = tokio::process::Command::new("bash") // not-tmux: native bash control for #4904 SC-05
+        let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+        let bash_out = tokio::process::Command::new("bash") // not-tmux: native bash control for #4904 SC-05
             .args([
                 "-c",
                 &format!("echo noninteractive > '{}'", bash_log.display()),
             ])
+            .env_clear()
             .env("HOME", &home)
-            .status()
+            .env("PATH", &path_env)
+            .stdin(std::process::Stdio::null())
+            .output()
             .await
             .expect("run native bash control");
-        assert!(bash_status.success());
+        assert!(
+            bash_out.status.success(),
+            "native bash failed: {}",
+            String::from_utf8_lossy(&bash_out.stderr)
+        );
         assert_eq!(
             std::fs::read_to_string(&bash_log).unwrap().trim(),
             "noninteractive"
@@ -6314,12 +6322,18 @@ export ZDOTDIR
 
             let ctrl_zsh = tokio::process::Command::new(zsh_bin) // not-tmux: native zsh control for #4904 SC-05
                 .args(["-l", "-i", "-c", "true"])
+                .env_clear()
                 .env("HOME", &home)
-                .env_remove("ZDOTDIR")
-                .status()
+                .env("PATH", &path_env)
+                .stdin(std::process::Stdio::null())
+                .output()
                 .await
                 .expect("run native zsh control");
-            assert!(ctrl_zsh.success());
+            assert!(
+                ctrl_zsh.status.success(),
+                "native zsh failed: {}",
+                String::from_utf8_lossy(&ctrl_zsh.stderr)
+            );
             let phases = std::fs::read_to_string(&zsh_trace).unwrap();
             assert_eq!(
                 phases.lines().collect::<Vec<_>>(),

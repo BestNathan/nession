@@ -718,15 +718,23 @@ async fn sc05_real_bash_zsh_native_parity_and_sandbox_target_mapping() {
 
     // 1. Native Bash vs adapted Bash phase parity (interactive + noninteractive + nested).
     let bash_log_ctrl = dir.path().join("bash-ctrl.log");
+    let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
     let ctrl_bash = Command::new("bash") // not-tmux: native bash control comparison for SC-05
         .args([
             "-c",
             &format!("echo noninteractive > '{}'", bash_log_ctrl.display()),
         ])
+        .env_clear()
         .env("HOME", &home)
-        .status()
+        .env("PATH", &path_env)
+        .stdin(std::process::Stdio::null())
+        .output()
         .expect("run native bash control");
-    assert!(ctrl_bash.success());
+    assert!(
+        ctrl_bash.status.success(),
+        "native bash failed: {}",
+        String::from_utf8_lossy(&ctrl_bash.stderr)
+    );
     assert_eq!(
         std::fs::read_to_string(&bash_log_ctrl).unwrap().trim(),
         "noninteractive"
@@ -767,11 +775,17 @@ async fn sc05_real_bash_zsh_native_parity_and_sandbox_target_mapping() {
 
         let ctrl_zsh = Command::new(zsh_bin) // not-tmux: native zsh control comparison for SC-05
             .args(["-l", "-i", "-c", "true"])
+            .env_clear()
             .env("HOME", &home)
-            .env_remove("ZDOTDIR")
-            .status()
+            .env("PATH", &path_env)
+            .stdin(std::process::Stdio::null())
+            .output()
             .expect("run native zsh control");
-        assert!(ctrl_zsh.success());
+        assert!(
+            ctrl_zsh.status.success(),
+            "native zsh failed: {}",
+            String::from_utf8_lossy(&ctrl_zsh.stderr)
+        );
         let phases = std::fs::read_to_string(&zsh_trace).unwrap();
         assert_eq!(
             phases.lines().collect::<Vec<_>>(),
