@@ -2,16 +2,16 @@
 
 const { execFileSync } = require('node:child_process');
 const {
-  assert, fs, targetSha, makeRoot, waitForTcp, waitForExit, readIdentity, main,
+  assert, fs, targetSha, waitForTcp, waitForExit, readIdentity, main,
 } = require('../../../shared/release-hardening-cases.cjs');
-const { fixture, command, configure, launchOld, reap } =
+const { makeDaemonFixtureRoot, removeRunRoot, fixture, command, configure, launchOld, reap } =
   require('../../../shared/persistent-daemon-cases.cjs');
 
 main(async () => {
   const sha = targetSha();
   const evidence = [];
   for (const role of ['agent', 'server']) {
-    const root = makeRoot('5086-' + role);
+    const root = makeDaemonFixtureRoot();
     const children = [];
     let f;
     let replacement = false;
@@ -68,7 +68,7 @@ main(async () => {
           await reap(children);
           if (session) tmux('kill-server');
         } finally {
-          fs.rmSync(root, { recursive: true, force: true });
+          removeRunRoot(root);
         }
       }
     }

@@ -526,4 +526,32 @@ ok(() => {
   }
 });
 
+ok(() => {
+  const result = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { makeDaemonFixtureRoot, removeRunRoot } = require('./e2e/acceptance/shared/persistent-daemon-cases.cjs');
+    const first = makeDaemonFixtureRoot();
+    const second = makeDaemonFixtureRoot();
+    try {
+      assert.notEqual(first, second);
+      for (const root of [first, second]) {
+        assert.equal(fs.statSync(root).mode & 0o777, 0o700);
+        assert.ok(Buffer.byteLength(path.join(root, 'tmux.sock')) <= 103);
+        assert.ok(!root.startsWith(process.env.TMPDIR));
+      }
+    } finally {
+      removeRunRoot(first);
+      removeRunRoot(second);
+    }
+  `], {
+    cwd: repoRoot,
+    env: { ...process.env, TMPDIR: '/tmp/' + 'nested-fixture-'.repeat(10) },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error);
+});
+
 console.log('acceptance Case self-test: ' + cases + ' cases passed');

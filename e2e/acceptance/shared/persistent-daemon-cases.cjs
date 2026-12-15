@@ -1,11 +1,19 @@
 'use strict';
 
+const { createRunRoot, removeRunRoot } = require('../../runner/runtime/test-runtime.js');
+
 const {
-  assert, fs, path, makeRoot, mkdirPrivate, downloadOfficialRelease, freePort,
+  assert, fs, path, mkdirPrivate, downloadOfficialRelease, freePort,
   nessionBin, runBinary, spawnBinary, waitForExit, waitForTcp, waitFor, readIdentity,
 } = require('./release-hardening-cases.cjs');
 
 const OLD_RELEASE = '1.2.0';
+
+// Start at the runtime harness's short /tmp base, outside the nested TMPDIR.
+// Published releases reject tmux socket paths longer than 103 bytes.
+function makeDaemonFixtureRoot() {
+  return createRunRoot('n5086').root;
+}
 
 function fixture(role, root) {
   const home = mkdirPrivate(path.join(root, 'home'));
@@ -84,4 +92,4 @@ async function reap(children) {
   }
 }
 
-module.exports = { fixture, command, configure, launchOld, reap };
+module.exports = { makeDaemonFixtureRoot, removeRunRoot, fixture, command, configure, launchOld, reap };

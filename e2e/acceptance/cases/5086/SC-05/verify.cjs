@@ -2,9 +2,9 @@
 
 const { spawnSync } = require('node:child_process');
 const {
-  assert, fs, path, targetSha, makeRoot, waitForTcp, waitFor, readIdentity, sha256File,
+  assert, fs, path, targetSha, waitForTcp, waitFor, readIdentity, sha256File,
 } = require('../../../shared/release-hardening-cases.cjs');
-const { fixture, command, configure } = require('../../../shared/persistent-daemon-cases.cjs');
+const { makeDaemonFixtureRoot, removeRunRoot, fixture, command, configure } = require('../../../shared/persistent-daemon-cases.cjs');
 
 const unit = 'nession-agent.service';
 const label = 'com.nession.agent';
@@ -88,7 +88,7 @@ async function verify() {
     return { status: 'pending', summary: 'Requires the trusted disposable native service-manager lane', evidence };
   }
   const sha = targetSha();
-  const root = makeRoot('5086-manager');
+  const root = makeDaemonFixtureRoot();
   let f;
   let manager;
   let registrationOwned = false;
@@ -188,7 +188,7 @@ async function verify() {
       try {
         if (tmux && fs.existsSync(f.socket)) tmux('kill-server');
       } finally {
-        fs.rmSync(root, { recursive: true, force: true });
+        removeRunRoot(root);
       }
     }
   }
