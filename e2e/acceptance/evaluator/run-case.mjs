@@ -21,6 +21,7 @@ import {
   discoverCases,
   validateCaseAgainstAcceptanceContext,
 } from '../contract/cases.mjs';
+import { nativeManagerEnvironment } from './native-manager-environment.mjs';
 import { executeVerifier } from '../../runner/drivers/index.mjs';
 import { buildAcceptanceContext } from '../../../scripts/acceptance-executor.mjs';
 
@@ -293,7 +294,7 @@ export async function runCase({
         : process.env;
 
     const runtimeFile = path.join(runtime.home, 'runtime.json');
-    const env = deploymentBinding?.snapshot ? {
+    const caseEnv = deploymentBinding?.snapshot ? {
       ...verifierEnv,
       NESSION_DEPLOYMENT_SNAPSHOT: JSON.stringify({
         ...deploymentRecord(deploymentBinding, targetSha),
@@ -310,7 +311,10 @@ export async function runCase({
         contractSha256: acceptanceContext.contract_sha256,
         issueNumber,
         criterion,
-        env,
+        env: { ...caseEnv, ...nativeManagerEnvironment({
+          issueNumber, criterion, stage, targetSha, verifierLane,
+          verifierType: verifier.type,
+        }) },
       }));
     }
     result = aggregateVerifierResults(verifierResults, selected.manifest.result_policy);

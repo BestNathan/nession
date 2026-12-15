@@ -19601,7 +19601,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5086/SC-05/verify.cjs",
-      "line": 124,
+      "line": 191,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
@@ -19736,7 +19736,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 54,
+      "line": 56,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19745,7 +19745,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 134,
+      "line": 136,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19754,7 +19754,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 144,
+      "line": 146,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19763,7 +19763,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 147,
+      "line": 149,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19772,7 +19772,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 214,
+      "line": 216,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19781,7 +19781,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 238,
+      "line": 240,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19790,7 +19790,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 387,
+      "line": 389,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19799,7 +19799,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 427,
+      "line": 429,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
