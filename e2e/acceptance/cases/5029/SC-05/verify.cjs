@@ -43,10 +43,35 @@ const ORCHESTRATOR = '.github/workflows/acceptance-orchestrator.yml';
 //   integration_prs_after: '<ISO cutover merged_at>',
 // }
 const CANARY = Object.freeze({
-  status: 'pending',
-  reason: 'The controlled single-trunk canary delivery has not executed; ' +
-    'docs/engineering/single-trunk-canary-issue.md owns the sequence and ' +
-    'the exact record constants',
+  status: 'complete',
+  store_revision: '5188f9ff74644713696e83d6ca65a7e5df4da20b',
+  issue: 5317,
+  criterion: 'SC-02',
+  first: {
+    pr: 5319,
+    failure_sha: '000d2f76ef438f4d771ebbc522f6561069695c96',
+    failure_context: 'rust-check',
+    failure_kind: 'check',
+    head_sha: 'c10dff807e49196eb0541946ef1ae498cce4b74e',
+    merge_sha: '8e55ec2d2f4ba7392fc6bbce26f57b7a39cb3ff8',
+  },
+  postmerge_failure: {
+    record_path: 'runs/2026-12-15/49454574625-1/5317/SC-02.json',
+  },
+  continuation: {
+    pr: 5341,
+    head_sha: 'b5ce5ba0b5099dc07dcf88c38238e7fb18ac90be',
+    merge_sha: '429f38ccb2bfbe3d56befcadadbebc8d5d15a1d2',
+    record_path: 'runs/2026-12-15/49458453794-1/5317/SC-02.json',
+  },
+  closed_at: '2026-12-15T07:06:06Z',
+  close_guard: { run_id: 49484972829, run_attempt: 1 },
+  release: {
+    archive_revision: '8dc974928b91f4f1335d4b18013ba0570570a3c9',
+    archive_path: 'environments/issue-environment-releases/d33cb977-a4c7-477f-bea9-40f4bd9800b2.json',
+    allocation_id: 'd33cb977-a4c7-477f-bea9-40f4bd9800b2',
+  },
+  integration_prs_after: '2026-12-11T12:57:22Z',
 });
 
 function assertFailureProof(record) {
