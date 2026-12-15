@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "03b2587e5a6c433ed76190d2afb7179856bc967bc49998f81b90a081a281d41b",
+  "run_id": 49464466881,
+  "run_attempt": 1,
+  "issue": 5029,
+  "criterion": "SC-02",
+  "criterion_text": "Actual protected main cutover retains intended staging-only product changes and linked Issue/PR records, proves normal permitted merge with exact current deployment evidence and candidate checks and rejects missing/stale required evidence through a safe approved GitHub canary/observed real check; ordinary PRs squash merge and old convergence no longer creates new integration PRs.",
+  "stage": "post-merge",
+  "target_sha": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+  "contract_sha256": "cfe23aacdfb775abe115b9bd0ffed8c6829bb594ebd23fd1e199d53ade346088",
+  "case_revision": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+  "case_tree_sha": "11b3008027c870310fcb43e64a764e3f668bd177",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T04:40:38.976Z",
+  "finished_at": "2026-12-15T04:40:51.952Z",
+  "duration_ms": 12976,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Protected-main cutover held: squash-merged ordinary PR, exact candidate checks, exact-HEAD deployment accepted only with authenticated proof, missing/stale proof denied, and the legacy convergence writers idle.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "required candidate check undefined = skipped on d62a1557f642a0b070a8ca8f8c9b100f3c0d75da"
+        },
+        {
+          "type": "runtime",
+          "value": "required candidate check undefined = success on d62a1557f642a0b070a8ca8f8c9b100f3c0d75da"
+        },
+        {
+          "type": "runtime",
+          "value": "required candidate check nession/convergence-qualification = success on d62a1557f642a0b070a8ca8f8c9b100f3c0d75da"
+        },
+        {
+          "type": "runtime",
+          "value": "cutover PR #5297 squash-merged d62a1557f642a0b070a8ca8f8c9b100f3c0d75da as ebcbcadf41f68ccc1510c1c2434d5d337ab9377b"
+        },
+        {
+          "type": "runtime",
+          "value": "accepted deployment: https://github.com/BestNathan/nession/actions/runs/49453856278/attempts/1 index indexes/by-sha/c10dff807e49196eb0541946ef1ae498cce4b74e/deployment/49453856278-1-staging-01.json record runs/2026-12-15/49453856278-1/deployment/staging-01.json"
+        },
+        {
+          "type": "runtime",
+          "value": "denied missing proof Run 49430671534 and denied stale proof Run 49449415594 both failed the owner-dispatched admission job before the exact-HEAD deployment"
+        },
+        {
+          "type": "runtime",
+          "value": "the exact target tree re-ran the issue-environment admission fixtures: missing, stale, mismatched and untrusted proof are denied"
+        },
+        {
+          "type": "runtime",
+          "value": "no nession-publisher integration PR was created after 2026-12-11T12:57:22Z; retained 1 staging-only product PR record(s) on main"
+        }
+      ],
+      "duration_ms": 7069,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49464466881,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "ee91955f9cd424471edcef8f1c0e03bc90e800b6",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49464466881",
+    "record_path": "runs/2026-12-15/49464466881-1/5029/SC-02.json",
+    "source_result_sha256": "138c6cc47f210bf70b3208cf809a02a8ce95db399e815278fb8902fcf67affe0"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49464466881-1",
+    "sha256": "138c6cc47f210bf70b3208cf809a02a8ce95db399e815278fb8902fcf67affe0",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49464466881",
+    "durability": "time-limited; object archival not configured"
+  }
+}
