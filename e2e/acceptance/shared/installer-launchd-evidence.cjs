@@ -6,6 +6,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
+const releaseBinaries = ['nession', 'nession-agent', 'nession-server'];
+
 function processInstance(instance) {
   assert.ok(Number.isSafeInteger(instance.pid) && instance.pid > 1, 'invalid PID');
   assert.ok(typeof instance.boot === 'string' && instance.boot.length > 0, 'missing boot identity');
@@ -32,6 +34,19 @@ function preserved(baseline, sample) {
   assert.deepEqual(sample.tmux, baseline.tmux, 'tmux server, pane, or sentinel changed');
   assert.equal(sample.configSha256, baseline.configSha256, 'configuration changed');
   assert.equal(sample.stateSha256, baseline.stateSha256, 'identity or credential state changed');
+}
+
+function verifyPublication(before, quiesced, published, after, candidate, target) {
+  assert.ok(Number.isSafeInteger(published.sequence) && quiesced.sequence < published.sequence &&
+    published.sequence < after.sequence, 'publication is outside the observed transaction interval');
+  preserved(before, published);
+  assert.deepEqual(published.jobs, [], 'a job loaded before rollback');
+  assert.deepEqual(published.listenerOwners, [], 'a listener appeared before rollback');
+  assert.deepEqual(published.current, candidate, 'candidate was never published');
+  assert.equal(published.journal.phase, 'binary-swap', 'missing publication journal');
+  assert.equal(published.journal.mode, 'quiescing', 'candidate activation was already authorized');
+  assert.equal(published.journal.managerTarget, target, 'publication journal bound a different job');
+  assert.equal(published.journal.agentStep, 'stopped', 'publication did not preserve durable stop intent');
 }
 
 function verifyManagerActions(actions, result, before, quiesced, after, target, registrationPath, rollback) {
@@ -70,13 +85,16 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
   assert.notEqual(expected.current.executableSha256, expected.candidate.executableSha256);
   for (const release of [expected.current, expected.candidate]) {
     assert.match(release.executableSha256, /^[a-f0-9]{64}$/);
+    assert.deepEqual(Object.keys(release.binarySha256).sort(), releaseBinaries, 'incomplete release digest set');
+    for (const digest of Object.values(release.binarySha256)) assert.match(digest, /^[a-f0-9]{64}$/);
+    assert.equal(release.binarySha256.nession, release.executableSha256, 'inconsistent CLI digest');
   }
 
   const target = `gui/${expected.uid}/com.nession.agent`;
   assert.ok(path.isAbsolute(expected.registrationPath || ''), 'missing trusted registration path');
   assert.ok(path.isAbsolute(expected.statePath || ''), 'missing trusted state pin');
   for (const scenario of ['upgrade', 'rollback']) {
-    const { before, quiesced, after, result, actions } = observed[scenario];
+    const { before, quiesced, published, after, result, actions } = observed[scenario];
     assert.ok(Number.isSafeInteger(before.sequence) && Number.isSafeInteger(quiesced.sequence) &&
       Number.isSafeInteger(after.sequence) && before.sequence < quiesced.sequence &&
       quiesced.sequence < after.sequence, 'observations are out of order');
@@ -110,6 +128,11 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
 
     const rollback = scenario === 'rollback';
     verifyManagerActions(actions, result, before, quiesced, after, target, expected.registrationPath, rollback);
+    if (rollback) {
+      assert.equal(result.recoveryInstallerSha256, expected.candidate.executableSha256, 'wrong recovery installer binary');
+      verifyPublication(before, quiesced, published, after, expected.candidate, target);
+      assert.ok(actions[1].sequence > published.sequence, 'bootstrap preceded the rollback checkpoint');
+    }
     const final = serving(after, rollback ? expected.current : expected.candidate);
     assert.equal(final.target, target, 'manager target changed during restoration');
     assert.equal(final.statePath, initial.statePath, 'manager state pin changed');
@@ -120,7 +143,9 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
     preserved(before, after);
     assert.equal(result.receiptCount, 1, 'expected exactly one authoritative outcome');
     assert.equal(result.outcome, rollback ? 'rolled-back' : 'committed');
-    assert.equal(result.abortAfter, rollback ? 'service-stopped' : null);
+    // The debug commit fault runs after binary validation and before the
+    // journal authorizes any candidate daemon to write durable state.
+    assert.equal(result.abortAfter, rollback ? 'commit' : null);
   }
 }
 

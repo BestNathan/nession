@@ -210,10 +210,10 @@ An unknown schema or unresolved recovery leaves the journal in place.
 
 ### Lifecycle handoff for service-aware replacement
 
-The local #5178 integration consumes [the #5086 handoff](https://github.com/BestNathan/nession/issues/5086#issuecomment-7689588511)
-at `3179d0d23c6dcd067694633cf8c128035ecb80fb`. #5086 owns
-installation-scoped observation, legacy lock exclusion, exact-instance signals
-and startup readiness. The installer owns service intent and file publication.
+The installer acquires the canonical lifecycle lock and observes each role with
+`discovery::observe_installation`. Lifecycle owns installation-scoped
+observation, legacy lock exclusion, exact-instance signals and startup
+readiness. The installer owns service intent and file publication.
 
 | Lifecycle operation | Required proof |
 | --- | --- |
@@ -320,10 +320,6 @@ operation's phase independently of its rollback or recovery verdict.
 `--no-restart` refuses pending service recovery. An installer child uses inherited lock descriptors
 and a journal-bound startup attempt, with the verified installer process as
 parent.
-
-#5086 must land through its own protected path before this integration is
-reconciled onto main. This local composition does not establish the published
-compatibility floor or native supervisor acceptance.
 
 ### Recovery for already-affected installations
 
@@ -508,32 +504,8 @@ unresolved peer or a peer on an incompatible release blocks a new start.
 [Runtime directories](runtime-directories.md) owns the path, record, and lock
 contract.
 
-### Lifecycle handoff for service-aware replacement
-
-The installer acquires `LifecycleLock` and asks
-`discovery::observe_installation(&lock, component)` about each role. Running
-observations carry the verified instance and state path, whether a record was
-available, and whether direct supervision is safe. Unknown ownership and
-multiple plausible instances return errors. Use
-`discovery::require_stopped(&lock)` before writing a snapshot or replacing
-Current. The #5086 installer path requires both roles to be stopped. It
-preserves archives and journals from previous releases.
-
-The #5178 service transaction owns upgrade consent and the original topology's
-restart recipes. It must record intent before calling
-`terminate::stop_instance(&lock, &running)` for a direct daemon. This primitive
-sends TERM and waits a bounded interval. The transaction then observes both
-roles again and calls `listener::wait_released` for its validated listen addresses.
-Manager-owned or unreproducible launches require a separate, validated restart
-recipe. The installer may reuse the startup descriptor handoff and attempt
-readiness check when implementing journal-bound candidate activation. A PID
-record alone does not authorize a restart or prove health.
-
-Published historical CLIs have their original direct upgrade behavior. The
-bootstrap uses their read-only probes and delegates replacement only to a
-recovery-capable release. #5178 supersedes the stop-first policy for upgrades
-whose original service topology it can preserve, and owns the opt-out and
-transaction recovery behavior.
+The [installer handoff](#lifecycle-handoff-for-service-aware-replacement)
+uses the same lifecycle owner for upgrades.
 
 ## State and protocol compatibility
 

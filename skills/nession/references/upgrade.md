@@ -92,11 +92,11 @@ nession version inspect <version>   # read-only: binaries, coverage, eligibility
 ## Step 4: Session impact, and what needs approval
 
 For a newer release, the installer preserves the running role set. Eligible
-directly launched daemons briefly stop and restart in the same installation.
-Use `--no-restart` to require uninterrupted service. The installer refuses
-before stopping any daemon if ownership or the launch recipe cannot be
-verified, including systemd and launchd services in the current implementation.
-See the [service transaction architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md).
+direct daemons and supported systemd user services briefly stop and restart
+in the same installation. Use `--no-restart` to refuse a replacement that
+would interrupt a service. Launchd jobs and daemons with unverified ownership
+or launch inputs are refused before downtime. See the
+[supported service transaction scope](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#lifecycle-handoff-for-service-aware-replacement).
 
 Interactive `nession update` names the affected roles before asking once.
 `nession update --yes`, `nession install <version>`, and official shell
@@ -199,7 +199,7 @@ smoke: initialize over `POST /mcp`, call `tools/list`, and confirm an unauthoriz
   candidate readiness. Otherwise it reports `recovery-blocked` and retains
   the journal, archive and Current data. Retain that evidence and resolve the
   reported readiness or ownership issue before retrying.
-- **After a commit, rollback is explicit operator recovery:** `nession version inspect <version>`, then
+- **Recover missing config or identity after a commit.** Use `nession version inspect <version>`, then
   `nession version recover <version>`. `recover` copies **only missing** config/identity entries from
   that provenance-verified archive into Current. It refuses while an Agent/Server is live or the
   lifecycle lock is busy; any entry already at Current with different bytes is a conflict that refuses the

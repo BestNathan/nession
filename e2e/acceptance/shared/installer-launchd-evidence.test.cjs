@@ -5,13 +5,17 @@ const test = require('node:test');
 const { verifyInstallerLaunchdEvidence } = require('./installer-launchd-evidence.cjs');
 
 const digest = letter => letter.repeat(64);
+const release = (version, cli) => ({
+  version, executableSha256: digest(cli),
+  binarySha256: { nession: digest(cli), 'nession-agent': digest('2'), 'nession-server': digest('3') },
+});
 const expected = {
   source: { sha: 'a'.repeat(40), run: 4, attempt: 1, platform: 'darwin' },
   uid: 501,
   registrationPath: '/isolated/LaunchAgents/com.nession.agent.plist',
   statePath: '/isolated/custom.pid',
-  current: { version: '1.4.6', executableSha256: digest('b') },
-  candidate: { version: '1.4.7', executableSha256: digest('c') },
+  current: release('1.4.6', 'b'),
+  candidate: release('1.4.7', 'c'),
 };
 
 function instance(pid, pgid = pid) {
@@ -40,16 +44,22 @@ function syntheticScenario(rollback) {
       originalInstanceAlive: false, listenerRebindSucceeded: true,
       journal: { phase: 'staging', managerTarget: target, agentStep: 'stopped' },
     },
-    after: sample(5, rollback ? expected.current : expected.candidate, instance(93)),
+    published: rollback ? {
+      ...structuredClone(stable), sequence: 4, jobs: [], listenerOwners: [],
+      current: structuredClone(expected.candidate),
+      journal: { phase: 'binary-swap', mode: 'quiescing', managerTarget: target, agentStep: 'stopped' },
+    } : null,
+    after: sample(7, rollback ? expected.current : expected.candidate, instance(93)),
     actions: [
       { sequence: 2, executable: '/bin/launchctl', args: ['bootout', target], parent: installer, exitCode: 0 },
-      { sequence: 4, executable: '/bin/launchctl', args: ['bootstrap', 'gui/501', expected.registrationPath],
+      { sequence: 6, executable: '/bin/launchctl', args: ['bootstrap', 'gui/501', expected.registrationPath],
         parent: recoveryInstaller ?? installer, exitCode: 0 },
     ],
     result: {
       installer, recoveryInstaller,
       installerSha256: expected.candidate.executableSha256, receiptCount: 1,
-      outcome: rollback ? 'rolled-back' : 'committed', abortAfter: rollback ? 'service-stopped' : null,
+      recoveryInstallerSha256: rollback ? expected.candidate.executableSha256 : null,
+      outcome: rollback ? 'rolled-back' : 'committed', abortAfter: rollback ? 'commit' : null,
     },
   };
 }
@@ -72,7 +82,20 @@ for (const [name, mutate, failure] of [
   ['two listeners during upgrade', sample => { sample.upgrade.after.listenerOwners.push(instance(94)); }, /one owning listener/],
   ['lost original pane', sample => { sample.rollback.after.tmux.pane = instance(96); }, /pane/],
   ['stale journal', sample => { sample.rollback.after.journal = { phase: 'staging' }; }, /remained pending/],
-  ['incorrect fault point', sample => { sample.rollback.result.abortAfter = 'service-start-issued'; }, /service-stopped/],
+  ['incorrect fault point', sample => { sample.rollback.result.abortAfter = 'service-stopped'; }, /commit/],
+  ['incorrect recovery installer digest', sample => {
+    sample.rollback.result.recoveryInstallerSha256 = expected.current.executableSha256;
+  }, /wrong recovery installer binary/],
+  ['no candidate publication', sample => { sample.rollback.published.current = expected.current; }, /never published/],
+  ['partial binary publication', sample => {
+    sample.rollback.published.current.binarySha256['nession-server'] = digest('a');
+  }, /never published/],
+  ['candidate activation already authorized', sample => {
+    sample.rollback.published.journal.mode = 'candidate-may-write';
+  }, /already authorized/],
+  ['manager restart before the rollback checkpoint', sample => {
+    sample.rollback.published.sequence = 6;
+  }, /preceded the rollback checkpoint/],
   ['external manager intervention', sample => { sample.upgrade.actions[0].parent = instance(112); }, /installer instance/],
   ['persistent enablement action', sample => { sample.upgrade.actions.push({ args: ['enable'] }); }, /two launchd control actions/],
   ['bootstrap before quiescence', sample => { sample.rollback.actions[1].sequence = 2; }, /transaction interval/],

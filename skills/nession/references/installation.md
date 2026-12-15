@@ -115,7 +115,7 @@ Two constraints worth knowing before you run it:
 - A newer release preserves eligible running Agent and Server roles. The
   official installer runs noninteractively and may briefly interrupt those
   services. Use `--no-restart` to refuse an upgrade that needs a restart,
-  or `--dry-run` to preview it. See [the upgrade guide](references/upgrade.md).
+  or `--dry-run` to preview it. See [the upgrade guide](upgrade.md).
 - The script requires a target advertising the verified handoff capability.
   Use the updated script for the first hop from a published v1 Current such
   as 1.4.2. See [the handoff architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#verified-target-owned-handoff).

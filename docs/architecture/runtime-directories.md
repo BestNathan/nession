@@ -58,5 +58,6 @@ kernels. macOS rechecks immediately before signalling, since the signal still
 uses a numeric PID. A replacement checks the intended listen address and
 requires serving readiness. Agent lifecycle changes preserve the tmux server.
 
-See [CLI release versioning](cli-release-versioning.md#lifecycle-start-is-idempotent-restart-replaces)
-for version dispatch, supervisor ownership, and the installer handoff.
+See [CLI lifecycle ownership](cli-release-versioning.md#lifecycle-start-is-idempotent-restart-replaces)
+for version dispatch and supervisor ownership. The [installer lifecycle handoff](cli-release-versioning.md#lifecycle-handoff-for-service-aware-replacement)
+describes how daemon identity and the installation lock carry into upgrades.
