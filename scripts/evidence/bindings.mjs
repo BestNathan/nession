@@ -18,6 +18,11 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // stops returning their live pull_requests associations after a head advance or
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
+//
+// These rows are the reviewed fallback for a missing or ambiguous commit -> PR
+// association. quality-attempt.mjs first derives the same locator from the
+// sealed quality-impact plan artifact and GitHub's immutable
+// commits/<head>/pulls association; a reviewed row always takes precedence.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
   // #5239 accepted PR-stage source on PR #5285. The merged Actions mapping was
   // cleared after the head advanced; the original attempt plan
