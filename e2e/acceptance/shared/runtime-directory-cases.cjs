@@ -255,6 +255,7 @@ function readIdentity(file) {
     pid: Number(identity.pid),
     started_at: Number(identity.started_at),
     kind: identity.kind,
+    serving: identity.serving === 'true',
     release_version: identity.version || null,
     log_dir: identity.log_dir || null,
     home: identity.home || null,

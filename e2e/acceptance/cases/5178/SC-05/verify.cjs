@@ -17,8 +17,9 @@ const { execFile, spawnSync } = require('node:child_process');
 const { promisify } = require('node:util');
 const {
   assert, fs, path, root, targetSha, mkdirPrivate, freePort, waitFor,
-  readIdentity, sha256File, downloadOfficialRelease, realBinaryPath,
-  makeRealReleaseTarball, startInstallerFixture, runBinary, BINARIES,
+  waitForTcp, readIdentity, sha256File, downloadOfficialRelease,
+  realBinaryPath, makeRealReleaseTarball, startInstallerFixture, runBinary,
+  BINARIES,
 } = require('../../../shared/release-hardening-cases.cjs');
 const {
   binaries, receiptOf, installCurrentFromReal, buildNextReleaseTarball,
@@ -26,7 +27,6 @@ const {
 const {
   createRunRoot, removeRunRoot, sanitizedEnv,
 } = require('../../../../runner/runtime/test-runtime.js');
-const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
 
 const exec = promisify(execFile);
 const unit = 'nession-agent.service';
@@ -186,6 +186,11 @@ async function verify() {
     for (const key of ['XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS']) {
       if (process.env[key]) env[key] = process.env[key];
     }
+    if (process.platform === 'linux') {
+      // systemd --user resolves unit files from the manager home, not the
+      // isolated fixture home; keep the CLI's registration path aligned.
+      env.XDG_CONFIG_HOME = path.join(env.HOME, '.config');
+    }
     manager = supervisor(env, env.HOME);
     let clean = false;
     try { clean = !registrationExists(manager.registration) && !manager.read().installed; } catch {
@@ -275,6 +280,7 @@ async function verify() {
     fs.writeFileSync(v2Config, [
       'agent_id = "acceptance-5178-sc05-v2-agent"',
       'server_url = "ws://127.0.0.1:1"',
+      'auth_token = "acceptance-5178-sc05-v2-token"',
       'agent_token = "acceptance-5178-sc05-v2-token"',
       `listen_address = "127.0.0.1:${v2Port}"`,
       `tmux_socket_path = ${JSON.stringify(fixture.tmuxSocket)}`,
@@ -283,7 +289,10 @@ async function verify() {
     const v2Env = { ...env, NESSION_INSTALL_DIR: v2Dir };
 
     try {
-      const installV2 = runBinary(v2Cli, ['agent', 'install-service', '--config', v2Config, '--pid-file', v2State], v2Env);
+      // Omit --pid-file so install-service pins the default runtime path and
+      // writes the explicit installation home/runtime that managed maintenance
+      // requires; v2State is that same default path.
+      const installV2 = runBinary(v2Cli, ['agent', 'install-service', '--config', v2Config], v2Env);
       assert.equal(installV2.status, 0, installV2.stderr || installV2.stdout);
     } finally {
       registrationOwned = ownsRegistration(manager.registration, [v2Cli, v2Config, v2State]);
@@ -301,9 +310,28 @@ async function verify() {
     // 2a. Rollback across NESSION_INSTALL_ABORT=commit
     const aborted = await bootstrap({ ...v2Env, NESSION_INSTALL_ABORT: 'commit' }, v2Dir, candidate.version, mirrorNext);
     assert.notEqual(aborted.status, 0, 'commit abort must terminate installer');
-    const recovered = await bootstrap(v2Env, v2Dir, candidate.version, mirrorNext, ['--no-restart'], null);
-    assert.notEqual(recovered.status, 0);
+    const journal = path.join(home, '.install-transaction.json');
+    assert.ok(fs.existsSync(journal), 'commit abort must leave a recovery journal');
+    const retained = fs.readFileSync(journal, 'utf8');
+
+    // --no-restart explicitly refuses pending service recovery and must retain
+    // the journal and preimages instead of reporting a false outcome.
+    const refusedRecovery = await bootstrap(v2Env, v2Dir, candidate.version, mirrorNext, ['--no-restart'], null);
+    assert.notEqual(refusedRecovery.status, 0, '--no-restart must refuse pending service recovery');
+    assert.match(receiptOf(refusedRecovery.output), /outcome=recovery-blocked result=failed/);
+    assert.equal(fs.readFileSync(journal, 'utf8'), retained,
+      'refused recovery changed the journal');
+
+    // Normal recovery rolls back the interrupted pre-activation transaction
+    // and restores the old managed release; the requested install then hits
+    // the injected commit fault and rolls back again, proving the supervisor
+    // restart, old release restoration, and the rollback receipt.
+    const recovered = await bootstrap({ ...v2Env, NESSION_INSTALL_FAULT: 'commit' }, v2Dir,
+      candidate.version, mirrorNext, [], null);
+    assert.notEqual(recovered.status, 0, 'injected commit fault must fail the requested install');
+    assert.match(recovered.output, /Recovered an interrupted install/);
     assert.match(receiptOf(recovered.output), /outcome=rolled-back result=failed/);
+    assert.ok(!fs.existsSync(journal), 'journal remained after recovered rollback');
     await waitForTcp(v2Port, 15_000);
     const afterRollback = manager.read();
     assert.notEqual(afterRollback.pid, v2Before.pid, 'rollback must restart managed Agent');
