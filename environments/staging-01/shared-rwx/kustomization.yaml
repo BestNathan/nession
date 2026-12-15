@@ -644,6 +644,9 @@ images:
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
 patches:
 - patch: |
     - op: add
@@ -743,11 +746,11 @@ commonAnnotations:
   nession.dev/snapshot-artifact-id: "16839467108"
 
 replicas:
-- count: 1
+- count: 0
   name: nession-agent
-- count: 1
+- count: 0
   name: nession-server
-- count: 1
+- count: 0
   name: nession-ui
 
 # Snapshot identity must not change retained Deployment PodTemplates.
