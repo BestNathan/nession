@@ -814,6 +814,7 @@ async fn sc03_discovery_cimd_ssrf_csrf_pkce_jwt_and_session_binding() {
             expected_issuer: ISSUER.to_string(),
             expected_resource: RESOURCE.to_string(),
             resource_metadata_url: format!("{ISSUER}/.well-known/oauth-protected-resource/mcp"),
+            telemetry: Default::default(),
         }),
     );
     let narrow_req = Request::builder()

@@ -697,22 +697,13 @@ fn stream_seq(ev: &TerminalStreamEventPayload) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestMetricCapture;
 
     /// #4502: a replay stretch that is no longer retained is terminal *output*
     /// loss, and the catalog's direction label is what separates it from the
     /// browser's inbound input-sequence gap.
     #[test]
     fn an_evicted_replay_stretch_is_observed_as_an_output_gap() {
-        use nession_runtime::metrics::MetricSink;
-        use std::sync::{Arc, Mutex};
-
-        struct Capture(Arc<Mutex<Vec<metrics::Metric>>>);
-        impl MetricSink for Capture {
-            fn record(&self, metric: metrics::Metric) {
-                self.0.lock().expect("capture").push(metric);
-            }
-        }
-
         let mut stream = SessionStreamState::new();
         stream.max_events = 2;
         let epoch = stream.epoch;
@@ -721,21 +712,13 @@ mod tests {
         }
         assert!(stream.first_available_seq() > 1);
 
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        metrics::set_sink(Some(Arc::new(Capture(Arc::clone(&captured)))));
+        let captured = TestMetricCapture::install();
         let replay = stream.replay_since(epoch, 0).expect("epoch matches");
-        metrics::set_sink(None);
 
         assert!(!replay.complete);
-        let gaps = captured
-            .lock()
-            .expect("capture")
-            .iter()
-            .filter(|metric| {
-                metric.name == "ws_stream_gap"
-                    && metric.labels.direction == Some(Direction::Outbound)
-            })
-            .count();
+        let gaps = captured.count(|metric| {
+            metric.name == "ws_stream_gap" && metric.labels.direction == Some(Direction::Outbound)
+        });
         assert_eq!(gaps, 1, "the output gap was not observed");
     }
 
@@ -743,32 +726,14 @@ mod tests {
     /// subscriber behind it, so it is counted as an output gap at the owner.
     #[test]
     fn an_oversized_event_is_observed_as_an_output_gap() {
-        use nession_runtime::metrics::MetricSink;
-        use std::sync::{Arc, Mutex};
-
-        struct Capture(Arc<Mutex<Vec<metrics::Metric>>>);
-        impl MetricSink for Capture {
-            fn record(&self, metric: metrics::Metric) {
-                self.0.lock().expect("capture").push(metric);
-            }
-        }
-
         let mut stream = SessionStreamState::new();
         stream.max_bytes = 1;
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        metrics::set_sink(Some(Arc::new(Capture(Arc::clone(&captured)))));
+        let captured = TestMetricCapture::install();
         stream.record_output("s", "too large to retain".to_string());
-        metrics::set_sink(None);
 
-        let gaps = captured
-            .lock()
-            .expect("capture")
-            .iter()
-            .filter(|metric| {
-                metric.name == "ws_stream_gap"
-                    && metric.labels.direction == Some(Direction::Outbound)
-            })
-            .count();
+        let gaps = captured.count(|metric| {
+            metric.name == "ws_stream_gap" && metric.labels.direction == Some(Direction::Outbound)
+        });
         assert_eq!(gaps, 1, "the oversized event was not counted as a gap");
     }
 

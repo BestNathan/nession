@@ -52,6 +52,7 @@ rustls-pemfile.workspace = true
 tokio-rustls.workspace = true
 nession-client = { path = "../nession-client", optional = true }
 nession-protocol = { path = "../nession-protocol", features = ["schema"] }
+nession-telemetry = { path = "../nession-telemetry" }
 # Canonical owner-contract fingerprints (#4825).
 sha2.workspace = true
 # Embedded OAuth JWT signing/verification, constant-time checks, CSPRNG, URL parsing and SSRF-safe CIMD fetch (#5095).
@@ -100,6 +101,9 @@ nession-server = { path = "../nession-server" }
 nession-common = { path = "../nession-common" }
 nession-agent = { path = "../nession-agent" }
 nession-coding-agent = { path = "../nession-coding-agent" }
+axum.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
 
 [lints]
 workspace = true

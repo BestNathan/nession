@@ -16,6 +16,7 @@ edition.workspace = true
 # depending on the agent to schedule its own connections.
 [dependencies]
 tokio.workspace = true
+nession-telemetry = { path = "../nession-telemetry" }
 # The accepted-connection ingress both runtimes serve (#3439). Axum owns the
 # HTTP router and the WebSocket Upgrade; hyper drives the connection.
 axum.workspace = true
@@ -32,6 +33,9 @@ tracing.workspace = true
 # The dashboard test validates the versioned definitions against the metric
 # catalog; no production path parses JSON.
 serde_json.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [lints]
 workspace = true

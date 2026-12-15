@@ -53,8 +53,8 @@ use crate::backend::NodeBackend;
 use crate::catalog::McpCatalog;
 use crate::http::PrefixedStream;
 use crate::oauth::{
-    ClientMetadataFetcher, IssuerUri, OAuthConfigError, OAuthServer, OAuthServerConfig, OAuthState,
-    OAuthStateConfig, SsrfSafeCimdFetcher,
+    oauth_scope_spec, ClientMetadataFetcher, IssuerUri, OAuthConfigError, OAuthServer,
+    OAuthServerConfig, OAuthState, OAuthStateConfig, OAuthTelemetry, SsrfSafeCimdFetcher,
 };
 use crate::protocol;
 use crate::remote::{RemoteClusterBackend, RemoteNodeBackend, ServerRoutedNodeBackend};
@@ -71,6 +71,31 @@ pub struct StandaloneConfig {
     /// The outbound backends.
     #[serde(default)]
     pub backend: BackendConfig,
+    /// Optional shared OpenTelemetry runtime telemetry (`#4505`).
+    /// Disabled by default (`enabled = false`): zero background tasks or egress.
+    #[serde(default)]
+    pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
+}
+
+/// Process-owned telemetry handle composed once by standalone `nession-mcp` (`#4505`).
+pub struct StandaloneTelemetry {
+    telemetry: nession_telemetry::Telemetry,
+    shutdown_deadline: Duration,
+}
+
+impl StandaloneTelemetry {
+    pub fn handle(&self) -> &nession_telemetry::Telemetry {
+        &self.telemetry
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.telemetry.is_enabled()
+    }
+
+    /// Flush and shut down the telemetry SDK within its configured bounded deadline.
+    pub async fn shutdown(self) -> nession_telemetry::ShutdownDisposition {
+        self.telemetry.shutdown(self.shutdown_deadline).await
+    }
 }
 
 /// The inbound endpoint.
@@ -221,6 +246,10 @@ impl StandaloneConfig {
         let mut config: Self = toml::from_str(&text)
             .map_err(|error| anyhow::anyhow!("could not parse {}: {error}", path.display()))?;
         config.resolve_environment_credentials()?;
+        config
+            .telemetry
+            .apply_env_overrides()
+            .map_err(|e| anyhow::anyhow!("invalid telemetry environment override: {e}"))?;
         config.validate()?;
         Ok(config)
     }
@@ -306,7 +335,34 @@ impl StandaloneConfig {
         }
         crate::oauth::parse_cimd_blocked_cidrs(&self.mcp.oauth.client_metadata_blocked_cidrs)
             .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
+        self.telemetry
+            .validate(
+                nession_telemetry::ServiceRole::Mcp,
+                env!("CARGO_PKG_VERSION"),
+                &[oauth_scope_spec()],
+            )
+            .map_err(|e| anyhow::anyhow!("invalid [telemetry] configuration: {e}"))?;
         Ok(())
+    }
+
+    /// Initialize the shared native OpenTelemetry SDK once for standalone `nession-mcp`.
+    ///
+    /// When `[telemetry] enabled = false` (default), creates zero readers,
+    /// background tasks, or network clients.
+    pub fn init_telemetry(&self) -> anyhow::Result<StandaloneTelemetry> {
+        let telemetry = self
+            .telemetry
+            .build(
+                nession_telemetry::ServiceRole::Mcp,
+                env!("CARGO_PKG_VERSION"),
+                None,
+                vec![oauth_scope_spec()],
+            )
+            .map_err(|e| anyhow::anyhow!("failed to initialize MCP telemetry SDK: {e}"))?;
+        Ok(StandaloneTelemetry {
+            telemetry,
+            shutdown_deadline: self.telemetry.shutdown_deadline(),
+        })
     }
 
     /// Derive the validated OAuth server configuration when `[mcp.oauth].enabled = true`.
@@ -435,6 +491,15 @@ impl StandaloneConfig {
     /// Build the full Standalone HTTP service composing MCP and optional embedded
     /// OAuth (`#5095`).
     pub async fn build_http_service(&self) -> anyhow::Result<Arc<StandaloneHttpService>> {
+        self.build_http_service_with_telemetry(None).await
+    }
+
+    /// Build the full Standalone HTTP service with an optional process-owned
+    /// [`nession_telemetry::Telemetry`] handle (`#4505`).
+    pub async fn build_http_service_with_telemetry(
+        &self,
+        telemetry: Option<&nession_telemetry::Telemetry>,
+    ) -> anyhow::Result<Arc<StandaloneHttpService>> {
         let blocked_cidrs =
             crate::oauth::parse_cimd_blocked_cidrs(&self.mcp.oauth.client_metadata_blocked_cidrs)
                 .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
@@ -446,7 +511,7 @@ impl StandaloneConfig {
             }
             None => SsrfSafeCimdFetcher::new().with_blocked_cidrs(blocked_cidrs),
         };
-        self.build_http_service_with_fetcher(Arc::new(fetcher))
+        self.build_http_service_with_fetcher_and_telemetry(Arc::new(fetcher), telemetry)
             .await
     }
 
@@ -454,6 +519,17 @@ impl StandaloneConfig {
     pub async fn build_http_service_with_fetcher(
         &self,
         fetcher: Arc<dyn ClientMetadataFetcher>,
+    ) -> anyhow::Result<Arc<StandaloneHttpService>> {
+        self.build_http_service_with_fetcher_and_telemetry(fetcher, None)
+            .await
+    }
+
+    /// Build the Standalone HTTP service with an explicit CIMD fetcher and
+    /// process-owned [`nession_telemetry::Telemetry`] handle (`#4505`).
+    pub async fn build_http_service_with_fetcher_and_telemetry(
+        &self,
+        fetcher: Arc<dyn ClientMetadataFetcher>,
+        telemetry: Option<&nession_telemetry::Telemetry>,
     ) -> anyhow::Result<Arc<StandaloneHttpService>> {
         let server = self
             .backend
@@ -516,6 +592,11 @@ impl StandaloneConfig {
             );
         }
 
+        let oauth_telemetry = match telemetry {
+            Some(handle) => OAuthTelemetry::from_telemetry(handle)
+                .map_err(|e| anyhow::anyhow!("failed to initialize OAuth telemetry: {e}"))?,
+            None => OAuthTelemetry::disabled(),
+        };
         let service_config = self.service_config();
         let oauth_server = match self.oauth_server_config()? {
             Some(oauth_config) => {
@@ -524,13 +605,10 @@ impl StandaloneConfig {
                     service_config.auth_token.clone(),
                 ));
                 let state = OAuthState::new(OAuthStateConfig::default());
-                Some(OAuthServer::new(
-                    oauth_config,
-                    resolver,
-                    fetcher,
-                    signer,
-                    state,
-                ))
+                Some(
+                    OAuthServer::new(oauth_config, resolver, fetcher, signer, state)
+                        .with_telemetry(oauth_telemetry),
+                )
             }
             None => None,
         };

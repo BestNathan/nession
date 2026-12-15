@@ -16,6 +16,7 @@ mod offline_grace;
 mod probe_sweep;
 mod registry_boundary;
 mod relay;
+mod runtime_telemetry;
 mod session_command;
 mod session_registry;
 mod websocket;

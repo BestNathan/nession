@@ -58,8 +58,7 @@ use tokio::net::TcpListener;
 
 use crate::install_via_a_child;
 
-/// One sink per process: the two tests must not observe each other's samples.
-static SINK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// One sink per process: shared with `git_telemetry_sc04` via `crate::METRIC_SINK_LOCK`.
 
 #[derive(Default)]
 struct Capture {
@@ -324,7 +323,7 @@ async fn wait_for_pid(pidfile: &Path) {
 
 #[tokio::test]
 async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
-    let _lock = SINK_LOCK.lock().await;
+    let _lock = crate::METRIC_SINK_LOCK.lock().await;
     let capture = Arc::new(Capture::default());
     let _sink = install_sink(&capture);
     let runtime = Arc::new(RuntimeGitTelemetry::new());
@@ -820,7 +819,7 @@ fn publish_summary(encoded: &str) {
 
 #[tokio::test]
 async fn controlled_git_capability_baseline_report() {
-    let _lock = SINK_LOCK.lock().await;
+    let _lock = crate::METRIC_SINK_LOCK.lock().await;
     let capture = Arc::new(Capture::default());
     let _sink = install_sink(&capture);
     let runtime = Arc::new(RuntimeGitTelemetry::new());
