@@ -43,8 +43,10 @@ const STAGING_OVERLAYS = Object.freeze([
 // The store revision, index path and record path are discovered at run time;
 // the allocation identity and the pinned slot SHA are the durable constants.
 const SLOT = Object.freeze({
-  status: 'pending',
-  reason: 'The independent staging-01 slot witness is not recorded yet',
+  status: 'complete',
+  issue_number: 5317,
+  allocation_id: 'd33cb977-a4c7-477f-bea9-40f4bd9800b2',
+  source_sha: 'c10dff807e49196eb0541946ef1ae498cce4b74e',
 });
 
 function completedSlot(slot) {

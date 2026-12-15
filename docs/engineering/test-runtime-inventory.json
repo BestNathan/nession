@@ -19530,7 +19530,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5029/SC-02/verify.cjs",
-      "line": 54,
+      "line": 76,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",
