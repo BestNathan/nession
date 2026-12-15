@@ -32,6 +32,8 @@ pub(super) fn service_schema(schema: u64) -> bool {
 const ACTIVATION: &str = "NESSION_INSTALL_ACTIVATION";
 #[cfg(target_os = "linux")]
 mod managed;
+#[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
+mod manager_peer;
 use crate::service::maintenance::{require_supported_platform, Registration};
 
 const ROLES: [Component; 2] = [Component::Server, Component::Agent];

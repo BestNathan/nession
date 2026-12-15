@@ -161,7 +161,7 @@ impl LifecycleLock {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
     fn verify_handoff(files: Vec<File>, manager_attempt: Option<uuid::Uuid>) -> Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let expected = open_lock_files()?;
@@ -193,7 +193,7 @@ impl LifecycleLock {
         })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
     pub(crate) fn lend_to_manager_child(
         &self,
         channel: &std::os::unix::net::UnixStream,
@@ -201,19 +201,38 @@ impl LifecycleLock {
         use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags};
         use std::{io::IoSlice, os::fd::AsRawFd};
 
+        #[cfg(target_os = "macos")]
+        {
+            let enabled: libc::c_int = 1;
+            // SAFETY: the live socket and integer option value outlive the call.
+            let result = unsafe {
+                libc::setsockopt(
+                    channel.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_NOSIGPIPE,
+                    std::ptr::from_ref(&enabled).cast(),
+                    std::mem::size_of_val(&enabled).try_into()?,
+                )
+            };
+            nix::errno::Errno::result(result).context("cannot suppress handoff SIGPIPE")?;
+        }
+        #[cfg(target_os = "macos")]
+        let flags = MsgFlags::empty();
+        #[cfg(target_os = "linux")]
+        let flags = MsgFlags::MSG_NOSIGNAL;
         let descriptors: Vec<_> = self.files.iter().map(AsRawFd::as_raw_fd).collect();
         let sent = sendmsg::<()>(
             channel.as_raw_fd(),
             &[IoSlice::new(b"L")],
             &[ControlMessage::ScmRights(&descriptors)],
-            MsgFlags::MSG_NOSIGNAL,
+            flags,
             None,
         )?;
         anyhow::ensure!(sent == 1, "failed to lend lifecycle exclusion");
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", test)))]
     pub(crate) fn receive_from_installer(
         channel: &std::os::unix::net::UnixStream,
         attempt: uuid::Uuid,
@@ -227,12 +246,11 @@ impl LifecycleLock {
         let mut byte = [0];
         let mut buffers = [IoSliceMut::new(&mut byte)];
         let mut control = nix::cmsg_space!([RawFd; 8]);
-        let message = recvmsg::<()>(
-            channel.as_raw_fd(),
-            &mut buffers,
-            Some(&mut control),
-            MsgFlags::MSG_CMSG_CLOEXEC,
-        )?;
+        #[cfg(target_os = "macos")]
+        let flags = MsgFlags::empty();
+        #[cfg(target_os = "linux")]
+        let flags = MsgFlags::MSG_CMSG_CLOEXEC;
+        let message = recvmsg::<()>(channel.as_raw_fd(), &mut buffers, Some(&mut control), flags)?;
         let mut files = Vec::new();
         for message in message.cmsgs() {
             if let ControlMessageOwned::ScmRights(descriptors) = message {
@@ -246,6 +264,15 @@ impl LifecycleLock {
             message.bytes == 1 && !message.flags.contains(MsgFlags::MSG_CTRUNC) && byte == *b"L",
             "invalid installer lifecycle handoff"
         );
+        #[cfg(target_os = "macos")]
+        for file in &files {
+            // Darwin has no MSG_CMSG_CLOEXEC. This receiver must run before
+            // any startup work that can spawn or exec another process.
+            // SAFETY: file owns the descriptor, and F_SETFD takes integer flags.
+            let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+            nix::errno::Errno::result(result)
+                .context("cannot secure the received lifecycle descriptor")?;
+        }
         Self::verify_handoff(files, Some(attempt))
     }
 
@@ -598,10 +625,10 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn manager_handoff_borrows_exclusion_and_preserves_the_attempt() {
-        use std::os::unix::net::UnixStream;
+        use std::{os::fd::AsRawFd, os::unix::net::UnixStream};
 
         let _runtime = IsolatedRuntime::new();
         let owner = LifecycleLock::acquire().unwrap();
@@ -610,11 +637,53 @@ mod tests {
         owner.lend_to_manager_child(&issuer).unwrap();
         let borrower = LifecycleLock::receive_from_installer(&recipient, attempt).unwrap();
         assert_eq!(borrower.manager_attempt(), Some(attempt));
+        for file in &borrower.files {
+            // SAFETY: file owns the descriptor, and F_GETFD needs no argument.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+        }
         assert!(LifecycleLock::try_acquire().unwrap().is_none());
         drop(borrower);
         assert!(LifecycleLock::try_acquire().unwrap().is_none());
         drop(owner);
         assert!(LifecycleLock::try_acquire().unwrap().is_some());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn closed_manager_handoff_socket_returns_an_error() {
+        use std::os::unix::net::UnixStream;
+
+        let _runtime = IsolatedRuntime::new();
+        let owner = LifecycleLock::acquire().unwrap();
+        let (issuer, recipient) = UnixStream::pair().unwrap();
+        drop(recipient);
+        assert!(owner.lend_to_manager_child(&issuer).is_err());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn manager_handoff_rejects_exclusion_from_another_runtime() {
+        use std::os::unix::net::UnixStream;
+
+        let _runtime = IsolatedRuntime::new();
+        let owner = LifecycleLock::acquire().unwrap();
+        let foreign = tempfile::tempdir().unwrap();
+        let mut foreign_lock = LifecycleLock::try_acquire_in(foreign.path())
+            .unwrap()
+            .expect("foreign runtime lock");
+        // Match the installed lock set's size so only the inode binding fails.
+        let impostor = open_lock_file_in(foreign.path()).unwrap();
+        while foreign_lock.files.len() < owner.files.len() {
+            foreign_lock.files.push(impostor.try_clone().unwrap());
+        }
+        let (issuer, recipient) = UnixStream::pair().unwrap();
+        foreign_lock.lend_to_manager_child(&issuer).unwrap();
+        let error =
+            LifecycleLock::receive_from_installer(&recipient, uuid::Uuid::new_v4()).unwrap_err();
+        assert!(error.to_string().contains("different runtime"));
+        assert!(LifecycleLock::try_acquire().unwrap().is_none());
+        drop(owner);
     }
 
     #[test]

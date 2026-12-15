@@ -3,8 +3,8 @@
 //! real lifecycle exclusion over a private, peer-authenticated Unix socket.
 
 use super::{
-    intent, listener, path_fingerprint, ready, Journal, Mode, Original, Role, Running, Step,
-    MANAGED_SCHEMA,
+    intent, listener, manager_peer::peer_pid, path_fingerprint, ready, Journal, Mode, Original,
+    Role, Running, Step, MANAGED_SCHEMA,
 };
 use crate::{
     configuration::{load_agent, load_server, ConfigSelection},
@@ -14,7 +14,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use nession_common::{paths, tmux_socket};
-use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
 use std::{
     ffi::OsString,
     fs,
@@ -148,11 +147,8 @@ fn rendezvous(attempt: uuid::Uuid) -> Result<PathBuf> {
         "managed activation requires a private installation runtime"
     );
     let path = directory.join(format!(".install-{attempt}.sock"));
-    use std::os::unix::ffi::OsStrExt;
-    ensure!(
-        path.as_os_str().as_bytes().len() < 108,
-        "managed activation runtime path is too long"
-    );
+    std::os::unix::net::SocketAddr::from_pathname(&path)
+        .context("invalid managed activation runtime socket path")?;
     Ok(path)
 }
 
@@ -162,16 +158,6 @@ impl Drop for Socket {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
-}
-
-fn peer(channel: &UnixStream) -> Result<u32> {
-    let peer = getsockopt(channel, PeerCredentials)?;
-    // SAFETY: geteuid does not take arguments.
-    ensure!(
-        peer.uid() == unsafe { libc::geteuid() },
-        "managed activation peer belongs to another user"
-    );
-    Ok(u32::try_from(peer.pid())?)
 }
 
 fn activation_executable(journal: &Journal, cli: &Path) -> Result<()> {
@@ -207,7 +193,7 @@ pub(super) async fn activate(
     let (generation, pid) = loop {
         match endpoint.accept() {
             Ok((channel, _)) => {
-                let pid = peer(&channel)?;
+                let pid = peer_pid(&channel)?;
                 let (main_pid, generation) = manager.observe_systemd().await?;
                 ensure!(
                     main_pid == Some(pid) && generation != manager.invocation,
@@ -334,7 +320,7 @@ pub(super) async fn try_activate(args: &[OsString]) -> Result<bool> {
     let channel = UnixStream::connect(rendezvous(attempt)?)
         .context("installer is not accepting managed activation")?;
     ensure!(
-        peer(&channel)? == owner.pid,
+        peer_pid(&channel)? == owner.pid,
         "manager activation rendezvous belongs to another process"
     );
     LifecycleLock::require_manager_peer(owner.pid, &owner.boot, owner.start)?;
