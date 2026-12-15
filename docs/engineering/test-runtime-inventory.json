@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2117,
+    "entries": 2119,
     "references": 1293,
     "unresolved": 0
   },
@@ -7913,6 +7913,16 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5312/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5312/SC-08/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/5342/SC-03/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -15417,7 +15427,7 @@
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "let status = Command::new(std::env::current_exe().unwrap())",
+      "reference": "let output = Command::new(std::env::current_exe().unwrap())",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

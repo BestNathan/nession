@@ -194,7 +194,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/metrics-store"
           trap 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
           git remote set-url origin "https://x-access-token:${STORE_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store"
+          node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store" --metrics-candidate "$RUNNER_TEMP/repository-metrics-candidate/metrics.json" --source-repo "$GITHUB_WORKSPACE"
       - name: Verify immutable Git bytes before uploading Run Store receipts
         if: steps.stage.outputs.changed == 'true'
         run: |
