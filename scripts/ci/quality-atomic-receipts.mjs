@@ -60,14 +60,26 @@ function hasUnifiedMarker(scope) {
   return (scope.steps ?? []).some(step => step.name === unifiedMarker);
 }
 
-function verifyUnifiedRetirement({jobs, run}) {
+function assertNoRetiredNativeJob(jobs) {
   assert.ok(!jobs.some(job => job.name === 'native-macos-check'), 'retired native executor present');
+}
+
+function verifyUnifiedRetirement({jobs, executedIds}) {
+  const executed = new Set(executedIds);
   for (const job of jobs) {
     if (job.name.startsWith('Gate ')) continue;
     for (const step of job.steps ?? []) {
-      if (step.conclusion === 'success') {
-        assert.ok(!retiredInlineSteps.has(step.name), 'retired inline executor executed: ' + step.name);
-      }
+      if (step.conclusion !== 'success') continue;
+      // #5315 keeps its analytics grammar observation in the tooling
+      // compatibility projection. It is admitted only beside the canonical
+      // Gate receipt that owns the grammar verdict, never as a standalone
+      // executor reintroduced without planned Gate execution.
+      const trustedMainAnalyticsObservation =
+        job.name === 'tooling-check' &&
+        step.name === 'Verify locked native repository analytics grammars' &&
+        executed.has('repository-analytics-grammar');
+      assert.ok(trustedMainAnalyticsObservation || !retiredInlineSteps.has(step.name),
+        'retired inline executor executed: ' + step.name);
     }
   }
 }
@@ -168,7 +180,7 @@ export function verifyMatrix({report, expected, run, jobs}) {
   const scope = verifyPlanIdentity({report,expected,run,jobs});
   if (hasUnifiedMarker(scope)) {
     completedStep(scope, unifiedMarker);
-    verifyUnifiedRetirement({jobs,run});
+    assertNoRetiredNativeJob(jobs);
   }
   const {reportDigest} = report;
   assert.ok(['in_progress','completed'].includes(run.status), 'invalid attempt lifecycle');
@@ -221,6 +233,7 @@ export function verifyMatrix({report, expected, run, jobs}) {
   }
   const executedIds = records.flatMap(record=>record.gates.map(g=>g.id)).sort();
   assert.deepEqual(executedIds, selected, 'required/executed Gate IDs differ');
+  if (hasUnifiedMarker(scope)) verifyUnifiedRetirement({jobs,executedIds});
   return {schemaVersion:1,...expected,decision:selected.length ? 'executed' : 'not_applicable',
     selectedCount:selected.length,executedCount:executedIds.length,executedIds,jobs:records};
 }
