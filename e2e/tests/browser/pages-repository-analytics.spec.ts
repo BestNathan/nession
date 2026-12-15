@@ -104,6 +104,6 @@ test('repository health renders mixed-revision observed aggregates, partial subt
   await expect(page.getByText('inputs unchanged')).toBeVisible();
   await expect(page.getByText(/overdue/)).toBeVisible();
   await expect(page.getByText(/rejected\/incomplete report/)).toBeVisible();
-  await expect(page.locator('a[href="https://github.com/BestNathan/nession/actions/runs/201"]')).toBeVisible();
+  await expect(page.getByRole('link',{name:'Rust unit tests'})).toHaveAttribute('href','https://github.com/BestNathan/nession/actions/runs/201');
  }finally{await site.close();}
 });

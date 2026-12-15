@@ -81,7 +81,9 @@ export function RepositoryPage({snapshot}: {snapshot: SiteSnapshot}): ReactEleme
       <PageHead
         kicker="ENGINEERING SIGNALS"
         title="Built in the open."
-        description="Repository health and engineering throughput come from the existing canonical metrics pipeline. Measured SHA, input applicability and age remain visible."
+        description={health || observed
+          ? 'Repository health and engineering throughput come from the existing canonical metrics pipeline. Measured SHA, input applicability and age remain visible.'
+          : 'Repository health and engineering throughput come from the existing canonical metrics pipeline. Measured SHA and age remain visible.'}
       />
       <Hint>
         {'Repository metrics source: ' +
@@ -98,7 +100,7 @@ export function RepositoryPage({snapshot}: {snapshot: SiteSnapshot}): ReactEleme
       >
         <Grid cols="three">
           <Metric label="Tracked source lines" value={fmt(current.loc)} note={fmt(current.files) + ' files'} />
-          <Metric label="Latest observed tests" value={testsValue} note={testsNote} />
+          <Metric label={health || observed ? 'Latest observed tests' : 'Tests discovered'} value={testsValue} note={testsNote} />
           <Metric label="Rust coverage" value={pct(current.rust_coverage)} note={metricApplicabilityNote(health?.['rust-coverage'], 'line-weighted coverage')} />
           <Metric label="Web coverage" value={pct(current.web_coverage)} note={metricApplicabilityNote(health?.['web-coverage'], 'measured source, not Pages')} />
           <Metric label="Protocol units" value={fmt(current.protocol_units)} note="canonical catalog" />
