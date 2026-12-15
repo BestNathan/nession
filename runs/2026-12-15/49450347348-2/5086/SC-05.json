@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "0ee7ad15411401f251a36ff454dc91e8a4fe2671d51ec6314b9552575c3c0602",
+  "run_id": 49450347348,
+  "run_attempt": 2,
+  "issue": 5086,
+  "criterion": "SC-05",
+  "criterion_text": "Supported systemd user and launchd managed instances, including previously pinned legacy PID paths, never race direct CLI lifecycle with supervisor restart. Operations either safely coordinate with the manager or explicitly refuse; no duplicate, silent service mutation or stale-version resurrection.",
+  "stage": "post-merge",
+  "target_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "contract_sha256": "c5a8ccb02e39fc2cdfde692c304310239e49773039d6ee091de5e62dd7027734",
+  "case_revision": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "case_tree_sha": "0dc4b406503b1616c4e2a8dfc06c6ab166d36412",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T06:44:32.493Z",
+  "finished_at": "2026-12-15T06:44:40.505Z",
+  "duration_ms": 8012,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: Native legacy supervisor ownership at 292055cd0c38ae5531e072fabf230c39e6081f96",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux manager PID 4782 survived direct lifecycle after record loss; native restart produced PID 4842 at pinned release 1.2.0 with registration, enablement and tmux pane intact"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 2388,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "macOS: AssertionError [ERR_ASSERTION]: error connecting to /private/tmp/nession-test-runtime.LU3Bsn-nession-acceptance/tmp/nession-3155-5086-manager-KnbBjo/tmux.sock (File name too long)\n\n\n1 !== 0\n\n    at tmux (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-05/verify.cjs:117:14)\n    at verify (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-05/verify.cjs:120:5)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Native supervisor proof did not complete"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 1524,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49450347348,
+      "run_attempt": 2,
+      "event": "push",
+      "head_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "record_path": "runs/2026-12-15/49450347348-2/5086/SC-05.json",
+    "source_result_sha256": "93a4ba2e5b057e265cd0466ebc21ffe022599e71b41e9c99f5297907a0c43f49"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49450347348-2",
+    "sha256": "93a4ba2e5b057e265cd0466ebc21ffe022599e71b41e9c99f5297907a0c43f49",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "durability": "time-limited; object archival not configured"
+  }
+}

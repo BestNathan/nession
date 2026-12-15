@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "eccd2e817e38a7d778ca580c6881ae100d5ffa2dc7b1e9fbf00f03260494c85a",
+  "run_id": 49450347348,
+  "run_attempt": 2,
+  "issue": 5086,
+  "criterion": "SC-02",
+  "criterion_text": "In isolated real macOS and Linux process fixtures for both roles, delete PID records while a proven old daemon is serving. Status identifies the still-running process, start is idempotent, stop/restart can safely recover a uniquely owned instance and replacement serves with the selected release. Test actual different release binaries including the 1.2.0 lost-record → fixed CLI path; original tmux session survives Agent restart and no duplicate listener remains.",
+  "stage": "post-merge",
+  "target_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "contract_sha256": "c5a8ccb02e39fc2cdfde692c304310239e49773039d6ee091de5e62dd7027734",
+  "case_revision": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "case_tree_sha": "992bf075c710b84dfac2e2967692d9997b1c8cd2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T06:43:52.851Z",
+  "finished_at": "2026-12-15T06:44:02.616Z",
+  "duration_ms": 9764,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: linux x64 published v1.2.0 lost-record recovery at 292055cd0c38ae5531e072fabf230c39e6081f96",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "agent v1.2.0 PID 4283 recovered and replaced by 4313; replacement record loss recovered on stop, listener released, same tmux pane and sentinel retained"
+        },
+        {
+          "type": "runtime",
+          "value": "server v1.2.0 PID 4366 recovered and replaced by 4391; replacement record loss recovered on stop, listener released"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 4135,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "macOS: Error: Command failed: tmux -S /private/tmp/nession-test-runtime.1ZMR13-nession-acceptance/tmp/nession-3155-5086-agent-HAOZFH/tmux.sock new-session -d -s lifecycle-fixture printf 'lifecycle-sentinel\\n'; exec sleep 300\nerror connecting to /private/tmp/nession-test-runtime.1ZMR13-nession-acceptance/tmp/nession-3155-5086-agent-HAOZFH/tmux.sock (File name too long)\n\n    at genericNodeError (node:internal/errors:986:15)\n    at wrappedFn (node:internal/errors:540:14)\n    at checkExecSyncError (node:child_process:1010:11)\n    at execFileSync (node:child_process:1046:15)\n    at tmux (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-02/verify.cjs:20:7)\n    at /Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-02/verify.cjs:26:9\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the exact-SHA runtime observations did not establish the criterion"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 2746,
+      "exit_code": 1,
+      "stderr": "error connecting to /private/tmp/nession-test-runtime.1ZMR13-nession-acceptance/tmp/nession-3155-5086-agent-HAOZFH/tmux.sock (File name too long)"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49450347348,
+      "run_attempt": 2,
+      "event": "push",
+      "head_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "record_path": "runs/2026-12-15/49450347348-2/5086/SC-02.json",
+    "source_result_sha256": "9e0e60f206d9e35e76b6680efb8b67ca7e059b63f29e3fd3da32c3f9731e3ae9"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49450347348-2",
+    "sha256": "9e0e60f206d9e35e76b6680efb8b67ca7e059b63f29e3fd3da32c3f9731e3ae9",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "durability": "time-limited; object archival not configured"
+  }
+}

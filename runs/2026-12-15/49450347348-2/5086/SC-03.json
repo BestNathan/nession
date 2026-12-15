@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "002ef6fc20f2ed130bfec78df29af0a85333b2b23195d3e78c55a522cbfbd609",
+  "run_id": 49450347348,
+  "run_attempt": 2,
+  "issue": 5086,
+  "criterion": "SC-03",
+  "criterion_text": "Real active Agent/Server writers without PID records (including known custom/pinned paths) or ambiguous/uninspectable candidates prevent Current replacement; failed upgrade leaves binary/config/archive state unchanged. A verified stopped fixture upgrades successfully, preserving config/identity and excluding runtime state. No implicit daemon stop/start.",
+  "stage": "post-merge",
+  "target_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "contract_sha256": "c5a8ccb02e39fc2cdfde692c304310239e49773039d6ee091de5e62dd7027734",
+  "case_revision": "292055cd0c38ae5531e072fabf230c39e6081f96",
+  "case_tree_sha": "1652164f7f712719307904936910b070b1d1f0ce",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T06:44:02.618Z",
+  "finished_at": "2026-12-15T06:44:24.788Z",
+  "duration_ms": 22170,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "Linux: Error: agent v1.2.0 startup: legacy child exited before publishing its record (exit=1, signal=null)\nError: failed to prepare tmux socket /tmp/nession-test-runtime.zstD7Y-nession-acceptance/tmp/nession-3155-5086-upgrade-agent-d5XX6v/tmux.sock\n\nCaused by:\n    tmux socket path is 104 bytes, over the 103-byte unix socket limit: /tmp/nession-test-runtime.zstD7Y-nession-acceptance/tmp/nession-3155-5086-upgrade-agent-d5XX6v/tmux.sock — choose a shorter path\n    at launchOld (/home/runner/work/nession/nession/workspace/e2e/acceptance/shared/persistent-daemon-cases.cjs:72:11)\n    at async /home/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-03/verify.cjs:38:24",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the exact-SHA runtime observations did not establish the criterion"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 15502,
+      "exit_code": 1
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "macOS: Error: agent v1.2.0 startup: legacy child exited before publishing its record (exit=1, signal=null)\nError: failed to prepare tmux socket /private/tmp/nession-test-runtime.WKKLgY-nession-acceptance/tmp/nession-3155-5086-upgrade-agent-p172yY/tmux.sock\n\nCaused by:\n    tmux socket path is 112 bytes, over the 103-byte unix socket limit: /private/tmp/nession-test-runtime.WKKLgY-nession-acceptance/tmp/nession-3155-5086-upgrade-agent-p172yY/tmux.sock — choose a shorter path\n    at launchOld (/Users/runner/work/nession/nession/workspace/e2e/acceptance/shared/persistent-daemon-cases.cjs:72:11)\n    at async /Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5086/SC-03/verify.cjs:38:24",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the exact-SHA runtime observations did not establish the criterion"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 15910,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49450347348,
+      "run_attempt": 2,
+      "event": "push",
+      "head_sha": "292055cd0c38ae5531e072fabf230c39e6081f96",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "record_path": "runs/2026-12-15/49450347348-2/5086/SC-03.json",
+    "source_result_sha256": "a4be16635df88c237fbbd0adcaba9d65dcf8866d31a380f30477d1d5559e5c50"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49450347348-2",
+    "sha256": "a4be16635df88c237fbbd0adcaba9d65dcf8866d31a380f30477d1d5559e5c50",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49450347348",
+    "durability": "time-limited; object archival not configured"
+  }
+}
