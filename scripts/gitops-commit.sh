@@ -129,6 +129,7 @@ write_issue_environment() {
     updated_roles="$(jq -r '.slot.desired.updated_roles // empty | join(",")' "$transaction")"
     snapshot_manifest="$directory/nession-build-provenance.json"
     overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+    local runtime_patch_path=""
     set_desired_role_image() {
       local role="$1" tag digest
       tag="$(jq -er --arg role "$role" '.slot.desired.components[$role].image_tag | select(test("^[a-z]+-snapshot-[a-f0-9]{40}-[a-f0-9]{64}$"))' "$transaction")"
@@ -138,6 +139,7 @@ write_issue_environment() {
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      node "$script_dir/issue-environment-writer.mjs" "$tmp" normalize-runtime "$tmp/.git/issue-environment-runtime.json" "$env"
       kustomize build . > "$tmp/.git/issue-environment-render-before.yaml"
       node "$script_dir/issue-environment-credential.mjs" "$transaction" \
         < "$tmp/.git/issue-environment-render-before.yaml"
@@ -183,6 +185,8 @@ write_issue_environment() {
           node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-render-invariance "$transaction"
       fi
     )
+    runtime_patch_path="$(jq -r '.runtime_patch_path // empty' "$tmp/.git/issue-environment-runtime.json")"
+    if [[ -n "$runtime_patch_path" ]]; then git add -- "$runtime_patch_path"; fi
     git add -- "$overlay_path"
   fi
 
