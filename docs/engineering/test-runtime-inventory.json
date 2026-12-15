@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2115,
+    "entries": 2116,
     "references": 1295,
     "unresolved": 0
   },
@@ -7864,6 +7864,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5029/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5029/SC-03/verify.test.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -19525,7 +19530,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5029/SC-02/verify.cjs",
-      "line": 54,
+      "line": 76,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",
