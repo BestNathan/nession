@@ -44,10 +44,32 @@ const ADMISSION_WORKFLOW = '.github/workflows/deploy-issue-environment.yml';
 //   integration_prs_after: '<ISO merged_at of the cutover>',
 // }
 const CANARY = Object.freeze({
-  status: 'pending',
-  reason: 'The controlled protected-main cutover canary has not executed; ' +
-    'docs/engineering/single-trunk-canary-issue.md owns the sequence and ' +
-    'the exact record constants',
+  status: 'complete',
+  store_revision: '330c5a47b9396aad84ca0f6062468a90a613962d',
+  cutover: {
+    pr: 5297,
+    head_sha: 'd62a1557f642a0b070a8ca8f8c9b100f3c0d75da',
+    merge_sha: 'ebcbcadf41f68ccc1510c1c2434d5d337ab9377b',
+    merged_at: '2026-12-11T12:57:22Z',
+  },
+  retained: [
+    {
+      pr: 5285,
+      merge_sha: 'fe0715091565fdbd6f016c728ce7b20914186030',
+    },
+  ],
+  admission: {
+    issue: 5317,
+    pr: 5319,
+    head_sha: 'c10dff807e49196eb0541946ef1ae498cce4b74e',
+    denied_missing: { run_id: 49430671534, run_attempt: 1 },
+    denied_stale: { run_id: 49449415594, run_attempt: 1 },
+    accepted: {
+      index_path: 'indexes/by-sha/c10dff807e49196eb0541946ef1ae498cce4b74e/deployment/49453856278-1-staging-01.json',
+      record_path: 'runs/2026-12-15/49453856278-1/deployment/staging-01.json',
+    },
+  },
+  integration_prs_after: '2026-12-11T12:57:22Z',
 });
 
 function admissionFixtures() {

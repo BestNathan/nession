@@ -584,7 +584,46 @@ export function checkGitOpsStorage(root) {
     lines.push(...result.lines);
     errors.push(...result.errors.map((error) => environment + ': ' + error));
   }
+  errors.push(...checkGitOpsJobs(root));
   return { environments, lines, errors };
+}
+
+// Continuous reconciliation and TTL collection cannot own the same Job.
+// The release writer owns the one exception and retains the native receipt.
+export function checkGitOpsJobs(root) {
+  const files = fs.readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(file => file.isFile() && /\.(yaml|yml|json)$/.test(file.name))
+    .map(file => path.relative(root, path.join(file.parentPath, file.name)))
+    .filter(file => /^(environments|base|argocd)\//.test(file));
+  const referenced = new Set();
+  const errors = [];
+  const jobs = [];
+  for (const file of files) {
+    const text = readTreeFile(root, file);
+    if (/^(?:kustomization\.ya?ml)$/.test(path.basename(file))) {
+      const [overlay] = parseYamlDocuments(text);
+      for (const resource of [...(overlay.resources ?? []), ...(overlay.bases ?? [])])
+        referenced.add(path.normalize(path.join(path.dirname(file), resource)));
+    } else if (file.endsWith('.json')) {
+      const document = JSON.parse(text);
+      if (document.kind === 'Job') jobs.push([file, document]);
+    } else if (/^kind:\s*Job\s*$/m.test(text)) {
+      for (const document of parseYamlDocuments(text))
+        if (document.kind === 'Job') jobs.push([file, document]);
+    }
+  }
+  for (const [file, job] of jobs) {
+    const positiveSeconds = value => /^[1-9][0-9]*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+    const retained = /^(environments\/staging-0[12]\/shared-rwx\/issue-environment-)(cleanup|credential)\.json$/.test(file) &&
+      /^n-(cln|crd)-[a-f0-9]{32}$/.test(job.metadata?.name ?? '') &&
+      job.metadata?.annotations?.['argocd.argoproj.io/sync-options'] === 'Prune=false' &&
+      job.metadata?.annotations?.['argocd.argoproj.io/compare-options'] === 'IgnoreExtraneous';
+    const ttl = job.spec?.ttlSecondsAfterFinished;
+    if (!positiveSeconds(job.spec?.activeDeadlineSeconds) ||
+        (retained ? ttl !== undefined : referenced.has(file) || !positiveSeconds(ttl) || Number(ttl) > 86400))
+      errors.push(file + ': Job must have a deadline and an on-demand TTL, or use the retained Issue release lifecycle');
+  }
+  return errors;
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +823,20 @@ function runFixture(mutator) {
 }
 
 export function selfTest() {
+  const jobFixture = (ttl, desired) => dir => {
+    const overlay = path.join(dir, 'environments/staging/nession');
+    fs.writeFileSync(path.join(overlay, 'job.yaml'), [
+      'apiVersion: batch/v1', 'kind: Job', 'metadata:', '  name: one-shot',
+      'spec:', '  activeDeadlineSeconds: 60', ...(ttl ? ['  ttlSecondsAfterFinished: ' + ttl] : []), '',
+    ].join('\n'));
+    if (desired) {
+      const manifest = path.join(overlay, 'kustomization.yaml');
+      const content = fs.readFileSync(manifest, 'utf8').replace(/^resources:$/m, 'resources:\n- job.yaml');
+      fs.writeFileSync(manifest, content);
+    }
+  };
+  const onDemand = runFixture(jobFixture(3600, false));
+  if (onDemand.errors.length) fail('bounded operator-only Job unexpectedly failed: ' + onDemand.errors.join('; '));
   const [commandFixture] = parseYamlDocuments([
     'command:',
     '- /bin/sh',
@@ -806,6 +859,8 @@ export function selfTest() {
     fs.writeFileSync(full, text.replace(before, after));
   };
   const cases = [
+    ['operator Job lacks TTL', jobFixture(null, false), /Job must have a deadline and an on-demand TTL/],
+    ['continuously reconciled Job has a TTL', jobFixture(3600, true), /Job must have a deadline and an on-demand TTL/],
     ['server NESSION_HOME missing', replace(
       'base/nession/deployment-server.yaml',
       '            - name: NESSION_HOME\n              value: "/data"\n',

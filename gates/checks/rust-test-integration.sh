@@ -13,6 +13,8 @@ GATE_REPAIR='fix the failing integration behavior/test and rerun this gate'
 GATE_OWNER='scripts/rust-test-route.mjs + scripts/filtered-test.sh + Rust tests'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
+  'scripts/repository-health-gate.sh'
+  'scripts/collect-repo-health.mjs'
   'Cargo.toml'
   'Cargo.lock'
   'rust-toolchain'
@@ -45,7 +47,8 @@ gate_check() {
   gate_require_command tmux "Install tmux; the test harness requires isolated tmux sessions." || return $?
   gate_require_path "./scripts/rust-test-route.mjs" "Restore scripts/rust-test-route.mjs." || return $?
   gate_require_path "./scripts/filtered-test.sh" "Restore scripts/filtered-test.sh." || return $?
-  gate_run_invariant ./scripts/filtered-test.sh --route integration
+  source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
+  gate_run_invariant repository_health_run "$GATE_ID" ./scripts/filtered-test.sh --route integration
 }
 
 gate_main "$@"

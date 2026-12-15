@@ -675,7 +675,7 @@ fn apply_under_lock(
         phase: Phase::WaitLock,
     });
     let lock_started = std::time::Instant::now();
-    let _lock = LifecycleLock::acquire_bounded(lock_wait, |elapsed| {
+    let lock = LifecycleLock::acquire_bounded(lock_wait, |elapsed| {
         reporter.emit(Event::LockWait { elapsed });
     })
     .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -683,7 +683,10 @@ fn apply_under_lock(
         phase: Phase::WaitLock,
         elapsed: lock_started.elapsed(),
     });
-    report_recovery(transaction::recover_journal_locked(&layout.home)?);
+    if transaction::journal_path(&layout.home).exists() {
+        crate::lifecycle::discovery::require_stopped(&lock)?;
+        report_recovery(transaction::recover_journal_locked(&layout.home)?);
+    }
 
     match plan {
         InstallPlan::NoOp => Ok(InstallOutcome::NoOp {
@@ -695,7 +698,7 @@ fn apply_under_lock(
                 path,
             }),
         InstallPlan::ReplaceCurrent { archive_dir } => {
-            refuse_while_running()?;
+            crate::lifecycle::discovery::require_stopped(&lock)?;
             let current_now = versions::current_version(&layout.install_dir)?;
             if current_now != layout.current {
                 bail!(

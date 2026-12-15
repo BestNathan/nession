@@ -13,6 +13,8 @@ GATE_REPAIR='fix the failing unit behavior/test and rerun this gate'
 GATE_OWNER='scripts/filtered-web-test.sh + web/vite.config.ts'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
+  'scripts/repository-health-gate.sh'
+  'scripts/collect-repo-health.mjs'
   'web/src/**'
   'web/public/**'
   'web/package.json'
@@ -31,7 +33,8 @@ GATE_REQUIRES=('node' 'npm' 'web-deps')
 gate_check() {
   gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?
   gate_require_path "./web/node_modules" "Run `cd web && npm install` before this gate." || return $?
-  gate_run_invariant ./scripts/filtered-web-test.sh --project unit
+  source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
+  gate_run_invariant repository_health_run "$GATE_ID" ./scripts/filtered-web-test.sh --project unit
 }
 
 gate_main "$@"

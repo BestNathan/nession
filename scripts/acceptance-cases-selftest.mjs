@@ -15,6 +15,8 @@ import {
   validateCaseManifest,
 } from '../e2e/acceptance/contract/cases.mjs';
 
+import { nativeManagerEnvironment } from '../e2e/acceptance/evaluator/native-manager-environment.mjs';
+
 let cases = 0;
 function ok(fn) {
   fn();
@@ -293,7 +295,6 @@ ok(() => {
   const scopeHead='ref: ${{ needs.scope.outputs.head }}';
   const scopePolicy='ref: ${{ needs.scope.outputs.policy }}';
   const pinnedPolicy='ref: ${{ steps.policy.outputs.sha }}';
-  const registryControl='ref: ${{ steps.registry.outputs.control }}';
   function assertExactSourceCheckouts(source, workflow, minimum) {
     const jobs=source.split(/^jobs:\s*$/m)[1].split(/^  ([a-z][a-z0-9-]*):\s*$/m);
     let sourceCheckouts=0;
@@ -311,14 +312,10 @@ ok(() => {
         const refs=fields.filter(l=>l.startsWith('ref:'));
         const dest=fields.filter(l=>l.startsWith('path:'));
         const policyDir=dest.length===1 && dest[0]==='path: trusted';
-        const registryDir=dest.length===1 && dest[0]==='path: registry';
         const check=workflow+' '+job+' checkout';
         assert.ok(dest.length<=1 && !fields.some(l=>l.startsWith('repository:')),check+' must use the event repository');
         let accepted;
-        if(quality && job==='scope' && registryDir) {
-          accepted=registryControl;
-          assert.match(step,/^        if: steps\.registry\.outputs\.control != ''$/m,check+' must require a resolved protected registry control');
-        } else if(quality && ((job==='scope' || job==='gate') && policyDir || job==='atomic-receipts')) {
+        if(quality && ((job==='scope' || job==='gate') && policyDir || job==='atomic-receipts')) {
           accepted=job==='scope' ? pinnedPolicy : scopePolicy;
         } else if(workflow==='e2e-tests.yml' && job==='e2e' && policyDir && step.startsWith('name: Checkout trusted E2E planning code\n')) {
           accepted='ref: main';
@@ -342,8 +339,6 @@ ok(() => {
       for(const [from,to,reason] of [
         [scopeHead,scopePolicy,/must checkout exact PR head/],
         [pinnedPolicy,'ref: main',/designated protected policy/],
-        [registryControl,expected,/designated protected policy/],
-        ["if: steps.registry.outputs.control != ''","if: always()",/must require a resolved protected registry control/],
         [scopePolicy,scopeHead,/designated protected policy/],
         ['head: ${{ steps.changed.outputs.head }}','head: ${{ github.sha }}',/wrong exact source output/],
         ['policy: ${{ steps.policy.outputs.sha }}','policy: ${{ steps.changed.outputs.head }}',/wrong protected policy output/],
@@ -481,6 +476,82 @@ ok(() => {
   assert.equal(combined.status, 0,
     'trusted native Case pair combiner self-test failed: ' + (combined.stderr || combined.error));
   assert.match(combined.stdout, /Native pair positive\/negative tests passed/);
+});
+
+ok(() => {
+  const targetSha = 'a'.repeat(40);
+  const request = {
+    issueNumber: 5086, criterion: 'SC-05', stage: 'post-merge', targetSha,
+    verifierLane: 'standard', verifierType: 'runtime',
+  };
+  const host = {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1',
+    GITHUB_ACTIONS: 'true',
+    GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF: 'refs/heads/main',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    GITHUB_WORKFLOW_REF: 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main',
+    GITHUB_SHA: targetSha,
+    RUNNER_TEMP: '/runner/tmp',
+    HOME: '/runner/home',
+    XDG_RUNTIME_DIR: '/run/user/1001',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1001/bus',
+    GH_TOKEN: 'must-not-pass',
+  };
+  assert.deepEqual(nativeManagerEnvironment(request, host, 'darwin'), {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1', GITHUB_ACTIONS: 'true',
+    RUNNER_TEMP: '/runner/tmp', NESSION_ACCEPTANCE_MANAGER_HOME: '/runner/home',
+  });
+  const linux = nativeManagerEnvironment(request, host, 'linux');
+  assert.equal(linux.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1001/bus');
+  assert.equal(linux.GH_TOKEN, undefined);
+  assert.equal(linux.HOME, undefined);
+  for (const override of [
+    { NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '' },
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_REF: 'refs/heads/staging' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { GITHUB_WORKFLOW_REF: 'other-workflow' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/unowned/bus' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment(request, { ...host, ...override }, 'linux'), {});
+  }
+  for (const override of [
+    { issueNumber: 5178 }, { criterion: 'SC-02' }, { stage: 'staging' },
+    { verifierLane: 'live-cli' }, { verifierType: 'browser' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment({ ...request, ...override }, host, 'darwin'), {});
+  }
+});
+
+ok(() => {
+  const result = spawnSync(process.execPath, ['-e', `
+    const assert = require('node:assert/strict');
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const { makeDaemonFixtureRoot, removeRunRoot } = require('./e2e/acceptance/shared/persistent-daemon-cases.cjs');
+    const first = makeDaemonFixtureRoot();
+    const second = makeDaemonFixtureRoot();
+    try {
+      assert.notEqual(first, second);
+      for (const root of [first, second]) {
+        assert.equal(fs.statSync(root).mode & 0o777, 0o700);
+        assert.ok(Buffer.byteLength(path.join(root, 'tmux.sock')) <= 103);
+        assert.ok(!root.startsWith(process.env.TMPDIR));
+      }
+    } finally {
+      removeRunRoot(first);
+      removeRunRoot(second);
+    }
+  `], {
+    cwd: repoRoot,
+    env: { ...process.env, TMPDIR: '/tmp/' + 'nested-fixture-'.repeat(10) },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(result.status, 0, result.stderr || result.error);
 });
 
 console.log('acceptance Case self-test: ' + cases + ' cases passed');

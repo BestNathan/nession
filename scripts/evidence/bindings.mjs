@@ -1179,6 +1179,87 @@ export const SOURCE_BINDINGS = Object.freeze([
       },
     },
   }),
+  // #5231 SC-05: post-#5326 registry-free protected Main policy readback.
+  // Exact Main push 9726e281 run 49461866894/1 (126 Gates) and subsequent
+  // ordinary PR #5347 run 49463358739/1 (84 Gates, base/policy 9726e281)
+  // archive quality-policy pin sha=9726e281. The sanitized owner configuration
+  // readback is pinned by Git blob 2fa82f8d and SHA-256 e96bfeb5 on protected
+  // Main; required contexts stay rust-check, web-check, and
+  // nession/convergence-qualification with no ruleset or privilege change.
+  issueBinding({
+    id: 'quality-policy-readback-5231',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/acceptance-quality-policy-readback.mjs',
+    stages: POST,
+    issues: [5231],
+    codec: 'quality-policy-readback',
+    field: 'verified_quality_policy_readback',
+    anchor_sha: '9726e28103d87579d40542f43a52c53788097902',
+    observation: {
+      repository: 'BestNathan/nession',
+      main: {
+        head: '9726e28103d87579d40542f43a52c53788097902',
+        base: '429f38ccb2bfbe3d56befcadadbebc8d5d15a1d2',
+        runId: '49461866894',
+        attempt: '1',
+        reportDigest: '9e17aa4ef7ca47b4e0ae1c5a2ce1a23efbfd28ddc13f0479ed8abaadd5e597e4',
+        selected: 126,
+        planArtifactId: 16841464465,
+        planArtifactDigest: 'sha256:ffe4c007763ce8ad6a1938aac06bc77b66cc0be5e1df1285c9e6681f65e243ab',
+        pinArtifactId: 16842652035,
+        pinArtifactDigest: 'sha256:a63b36ad3204bc626b31f91060b497873313e852ce349096a6d983ffc699439f',
+      },
+      pull: {
+        prNumber: 5347,
+        runId: '49463358739',
+        attempt: '1',
+        head: 'a9b9f914748ac2cdb8eea4e45684f7c7196aa664',
+        base: '9726e28103d87579d40542f43a52c53788097902',
+        policySha: '9726e28103d87579d40542f43a52c53788097902',
+        reportDigest: '2a0ecffa06c883b2f0c2f2dfdee00ae677ab35a3a18d009805194fc1656a7a2d',
+        selected: 84,
+        planArtifactId: 16842548348,
+        pinArtifactId: 16843152669,
+        pinArtifactDigest: 'sha256:d6862ecf7d659d924712cd3632c07f0141e521d25661e7d460cefd1295bf309d',
+      },
+      receipt: {
+        path: 'docs/engineering/receipts/5231-quality-policy-configuration-readback.json',
+        issue: 5231,
+        blobSha: '2fa82f8d108f135decbeedaab0d331650d406dbc',
+        sha256: 'e96bfeb5c0ee35335ce773552787d95d33e4d4ec196a80035826a811f90bbcd9',
+        observedMainSha: 'ee91955f9cd424471edcef8f1c0e03bc90e800b6',
+        configuration: {
+          required_status_checks: {
+            strict: true,
+            contexts: ['rust-check', 'web-check', 'nession/convergence-qualification'],
+            checks: [
+              {context: 'rust-check', app_id: 15368},
+              {context: 'web-check', app_id: 15368},
+              {context: 'nession/convergence-qualification', app_id: 15368},
+            ],
+          },
+          required_pull_request_reviews: {
+            dismiss_stale_reviews: false,
+            require_code_owner_reviews: false,
+            require_last_push_approval: false,
+            required_approving_review_count: 0,
+          },
+          required_signatures: false,
+          enforce_admins: true,
+          required_linear_history: false,
+          allow_force_pushes: false,
+          allow_deletions: false,
+          block_creations: false,
+          required_conversation_resolution: false,
+          lock_branch: false,
+          allow_fork_syncing: false,
+          restrictions: null,
+        },
+        rules: [],
+      },
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {

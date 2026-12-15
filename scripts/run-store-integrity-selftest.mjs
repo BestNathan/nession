@@ -57,8 +57,8 @@ for(const [label,mutation] of [
   ['push trigger',yml=>yml.replace(/^  schedule:/m,'  push:\n  schedule:')],
   ['pull_request_target trigger',yml=>yml.replace(/^  schedule:/m,'  pull_request_target:\n  schedule:')],
   ['extra job',yml=>yml.replace(/^  publish:\s*$/m,'  quiet-writer:\n    runs-on: ubuntu-latest\n  publish:')],
-  ['write permission on a health job',yml=>yml.replace(
-    /^(  rust-health:[\s\S]*?)\n    steps:/m,'$1\n    permissions:\n      contents: write\n    steps:')],
+  ['write permission on the collector',yml=>yml.replace(
+    /^(  collect:[\s\S]*?)\n    steps:/m,'$1\n    permissions:\n      contents: write\n    steps:')],
   ['extra permission key on the publisher',yml=>yml.replace(
     '      contents: write\n','      contents: write\n      packages: write\n')],
   ['duplicate publisher permission block',yml=>yml.replace(
@@ -67,6 +67,9 @@ for(const [label,mutation] of [
   assert.throws(()=>verifyRepositoryMetricsTrustedSource(mutation(repoMetricsYml)),
     /attested-only|unsafe Metrics source|scoped to publish/,label+' must be rejected');
 }
+assert.throws(()=>verifyRepositoryMetricsTrustedSource(repoMetricsYml.replace(
+  'run: node scripts/generate-repo-metrics.mjs','run: cargo test --workspace')),
+  /consumer must not execute/);
 // Positive counterexample: the real workflow still passes after the hardening.
 assert.equal(verifyRepositoryMetricsTrustedSource(repoMetricsYml),true);
 

@@ -18,6 +18,127 @@ import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
 import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 
+export const ISSUE_ENVIRONMENT_RUNTIME_PATCH = 'issue-environment-server-runtime.yaml';
+const COOPERATIVE_HANDOFF_PATCHES = ['patch-agent-handoff.yaml', 'patch-server-handoff-rolling.yaml'];
+
+// Pooled Issue environments start from a fresh data volume. The operator
+// cooperative-handoff rehearsal patches assume an existing managed build root
+// and a fixed predecessor/instance pair, so a fresh slot cannot become ready.
+// Normalize only overlays that still carry those rehearsal patch entries to a
+// single-writer Server with a truthful /api/ready probe behind nginx.
+export const ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT = `# Single-writer Server runtime for pooled Issue environments.
+# Removes the #5169 cooperative handoff rehearsal patch dependency while
+# keeping readiness bound to the real Rust /api/ready endpoint behind nginx.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: 10080
+              scheme: HTTP
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 2
+`;
+
+function handoffPatchName(value) {
+  const normalized = value.replace(/^\.\//, '');
+  if (COOPERATIVE_HANDOFF_PATCHES.includes(normalized)) return normalized;
+  return COOPERATIVE_HANDOFF_PATCHES.find(name => normalized.endsWith('/' + name)) ?? null;
+}
+
+function runtimePatchReference(value) {
+  const normalized = value.replace(/^\.\//, '');
+  return normalized === ISSUE_ENVIRONMENT_RUNTIME_PATCH ||
+    normalized.endsWith('/' + ISSUE_ENVIRONMENT_RUNTIME_PATCH);
+}
+
+function overlayPatchPath(line) {
+  const match = /^\s*(?:-\s+)?path:\s*(['"]?)([^'"\s#]+)\1\s*(?:#.*)?$/.exec(line);
+  return match ? match[2] : null;
+}
+
+function overlayPatchEntryName(line) {
+  if (!/^\s*-\s/.test(line)) return null;
+  const path = overlayPatchPath(line);
+  return path ? handoffPatchName(path) : null;
+}
+
+function overlayReferencesHandoffPatch(line) {
+  const path = overlayPatchPath(line);
+  if (path && handoffPatchName(path)) return true;
+  const bare = /^\s*-\s+['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/.exec(line);
+  return Boolean(bare && handoffPatchName(bare[1]));
+}
+
+export function normalizeIssueEnvironmentRuntimeKustomization(text) {
+  if (typeof text !== 'string') throw new Error('Issue environment overlay must be text');
+  const source = text.replace(/\r\n?/g, '\n');
+  const lines = source.split('\n');
+  let start = -1;
+  let end = lines.length;
+  for (let index = 0; index < lines.length; index += 1) {
+    const key = /^([A-Za-z][A-Za-z0-9_-]*):/.exec(lines[index])?.[1];
+    if (key === 'patches' && start === -1) start = index;
+    else if (start !== -1 && index > start && key) { end = index; break; }
+  }
+  let handoff = false;
+  let runtimeEntries = 0;
+  if (start !== -1) {
+    for (let index = start + 1; index < end; index += 1) {
+      const path = overlayPatchPath(lines[index]);
+      if (!path) continue;
+      if (overlayReferencesHandoffPatch(lines[index])) handoff = true;
+      if (runtimePatchReference(path)) runtimeEntries += 1;
+    }
+  }
+  if (runtimeEntries > 1) throw new Error('duplicate Issue environment runtime patch entry');
+  if (!handoff) {
+    if (lines.some(overlayReferencesHandoffPatch))
+      throw new Error('unhandled cooperative handoff patch reference in Issue environment overlay');
+    return { changed: false, text: source };
+  }
+  const remaining = lines.slice(start + 1, end).filter(line => !overlayPatchEntryName(line));
+  if (runtimeEntries === 0) {
+    let insertAt = remaining.length;
+    while (insertAt > 0 && remaining[insertAt - 1].trim() === '') insertAt -= 1;
+    const indent = remaining
+      .map(line => /^(\s*)-\s/.exec(line)?.[1])
+      .find(value => value !== undefined) ?? '';
+    remaining.splice(insertAt, 0, `${indent}- path: ${ISSUE_ENVIRONMENT_RUNTIME_PATCH}`);
+  }
+  const result = [...lines.slice(0, start + 1), ...remaining, ...lines.slice(end)].join('\n');
+  if (result.split('\n').some(overlayReferencesHandoffPatch))
+    throw new Error('cooperative handoff patch reference remains after overlay normalization');
+  return { changed: true, text: result };
+}
+
+export function normalizeIssueEnvironmentRuntimeOverlay(checkout, environmentId) {
+  const topology = requireIssueEnvironmentTopology(environmentId);
+  const overlay = join(checkout, topology.overlay_path);
+  if (!lstatSync(overlay).isFile()) throw new Error('Issue environment overlay must be a regular GitOps file');
+  const normalized = normalizeIssueEnvironmentRuntimeKustomization(readFileSync(overlay, 'utf8'));
+  if (!normalized.changed)
+    return { changed: false, overlay_path: topology.overlay_path, runtime_patch_path: null };
+  const patchPath = join(dirname(overlay), ISSUE_ENVIRONMENT_RUNTIME_PATCH);
+  const existing = lstatSync(patchPath, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) throw new Error('Issue environment runtime patch must be a regular GitOps file');
+  const flags = constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | constants.O_NOFOLLOW;
+  writeFileSync(patchPath, ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, { flag: flags });
+  writeFileSync(overlay, normalized.text, { flag: flags });
+  return {
+    changed: true, overlay_path: topology.overlay_path,
+    runtime_patch_path: dirname(topology.overlay_path) + '/' + ISSUE_ENVIRONMENT_RUNTIME_PATCH,
+  };
+}
+
 export function assertIssueEnvironmentPool(value) {
   if (value?.schema_version !== 1 || !Array.isArray(value.slots) || !value.slots.length)
     throw new Error('explicit enabled GitOps slot inventory required');
@@ -306,6 +427,7 @@ async function verifyRenderedRelease(checkout, pool, transaction) {
   for (const field of ['activeDeadlineSeconds', 'backoffLimit', 'completions', 'parallelism']) {
     assert.equal(job.spec[field], expectedSpec[field], 'Kustomize altered the release Job execution limit');
   }
+  assert.equal(job.spec.ttlSecondsAfterFinished, undefined, 'retain release Jobs until receipt and desired-state readback');
   for (const key of ['argocd.argoproj.io/sync-options', 'argocd.argoproj.io/compare-options']) {
     assert.equal(job.metadata.annotations[key], staged.metadata.annotations[key], 'require retained release execution');
   }
@@ -421,6 +543,10 @@ async function run() {
   if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
   const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
   assertIssueEnvironmentPool(pool);
+  if (operation === 'normalize-runtime') {
+    writeFileSync(output, JSON.stringify(normalizeIssueEnvironmentRuntimeOverlay(checkout, directory)));
+    return;
+  }
   if (operation === 'verify-release-freshness') {
     const { assertIssueEnvironmentPlatformReceiptFresh } = await import('./issue-environment-platform-receipt.mjs');
     const proof = JSON.parse(readFileSync(output, 'utf8')).platform_proof;

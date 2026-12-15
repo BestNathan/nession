@@ -12,7 +12,7 @@ GATE_FAILURE='repository metrics generation no longer satisfies its self-test co
 GATE_REPAIR='fix the generator/fixture before publishing repository metrics'
 GATE_OWNER='scripts/generate-repo-metrics.mjs'
 GATE_MATCH_MODE='loose'
-GATE_INPUTS=('scripts/generate-repo-metrics.mjs')
+GATE_INPUTS=('scripts/generate-repo-metrics.mjs' 'scripts/collect-repo-health.mjs')
 GATE_REQUIRES=('git' 'node')
 
 gate_check() {
