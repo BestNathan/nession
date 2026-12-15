@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2114,
-    "references": 1298,
+    "references": 1295,
     "unresolved": 0
   },
   "crates": [
@@ -13145,33 +13145,6 @@
       "disposition": "path-string-fixture",
       "reference": "vec![\"http://localhost:13000\".to_string(), \"null\".to_string()]",
       "replacement": "serialized path string, not a resolved host resource"
-    },
-    {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 394,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, dir.path());",
-      "replacement": "focused unit test with a serialized env guard"
-    },
-    {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 407,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, value)",
-      "replacement": "focused unit test with a serialized env guard"
-    },
-    {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 409,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "None => std::env::remove_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV),",
-      "replacement": "focused unit test with a serialized env guard"
     },
     {
       "file": "crates/nession-cli/src/lifecycle/secret_handoff.rs",
