@@ -129,6 +129,7 @@ write_issue_environment() {
     updated_roles="$(jq -r '.slot.desired.updated_roles // empty | join(",")' "$transaction")"
     snapshot_manifest="$directory/nession-build-provenance.json"
     overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+    local runtime_patch_path=""
     set_desired_role_image() {
       local role="$1" tag digest
       tag="$(jq -er --arg role "$role" '.slot.desired.components[$role].image_tag | select(test("^[a-z]+-snapshot-[a-f0-9]{40}-[a-f0-9]{64}$"))' "$transaction")"
@@ -138,6 +139,11 @@ write_issue_environment() {
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      node "$script_dir/issue-environment-writer.mjs" "$tmp" normalize-runtime "$tmp/.git/issue-environment-runtime.json" "$env"
+      if [[ -n "$updated_roles" ]] && jq -e '.changed == true' "$tmp/.git/issue-environment-runtime.json" >/dev/null; then
+        echo "cooperative handoff overlay normalization requires a full role apply" >&2
+        exit 1
+      fi
       kustomize build . > "$tmp/.git/issue-environment-render-before.yaml"
       node "$script_dir/issue-environment-credential.mjs" "$transaction" \
         < "$tmp/.git/issue-environment-render-before.yaml"
@@ -183,6 +189,8 @@ write_issue_environment() {
           node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-render-invariance "$transaction"
       fi
     )
+    runtime_patch_path="$(jq -r '.runtime_patch_path // empty' "$tmp/.git/issue-environment-runtime.json")"
+    if [[ -n "$runtime_patch_path" ]]; then git add -- "$runtime_patch_path"; fi
     git add -- "$overlay_path"
   fi
 
@@ -200,6 +208,10 @@ write_issue_environment() {
   [[ "$(git ls-remote origin refs/heads/gitops | cut -f1)" == "$head" ]] ||
     { echo "GitOps state advanced before Issue environment readback" >&2; return 1; }
   jq --arg revision "$head" '. + {gitops_revision:$revision}' "$transaction" > "$output"
+  if [[ "$operation" == release-proof && -n "$receipt" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '\nRelease receipt `%s` is durable at GitOps `%s`. After Argo observes manifest removal, run the authorized Job reclamation readback.\n' \
+      "$receipt" "$head" >> "$GITHUB_STEP_SUMMARY"
+  fi
 }
 
 if [[ "${1:-}" == --issue-environment ]]; then

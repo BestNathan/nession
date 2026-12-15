@@ -372,43 +372,28 @@ fn lock_exclusive_nonblocking(_file: &File) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::test_env::{self, EnvSetting};
+    use nession_common::paths::NESSION_RUNTIME_DIR_ENV;
 
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
-
-    /// The lock path comes from `NESSION_RUNTIME_DIR`; keep every test on its
-    /// own directory so parallel tests do not serialise each other by accident.
+    /// Opening the lock resolves both the runtime directory and installation
+    /// home, so hold the same lock as other tests that set either variable.
     struct IsolatedRuntime {
-        _guard: std::sync::MutexGuard<'static, ()>,
+        // Restore the variable before removing the directory and unlocking.
+        _runtime: EnvSetting,
         dir: tempfile::TempDir,
-        previous: Option<std::ffi::OsString>,
+        _guard: tokio::sync::MutexGuard<'static, ()>,
     }
 
     impl IsolatedRuntime {
         fn new() -> Self {
-            let guard = ENV_MUTEX
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let guard = test_env::lock_blocking();
             let dir = tempfile::tempdir().unwrap();
-            let previous = std::env::var_os(nession_common::paths::NESSION_RUNTIME_DIR_ENV);
-            std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, dir.path());
+            let runtime = EnvSetting::set(NESSION_RUNTIME_DIR_ENV, dir.path());
             Self {
-                _guard: guard,
+                _runtime: runtime,
                 dir,
-                previous,
+                _guard: guard,
             }
-        }
-    }
-
-    impl Drop for IsolatedRuntime {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => {
-                    std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, value)
-                }
-                None => std::env::remove_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV),
-            }
-            let _ = &self.dir;
         }
     }
 
