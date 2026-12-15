@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "22f3e227fe89dd5daefec5127ea2664ca5ae69f35d912c2ae36fa28a71151a8a",
+  "run_id": 49583356245,
+  "run_attempt": 2,
+  "issue": 4904,
+  "criterion": "SC-03",
+  "criterion_text": "Real isolated lifecycle: launch actual Agent processes through foreground/background/restart paths, use a synthetic parent Session Profile containing ordinary canaries (proxy/model/credential/PATH), invoke nested restart/upgrade-equivalent supported handoff, prove known contaminated keys cannot reach the next Agent baseline/first and future user processes, authorized toolchain values remain, prior good provenance survives, unrelated Session and Binding remain unchanged. Unknown/no trusted source yields explicit bounded degradation/refusal. Test service/container launch policy via approved fixtures; no service installation on shared runner.",
+  "stage": "post-merge",
+  "target_sha": "9a6d58806274ec68987645f19d0699c4c2f8d307",
+  "contract_sha256": "cdf786fd82fea0ad37b0b03a8b57f9c531255777b4afef5b1eeca2bfecb357de",
+  "case_revision": "9a6d58806274ec68987645f19d0699c4c2f8d307",
+  "case_tree_sha": "95a918a7617597b08c7249c643eca226dbba7f39",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T16:56:08.258Z",
+  "finished_at": "2026-12-15T16:58:40.563Z",
+  "duration_ms": 152305,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real isolated nested Agent restart strips parent Profile canaries and preserves provenance",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "post-merge 9a6d58806274ec68987645f19d0699c4c2f8d307 (tmux 3.4): real isolated Agent+tmux lifecycle proved nested restart from contaminated parent Profile stripped HTTP_PROXY/MODEL/OPENAI_API_KEY and contaminated PATH on initial and future panes, preserved authorized toolchain PATH and env-baseline.json provenance, left unrelated Session unchanged, and degraded Unknown safely"
+        }
+      ],
+      "duration_ms": 136947,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49583356245,
+      "run_attempt": 2,
+      "event": "push",
+      "head_sha": "9a6d58806274ec68987645f19d0699c4c2f8d307",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49583356245",
+    "record_path": "runs/2026-12-15/49583356245-2/4904/SC-03.json",
+    "source_result_sha256": "cfb3a199f5a85fb96167318fbd9e33d4ae5fe32302a11055820214ce86461329"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49583356245-2",
+    "sha256": "cfb3a199f5a85fb96167318fbd9e33d4ae5fe32302a11055820214ce86461329",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49583356245",
+    "durability": "time-limited; object archival not configured"
+  }
+}
