@@ -92,10 +92,11 @@ nession version inspect <version>   # read-only: binaries, coverage, eligibility
 ## Step 4: Session impact, and what needs approval
 
 For a newer release, the installer preserves the running role set. Eligible
-direct daemons and supported systemd user services briefly stop and restart
-in the same installation. Use `--no-restart` to refuse a replacement that
-would interrupt a service. Launchd jobs and daemons with unverified ownership
-or launch inputs are refused before downtime. See the
+direct daemons, supported systemd user services, and the generated macOS
+launchd Agent LaunchAgent briefly stop and restart in the same installation.
+Use `--no-restart` to refuse a replacement that would interrupt a service.
+Launchd Server roles and jobs or daemons with unverified ownership or launch
+inputs are refused before downtime. See the
 [supported service transaction scope](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#lifecycle-handoff-for-service-aware-replacement).
 
 Interactive `nession update` names the affected roles before asking once.

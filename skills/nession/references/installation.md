@@ -112,10 +112,11 @@ Two constraints worth knowing before you run it:
   exists in the target directory, the script refuses `--bins` and tells you to
   use `nession install <version>` instead, because the versioned transaction
   always publishes all three binaries together.
-- A newer release preserves eligible running Agent and Server roles. The
-  official installer runs noninteractively and may briefly interrupt those
-  services. Use `--no-restart` to refuse an upgrade that needs a restart,
-  or `--dry-run` to preview it. See `upgrade.md`.
+- A newer release preserves eligible running Agent and Server roles, including
+  direct daemons, supported systemd user services, and the generated macOS
+  launchd Agent LaunchAgent. The official installer runs noninteractively and
+  may briefly interrupt those services. Use `--no-restart` to refuse an
+  upgrade that needs a restart, or `--dry-run` to preview it. See `upgrade.md`.
 - The script requires a target advertising the verified handoff capability.
   Use the updated script for the first hop from a published v1 Current such
   as 1.4.2. See [the handoff architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#verified-target-owned-handoff).

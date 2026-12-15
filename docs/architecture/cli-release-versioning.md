@@ -259,21 +259,33 @@ using its original launch context.
 Managed maintenance covers systemd user Agent and Server roles with the
 matching stock unit, explicitly pinned installation home and runtime, and a
 file-based restart receipt for a config-backed credential. Both releases must
-advertise the affected role's manager activation capability. The installer
-requires the Server's default installation-owned database and a fixed
-loopback listener without external TLS files. The installer pins
-the user bus, loaded unit definition and its effective command, enablement,
-and original invocation. The generated unit restricts shutdown to its main
-process without forced escalation so the manager does not terminate tmux
-or its descendants. Existing control-group kill policies are refused.
-It checks the manager's MainPID against the
+advertise the affected role's manager activation capability
+(`manager=systemd-user-v1`, `manager=systemd-server-v1`, or on macOS
+`manager=launchd-agent-v1`). The installer requires the Server's default
+installation-owned database and a fixed loopback listener without external
+TLS files. The installer pins the user bus, loaded unit definition and its
+effective command, enablement, and original invocation. The generated unit
+restricts shutdown to its main process without forced escalation so the
+manager does not terminate tmux or its descendants. Existing control-group
+kill policies are refused. It checks the manager's MainPID against the
 canonical process instance. Only the manager issues stop and start. The
 installer keeps the lifecycle lock, lends its descriptors to the exact new
 manager process, and commits after that invocation serves on the owned
 listener. The unit definition and enablement are preserved. Unknown job
-generations and drop-ins remain refused. Launchd remains refused because
-the existing state query does not establish a unique domain, registered
-command and exact invocation.
+generations and drop-ins remain refused.
+
+On macOS, managed maintenance covers the Agent role through the generated
+launchd LaunchAgent when the plist is unaliased and byte-identical to the
+expected generated definition with explicit installation home and runtime,
+the owning unprivileged user's `gui/<uid>` or `user/<uid>` domain reports one
+active registered job without sibling disagreement, enablement is default or
+enabled, and launchd reports the recorded canonical PID. The installer pins
+the domain, plist digest, enablement and invocation; both releases must
+advertise `manager=launchd-agent-v1`. Only the manager stops and starts the
+job (`bootout` then `bootstrap` in that domain), and the plist definition and
+enablement are preserved. Launchd Server maintenance is unsupported, and
+aliased or non-generated plists, conflicting domains, disabled, foreign or
+ambiguous registrations remain refused before signals or mutation.
 
 For a user-managed Server registration, the maintainer supplies
 $HOME/.config/systemd/user/nession-server.service (or its XDG config equivalent)
