@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8375877f2636bae9f4356dddb19fdd8dc997705f660f485a79971a8dcf52f7f6",
+  "run_id": 49542051548,
+  "run_attempt": 1,
+  "issue": 5342,
+  "criterion": "SC-03",
+  "criterion_text": "Real isolated release proves receipt retained, Job manifests removed, terminal Jobs/Pods garbage-collected, slot reuse safe; failed attempts bounded and diagnostics retained. No fabricated pass.",
+  "stage": "post-merge",
+  "target_sha": "4af77167461c1836a1feeeaaf4f9e14729786bac",
+  "contract_sha256": "e98730c17b593fc81a7bb92d3da1634d6074457c6a918298c90fe79369358c37",
+  "case_revision": "4af77167461c1836a1feeeaaf4f9e14729786bac",
+  "case_tree_sha": "93739d614b086607b5677aa02922c125e17f8dd6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T12:42:49.582Z",
+  "finished_at": "2026-12-15T12:42:57.179Z",
+  "duration_ms": 7596,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "The exact deployed Case verified archived release, scoped reclamation and attested same-slot reuse.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Exact staging-01 Case deployment 4af77167461c1836a1feeeaaf4f9e14729786bac, attestation f446555c665e65e3d9397fa0e3a5e8009dd330fe62026555e3a5caf2c33128ae, all three pinned roles ready."
+        },
+        {
+          "type": "runtime",
+          "value": "Owner release 49482150073/1 at 8dc974928b91f4f1335d4b18013ba0570570a3c9 removed both Job manifests, retained the receipt and freed d33cb977-a4c7-477f-bea9-40f4bd9800b2."
+        },
+        {
+          "type": "runtime",
+          "value": "Owner native readbacks 7726376645 and 7726388225 pin bounded failure diagnostics and absence of three exact Job/Pod pairs."
+        },
+        {
+          "type": "runtime",
+          "value": "Supporting reuse attestation 49487733576/1 on fe788819-77a8-48e7-aae5-863a1622d47c establishes #4904 startup and health after the old allocation was reclaimed; owner readback 7727262980 confirms preserved backing."
+        }
+      ],
+      "duration_ms": 1879,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "4af77167461c1836a1feeeaaf4f9e14729786bac",
+    "attestation_execution_id": "f446555c665e65e3d9397fa0e3a5e8009dd330fe62026555e3a5caf2c33128ae",
+    "gitops_revision": "79cb6e2289ce947ba4a679673bd01768c314b675",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:00837cc7a399c4f0fa3c48ada7e7e92671b02e5ff26ca10d956b5b86a70e3d02",
+      "server": "sha256:2539168ded48cb1b054e1f5493def530eef4246ce18e39524eae2e696df74fd3",
+      "ui": "sha256:8789426844ac887a84ad25861c5255b7727e24c811a017d68e6c9d1d2398a399"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49542051548,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49542051548",
+    "record_path": "runs/2026-12-15/49542051548-1/5342/SC-03.json",
+    "source_result_sha256": "ea89314fcecc801ee1271436310285062a881dbefd14d62cac0e3a7eb838cc27"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49542051548-1",
+    "sha256": "ea89314fcecc801ee1271436310285062a881dbefd14d62cac0e3a7eb838cc27",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49542051548",
+    "durability": "time-limited; object archival not configured"
+  }
+}
