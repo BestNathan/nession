@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2133,
-    "references": 1321,
+    "references": 1323,
     "unresolved": 0
   },
   "crates": [
@@ -12330,6 +12330,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let output = tokio::process::Command::new(zsh_shell) // not-tmux: real zsh phase test",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/tmux/env.rs",
+      "line": 6269,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let bash_status = tokio::process::Command::new(\"bash\") // not-tmux: native bash control for #4904 SC-05",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/tmux/env.rs",
+      "line": 6315,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let ctrl_zsh = tokio::process::Command::new(zsh_bin) // not-tmux: native zsh control for #4904 SC-05",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
