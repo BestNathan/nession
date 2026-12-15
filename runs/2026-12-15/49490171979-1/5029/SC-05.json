@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7c2bbc33a15aeae14bd5d29263f82b3b994eaa8a8370c2c5c026295ca552cca2",
+  "run_id": 49490171979,
+  "run_attempt": 1,
+  "issue": 5029,
+  "criterion": "SC-05",
+  "criterion_text": "A controlled Issue delivery flow demonstrates pre-merge failure repair on its PR, post-merge failure continuation in the same Issue with new main-based PR, closure only after required acceptance, and environment release through #5028; legacy proof remains readable, old dual-trunk writes are disabled.",
+  "stage": "post-merge",
+  "target_sha": "9ee5292c67884e2a1e27646ab6a70153cc0d44d4",
+  "contract_sha256": "cfe23aacdfb775abe115b9bd0ffed8c6829bb594ebd23fd1e199d53ade346088",
+  "case_revision": "9ee5292c67884e2a1e27646ab6a70153cc0d44d4",
+  "case_tree_sha": "f4116dcc089fac029453f31ecf1fec245dfee6d8",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T07:44:16.598Z",
+  "finished_at": "2026-12-15T07:44:27.535Z",
+  "duration_ms": 10937,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Controlled Issue delivery held: same-PR pre-merge repair, post-merge failure continuation on main, closure only after the accepted result, verified staging-01 release and idle legacy writers.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "canary PR #5319: rust-check failed on earlier HEAD 000d2f76ef438f4d771ebbc522f6561069695c96 and the same PR repaired to c10dff807e49196eb0541946ef1ae498cce4b74e before squash-merging as 8e55ec2d2f4ba7392fc6bbce26f57b7a39cb3ff8"
+        },
+        {
+          "type": "runtime",
+          "value": "post-merge SC-02 Fail at 8e55ec2d2f4ba7392fc6bbce26f57b7a39cb3ff8 (Run 49454574625/1) continued by PR #5341 and Pass at 429f38ccb2bfbe3d56befcadadbebc8d5d15a1d2"
+        },
+        {
+          "type": "runtime",
+          "value": "Issue 5317 closed at 2026-12-15T07:06:06Z after the accepted result; close guard Run 49484972829 succeeded"
+        },
+        {
+          "type": "runtime",
+          "value": "staging-01 allocation d33cb977-a4c7-477f-bea9-40f4bd9800b2 released for Issue 5317; archive environments/issue-environment-releases/d33cb977-a4c7-477f-bea9-40f4bd9800b2.json at 8dc974928b91f4f1335d4b18013ba0570570a3c9 retains 3 deployment record(s)"
+        },
+        {
+          "type": "runtime",
+          "value": "no nession-publisher integration PR was created after 2026-12-11T12:57:22Z; historical canary receipts remained readable"
+        }
+      ],
+      "duration_ms": 5031,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49490171979,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "9ee5292c67884e2a1e27646ab6a70153cc0d44d4",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49490171979",
+    "record_path": "runs/2026-12-15/49490171979-1/5029/SC-05.json",
+    "source_result_sha256": "5d35697a9735f30925b4f7cc6a430eda33405f84a3714d4ab312602c8ae9f7e6"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49490171979-1",
+    "sha256": "5d35697a9735f30925b4f7cc6a430eda33405f84a3714d4ab312602c8ae9f7e6",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49490171979",
+    "durability": "time-limited; object archival not configured"
+  }
+}
