@@ -15,6 +15,8 @@ import {
   validateCaseManifest,
 } from '../e2e/acceptance/contract/cases.mjs';
 
+import { nativeManagerEnvironment } from '../e2e/acceptance/evaluator/native-manager-environment.mjs';
+
 let cases = 0;
 function ok(fn) {
   fn();
@@ -474,6 +476,54 @@ ok(() => {
   assert.equal(combined.status, 0,
     'trusted native Case pair combiner self-test failed: ' + (combined.stderr || combined.error));
   assert.match(combined.stdout, /Native pair positive\/negative tests passed/);
+});
+
+ok(() => {
+  const targetSha = 'a'.repeat(40);
+  const request = {
+    issueNumber: 5086, criterion: 'SC-05', stage: 'post-merge', targetSha,
+    verifierLane: 'standard', verifierType: 'runtime',
+  };
+  const host = {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1',
+    GITHUB_ACTIONS: 'true',
+    GITHUB_EVENT_NAME: 'push',
+    GITHUB_REF: 'refs/heads/main',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    GITHUB_WORKFLOW_REF: 'BestNathan/nession/.github/workflows/acceptance-cases.yml@refs/heads/main',
+    GITHUB_SHA: targetSha,
+    RUNNER_TEMP: '/runner/tmp',
+    HOME: '/runner/home',
+    XDG_RUNTIME_DIR: '/run/user/1001',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1001/bus',
+    GH_TOKEN: 'must-not-pass',
+  };
+  assert.deepEqual(nativeManagerEnvironment(request, host, 'darwin'), {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1', GITHUB_ACTIONS: 'true',
+    RUNNER_TEMP: '/runner/tmp', NESSION_ACCEPTANCE_MANAGER_HOME: '/runner/home',
+  });
+  const linux = nativeManagerEnvironment(request, host, 'linux');
+  assert.equal(linux.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1001/bus');
+  assert.equal(linux.GH_TOKEN, undefined);
+  assert.equal(linux.HOME, undefined);
+  for (const override of [
+    { NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '' },
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_REF: 'refs/heads/staging' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { GITHUB_WORKFLOW_REF: 'other-workflow' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+    { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/unowned/bus' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment(request, { ...host, ...override }, 'linux'), {});
+  }
+  for (const override of [
+    { issueNumber: 5178 }, { criterion: 'SC-02' }, { stage: 'staging' },
+    { verifierLane: 'live-cli' }, { verifierType: 'browser' },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment({ ...request, ...override }, host, 'darwin'), {});
+  }
 });
 
 console.log('acceptance Case self-test: ' + cases + ' cases passed');

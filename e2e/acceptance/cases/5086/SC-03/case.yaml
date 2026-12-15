@@ -1,7 +1,7 @@
 schema_version: 1
 issue: 5086
 criterion: SC-03
-stage: staging
+stage: post-merge
 platform: both
 runtime: full-stack-local
 verifiers:
