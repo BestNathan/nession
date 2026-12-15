@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7f9f8dc88efb49d626f02e3b338ad17c9c6797eb772c711b2cd047a7bf1400c3",
+  "run_id": 49642244575,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-02",
+  "criterion_text": "Real native isolated upgrade parity: for identical initial fixtures execute CLI v2→newer v2 and curl shell→same candidate with Agent only, Server only, both running and both stopped; actual binaries, preserved configuration/identity/credential fixture hashes, independent archive coverage, original running topology, serving release and no duplicate listener match. Original tmux session/pane process and sentinel output survive Agent restart and can be reattached. Services continue running during delayed download; no restart for same/lower target or --no-restart rejection. Native macOS and Linux where approved; report separately by platform.",
+  "stage": "post-merge",
+  "target_sha": "8add91cf1d488924ae4c003a300f0fe24dfe1abc",
+  "contract_sha256": "069026e4eb4b7b680489aa397edee2ec6b5a113d09afdba82f2135bb4eace96f",
+  "case_revision": "8add91cf1d488924ae4c003a300f0fe24dfe1abc",
+  "case_tree_sha": "b99906b5ef88ca067e1d7304702c22989a0e7ce5",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Error",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-15T21:51:52.931Z",
+  "finished_at": "2026-12-15T22:02:27.208Z",
+  "duration_ms": 634274,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "Linux: AssertionError [ERR_ASSERTION]: unexpected CLI asset transfer count\n\n0 !== 1\n\n    at runCliInstall (/home/runner/work/nession/nession/workspace/e2e/acceptance/shared/installer-v2-fixture.cjs:207:14)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at async runTopologyParity (/home/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-02/verify.cjs:67:9)\n    at async verify (/home/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-02/verify.cjs:197:9)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-02 native upgrade parity verification failed"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 147703,
+      "exit_code": 1
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Error",
+      "summary": "macOS: verifier timed out",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 600019,
+      "infrastructure_error": "timeout"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49642244575,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "8add91cf1d488924ae4c003a300f0fe24dfe1abc",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49642244575",
+    "record_path": "runs/2026-12-15/49642244575-1/5178/SC-02.json",
+    "source_result_sha256": "f4d42e9b5c691c6ae430d2351b9c95c8173df3a6bb2b8861fc3b03d7591fd4f0"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49642244575-1",
+    "sha256": "f4d42e9b5c691c6ae430d2351b9c95c8173df3a6bb2b8861fc3b03d7591fd4f0",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49642244575",
+    "durability": "time-limited; object archival not configured"
+  }
+}
