@@ -140,6 +140,10 @@ write_issue_environment() {
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
       node "$script_dir/issue-environment-writer.mjs" "$tmp" normalize-runtime "$tmp/.git/issue-environment-runtime.json" "$env"
+      if [[ -n "$updated_roles" ]] && jq -e '.changed == true' "$tmp/.git/issue-environment-runtime.json" >/dev/null; then
+        echo "cooperative handoff overlay normalization requires a full role apply" >&2
+        exit 1
+      fi
       kustomize build . > "$tmp/.git/issue-environment-render-before.yaml"
       node "$script_dir/issue-environment-credential.mjs" "$transaction" \
         < "$tmp/.git/issue-environment-render-before.yaml"

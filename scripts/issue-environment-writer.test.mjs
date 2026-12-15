@@ -354,6 +354,10 @@ test('trusted apply normalizes pooled staging-01 handoff overlay to single-write
       initialDelaySeconds: '1', periodSeconds: '2', failureThreshold: '2',
     },
   }]);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+port: 10080\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+initialDelaySeconds: 1\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+periodSeconds: 2\n/);
+  assert.match(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, /\n\s+failureThreshold: 2\n/);
   assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('lifecycle'), false);
   assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('RUNTIME_HANDOFF'), false);
   assert.equal(ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT.includes('startupProbe'), false);
@@ -376,9 +380,40 @@ test('trusted apply normalizes pooled staging-01 handoff overlay to single-write
   assert.equal(partialNormalized.text.includes('patch-server-handoff-rolling.yaml'), false);
   assert.equal(partialNormalized.text.match(/- path: issue-environment-server-runtime\.yaml/g)?.length, 1);
 
+  // Relative handoff entries are recognized and removed like exact names.
+  const relative = handoffOverlay
+    .replace('- path: patch-agent-handoff.yaml', '- path: ./patch-agent-handoff.yaml');
+  const relativeNormalized = normalizeIssueEnvironmentRuntimeKustomization(relative);
+  assert.equal(relativeNormalized.changed, true);
+  assert.equal(relativeNormalized.text.includes('patch-agent-handoff.yaml'), false);
+  assert.equal(relativeNormalized.text.includes('patch-server-handoff-rolling.yaml'), false);
+
+  // An overlay already carrying the runtime patch updates without duplication.
+  const existingRuntime = handoffOverlay
+    .replace('- path: patch-server-handoff-rolling.yaml',
+      '- path: issue-environment-server-runtime.yaml');
+  const existingNormalized = normalizeIssueEnvironmentRuntimeKustomization(existingRuntime);
+  assert.equal(existingNormalized.changed, true);
+  assert.equal(existingNormalized.text.includes('patch-agent-handoff.yaml'), false);
+  assert.equal(existingNormalized.text.match(/- path: issue-environment-server-runtime\.yaml/g)?.length, 1);
+
+  // Duplicate runtime entries fail closed even on a non-handoff overlay.
+  const duplicatedRuntime = handoffOverlay
+    .replace('- path: patch-agent-handoff.yaml\n', '')
+    .replace('- path: patch-server-handoff-rolling.yaml\n', '')
+    .replace('- path: credential-references.yaml\n',
+      '- path: credential-references.yaml\n' +
+      '- path: issue-environment-server-runtime.yaml\n' +
+      '- path: issue-environment-server-runtime.yaml\n');
+  assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(duplicatedRuntime),
+    /duplicate Issue environment runtime patch entry/);
+
   // A handoff reference outside the normalized patches section fails closed.
   assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(
     'resources:\n- ../../../base/nession\npatchesStrategicMerge:\n- patch-agent-handoff.yaml\n'),
+  /unhandled cooperative handoff patch reference/);
+  assert.throws(() => normalizeIssueEnvironmentRuntimeKustomization(
+    'patchesJson6902:\n- target: {kind: Deployment}\n  path: patch-agent-handoff.yaml\n'),
   /unhandled cooperative handoff patch reference/);
 });
 

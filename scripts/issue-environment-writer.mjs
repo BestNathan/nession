@@ -48,16 +48,34 @@ spec:
             failureThreshold: 2
 `;
 
+function handoffPatchName(value) {
+  const normalized = value.replace(/^\.\//, '');
+  if (COOPERATIVE_HANDOFF_PATCHES.includes(normalized)) return normalized;
+  return COOPERATIVE_HANDOFF_PATCHES.find(name => normalized.endsWith('/' + name)) ?? null;
+}
+
+function runtimePatchReference(value) {
+  const normalized = value.replace(/^\.\//, '');
+  return normalized === ISSUE_ENVIRONMENT_RUNTIME_PATCH ||
+    normalized.endsWith('/' + ISSUE_ENVIRONMENT_RUNTIME_PATCH);
+}
+
 function overlayPatchPath(line) {
-  const match = /^\s*-\s+path:\s*(['"]?)([^'"\s#]+)\1\s*(?:#.*)?$/.exec(line);
+  const match = /^\s*(?:-\s+)?path:\s*(['"]?)([^'"\s#]+)\1\s*(?:#.*)?$/.exec(line);
   return match ? match[2] : null;
+}
+
+function overlayPatchEntryName(line) {
+  if (!/^\s*-\s/.test(line)) return null;
+  const path = overlayPatchPath(line);
+  return path ? handoffPatchName(path) : null;
 }
 
 function overlayReferencesHandoffPatch(line) {
   const path = overlayPatchPath(line);
-  if (path && COOPERATIVE_HANDOFF_PATCHES.includes(path)) return true;
-  const bare = /^\s*-\s+['"]?(patch-agent-handoff\.yaml|patch-server-handoff-rolling\.yaml)['"]?\s*(?:#.*)?$/.exec(line);
-  return Boolean(bare);
+  if (path && handoffPatchName(path)) return true;
+  const bare = /^\s*-\s+['"]?([^'"\s#]+)['"]?\s*(?:#.*)?$/.exec(line);
+  return Boolean(bare && handoffPatchName(bare[1]));
 }
 
 export function normalizeIssueEnvironmentRuntimeKustomization(text) {
@@ -77,20 +95,17 @@ export function normalizeIssueEnvironmentRuntimeKustomization(text) {
     for (let index = start + 1; index < end; index += 1) {
       const path = overlayPatchPath(lines[index]);
       if (!path) continue;
-      if (COOPERATIVE_HANDOFF_PATCHES.includes(path)) handoff = true;
-      if (path === ISSUE_ENVIRONMENT_RUNTIME_PATCH) runtimeEntries += 1;
+      if (overlayReferencesHandoffPatch(lines[index])) handoff = true;
+      if (runtimePatchReference(path)) runtimeEntries += 1;
     }
   }
+  if (runtimeEntries > 1) throw new Error('duplicate Issue environment runtime patch entry');
   if (!handoff) {
     if (lines.some(overlayReferencesHandoffPatch))
       throw new Error('unhandled cooperative handoff patch reference in Issue environment overlay');
     return { changed: false, text: source };
   }
-  if (runtimeEntries > 1) throw new Error('duplicate Issue environment runtime patch entry');
-  const remaining = lines.slice(start + 1, end).filter((line) => {
-    const path = overlayPatchPath(line);
-    return !(path && COOPERATIVE_HANDOFF_PATCHES.includes(path));
-  });
+  const remaining = lines.slice(start + 1, end).filter(line => !overlayPatchEntryName(line));
   if (runtimeEntries === 0) {
     let insertAt = remaining.length;
     while (insertAt > 0 && remaining[insertAt - 1].trim() === '') insertAt -= 1;
@@ -101,7 +116,7 @@ export function normalizeIssueEnvironmentRuntimeKustomization(text) {
   }
   const result = [...lines.slice(0, start + 1), ...remaining, ...lines.slice(end)].join('\n');
   if (result.split('\n').some(overlayReferencesHandoffPatch))
-    throw new Error('cooperative handoff patch reference remains outside the normalized patches section');
+    throw new Error('cooperative handoff patch reference remains after overlay normalization');
   return { changed: true, text: result };
 }
 
@@ -115,8 +130,9 @@ export function normalizeIssueEnvironmentRuntimeOverlay(checkout, environmentId)
   const patchPath = join(dirname(overlay), ISSUE_ENVIRONMENT_RUNTIME_PATCH);
   const existing = lstatSync(patchPath, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) throw new Error('Issue environment runtime patch must be a regular GitOps file');
-  writeFileSync(patchPath, ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT);
-  writeFileSync(overlay, normalized.text);
+  const flags = constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | constants.O_NOFOLLOW;
+  writeFileSync(patchPath, ISSUE_ENVIRONMENT_RUNTIME_PATCH_CONTENT, { flag: flags });
+  writeFileSync(overlay, normalized.text, { flag: flags });
   return {
     changed: true, overlay_path: topology.overlay_path,
     runtime_patch_path: dirname(topology.overlay_path) + '/' + ISSUE_ENVIRONMENT_RUNTIME_PATCH,
