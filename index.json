@@ -408,7 +408,7 @@
       },
       {
         "title": "Shared Rust telemetry SDK foundation",
-        "description": "Canonical optional Rust telemetry substrate: pinned OpenTelemetry, static class routing, bounded best-effort delivery, diagnostics and the #4505 migration boundary",
+        "description": "Canonical optional Rust telemetry substrate and #4505 process bootstrap: pinned OpenTelemetry, static class routing, bounded best-effort delivery, redacted config and diagnostics",
         "path": "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
         "status": "verified",
         "categories": [
@@ -418,7 +418,7 @@
           "runtime",
           "sdk"
         ],
-        "updated_at": "2026-12-11T08:38:20Z"
+        "updated_at": "2026-12-15T11:00:00Z"
       },
       {
         "title": "WebSocket execution budgets and backpressure",
@@ -440,7 +440,7 @@
         "title": "WebSocket runtime observability and reliability",
         "description": "Bounded, owner-emitted WS telemetry: closed label enums, unit-carrying counters/gauges/histograms, an optional non-blocking bounded exporter, versioned diagnostic dashboards and a reproducible controlled-load baseline",
         "path": "topics/engineering/websocket-runtime-observability-and-reliability.md",
-        "status": "candidate",
+        "status": "verified",
         "categories": [
           "architecture",
           "websocket",
@@ -449,7 +449,7 @@
           "runtime",
           "reliability"
         ],
-        "updated_at": "2026-12-11T08:38:20Z"
+        "updated_at": "2026-12-15T11:00:00Z"
       },
       {
         "title": "WebSocket stream delivery and recovery",

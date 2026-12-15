@@ -1569,3 +1569,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the completed #5317 canary closure and close guard, exact release archive revisions and the merged #5311 Quality association reader
 - Source: https://github.com/BestNathan/nession/issues/5029
+
+## 2026-12-15T11:00:00Z | update | Shared Rust telemetry SDK foundation
+- Path: topics/engineering/shared-rust-telemetry-sdk-foundation.md
+- Topic: engineering
+- Categories: architecture, telemetry, observability, runtime, sdk
+- Reason: Record completed #4505 process bootstrap wiring across Server, Agent, standalone MCP, and CLI embedding at merged main SHA 36bf67ef0d12546377d43ecfbddea266a71f4e2b
+- Source: https://github.com/BestNathan/nession/issues/4505
+
+## 2026-12-15T11:00:00Z | update | WebSocket runtime observability and reliability
+- Path: topics/engineering/websocket-runtime-observability-and-reliability.md
+- Topic: engineering
+- Categories: architecture, websocket, observability, telemetry, runtime, reliability
+- Reason: Promote to verified after #4505 wired TelemetryMetricSink, passed post-merge isolated Server/Agent OTLP fault-injection Case 49512207455, and verified 27 Grafana dashboard PromQL queries on Prometheus v3.2.1
+- Source: https://github.com/BestNathan/nession/issues/4505

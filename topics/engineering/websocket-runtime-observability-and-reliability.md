@@ -3,10 +3,10 @@ title: "WebSocket runtime observability and reliability"
 description: "Bounded, owner-emitted WS telemetry: closed label enums, unit-carrying counters/gauges/histograms, an optional non-blocking bounded exporter, versioned diagnostic dashboards and a reproducible controlled-load baseline"
 topic: engineering
 categories: ["architecture", "websocket", "observability", "telemetry", "runtime", "reliability"]
-status: candidate
+status: verified
 created_at: 2026-11-24T12:48:00Z
-updated_at: 2026-12-11T08:38:20Z
-sources: ["https://github.com/BestNathan/nession/issues/4437", "https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/lane.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/outbound.rs"]
+updated_at: 2026-12-15T11:00:00Z
+sources: ["https://github.com/BestNathan/nession/issues/4437", "https://github.com/BestNathan/nession/issues/4505", "https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/36bf67ef0d12546377d43ecfbddea266a71f4e2b/crates/nession-runtime/src/telemetry_sink.rs", "https://github.com/BestNathan/nession/blob/36bf67ef0d12546377d43ecfbddea266a71f4e2b/crates/nession-runtime/assets/grafana/provisioning/dashboards/nession-dashboards.yaml"]
 ---
 
 # WebSocket runtime observability and reliability
@@ -38,12 +38,26 @@ second SDK or an on-path dependency.
 
 ## Evidence
 
-- Approved design and Success Criteria: [Issue #4437](https://github.com/BestNathan/nession/issues/4437).
-- The architecture document delegates the metric contract to the telemetry
-  package and requires the exporter to stay off the message path.
-- Existing typed snapshots at the owners (`LaneSnapshot`, `KeySnapshot`,
-  `QueueSnapshot`, outbox/class snapshots) are the source values the contract
-  formalizes; no new parallel measurement pipeline is introduced.
+- Approved design and Success Criteria: [Issue #4437](https://github.com/BestNathan/nession/issues/4437)
+  and runtime telemetry integration [Issue #4505](https://github.com/BestNathan/nession/issues/4505)
+  (PR #5320 squash-merged to `main` as `36bf67ef0d12546377d43ecfbddea266a71f4e2b`,
+  5/5 SC Pass).
+- `TelemetryMetricSink` (`crates/nession-runtime/src/telemetry_sink.rs`) bridges
+  canonical WS runtime observations onto the shared native OpenTelemetry SDK
+  scope `nession.ws.runtime` without double-emission, preserving `#4501`/`#4502`
+  units, aggregation, and drop semantics while filtering out `nession_git_*`.
+- Post-merge isolated Case (`Acceptance / Cases` run `49512207455`, Case Ingest
+  `49514024590`, record `runs/2026-12-15/49512207455-1/4505/SC-02.json`) proved
+  actual `nession-server` and `nession-agent` processes stream terminal output
+  under slow and unreachable OTLP collector faults, recover exports, bound
+  delivery queues (`queue_high_water = 16`), match trace/span IDs, and redact
+  secrets.
+- Executable dashboard proof (`sc03_dashboards_and_promql.rs`) validates
+  importable Grafana provisioning and executes all 27 versioned PromQL queries
+  across Overview, Request, Stream, and Lifecycle dashboards against an isolated
+  real `prom/prometheus:v3.2.1` (`--web.enable-otlp-receiver`), distinguishing
+  unemitted `ws_task_panicked` (`no_data`) from measured `ws_stream_progress_lag`
+  (`0.0`).
 
 ## Related knowledge
 
@@ -55,10 +69,10 @@ second SDK or an on-path dependency.
 
 ## Limits / when to revisit
 
-- This article records the approved target. The shared substrate now exists as
-  [Shared Rust telemetry SDK foundation](shared-rust-telemetry-sdk-foundation.md);
-  the WS runtime still emits only its existing snapshots/log lines until #4505
-  wires it to that SDK.
+- Process-level OTLP wiring and isolated Prometheus/Grafana verification are
+  complete at `36bf67ef0d12546377d43ecfbddea266a71f4e2b`; live production
+  collector deployment (`nitops`) and `#4851` dynamic control-plane features
+  remain out of scope.
 - A metric absent from the collector is not zero; dashboards and the baseline
   must distinguish missing data from a zero value.
 - No production probe and no production SLO are claimed.
