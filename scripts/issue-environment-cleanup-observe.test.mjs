@@ -252,6 +252,9 @@ test('serialized release pairs native Jobs across GitOps revisions before persis
   assert.equal(retry.resource, 'cleanup');
   assert.notEqual(retry.job.metadata.name, stagedCleanup.job.metadata.name);
   assert.equal(retry.slot.release.revision, revision);
+  assert.deepEqual(retry.slot.release.superseded_jobs, [{
+    role: 'cleanup', name: cleanup.job.metadata.name, uid: cleanup.job.metadata.uid,
+  }]);
   cleanup.job.status = { succeeded: 1, conditions: [{ type: 'Complete', status: 'True' }] };
 
   const stagedCredential = await plan(stagedCleanup.slots, 103, 'c'.repeat(40));
