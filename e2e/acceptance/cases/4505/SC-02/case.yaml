@@ -1,7 +1,7 @@
 schema_version: 1
 issue: 4505
 criterion: SC-02
-stage: staging
+stage: post-merge
 runtime: full-stack-local
 isolation: isolated
 verifiers:
