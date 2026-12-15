@@ -9,9 +9,13 @@ use std::path::PathBuf;
 pub async fn run(
     version: String,
     dry_run: bool,
-    yes: bool,
+    no_restart: bool,
+    dir: Option<PathBuf>,
     local_artifact: Option<String>,
     artifact_sha256: Option<String>,
+    expected_current: Option<String>,
+    bootstrap: bool,
+    bins: Vec<String>,
     policy_overrides: PolicyOverrides,
 ) -> Result<()> {
     let local_artifact = match (local_artifact, artifact_sha256) {
@@ -24,7 +28,12 @@ pub async fn run(
     install::run(InstallRequest {
         version: Some(version),
         dry_run,
-        assume_yes: yes,
+        no_restart,
+        approved_services: None,
+        dir,
+        expected_current,
+        bootstrap,
+        bins,
         // An explicit install is already the confirmation.
         prompt: false,
         include_installer: false,

@@ -72,13 +72,20 @@ pub(crate) async fn run_with(
     release::ensure_no_mixed_release(pid_file::Component::Agent, pid_file::Component::Server)?;
     pid_file::Inspection::of(&state).clean_dead();
 
+    let recipe_fingerprint =
+        crate::update::transaction::services::config_fingerprint(&selection.path);
     let loaded = configuration::load_server(&selection).map_err(|error| {
         let note = record_startup("config", &format!("{error:#}"));
         error.context(note)
     })?;
     let from_file = loaded.from_file;
     let mut config = loaded.config;
-    config.apply_env_overrides()?;
+    let environment_override = std::cell::Cell::new(false);
+    config.apply_env_overrides_from(|name| {
+        let value = std::env::var(name).ok();
+        environment_override.set(environment_override.get() || value.is_some());
+        value
+    })?;
     config.validate()?;
     crate::lifecycle::listener::check(&config.listen_address, None).await?;
     let config_path = selection.path.to_string_lossy().into_owned();
@@ -100,8 +107,21 @@ pub(crate) async fn run_with(
 
         // A foreground daemon owns the terminal for its whole lifetime; holding
         // the lifecycle lock would block every later stop/restart/install.
-        let readiness =
-            startup::identity_readiness(state.current.clone(), identity.clone(), lock.inherited());
+        if !environment_override.get() {
+            crate::update::transaction::services::record_recipe(
+                &identity,
+                &state.current,
+                &selection.path,
+                recipe_fingerprint,
+                &config.listen_address,
+                None,
+            );
+        }
+        let readiness = startup::identity_readiness(
+            state.current.clone(),
+            identity.clone(),
+            lock.inherited() && lock.manager_attempt().is_none(),
+        );
         drop(lock);
         let result = run_server_foreground(config, readiness).await;
 

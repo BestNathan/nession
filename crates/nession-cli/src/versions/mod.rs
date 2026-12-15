@@ -564,17 +564,30 @@ pub fn prepare<I: IntoIterator<Item = OsString>>(raw_args: I) -> Result<Prepared
 /// `logs` is local, read-only diagnostics; it never performs a network update
 /// check (#4600). The other cases are the pre-existing help/version handshakes
 /// and an explicit `NESSION_NO_UPDATE_CHECK`.
+pub fn is_installer_invocation(args: &[OsString]) -> bool {
+    matches!(command_name(args).as_deref(), Some("install" | "update"))
+}
+
 pub fn should_skip_background_check(args: &[OsString]) -> bool {
     if std::env::var("NESSION_NO_UPDATE_CHECK").is_ok() {
         return true;
     }
-    if is_logs_invocation(args) {
+    if is_logs_invocation(args) || is_installer_invocation(args) {
         return true;
     }
     args.iter().any(|arg| {
         matches!(
             arg.to_str(),
-            Some("--help" | "-h" | "help" | "--version" | "-V" | "--upgrade-config-check")
+            Some(
+                "--help"
+                    | "-h"
+                    | "help"
+                    | "--version"
+                    | "-V"
+                    | "--upgrade-config-check"
+                    | "--upgrade-contract"
+                    | "--install-handoff-contract"
+            )
         )
     })
 }

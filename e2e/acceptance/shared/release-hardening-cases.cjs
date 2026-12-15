@@ -105,27 +105,26 @@ function releaseAssetUrl(version, osName, arch) {
  * and the versioned installer. The Case must use the published bytes, not a
  * shell imitation of an old CLI.
  */
-function downloadOfficialRelease(version, destDir) {
+function downloadOfficialRelease(version, destDir, { env = process.env, timeout } = {}) {
   const osName = process.platform === 'darwin' ? 'darwin' : 'linux';
   const arch = process.arch === 'arm64' ? 'arm64' : 'amd64';
   const assetName = 'nession-' + version + '-' + osName + '-' + arch + '.tar.gz';
-  const downloadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-release-'));
+  const downloadDir = fs.mkdtempSync(path.join(env.TMPDIR || os.tmpdir(), 'nession-release-'));
+  const commandOptions = { stdio: 'ignore', env, timeout };
   const tarball = path.join(downloadDir, assetName);
-  execFileSync('curl', ['-fsSL', '-o', tarball, releaseAssetUrl(version, osName, arch)], {
-    stdio: 'ignore',
-  });
+  execFileSync('curl', ['-q', '-fsSL', '-o', tarball, releaseAssetUrl(version, osName, arch)], commandOptions);
   const checksums = path.join(downloadDir, 'checksums.txt');
   execFileSync('curl', [
-    '-fsSL', '-o', checksums,
+    '-q', '-fsSL', '-o', checksums,
     'https://github.com/BestNathan/nession/releases/download/v' + version + '/checksums.txt',
-  ], { stdio: 'ignore' });
+  ], commandOptions);
   const expected = fs.readFileSync(checksums, 'utf8').split('\n').find((line) =>
     line.endsWith('  ' + assetName));
   assert.ok(expected, 'checksums.txt does not list ' + assetName);
   assert.equal(sha256File(tarball), expected.split(/\s+/)[0], 'official release checksum mismatch');
 
   fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
-  execFileSync('tar', ['-xzf', tarball, '-C', destDir], { stdio: 'ignore' });
+  execFileSync('tar', ['-xzf', tarball, '-C', destDir], commandOptions);
   for (const binary of BINARIES) {
     const extracted = path.join(destDir, binary);
     assert.ok(fs.existsSync(extracted), 'official release is missing ' + binary);
