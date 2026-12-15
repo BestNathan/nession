@@ -752,6 +752,7 @@ module.exports = {
   renderAgentConfig,
   renderServerConfig,
   startFullStackRuntime,
+  waitForTcp,
 };
 
 if (require.main === module) {

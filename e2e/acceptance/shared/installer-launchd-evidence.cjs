@@ -15,6 +15,19 @@ function processInstance(instance) {
   assert.ok(Number.isSafeInteger(instance.pgid) && instance.pgid > 1, 'invalid process group');
 }
 
+function verifyDomainReadbacks(sample, target, job) {
+  const gui = path.posix.dirname(target);
+  const user = gui.replace(/^gui\//, 'user/');
+  assert.deepEqual(Object.keys(sample.domainReadbacks).sort(), [gui, user],
+    'expected explicit GUI and user domain observations');
+  const [guiReadback, userReadback] = [sample.domainReadbacks[gui], sample.domainReadbacks[user]];
+  assert.deepEqual(guiReadback, job, 'GUI domain does not match the expected job or absence');
+  if (userReadback !== null) {
+    assert.ok(job !== null, 'user-domain job survived GUI quiescence');
+    assert.deepEqual(userReadback, job, 'user domain names another job instead of the GUI alias');
+  }
+}
+
 function serving(sample, release) {
   assert.equal(sample.jobs.length, 1, 'expected a unique loaded job');
   const [job] = sample.jobs;
@@ -41,6 +54,7 @@ function verifyPublication(before, quiesced, published, after, candidate, target
     published.sequence < after.sequence, 'publication is outside the observed transaction interval');
   preserved(before, published);
   assert.deepEqual(published.jobs, [], 'a job loaded before rollback');
+  verifyDomainReadbacks(published, target, null);
   assert.deepEqual(published.listenerOwners, [], 'a listener appeared before rollback');
   assert.deepEqual(published.current, candidate, 'candidate was never published');
   assert.equal(published.journal.phase, 'binary-swap', 'missing publication journal');
@@ -101,6 +115,7 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
     assert.equal(result.installerSha256, expected.candidate.executableSha256, 'wrong installer binary');
     const initial = serving(before, expected.current);
     assert.equal(initial.target, target, 'wrong launchd domain or label');
+    verifyDomainReadbacks(before, target, initial);
     assert.equal(initial.registrationPath, expected.registrationPath, 'registration outside the fixture');
     assert.equal(initial.statePath, expected.statePath, 'state pin outside the fixture');
     assert.equal(before.tmux.createdThroughAgent, true, 'pane must originate through the Agent');
@@ -118,6 +133,7 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
 
     preserved(before, quiesced);
     assert.deepEqual(quiesced.jobs, [], 'job is still loaded or respawned');
+    verifyDomainReadbacks(quiesced, target, null);
     assert.deepEqual(quiesced.listenerOwners, [], 'listener is still owned');
     assert.equal(quiesced.originalInstanceAlive, false, 'original process instance survived');
     assert.equal(quiesced.listenerRebindSucceeded, true, 'listener did not release');
@@ -135,6 +151,7 @@ function verifyInstallerLaunchdEvidence(expected, observed) {
     }
     const final = serving(after, rollback ? expected.current : expected.candidate);
     assert.equal(final.target, target, 'manager target changed during restoration');
+    verifyDomainReadbacks(after, target, final);
     assert.equal(final.statePath, initial.statePath, 'manager state pin changed');
     assert.equal(after.agent.boot, before.agent.boot);
     assert.notDeepEqual(after.agent, before.agent, 'expected a different native instance');

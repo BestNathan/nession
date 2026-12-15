@@ -22,6 +22,8 @@ function instance(pid, pgid = pid) {
   return { pid, boot: 'fixture-boot-1', start: String(pid * 10), pgid };
 }
 
+const domains = gui => ({ 'gui/501': gui, 'user/501': gui });
+
 function syntheticScenario(rollback) {
   const target = 'gui/501/com.nession.agent';
   const installer = instance(75);
@@ -31,21 +33,25 @@ function syntheticScenario(rollback) {
     configSha256: digest('e'), stateSha256: digest('f'),
     tmux: { server: instance(81), pane: instance(82), createdThroughAgent: true, sentinelSha256: digest('1') },
   };
-  const sample = (sequence, release, agent) => ({
-    ...structuredClone(stable), sequence, agent,
-    jobs: [{ target, instance: agent, executableSha256: release.executableSha256,
-      registrationPath: expected.registrationPath, statePath: expected.statePath }],
-    listenerOwners: [agent], current: release, servingRelease: release.version, journal: null,
-  });
+  const sample = (sequence, release, agent) => {
+    const job = { target, instance: agent, executableSha256: release.executableSha256,
+      registrationPath: expected.registrationPath, statePath: expected.statePath };
+    return {
+      ...structuredClone(stable), sequence, agent,
+      jobs: [job], domainReadbacks: domains(job),
+      listenerOwners: [agent], current: release, servingRelease: release.version, journal: null,
+    };
+  };
   return {
     before: sample(1, expected.current, instance(74)),
     quiesced: {
-      ...structuredClone(stable), sequence: 3, jobs: [], listenerOwners: [], current: expected.current,
+      ...structuredClone(stable), sequence: 3, jobs: [], domainReadbacks: domains(null),
+      listenerOwners: [], current: expected.current,
       originalInstanceAlive: false, listenerRebindSucceeded: true,
       journal: { phase: 'staging', managerTarget: target, agentStep: 'stopped' },
     },
     published: rollback ? {
-      ...structuredClone(stable), sequence: 4, jobs: [], listenerOwners: [],
+      ...structuredClone(stable), sequence: 4, jobs: [], domainReadbacks: domains(null), listenerOwners: [],
       current: structuredClone(expected.candidate),
       journal: { phase: 'binary-swap', mode: 'quiescing', managerTarget: target, agentStep: 'stopped' },
     } : null,
@@ -76,6 +82,17 @@ for (const [name, mutate, failure] of [
   ['verifier-created tmux pane', sample => { sample.upgrade.before.tmux.createdThroughAgent = false; }, /originate/],
   ['tmux shares launchd process group', sample => { sample.upgrade.before.tmux.pane.pgid = 74; }, /process group/],
   ['job still registered during stop', sample => { sample.rollback.quiesced.jobs = sample.rollback.before.jobs; }, /respawned/],
+  ['missing user-domain readback', sample => {
+    delete sample.upgrade.before.domainReadbacks['user/501'];
+  }, /explicit GUI and user domain observations/],
+  ['distinct user-domain job', sample => {
+    sample.upgrade.before.domainReadbacks['user/501'] = {
+      ...sample.upgrade.before.jobs[0], instance: instance(97),
+    };
+  }, /another job/],
+  ['user-domain job survives bootout', sample => {
+    sample.rollback.quiesced.domainReadbacks['user/501'] = sample.rollback.before.jobs[0];
+  }, /survived GUI quiescence/],
   ['wrong restoration domain', sample => { sample.rollback.after.jobs[0].target = 'user/501/com.nession.agent'; }, /target changed/],
   ['wrong baseline state pin', sample => { sample.rollback.before.jobs[0].statePath = '/elsewhere/agent.pid'; }, /outside the fixture/],
   ['wrong loaded registration', sample => { sample.upgrade.after.jobs[0].registrationPath = '/elsewhere/com.nession.agent.plist'; }, /wrong loaded registration/],
