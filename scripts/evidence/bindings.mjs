@@ -1260,6 +1260,45 @@ export const SOURCE_BINDINGS = Object.freeze([
       },
     },
   }),
+  // #5311 SC-02: trusted-main hosted read-only reproduction of the production
+  // PR Quality association reader with reviewed historical rows explicitly
+  // withheld. Target run 48599250983/attempt 1 (intermediate accepted head
+  // 40825e874...) authenticates by deriving the merged PR association and the
+  // sealed quality-impact artifact 16431475566; the authenticated unmerged
+  // control head fc83dfe7... has no live or merged association and returns
+  // pending. No anchor SHA: the codec requires the exact target to be in live
+  // protected Main lineage and records the target Main SHA in the receipt.
+  issueBinding({
+    id: 'quality-association-readback-5311',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/quality-association-readback.mjs',
+    stages: POST,
+    issues: [5311],
+    codec: 'quality-association-readback',
+    field: 'verified_quality_association_reproduction',
+    observation: {
+      repository: 'BestNathan/nession',
+      target: {
+        runId: 48599250983,
+        attempt: 1,
+        head: '40825e87457d23a16e126ab6cdbb6a09de493ee2',
+        artifactId: 16431475566,
+        artifactName: 'quality-impact-48599250983-1',
+        artifactDigest: 'sha256:5999c31d9e7807a939a973103c6b0658829c534e632b06398ec001a8ff8a323c',
+        planDigest: '232250c76636d7b4c38c65cd58919b23aedce59c19614d97ea426961e215598d',
+        scopeJobId: 149340529634,
+        verifierJobId: 149342383380,
+        gateCount: 79,
+      },
+      control: {
+        runId: 48049010183,
+        attempt: 1,
+        head: 'fc83dfe7cb26a1d262121e429960ea29a193fe4c',
+        expectedReason: 'missing or duplicate exact merged PR association',
+      },
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {

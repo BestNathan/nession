@@ -1515,17 +1515,7 @@ mod tests {
     /// Replacing a pending level is observable as a bounded telemetry event.
     #[test]
     fn coalescing_emits_the_stream_coalesced_metric() {
-        struct Count(Arc<std::sync::atomic::AtomicU64>);
-        impl nession_runtime::metrics::MetricSink for Count {
-            fn record(&self, metric: nession_runtime::metrics::Metric) {
-                if metric.name == "ws_stream_coalesced" {
-                    self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-
-        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        nession_runtime::metrics::set_sink(Some(Arc::new(Count(Arc::clone(&count)))));
+        let captured = crate::test_support::TestMetricCapture::install();
         let (outbox, _frames, _) = outbox();
         outbox
             .send_session_update("coalesce", text("a"))
@@ -1534,10 +1524,9 @@ mod tests {
             .send_session_update("coalesce", text("b"))
             .expect("publish failed");
         assert!(
-            count.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            captured.count(|metric| metric.name == "ws_stream_coalesced") >= 1,
             "the superseding publish was not instrumented"
         );
-        nession_runtime::metrics::set_sink(None);
     }
 
     #[test]

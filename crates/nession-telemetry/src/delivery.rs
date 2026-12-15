@@ -77,13 +77,16 @@ impl LogProcessor for ScopedLogProcessor {
             self.diag.record_drop(1, FailureClass::PayloadTooLarge);
             return;
         }
-        let item = QueuedLog {
-            record: data.clone(),
-            scope: instrumentation.clone(),
-            approx_bytes,
-        };
-        match self.tx.try_send(item) {
-            Ok(()) => self.diag.record_enqueue(approx_bytes),
+        match self.tx.try_reserve() {
+            Ok(permit) => {
+                // Account for the item before the worker can receive it.
+                self.diag.record_enqueue(approx_bytes);
+                permit.send(QueuedLog {
+                    record: data.clone(),
+                    scope: instrumentation.clone(),
+                    approx_bytes,
+                });
+            }
             Err(_) => self.diag.record_drop(1, FailureClass::QueueFull),
         }
     }
@@ -123,8 +126,11 @@ impl SpanProcessor for ScopedSpanProcessor {
             return;
         }
         let item = QueuedSpan { span, approx_bytes };
-        match self.tx.try_send(item) {
-            Ok(()) => self.diag.record_enqueue(approx_bytes),
+        match self.tx.try_reserve() {
+            Ok(permit) => {
+                self.diag.record_enqueue(approx_bytes);
+                permit.send(item);
+            }
             Err(_) => self.diag.record_drop(1, FailureClass::QueueFull),
         }
     }
@@ -408,7 +414,10 @@ impl OtlpWorker {
 
     fn drain_queued_logs(&mut self, buf: &mut Vec<QueuedLog>, buf_bytes: &mut usize) {
         if let Some(rx) = self.log_rx.as_mut() {
-            while let Ok(item) = rx.try_recv() {
+            // A concurrent producer can refill the channel during a flush.
+            // Drain at most one channel's capacity from each signal per command.
+            for _ in 0..self.limits.queue_capacity {
+                let Ok(item) = rx.try_recv() else { break };
                 self.diag.record_dequeue(item.approx_bytes);
                 *buf_bytes = buf_bytes.saturating_add(item.approx_bytes);
                 buf.push(item);
@@ -418,7 +427,8 @@ impl OtlpWorker {
 
     fn drain_queued_spans(&mut self, buf: &mut Vec<QueuedSpan>, buf_bytes: &mut usize) {
         if let Some(rx) = self.span_rx.as_mut() {
-            while let Ok(item) = rx.try_recv() {
+            for _ in 0..self.limits.queue_capacity {
+                let Ok(item) = rx.try_recv() else { break };
                 self.diag.record_dequeue(item.approx_bytes);
                 *buf_bytes = buf_bytes.saturating_add(item.approx_bytes);
                 buf.push(item);
@@ -571,6 +581,7 @@ impl OtlpWorker {
                         self.diag.record_timeout();
                         FailureClass::Timeout
                     } else if err.is_connect() {
+                        self.diag.record_connection_failure();
                         FailureClass::ConnectionRefused
                     } else {
                         FailureClass::TlsError

@@ -5,6 +5,7 @@
 //! owns these tests, alongside every other crate's real-stack suite.
 
 mod oauth;
+mod oauth_telemetry;
 mod protocol;
 mod skills;
 mod standalone;

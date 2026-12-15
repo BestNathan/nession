@@ -1,12 +1,15 @@
 //! Test-only helpers shared by this crate's unit tests.
 //!
-//! Integration tests under `tests/` cannot see `#[cfg(test)]` items, so they
-//! keep their own copy of this in `tests/integration/main.rs`. Keep the two in
-//! step: both must produce names starting with [`TEST_SESSION_PREFIX`], and
-//! both must kill the session on drop.
+//! Integration tests under `tests/` cannot see `#[cfg(test)]` items. Their
+//! session helpers in `tests/integration/main.rs` also produce names starting
+//! with [`TEST_SESSION_PREFIX`] and kill the session on drop.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use nession_runtime::metrics::{self, Metric, MetricSink};
 
 use crate::tmux::cmd::TmuxCmd;
 use crate::tmux::ops::TmuxDep;
@@ -589,4 +592,122 @@ fn a_repeated_terminator_still_describes_one_call() {
         9,
         "the internal separator stays a token so a splice is still visible: {spliced:?}"
     );
+}
+
+static METRIC_SINK_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_metric_sink() -> MutexGuard<'static, ()> {
+    // An assertion can unwind while holding the lock. Drop clears the sink
+    // before the next test acquires it, even when the mutex was poisoned.
+    METRIC_SINK_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+struct ThreadCapture {
+    owner: ThreadId,
+    recorded: Mutex<Vec<Metric>>,
+}
+
+impl MetricSink for ThreadCapture {
+    fn record(&self, metric: Metric) {
+        if thread::current().id() == self.owner {
+            self.recorded.lock().expect("metric capture").push(metric);
+        }
+    }
+}
+
+/// Owns the Agent unit test binary's metric sink until drop. Captures the
+/// synchronous operation under test and ignores emissions from sibling tests.
+pub(crate) struct TestMetricCapture {
+    capture: Arc<ThreadCapture>,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl TestMetricCapture {
+    pub(crate) fn install() -> Self {
+        let guard = lock_metric_sink();
+        assert!(
+            !metrics::enabled(),
+            "Agent unit test metric sink already installed"
+        );
+        let capture = Arc::new(ThreadCapture {
+            owner: thread::current().id(),
+            recorded: Mutex::new(Vec::new()),
+        });
+        metrics::set_sink(Some(capture.clone()));
+        Self {
+            capture,
+            _guard: guard,
+        }
+    }
+
+    pub(crate) fn count(&self, mut predicate: impl FnMut(&Metric) -> bool) -> usize {
+        self.capture
+            .recorded
+            .lock()
+            .expect("metric capture")
+            .iter()
+            .filter(|metric| predicate(metric))
+            .count()
+    }
+}
+
+impl Drop for TestMetricCapture {
+    fn drop(&mut self) {
+        metrics::set_sink(None);
+    }
+}
+
+#[cfg(test)]
+mod metric_capture_tests {
+    use super::*;
+    use metrics::Labels;
+
+    #[test]
+    fn concurrent_unit_metric_captures_serialize_and_ignore_sibling_emissions() {
+        thread::scope(|scope| {
+            let first = TestMetricCapture::install();
+            let (checked, contender_checked) = std::sync::mpsc::channel();
+            let contender = scope.spawn(move || {
+                assert!(matches!(
+                    METRIC_SINK_LOCK.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                metrics::counter("ws_stream_coalesced", Labels::new());
+                checked.send(()).expect("signal sibling emission");
+
+                let second = TestMetricCapture::install();
+                metrics::counter("ws_stream_coalesced", Labels::new());
+                assert_eq!(
+                    second.count(|metric| metric.name == "ws_stream_coalesced"),
+                    1
+                );
+                assert_eq!(second.count(|_| true), 1);
+            });
+
+            contender_checked.recv().expect("observe competing test");
+            metrics::counter("ws_stream_gap", Labels::new());
+            assert_eq!(first.count(|metric| metric.name == "ws_stream_gap"), 1);
+            assert_eq!(first.count(|_| true), 1);
+            drop(first);
+            contender.join().expect("competing metric capture");
+        });
+
+        let _guard = lock_metric_sink();
+        assert!(!metrics::enabled());
+    }
+
+    #[test]
+    fn unit_metric_capture_clears_the_sink_during_unwind() {
+        let result = std::panic::catch_unwind(|| {
+            let _capture = TestMetricCapture::install();
+            assert!(metrics::enabled());
+            panic!("fixture panic during capture");
+        });
+        assert!(result.is_err());
+
+        let _guard = lock_metric_sink();
+        assert!(!metrics::enabled());
+    }
 }
