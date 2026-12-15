@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "cli", "lifecycle", "process", "security", "storage"]
 status: verified
 created_at: 2026-11-10T11:18:40Z
-updated_at: 2026-12-15T06:01:00Z
-sources: ["https://github.com/BestNathan/nession/issues/3155", "https://github.com/BestNathan/nession/pull/3183", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/crates/nession-common/src/paths.rs", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/5086", "https://github.com/BestNathan/nession/blob/baeaa4c25a2fd2fbc44c5d466f848c9193dc38c4/docs/architecture/runtime-directories.md"]
+updated_at: 2026-12-15T14:45:00Z
+sources: ["https://github.com/BestNathan/nession/issues/3155", "https://github.com/BestNathan/nession/pull/3183", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/crates/nession-common/src/paths.rs", "https://github.com/BestNathan/nession/blob/f69b9a0f92ddc6cb28070ba4a3965b051e57a604/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/5086", "https://github.com/BestNathan/nession/blob/baeaa4c25a2fd2fbc44c5d466f848c9193dc38c4/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/issues/5178", "https://github.com/BestNathan/nession/pull/5327", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/docs/architecture/runtime-directories.md", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/crates/nession-cli/src/service/maintenance.rs", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/crates/nession-cli/src/service/maintenance/launchd.rs"]
 ---
 
 # Nession runtime directories and daemon process state ownership
@@ -78,10 +78,17 @@ that a later CLI `status`/`stop` reads. Existing supervision remains
 ### Service-manager ownership and CLI deference
 
 The manager owns the Agent it registered. CLI start is idempotent for a
-verified running instance. Direct restart and stop defer to the supervisor or
-refuse. A managed candidate can block a direct mutation even when the command
+verified running instance. Direct CLI restart and stop defer to the supervisor
+or refuse. A managed candidate can block a direct mutation even when the command
 selects another record within the same installation. The generated artifact's
 `NESION_MANAGED_AGENT=1` marker needs a verified systemd or launchd parent.
+During an authorized Current-replacing installer transaction (#5178), the
+installer may stop and restore a narrowly proven stock systemd user service
+(Linux Agent/Server) or launchd LaunchAgent (macOS Agent) exclusively through
+the manager (`systemctl --user stop/start` or `launchctl bootout/bootstrap`),
+with unchanged persistent enablement and a private peer-authenticated Unix
+rendezvous socket that lends the installer's real lifecycle lock to the
+replacement child; unsupported or modified registrations fail closed.
 
 Direct stops require native instance evidence. Linux uses a pidfd on supported
 kernels. macOS rechecks immediately before signalling a numeric PID. The

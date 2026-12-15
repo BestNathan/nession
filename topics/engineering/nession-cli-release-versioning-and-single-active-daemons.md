@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "cli", "lifecycle", "process", "release", "storage"]
 status: verified
 created_at: 2026-11-10T15:06:36Z
-updated_at: 2026-12-15T06:01:00Z
-sources: ["https://github.com/BestNathan/nession/issues/3173", "https://github.com/BestNathan/nession/pull/3214", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/release_config.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/policy.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/commands/version/recover.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/pull/4616", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/cli-logs.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/local_logs/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/4660", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4791", "https://github.com/BestNathan/nession/pull/4792", "https://github.com/BestNathan/nession/blob/e6d6db53268abdc4572ace5796151a57e1ba5bbd/docs/architecture/cli-connection-profiles.md", "https://github.com/BestNathan/nession/issues/5086", "https://github.com/BestNathan/nession/blob/baeaa4c25a2fd2fbc44c5d466f848c9193dc38c4/docs/architecture/cli-release-versioning.md"]
+updated_at: 2026-12-15T14:45:00Z
+sources: ["https://github.com/BestNathan/nession/issues/3173", "https://github.com/BestNathan/nession/pull/3214", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/3226bd58839daedfa9090eb44bad4cc5c76b56ab/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/issues/3232", "https://github.com/BestNathan/nession/pull/3261", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/update/release_config.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/lifecycle/terminate.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/crates/nession-cli/src/service/mod.rs", "https://github.com/BestNathan/nession/blob/335485885cc0457c4640b6271ae6eedd6f45adac/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4592", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/transaction.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/update/policy.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/crates/nession-cli/src/commands/version/recover.rs", "https://github.com/BestNathan/nession/blob/d77c57ba32b987d22f674e21dc3353024fccf215/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4600", "https://github.com/BestNathan/nession/pull/4612", "https://github.com/BestNathan/nession/pull/4616", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/docs/architecture/cli-logs.md", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/local_logs/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/972a5877f43be225a526e71711a3368576e89d2a/crates/nession-cli/src/lifecycle/pid_file.rs", "https://github.com/BestNathan/nession/issues/4660", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/snapshot.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/update/install.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/crates/nession-cli/src/versions/mod.rs", "https://github.com/BestNathan/nession/blob/9dd5f38bcc224367e6af513d96ce8b042cf0652d/scripts/install.sh", "https://github.com/BestNathan/nession/issues/4791", "https://github.com/BestNathan/nession/pull/4792", "https://github.com/BestNathan/nession/blob/e6d6db53268abdc4572ace5796151a57e1ba5bbd/docs/architecture/cli-connection-profiles.md", "https://github.com/BestNathan/nession/issues/5086", "https://github.com/BestNathan/nession/blob/baeaa4c25a2fd2fbc44c5d466f848c9193dc38c4/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/issues/5178", "https://github.com/BestNathan/nession/pull/5327", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/docs/architecture/cli-release-versioning.md", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/crates/nession-cli/src/update/handoff.rs", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/crates/nession-cli/src/update/transaction/services.rs", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/crates/nession-cli/src/service/maintenance.rs", "https://github.com/BestNathan/nession/blob/8dbabf0e36893c78511146b59ef9238545536db1/scripts/install.sh"]
 ---
 
 # Nession CLI release versioning and single-active daemons
@@ -53,11 +53,18 @@ Supported cross-release invocations can observe the same live process.
   the upgrade before any mutation. No identity is ever auto-minted by an
   upgrade.
 
-Versions are strict SemVer with an accepted `v` prefix. A Current replacement is
-refused while an Agent or Server is live: a consistent snapshot of the
-configuration and durable state cannot be proven under a live writer, and
-install never stops or restarts a service implicitly. Installing an older
-release into an archive is unaffected.
+Versions are strict SemVer with an accepted `v` prefix. **Target-owned
+service-aware upgrades (#5178) supersede the earlier blanket no-stop rule
+(#3173/#3232/#4592/#4660):** by default, an authorized Current replacement
+**preserves** the proven running topology — remembering which installation-owned
+Agent/Server roles are running, stopping them gracefully under the shared
+lifecycle lock after persisting intent (journal schema 4/5), snapshotting and
+publishing the candidate binaries, and restoring only the originally running
+roles before committing. Passing `--no-restart` opts out and refuses while any
+live writer runs, leaving Current and services unchanged. Ambiguous, foreign,
+unproven, or unsupported manager instances still fail closed before stopping or
+publishing. Installing the same version is a no-op with no restart; installing
+an older release into an archive leaves Current and running services unchanged.
 
 ### Retention transaction and recovery
 
@@ -142,50 +149,35 @@ dependencies); relative, empty or in-home non-default paths (and non-string or
 unreadable fields) refuse the archive instead of silently reading Current
 data. Current's own config is never rewritten by the upgrade.
 
-### First safe upgrade and the installer bridge
+### Verified target-owned handoff and legacy bridge (#5178)
 
-`scripts/install.sh` verifies the release SHA256 before extracting and before
-publishing anything. It delegates to the installed CLI **only when that CLI
-advertises the versioned upgrade contract** (`nession --upgrade-contract`
-prints `nession-upgrade-v1 <release>`); `install --help` alone is not proof,
-because an old CLI can support `install` and still run the superseded
-move-based transaction. Without the contract — including such CLIs — the
-script downloads and hash-verifies the target, checks the target's own
-contract, and hands the upgrade to the verified **target** transaction with
-the actual installed directory/version; the old CLI's install/update code
-never runs. A fresh machine still bootstraps the selected binaries from
-staging in one publication step. Neither path stops a running daemon, and the
-script defuses `NESION_VERSION` before probing or delegating. Bootstrap
-curl/wget calls are bounded (connect/total/idle budgets and bounded retries).
+`scripts/install.sh` and `nession update`/`install` converge on the single
+canonical Rust installer. For strictly newer Current replacement, the entry
+point downloads and SHA256-verifies the target archive **once** and hands the
+owner-private staged artifact plus installation context to the target binary
+advertising `nession-install-handoff-v2 <version> journal=1,2,3,4,5 result=1`
+(plus `manager=systemd-user-v1 manager=systemd-server-v1` on Linux or
+`manager=launchd-agent-v1` on macOS). The old `nession-upgrade-v1` token alone
+never delegates to a pre-v2 installer; the shell does not run legacy
+live-process denial before handoff and never falls back to a legacy mutating
+installer.
 
-**The shell is bootstrap only (#4660).** Before the large transfer it runs a
-read-only live-process preflight through the existing CLI's `agent|server
-status` (a proven live writer is refused with zero asset GETs; an inconclusive
-probe defers to the authoritative under-lock recheck). It downloads the archive
-**once** and hands the owner-private staged tarball plus its verified digest to
-the canonical target installer (`install <ver> --local-artifact <path>
---artifact-sha256 <hex>`); the target never re-downloads the asset. The CLI
-independently re-hashes the local artifact, extracts safely (only the three
-named binaries, no path escape) and proves version/platform through the
-upgrade-contract handshake before any mutation; a tampered/wrong-version/
-wrong-platform artifact is refused with Current unchanged. After the
-transaction the CLI prints one authoritative versioned result line
-`nession-install-result-v1 outcome=<committed|unchanged|rolled-back|recovery-blocked> result=<ok|failed> [… coverage=<complete|gaps>]`.
-The shell consumes that line: `result=ok` reports success (a `committed`
-outcome with `coverage=gaps` is still committed and intact — only a warning);
-`result=failed` reports the proven Current state truthfully. The shell never
-infers archive completeness from directory existence and never asserts a
-rollback merely because the subprocess exited nonzero; an older upgrade-v1
-target without the result line is reported by exit status alone. Mandatory
-verification belongs before commit; after commit the outcome is reported
-truthfully without a destructive retry. The transaction owner preserves the
-three-binary digest checks, journal recovery, retention and no implicit
-stop/start.
+The target independently re-verifies the staged artifact, rechecks Current and
+process ownership under the shared lifecycle lock, streams progress in real
+time, and emits exactly one authoritative `nession-install-result-v1` line
+distinguishing `committed`, `unchanged`, `rolled-back`, and `recovery-blocked`
+alongside `result=ok|failed` and archive `coverage=complete|gaps`. Before
+candidate activation, interrupted or failed upgrades roll back old binaries and
+previously running services from verified preimages; once candidate activation
+may have written durable state, recovery commits only after verified candidate
+readiness or fails closed as `recovery-blocked` with retained journal and
+preimages.
 
-**Limitation:** an already-released old CLI's direct `nession update` cannot be
-retroactively changed by a new target artifact. Affected users must use the
-updated official installer as the supported first hop; release notes route
-them there.
+**Migration floor:** already-published pre-v2 CLIs (such as `1.3.0` and `1.4.2`)
+cannot change their own `nession update` behavior retroactively. Their first
+safe hop to a v2-capable release is the updated official `scripts/install.sh`
+(or manual stop/update/start). Once a v2 release is Current, both CLI and shell
+upgrades follow the same target-owned contract.
 
 ### Recovery for already-affected installations
 

@@ -1583,3 +1583,17 @@
 - Categories: architecture, websocket, observability, telemetry, runtime, reliability
 - Reason: Promote to verified after #4505 wired TelemetryMetricSink, passed post-merge isolated Server/Agent OTLP fault-injection Case 49512207455, and verified 27 Grafana dashboard PromQL queries on Prometheus v3.2.1
 - Source: https://github.com/BestNathan/nession/issues/4505
+
+## 2026-12-15T14:45:00Z | update | Nession CLI release versioning and single-active daemons
+- Path: topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, release, storage
+- Reason: Supersede blanket no-stop upgrade rule with #5178 unified target-owned handoff, default preserve topology, --no-restart opt-out, journaled service recovery, and systemd/launchd maintenance contract
+- Source: https://github.com/BestNathan/nession/issues/5178
+
+## 2026-12-15T14:45:00Z | update | Nession runtime directories and daemon process state ownership
+- Path: topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, security, storage
+- Reason: Record #5178 bounded manager-mediated systemd/launchd maintenance and private rendezvous lock lending while preserving direct CLI deference and fail-closed ownership checks
+- Source: https://github.com/BestNathan/nession/issues/5178
