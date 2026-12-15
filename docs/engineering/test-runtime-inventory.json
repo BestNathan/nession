@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2117,
-    "references": 1306,
+    "references": 1303,
     "unresolved": 0
   },
   "crates": [
@@ -13165,33 +13165,6 @@
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 550,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, dir.path());",
-      "replacement": "focused unit test with a serialized env guard"
-    },
-    {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 563,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "std::env::set_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV, value)",
-      "replacement": "focused unit test with a serialized env guard"
-    },
-    {
-      "file": "crates/nession-cli/src/lifecycle/lock.rs",
-      "line": 565,
-      "kind": "env-mutation",
-      "effect": "resolve/read",
-      "disposition": "serialized-unit-env-probe",
-      "reference": "None => std::env::remove_var(nession_common::paths::NESSION_RUNTIME_DIR_ENV),",
-      "replacement": "focused unit test with a serialized env guard"
-    },
-    {
       "file": "crates/nession-cli/src/lifecycle/secret_handoff.rs",
       "line": 195,
       "kind": "process-spawn",
@@ -19691,7 +19664,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5086/SC-05/verify.cjs",
-      "line": 124,
+      "line": 191,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
@@ -19826,7 +19799,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 54,
+      "line": 56,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19835,7 +19808,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 134,
+      "line": 136,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19844,7 +19817,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 144,
+      "line": 146,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19853,7 +19826,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 147,
+      "line": 149,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19862,7 +19835,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 214,
+      "line": 216,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19871,7 +19844,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 238,
+      "line": 240,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19880,7 +19853,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 387,
+      "line": 389,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19889,7 +19862,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 427,
+      "line": 429,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

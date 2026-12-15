@@ -2,11 +2,22 @@
 // and treat a Run as a wake signal. The manifest reader authenticates the bytes.
 import { appendFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { buildIdentity, readReuse, stageAuthenticatedComponents, stageAuthenticatedSnapshot } from './ci/snapshot-provenance.mjs';
 import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, waitIssueWorkflowRun } from './issue-environment-command.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
 const snapshot = 'release-snapshot.yml';
+
+// GitHub may expose the bare workflow name until the dispatched Run starts and
+// its dynamic run-name materializes. Tolerate only that pre-start shape; a
+// completed Run or any other mismatched title must bind the exact Issue request.
+export function verifyIssueSnapshotTarget(run, title, workflowName = 'Release / Snapshot Artifacts') {
+  if (run?.display_title === title) return;
+  if (run?.status !== 'completed' && run?.display_title === workflowName) return;
+  throw new Error('snapshot Run does not bind the exact Issue request');
+}
+
 async function main() {
   const [action, directory, manifestId] = process.argv.slice(2);
   const actor = process.env.GITHUB_ACTOR;
@@ -46,7 +57,7 @@ async function main() {
       (plan.comment_id ? 'comment:' + plan.comment_id : 'publisher:' + plan.source_publisher);
     for (let attempt = 0; attempt < 210; attempt++) {
       const run = await waitIssueWorkflowRun(snapshot, id);
-      if (run.display_title !== title) throw new Error('snapshot Run does not bind the exact Issue request');
+      verifyIssueSnapshotTarget(run, title);
       if (run.status === 'completed') {
         if (run.conclusion !== 'success') throw new Error('Issue snapshot build failed');
         build = readReuse(identity);
@@ -61,4 +72,4 @@ async function main() {
   appendFileSync(process.env.GITHUB_OUTPUT, 'manifest_id=' + build.artifact_id + '\n');
 }
 
-await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
