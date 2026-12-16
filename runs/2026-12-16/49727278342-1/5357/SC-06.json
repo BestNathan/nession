@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7250d3fda1043fc928792b0932c8ccd3bf7cdf120eb25411686c1a2eacbd8bda",
+  "run_id": 49727278342,
+  "run_attempt": 1,
+  "issue": 5357,
+  "criterion": "SC-06",
+  "criterion_text": ": Real trusted main publication + readback of compact projection and public Pages/SVG verifies latest valid integration and mixed-source aggregates, scope/reason/status/source provenance. No false closure if owner replay unavailable. Preserve latest-only/CAS, source trust, #5312 invariants and update docs.",
+  "stage": "post-merge",
+  "target_sha": "f7cc9e83436af5399c3ed5ede9ec2ffe0d6ea465",
+  "contract_sha256": "adecd6eac1c75b380fdbb64acbab1a36c74550aa1f5a5df8dd819fdd9325f9ea",
+  "case_revision": "f7cc9e83436af5399c3ed5ede9ec2ffe0d6ea465",
+  "case_tree_sha": "be4aef6296c9bdee70dd7dc6233862022a2a2e8b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T05:40:30.311Z",
+  "finished_at": "2026-12-16T05:40:40.481Z",
+  "duration_ms": 10170,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "verified trusted main schema-4 publication (adbad64b9727), SVGs, and public Pages readback",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "trusted main Metrics run 49723526433/1 (workflow_run, head 0f8f0534cefeba92988a7edf98be4301f58f90b4) published schema-4 projection adbad64b9727166d40a756b261282b972af9fe75 with receipt artifact 16963804403 (sha256:449ddaf333600ade8103aa239e6c7b8d5486c1fb46d1e801d9af9a715cd76de4)"
+        },
+        {
+          "type": "runtime",
+          "value": "public schema-4 SVGs at adbad64b9727166d40a756b261282b972af9fe75 verified ([{\"theme\":\"dark\",\"links\":3},{\"theme\":\"light\",\"links\":3}]); observed unit=6378 (mixed=false), all=complete, rust-test-integration=782 (run 49718967601)"
+        },
+        {
+          "type": "runtime",
+          "value": "public Pages data/site.json (metrics_sha adbad64b9727166d40a756b261282b972af9fe75, main_sha 0f8f0534cefeba92988a7edf98be4301f58f90b4) matches schema-4 observed aggregates and rust-test-integration run 49718967601"
+        }
+      ],
+      "duration_ms": 4231,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49727278342,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "0f8f0534cefeba92988a7edf98be4301f58f90b4",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "f7cc9e83436af5399c3ed5ede9ec2ffe0d6ea465",
+        "stage": "post-merge",
+        "issue": 5357,
+        "criterion": "SC-06",
+        "job_id": 153186482498,
+        "step_number": 5
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49727278342",
+    "record_path": "runs/2026-12-16/49727278342-1/5357/SC-06.json",
+    "source_result_sha256": "ec3aa122c381618cde98d0c3912fb0f71ab518dfd68974cc48fb4defd905cb35"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49727278342-1",
+    "sha256": "ec3aa122c381618cde98d0c3912fb0f71ab518dfd68974cc48fb4defd905cb35",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49727278342",
+    "durability": "time-limited; object archival not configured"
+  }
+}
