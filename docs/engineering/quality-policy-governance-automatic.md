@@ -42,16 +42,21 @@ gate/workflow changes are preserved.
    base, head and producer blobs, publishes `nession/convergence-qualification`
    as pending, and hands the exact revisions to the reusable protected
    preflight.
-4. **The protected preflight** (`CI / Quality Policy Preflight`) runs from
-   Main. It reads the candidate as Git data, validates its workflow contract
-   against protected fixtures, exercises the candidate planner in a
-   no-network container against the protected reference plan, and executes
-   the independently computed Gate workload in isolated containers. The
-   candidate's own Quality run runs in parallel but cannot approve its own
-   changed producer.
+4. **The protected contract check** (`CI / Quality Policy Preflight`, #5370)
+   runs from protected Main. It reads the candidate as Git data, validates
+   bundle/obligation invariants (`quality-plan-bundle.mjs`), validates the
+   candidate `ci-quality.yml` against hardened protected contract fixtures
+   (`quality-policy-fixtures/check.mjs`, rejecting self-green `rust-check`/
+   `web-check`, untrusted checkout bypasses, and unbound receipt SHAs), and
+   seals a contract-only qualification record (`workloadRequested: false`)
+   without re-running business/integration/coverage Gates in a second Docker
+   environment. `.github/workflows/ci-quality.yml` is the sole canonical Gate
+   executor.
 5. `finish_quality_preflight` publishes the required convergence verdict from
-   **the preflight result alone**. No stage, audit record or owner-review
-   dispatch can defer or override it.
+   **the contract preflight result alone**. No stage, audit record or
+   owner-review dispatch can defer or override it. Legacy dual-trunk
+   `converge` controller jobs and non-PR triggers in
+   `release-staging-convergence.yml` are retired (#5370).
 6. Gate definitions, suites, planner tests and evidence bindings change as
    ordinary PRs. The planner qualifies a changed declaration only through an
    actual execution receipt for the exact source. Removed declared inputs,
