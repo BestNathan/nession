@@ -13,6 +13,7 @@ import {
 import {
   avoidanceState,
   blurActive,
+  expectPannedZoomReveal,
   focusCapsuleComposer,
   installVisualViewportFixture,
   markTerminal,
@@ -787,6 +788,20 @@ async function visibleBottomInPage(page: Page): Promise<number> {
 }
 
 test.describe('App keyboard avoidance (#3523)', () => {
+  test('panned pinch zoom reveals focus using CSS-pixel bounds (#3926)', async ({ page }) => {
+    await installVisualViewportFixture(page);
+    await page.goto('/#/fixture/app');
+    await expect.poll(async () => (await terminalFacts(page))?.rows ?? 0).toBeGreaterThan(0);
+    const before = await terminalFacts(page);
+    await expectPannedZoomReveal(page, expect);
+    expect(await terminalFacts(page)).toMatchObject({
+      rows: before?.rows,
+      resizes: before?.resizes,
+      hostHeight: before?.hostHeight,
+      hostWidth: before?.hostWidth,
+    });
+  });
+
   test('focus reveals the Capsule with real outer scrolling and unchanged terminal geometry', async ({ page }) => {
     await installVisualViewportFixture(page);
     await page.goto('/#/fixture/app');
