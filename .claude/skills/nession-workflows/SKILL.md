@@ -19,9 +19,12 @@ Load this before modifying `.github/workflows/` or introducing a new workflow fa
 
 ## Status: live taxonomy, legacy Issue compatibility, future deployment proof
 
-The workflow family taxonomy, domain naming, trusted metrics subscriptions, explicit per-SC Agent/Case selection and merged staging/main routing are **implemented**. The canonical checked-in workflow paths and executable validator are authoritative; Issue #1649 records the migration evidence.
+The workflow family taxonomy, domain naming, trusted metrics subscriptions, explicit per-SC Agent/Case selection and merged-source routing (including historical staging selectors) are **implemented**. The canonical checked-in workflow paths and executable validator are authoritative; Issue #1649 records the migration evidence.
 
-Current authoritative contracts remain the checked-in code and skills: `scripts/issue-contract.mjs`, `scripts/requirement-acceptance.mjs`, `agent-sc-acceptance.yml`, `acceptance-cases.yml`, `e2e/run`, and the trusted ingestion scripts. The optional constrained `## Acceptance Plan` YAML contract is supported for explicit per-SC Agent/Case selection, and new three-column Acceptance Reports derive canonical `pr | staging | post-merge` from the Plan (historical `pre-merge` is read-only compatible), while historical explicit Stage Reports remain supported. Per-SC merged staging/main Agent and Case routing is implemented for explicit plans. `when: deployed` is implemented as an explicit deployed Case run (`stage=deployed` + `environment`) bound to an authenticated deployment record; it is never inferred from a main merge, is not automatically scheduled, and production access remains future (#1616). An explicit `when: merged, branch: staging` Pending criterion may be **deferred only while merging a PR into staging**, when the exact merged SHA does not exist yet; main promotion and Issue closure must require its accepted evidence. Treat `when: deployed` as an independently authorized environment/revision boundary: staging lanes have authenticated identity today, production does not. Do not infer deployed acceptance from a main merge, and do not loosen existing legacy Stage compatibility.
+The [Acceptance orchestration reference](references/acceptance-orchestration.md)
+maps active workflows and historical selectors to their owners. Follow
+[nession-cicd](../nession-cicd/SKILL.md) for merge admission and
+[nession-acceptance](../nession-acceptance/SKILL.md) for proof execution.
 
 Keep the **current** and **target** state explicit in reviews and PRs. See [Acceptance orchestration](references/acceptance-orchestration.md) and [Migration playbook](references/migration-playbook.md).
 
@@ -95,25 +98,11 @@ Target contract in #1649 separates:
 - `method`: `agent | case` — the proof mechanism.
 - `evidence`: authenticated typed references/observations supporting a `Pass | Fail | Pending | N/A` result.
 
-**SC stage selection is evidence-driven, not workflow-topology-driven.**
-Default to PR head for deterministic/protocol/security proofs, use a trusted
-isolated staging SHA for provider/Store/multi-Run integration, reserve main
-merged-SHA for an explicitly justified main-only dispatch/identity/handoff
-property, and require a genuine deployed revision for production observations.
-The current main-only `Agent / Development` workflow is a staging-runner
-implementation gap, not a reason to declare Developer functional correctness
-main-only. Staging provider integration must first have a main-owned trusted
-runner, stage-scoped secrets and Store namespace, authenticated exact Run/SHA
-and independent result ingestion; until then the corresponding SC stays
-Pending. Do not substitute a read-only model verdict for a required
-runtime Case, or change a historical SC stage without recording why earlier
-evidence no longer applies.
-
-`method: agent` reads code, tests, and CI output **using read-only tools**. It may prove static/architectural SCs with concrete, reproducible references; unsupported claims are `Pending`. Agent judgment must not silently substitute for a declared runtime Case.
-
-`method: case` runs the source-aligned `e2e/acceptance/cases/<issue>/<SC>/case.yaml` via the canonical E2E Runner for merged/deployed SCs; PR Case Smoke is CI evidence consumed by `method: agent` and does not project an independent PR verdict. provisioning full-stack runtime only when required by the Case. A Case can use Browser, Protocol, Terminal and Process verifiers. Missing cases, all-skipped tests, or absent assertions **never** produce Pass.
-
-**Case coverage applies only to case-method SCs**. Stage selects time/target, not proof method. Staging and main merged-SHA verification share a planner and runner; their inputs differ. Merging to main is not proof that production is deployed. Source/evidence from staging cannot automatically satisfy main without an explicit safe reuse policy.
+Select the minimum genuine proof using the [canonical SC format](../../../docs/architecture/acceptance-sc-format.md).
+Workflows route the exact context and declared method. Agent uses read-only
+evidence. Case executes the source-aligned manifest, including eligible PR
+Cases through Smoke and trusted Case Ingest. Case Coverage applies only to
+Case criteria. Missing, skipped or absent assertions cannot Pass.
 
 Read [Acceptance orchestration](references/acceptance-orchestration.md) for the target contract, mappings and Gate interactions. Honor the same runner-stage mapping without duplicating a Stage column in newly authored Acceptance Reports; see `docs/architecture/acceptance-sc-format.md`.
 
@@ -122,7 +111,7 @@ Read [Acceptance orchestration](references/acceptance-orchestration.md) for the 
 1. Bind every conclusion to the exact target SHA, SC ID, immutable SC contract digest, method, source workflow run/attempt/event and runtime/deployment identity.
 2. Never execute untrusted PR-head or Case code in `pull_request_target` with secrets or Issue-write permission.
 3. Separate read-only execution from trusted Issue mutation; untrusted artifacts and model output cannot authorize writes merely by containing `Pass`.
-4. Retain immutable Run Records on the **one current authoritative results orphan branch**; large traces remain separately referenced and hashed. Do not commit result records to main/staging.
+4. Retain immutable Run Records on the **one current authoritative results orphan branch**; large traces remain separately referenced and hashed. Keep result records in the owning Store.
 5. Distinguish evaluation `Fail`, insufficient `Pending`, execution `Error`, and workflow infrastructure status. Preserve verified negative/failed evidence.
 6. Actual model invocations always emit canonical `agent-telemetry-*` artifacts, consumed by Metrics ingestion. A deterministic no-model path must not fake Agent telemetry.
 7. A stable logical `NSESSION_AGENT_WORKFLOW_ID` is a metric/storage identity. Do not change it only because YAML file paths or display names change.
@@ -137,7 +126,7 @@ Read [Acceptance orchestration](references/acceptance-orchestration.md) for the 
 4. For a rename, migrate downstream subscriptions, paths, provenance allowlists and telemetry before or atomically with source rename; verify no duplicate ingestion or lost events.
 5. Run the `workflow-conventions` Gate (`node scripts/workflow-conventions.mjs self-test && node scripts/workflow-conventions.mjs check`): it inventories legacy and target names, checks missing consumers and distinguishes actual LLM invocation from mere use of an Agent binary/result. Keep its compatibility inventory synchronized during deliberate migrations.
 6. Run relevant self-tests/Gates, inspect actual GitHub Actions trigger and source-run identity, and validate artifact ingestion/Issue projection as applicable.
-7. For `.github/workflows/*` modifications, follow `nession-cicd` **main fast-track PR with merge commit**. Never silently loosen any existing gate for a rename.
+7. For `.github/workflows/*` modifications, follow `nession-cicd` for focused workflow PRs and protected merge policy. Never silently loosen any existing gate for a rename.
 
 Use [Migration playbook](references/migration-playbook.md) for the detailed rollout and current-to-target catalog.
 

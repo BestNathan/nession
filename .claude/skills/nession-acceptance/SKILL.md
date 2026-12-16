@@ -9,7 +9,7 @@ Acceptance is the executable phase that proves Requirement Success Criteria. It 
 
 Issue structure belongs to `nession-writing-requirements`; Gate semantics belong to `nession-gates`; Agent execution telemetry belongs to `nession-agent-workflow-metrics`.
 
-For workflow taxonomy and the **implemented** `when × target × method` Agent/Case selection, load `nession-workflows` and its acceptance-orchestration reference. The optional `## Acceptance Plan` is validated and used by the active merged-SHA planner, while new three-column Acceptance Reports derive their compatibility stage from the Plan; historical four-column Reports retain explicit Stage. `when: deployed` is executable as an **explicit deployed run**: `Acceptance / Cases` with `stage=deployed` and `environment` selects an authenticated deployment record from `acceptance-results` (source SHA, GitOps revision, image digests, workload identity) and evaluates only criteria bound to that environment. It is never inferred from a main merge and is not yet automatically scheduled; production environment access and remote execution remain owned by #1616.
+For workflow taxonomy and the **implemented** `when × target × method` Agent/Case selection, load `nession-workflows` and its acceptance-orchestration reference. The optional `## Acceptance Plan` is validated and used by the active merged-SHA planner, while new three-column Acceptance Reports derive their compatibility stage from the Plan; historical four-column Reports retain explicit Stage. `when: deployed` is executable as an **explicit deployed run**: `Acceptance / Cases` with `stage=deployed` and `environment` selects an authenticated deployment record from `acceptance-results` (source SHA, GitOps revision, image digests, workload identity) and evaluates only criteria bound to that environment. It is never inferred from a main merge and is not yet automatically scheduled; authenticated deployment readback and actual remote application execution are separate capabilities.
 
 ## Select a feasible proof method
 
@@ -30,31 +30,13 @@ Requirement Success Criteria
 
 ## Run the correct stage
 
-Read the Requirement's current `Success Criteria` and `Acceptance Report`.
-
-For issues with an explicit `## Acceptance Plan`, the trusted executor also selects by `method`: the read-only Agent evaluates only `agent` SCs; Case Coverage and the Case runner evaluate only `case` SCs. New `when: pr` criteria select their declared proof method: `method: agent` uses independently attested read-only CI/Agent evidence; `method: case` uses source-aligned PR Smoke and trusted main Case ingestion to project its own SC verdict only after immutable exact-head Run/Attempt, Case/CI, PR association, source tree and contract verification. No method substitutes for the other. `when: deployed` does not execute as part of an ordinary main push: it runs only through an explicit deployed Case run that presents an authenticated deployment record for its environment. New three-column Reports inherit stage from the Plan; any explicit Stage in a historical four-column Report must agree with the Plan. Issues without a plan retain historic behavior.
-
-Evaluate only criteria whose declared stage matches the environment/boundary being accepted:
-
-- `pr` (exact PR head SHA)
-- `staging`
-- `post-merge`
-
-Lifecycle ordering (**Development Complete → Main Promoted → Regression Qualified → Released**) and the rule that ordinary Issue completion never waits for Main Full Regression are canonical in [acceptance-sc-format.md](../../../docs/architecture/acceptance-sc-format.md); the executable policy is `scripts/acceptance-lifecycle.mjs` (Gate `acceptance-lifecycle-selftest`).
-
-Do not mark a criterion Pass because implementation exists; execute/observe the criterion's actual proof.
-
-**Boundary review before accepting an SC:** PR-head deterministic evidence is the
-default; choose merged staging for real integrated provider/Store/Run recovery
-once an isolated trusted staging runner can produce exact-SHA receipts; reserve
-merged main for a truly main-specific identity/dispatch/handoff property, and
-deployed for a verified rollout. The current main-only Developer workflow
-does not justify moving staging-correctness SCs to main. If the safe staging
-provider lane is not available, keep the SC Pending and document the blocked
-trusted-runner prerequisite instead of accepting an unrelated main Canary.
-A read-only `method: agent` verdict cannot substitute for an unexecuted
-source-aligned `method: case` runtime proof. Never give untrusted staging/PR
-code privileged GitHub, model, or Store write credentials.
+Read the Issue's Success Criteria, Acceptance Plan, Report and selected E2E
+obligations. Use the [canonical boundary and method contract](../../../docs/architecture/acceptance-sc-format.md)
+and keep historical plans and receipts readable. Verify only the SCs selected
+for the declared target and method. Keep missing independent evidence Pending.
+An authenticated deployment record is a prerequisite for deployed proof.
+Real environment behavior requires an executable assertion against that
+identity. An isolated full-stack CI Case cannot establish that observation.
 
 ## Execute through the trusted workflow
 
@@ -123,7 +105,7 @@ Do not use Pending/N/A to bypass a reachable required proof.
 
 - The Requirement Skill owns criterion wording and report structure.
 - Acceptance owns executing/interpreting stage evidence.
-- `scripts/requirement-acceptance.mjs` owns deterministic merge/closure eligibility.
+- `scripts/requirement-acceptance.mjs` validates deterministic SC evidence for closure.
 - Workflows route the validator; they do not duplicate its rules.
 
 ## Verification
@@ -141,10 +123,10 @@ Choose the Case stage from the trusted Acceptance contract: the Plan for canonic
 
 A Case Pass requires concrete evidence from every declared verifier. Skip/absence is Pending. Results pin exact target SHA, Case revision/tree SHA and SC contract digest. Compact immutable records are ingested into the append-only `acceptance-results` orphan branch; large traces/screenshots/logs remain workflow artifacts.
 
-Automatic Case execution maps eligible PR Case Smoke → `pr`, staging push → `staging`, and main push → `post-merge` using their exact source SHA and Requirement association. Historical PR Case Smoke proof may be re-run on the original exact-head GitHub Actions Run as a new authenticated attempt; `Acceptance / Case Ingest` automatically ingests the completed source via trusted `workflow_run`. The privileged writer never exposes `workflow_dispatch` or direct Issue-write shortcuts. Manual merged-stage Case execution continues to select Issue, SC, exact 40-character SHA, stage and runtime profile.
+Automatic Case execution maps eligible PR Case Smoke to `pr` and main push to `post-merge` using exact SHA and Requirement association. The historical staging push selector is retained. Outstanding PR Case proof may be re-run after merge on the original exact-head GitHub Actions Run as a new authenticated attempt; `Acceptance / Case Ingest` automatically ingests the completed source via trusted `workflow_run`. The privileged writer never exposes `workflow_dispatch` or direct Issue-write shortcuts. Manual merged-stage Case execution continues to select Issue, SC, exact 40-character SHA, stage and runtime profile.
 
 Security boundary: target Case code is read-only (`contents: read`, `issues: read`). It must never mutate an Issue, push result branches, or receive production secrets. Only trusted `main` ingestion/updater code may write `acceptance-results` and project an eligible result into the Issue, after current-SHA, association and contract-digest checks.
 
 For the full creation, stage selection, verifier choice, evidence quality, archive/promotion and future remote-profile rules, read `docs/architecture/acceptance-cases.md`.
 
-For explicit `when: merged` + `method: agent` SCs, `Acceptance / Orchestrator` selects only eligible Issue/SCs on the exact staging/main push SHA using `scripts/select-merged-agents.mjs`. The reusable Agent evaluator is pinned to trusted main, even when the source event is a staging merge. Legacy Issues without an `Acceptance Plan` are excluded from automatic merged-Agent invocations. This does not implement or imply deployed-production verification: a deployed criterion is proven only by its explicit deployed run with an authenticated deployment record for that environment.
+For explicit `when: merged` + `method: agent` SCs, `Acceptance / Orchestrator Background` selects only eligible Issue/SCs on the exact main push SHA (or historical staging push SHA) using `scripts/select-merged-agents.mjs`. The reusable Agent evaluator is pinned to trusted main, even when the source event is a staging merge. Legacy Issues without an `Acceptance Plan` are excluded from automatic merged-Agent invocations. This does not implement or imply deployed-production verification: a deployed criterion is proven only by its explicit deployed run with an authenticated deployment record for that environment.

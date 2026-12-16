@@ -15,6 +15,7 @@ test.describe('Project management', () => {
     await expect(page.getByTestId('session-item-row')).toHaveCount(6);
 
     // ── Create: a name is the only required field ──
+    await page.getByTestId('sidebar-projects-actions').click();
     await page.getByTestId('project-create').click();
     const createDialog = page.getByRole('dialog').filter({ hasText: 'Create Project' });
     await expect(createDialog).toBeVisible();
@@ -56,6 +57,7 @@ test.describe('Project management', () => {
 
   test('Create Project footer stays opaque and flush with many locations', async ({ page }) => {
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-actions').click();
     await page.getByTestId('project-create').click();
     const dialog = page.getByRole('dialog').filter({ hasText: 'Create Project' });
     await expect(dialog).toBeVisible();

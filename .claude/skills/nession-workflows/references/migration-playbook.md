@@ -31,7 +31,7 @@ There are **19 active workflows** across six main domains and the separately own
 ## Real trusted dependency graph
 
 - Acceptance / Orchestrator selects and routes PR, staging/main merged-SHA and Issue-close obligations. It calls main-owned Agent / SC Acceptance for declared Agent-method SCs. Acceptance / Cases provides separate executable Case evidence, followed by trusted Acceptance / Case Ingest.
-- CI / Quality Gate and E2E / Tests must be checked at exact PR-head SHA before pre-merge approval; their file paths are ci-quality.yml and e2e-tests.yml.
+- Compare exact-source results from CI / Quality Gate and any applicable E2E / Tests run. Read current protected admission separately from Issue evidence.
 - E2E / Tests triggers E2E / Test Ingest by display name. E2E / Scenario Smoke triggers E2E / Scenario Ingest. Task / Ephemeral Runner triggers Task / Result Ingest.
 - Actual LLM Agent invocations and orchestrator runs are subscribed by Metrics / Agent Telemetry Ingest. Only a run that produced real model-call telemetry creates usage data. A no-model orchestrator run must not synthesize token/turn records.
 - Untrusted Case/PR-head code cannot hold Issue-write authority. The main-owned trusted evaluator/projector authenticates exact source run/attempt, target SHA, method and immutable SC contract digest.
@@ -53,8 +53,8 @@ The current Issue grammar supports optional Acceptance Plan with when = pr / mer
 2. Identify **direct responsibility**, never infer Agent just from use of the nession-agent binary or from collected model results. Metrics, Acceptance, E2E, CI, Delivery and Task remain separate owners.
 3. Extend workflow-conventions and gate-consumer-parity with positive and negative fixtures first. Never bypass them to force a rename.
 4. Change producer, subscriber, manual dispatch, trusted provenance, Skills and required-check consumers in one verified transition; reject missing or duplicate identities.
-5. Submit an isolated workflow-only PR to main and run CI / Quality Gate, E2E / Tests, Acceptance / Case Smoke and independent Requirement Acceptance gating on the exact PR head.
-6. Merge with a **merge commit**, not squash or rebase. Inspect merged main/staging push workflows and trusted ingestion afterward; record evidence and distinguish success, failure and skipped (no-artifact) paths.
+5. Submit an isolated workflow-only PR to main and verify applicable baseline checks at the exact PR head. Exercise affected E2E and Acceptance producers for the migration at their declared proof boundaries.
+6. Follow [CI/CD merge policy](../../nession-cicd/SKILL.md). Inspect the merged main push workflows and trusted ingestion afterward; record evidence and distinguish success, failure and skipped (no-artifact) paths.
 7. For a criterion requiring merged or deployed proof, require fresh exact-target main-SHA evidence or authenticated actual deployment identity. Do not reuse staging evidence or interpret workflow success as an SC Pass without assertions.
 8. Retire one-offs only after generic replacements and source/history integrity have been independently verified.
 

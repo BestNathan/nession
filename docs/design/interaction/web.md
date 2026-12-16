@@ -37,22 +37,19 @@ The product rule is stronger than the exact control:
 
 The current Web column is **Session-first** (#2851):
 
-- **Top:** one stable sidebar toggle and one explicit New Session action, then one search
-  field. This row is the sidebar's own top action group, not a permanent work-surface
-  header.
+- **Top:** the sidebar toggle sits on the left, with Search and New Session icon
+  actions on the right. Search reveals and focuses the field on demand. Closing
+  the field clears the query and keeps the selected facets.
 - **Middle:** the [SessionList navigation views](../design-system/patterns/session-list.md#web-list-views)
-  default to Session history and can group the same results by Project or Agent. One anchored
-  `···` menu owns Session details, Edit details, Attach settings and the separated Kill
-  action on wide and narrow Web; it overlays the list and never changes selection by itself.
-- **Bottom:** independently collapsible Projects and Agents / locations sections,
-  followed by Server connection status alone. Both start closed on a new browser/
-  Server scope and remember their own preference. Both headers show a leading icon,
-  name and count, section actions and a trailing disclosure chevron. Actions remain
-  available when the list is closed. An offline Agent does not recolor the
-  Server mark, and the footer does not aggregate Session or attachment state.
-- Filter, sort and refresh live behind one disclosure in the search field. Active
-  facet filters remain visible as removable chips. Creation is not repeated as a list
-  toolbar row.
+  default to Session history and can group the same results by Project or Agent.
+  The Sessions header has icon controls for changing views and opening filters.
+  Active facets appear as removable chips. Compact rows prioritize the Session
+  title and activity glyph. The row's `···` menu offers Session details,
+  Edit details, Attach settings and the separated Kill action on wide and narrow Web.
+- **Bottom:** Projects and Agents use the same compact header with a leading icon,
+  name, `···` actions and a trailing disclosure chevron. Both start closed on a
+  new browser/Server scope and remember their own preference. Actions remain
+  available while the list is closed. The footer shows Server connection status.
 - The Sessions refresh in that disclosure is a force re-query of the current scope
   (#4602); other mutable lists expose their manual refresh through their existing
   header or toolbar action, never a new global reload or a duplicate toolbar. Every

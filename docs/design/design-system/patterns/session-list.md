@@ -107,7 +107,10 @@ This supports work-first navigation without importing an IM/chat domain model or
 
 ## Web list views
 
-The Web list view chooser changes how the same Session results are arranged.
+The Web sidebar shows a compact title and activity glyph on each row. The
+row's description and details retain access to workload, Agent and recency.
+The Sessions header has an icon menu for choosing how the same results are
+arranged and an icon button for opening filters, sorting and refresh.
 List is the default view and opens in last-active order. By Project groups by
 the explicit Project binding. It puts unassociated Sessions under No project
 and unresolved bindings under Project unavailable once the registry has loaded.
@@ -119,7 +122,8 @@ resource sections.
 Search matches every query term across Session name, Project name, and Agent
 name, hostname or ID. The optional Project, Agent and Agent status facets
 intersect with query matches; sorting and the Session result count apply
-before grouping. Search and active facets expand result groups without
+before grouping. Search opens from the sidebar toolbar, and the visible count
+appears when a query or facet is active. Search and active facets expand result groups without
 changing their normal collapse preferences. The same controls preserve the
 current Session. When its row is hidden or scrolled out in the expanded list,
 Current session identifies it and locates the row on demand. The reserved rail
