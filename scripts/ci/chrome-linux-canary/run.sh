@@ -2,14 +2,18 @@
 # Only the reviewed trusted-main workflow may provision its disposable VM.
 set -euo pipefail
 
-[[ "$#" == 1 && "$1" =~ ^[a-f0-9]{40}$ ]]
-[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_REF:-}" == refs/heads/main ]]
-[[ "${GITHUB_REPOSITORY:-}" == BestNathan/nession && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]
-[[ "${GITHUB_ACTOR:-}" == BestNathan && "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan ]]
-[[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]]
+die() { echo "$1" >&2; exit 1; }
+[[ "$#" == 1 && "$1" =~ ^[a-f0-9]{40}$ ]] || die 'Expected one exact candidate SHA'
+[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_REF:-}" == refs/heads/main ]] ||
+  die 'Expected trusted main on a GitHub-hosted runner'
+[[ "${GITHUB_REPOSITORY:-}" == BestNathan/nession && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]] ||
+  die 'Expected the owner-dispatched repository canary'
+[[ "${GITHUB_ACTOR:-}" == BestNathan && "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan ]] ||
+  die 'Expected the repository owner for dispatch and attempt'
+[[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]] || die 'Expected a non-root Linux x86_64 provisioner'
 candidate="$1"
 policy="$(git rev-parse HEAD)"
-[[ "$policy" == "${GITHUB_SHA:-}" ]]
+[[ "$policy" == "${GITHUB_SHA:-}" ]] || die 'Trusted workflow checkout does not match policy SHA'
 
 version=151.0.7922.34
 archive_sha=ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
@@ -43,7 +47,7 @@ sudo -n unzip -q "$root/staging/chrome.zip" -d "$root/staging"
 sudo -n mv -T "$root/staging/chrome-linux64" "$root/chrome-$version"
 printf '%s  %s\n' "$browser_sha" "$browser" | sha256sum --check --status
 invalid="$(find "$root/chrome-$version" \( \! \( -type f -o -type d \) -o ! -uid 0 -o -perm /6022 \) -print)"
-[[ -z "$invalid" && -x "$browser" ]]
+[[ -z "$invalid" && -x "$browser" ]] || die 'The pinned Chrome tree is not immutable'
 sudo -n apparmor_parser --add "$profile"
 loaded=true
 
@@ -51,7 +55,7 @@ sudo -n useradd --home-dir "$work/home" --create-home --shell /usr/sbin/nologin 
 account_created=true
 uid="$(id -u "$account")"
 gid="$(id -g "$account")"
-[[ "$uid" -gt 0 ]]
+[[ "$uid" -gt 0 ]] || die 'The fixture account is root'
 if sudo -n -u "$account" sudo -n -l >/dev/null 2>&1; then
   echo 'Fixture account unexpectedly has sudo authorization' >&2
   exit 1
@@ -66,7 +70,7 @@ sudo -n chmod -R go-w "$root/rust"
 # The candidate is materialized after provisioning. No checkout credential,
 # Git metadata, workflow token or runner environment is supplied to its code.
 git fetch --no-tags https://github.com/BestNathan/nession.git refs/pull/5397/head
-[[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]]
+[[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]] || die 'PR head changed after validation'
 mkdir "$work/source"
 git archive --format=tar "$candidate" | tar -xf - -C "$work/source"
 sudo -n -u "$account" mkdir "$work/home/tmp"

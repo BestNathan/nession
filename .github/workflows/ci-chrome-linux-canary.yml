@@ -43,9 +43,9 @@ jobs:
           CANDIDATE_SHA: ${{ inputs.candidate_sha }}
         run: |
           set -euo pipefail
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 ]]
-          [[ "$POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$POLICY_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$POLICY_SHA" ]]
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 ]] || exit 1
+          [[ "$POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          [[ "$POLICY_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$POLICY_SHA" ]] || exit 1
           gh api repos/BestNathan/nession/pulls/5397 | jq -e --arg sha "$CANDIDATE_SHA" '
             .state == "open" and .base.ref == "main" and
             .base.repo.full_name == "BestNathan/nession" and
