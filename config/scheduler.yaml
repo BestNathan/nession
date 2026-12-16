@@ -6,8 +6,8 @@ revision: 0
 maintenance_lock: false
 environment: scheduler-aws
 aws:
-  account_id: ""
-  region: ""
+  account_id: "446205069927"
+  region: "ap-southeast-2"
   schedule_group: nession-scheduler
   name_prefix: nession-
   dispatcher_function: nession-github-dispatcher
