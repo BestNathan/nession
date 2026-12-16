@@ -3,10 +3,34 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use nession_coding_agent::{
-    Activity, Availability, CapabilityMode, CodingAgentService, Completeness, ConversationRef,
-    ConversationSummary, HistoryQuery, HistoryScope, HistorySnapshot, Operation, Provider,
-    ProviderCapability, ProviderDescriptor, Refusal, SessionRef,
+    Activity, CancelOutcome, CancelTarget, CodingAgentService, Completeness, ConversationRef,
+    ConversationSummary, Discovery, EnterOutcome, EnterTarget, ExitOutcome, GuardedRuntime,
+    HistoryQuery, HistoryScope, HistoryScopeResolver, HistorySelector, HistorySnapshot,
+    MessageSnapshot, Provider, ProviderDescriptor, Refusal, SessionRef, SubmitOutcome,
 };
+
+struct FixtureScopes;
+
+#[async_trait]
+impl HistoryScopeResolver for FixtureScopes {
+    async fn resolve(
+        &self,
+        agent_id: &str,
+        provider_id: &str,
+        selector: HistorySelector<'_>,
+    ) -> Result<HistoryScope, Refusal> {
+        match selector {
+            HistorySelector::Default | HistorySelector::Explicit("fixture-home") => {}
+            HistorySelector::Session(session) if session.session == "work" => {}
+            HistorySelector::Session(_) => return Err(Refusal::Conflict),
+            HistorySelector::Explicit(_) => return Err(Refusal::Forbidden),
+        }
+        Ok(HistoryScope {
+            agent_id: agent_id.into(),
+            ..history_scope(provider_id)
+        })
+    }
+}
 
 struct HistoryProvider {
     id: &'static str,
@@ -20,14 +44,6 @@ impl Provider for HistoryProvider {
         ProviderDescriptor {
             provider_id: self.id.into(),
             display_name: self.id.into(),
-            detected_version: None,
-            availability: Availability::Available,
-            capabilities: vec![ProviderCapability {
-                operation: Operation::Conversations,
-                mode: CapabilityMode::Native,
-                availability: Availability::Available,
-                reason: None,
-            }],
         }
     }
 
@@ -41,6 +57,35 @@ impl Provider for HistoryProvider {
             completeness: Completeness::Partial,
             items: self.rows.clone(),
         })
+    }
+
+    async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        match target.mode {
+            nession_coding_agent::EnterMode::New => Err(Refusal::Unavailable),
+            nession_coding_agent::EnterMode::Resume { .. } => Err(Refusal::Unsupported),
+        }
+    }
+
+    async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+        SubmitOutcome::RefusedBeforeSend {
+            reason: Refusal::Unsupported,
+        }
+    }
+
+    async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+        Err(Refusal::Unsupported)
     }
 }
 
@@ -84,8 +129,12 @@ async fn routes_by_provider_and_pages_inactive_history_in_stable_reverse_order()
         generation: "one".into(),
         rows: vec![],
     });
-    let service =
-        CodingAgentService::new("owner", [first.clone() as Arc<dyn Provider>, other]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [first.clone() as Arc<dyn Provider>, other],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
 
     assert_eq!(
         service
@@ -98,6 +147,81 @@ async fn routes_by_provider_and_pages_inactive_history_in_stable_reverse_order()
             )
             .await,
         Err(Refusal::Unsupported),
+    );
+
+    use nession_coding_agent::{EnterMode, MutationAuthority};
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let authority = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "one",
+    };
+    let mut enter = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "one".into(),
+        provider_id: "first".into(),
+        mode: EnterMode::Resume {
+            conversation_ref: conversation("a", None).conversation_ref,
+        },
+    };
+    assert_eq!(
+        service.enter(&authority, &enter, "resume").await,
+        Err(Refusal::Unsupported)
+    );
+    enter.mode = EnterMode::New;
+    assert_eq!(
+        service.enter(&authority, &enter, "new").await,
+        Err(Refusal::Unavailable)
+    );
+    assert_eq!(
+        service.status(&session, Some("missing")).await,
+        Err(Refusal::NotFound)
+    );
+    assert_eq!(service.status(&session, None).await.unwrap().len(), 2);
+    let listed = service.providers("owner").unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|p| p.provider_id.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "other"]
+    );
+
+    for selector in [
+        HistorySelector::Default,
+        HistorySelector::Session(&session),
+        HistorySelector::Explicit("fixture-home"),
+    ] {
+        assert_eq!(
+            service
+                .resolve_history_scope("owner", "first", selector)
+                .await
+                .unwrap(),
+            history_scope("first"),
+        );
+    }
+    let ambiguous = SessionRef {
+        session: "ambiguous".into(),
+        ..session.clone()
+    };
+    assert_eq!(
+        service
+            .resolve_history_scope("owner", "first", HistorySelector::Session(&ambiguous))
+            .await,
+        Err(Refusal::Conflict),
+    );
+    assert_eq!(
+        service
+            .resolve_history_scope(
+                "owner",
+                "first",
+                HistorySelector::Explicit("/untrusted/home")
+            )
+            .await,
+        Err(Refusal::Forbidden),
     );
 
     let mut query = HistoryQuery {
@@ -146,13 +270,14 @@ fn refuses_duplicate_provider_identity() {
         }) as Arc<dyn Provider>
     };
     assert!(matches!(
-        CodingAgentService::new("owner", [fixture(), fixture()]),
+        CodingAgentService::new("owner", [fixture(), fixture()], Arc::new(FixtureScopes)),
         Err(Refusal::Conflict),
     ));
 }
 
 struct RuntimeProvider {
-    available: std::sync::atomic::AtomicBool,
+    observable: std::sync::atomic::AtomicBool,
+    ambiguous: bool,
     observation: nession_coding_agent::RuntimeObservation,
     submits: std::sync::atomic::AtomicUsize,
 }
@@ -163,35 +288,23 @@ impl Provider for RuntimeProvider {
         ProviderDescriptor {
             provider_id: "runtime".into(),
             display_name: "Fixture".into(),
-            detected_version: None,
-            availability: if self.available.load(std::sync::atomic::Ordering::SeqCst) {
-                Availability::Available
-            } else {
-                Availability::Unavailable
-            },
-            capabilities: [Operation::Status, Operation::Submit]
-                .into_iter()
-                .map(|operation| ProviderCapability {
-                    operation,
-                    mode: CapabilityMode::TerminalEmulated,
-                    availability: Availability::Available,
-                    reason: None,
-                })
-                .collect(),
         }
     }
 
     async fn status(&self, _: &SessionRef) -> Result<nession_coding_agent::Discovery, Refusal> {
-        Ok(nession_coding_agent::Discovery::Present {
+        if !self.observable.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Refusal::Unavailable);
+        }
+        if self.ambiguous {
+            let mut replaced = self.observation.clone();
+            replaced.runtime_ref.runtime_instance_id = "another-process".into();
+            return Ok(Discovery::Ambiguous {
+                observations: vec![self.observation.clone(), replaced],
+            });
+        }
+        Ok(Discovery::Present {
             observation: Box::new(self.observation.clone()),
         })
-    }
-
-    async fn validate_submission(
-        &self,
-        _: &nession_coding_agent::GuardedRuntime,
-    ) -> Result<(), Refusal> {
-        Ok(())
     }
 
     async fn submit(
@@ -202,6 +315,26 @@ impl Provider for RuntimeProvider {
         self.submits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         nession_coding_agent::SubmitOutcome::InputDispatched
+    }
+
+    async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+        Err(Refusal::Unsupported)
     }
 }
 
@@ -233,10 +366,16 @@ async fn fences_stale_targets_and_replays_the_original_delivery_without_a_second
             source: ObservationSource::TerminalFixture,
             freshness: Freshness::Current,
         },
-        available: true.into(),
+        observable: true.into(),
+        ambiguous: false,
         submits: 0.into(),
     });
-    let service = CodingAgentService::new("owner", [fixture.clone() as Arc<dyn Provider>]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [fixture.clone() as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
     let authority = MutationAuthority {
         caller: "principal",
         session: &session,
@@ -262,7 +401,7 @@ async fn fences_stale_targets_and_replays_the_original_delivery_without_a_second
         Ok(SubmitOutcome::InputDispatched)
     );
     fixture
-        .available
+        .observable
         .store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
         service
@@ -292,6 +431,7 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
     struct Port {
         observation: RuntimeObservation,
         clean: std::sync::atomic::AtomicBool,
+        competing_writer: std::sync::atomic::AtomicBool,
         writes: std::sync::Mutex<Vec<SessionInputAction>>,
     }
     #[async_trait]
@@ -310,7 +450,8 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
             _: &GuardedRuntime,
             actions: Vec<SessionInputAction>,
         ) -> SessionInputDelivery {
-            if !self.clean.load(std::sync::atomic::Ordering::SeqCst) {
+            use std::sync::atomic::Ordering;
+            if !self.clean.load(Ordering::SeqCst) || self.competing_writer.load(Ordering::SeqCst) {
                 return SessionInputDelivery::Refused;
             }
             self.writes.lock().unwrap().extend(actions);
@@ -343,6 +484,7 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
             freshness: Freshness::Current,
         },
         clean: false.into(),
+        competing_writer: true.into(),
         writes: Vec::new().into(),
     });
     let adapter = TerminalAdapter::new(port.clone(), vec![SessionInputKey::Enter]).unwrap();
@@ -354,6 +496,15 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
     );
     assert!(port.writes.lock().unwrap().is_empty());
     port.clean.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        adapter.submit(&target, "competing writer").await,
+        SubmitOutcome::RefusedBeforeSend {
+            reason: Refusal::Conflict
+        },
+    );
+    assert!(port.writes.lock().unwrap().is_empty());
+    port.competing_writer
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     let literal = r#"$(echo unexpanded); 'quotes'"#;
     assert_eq!(
         adapter.submit(&target, literal).await,
@@ -388,20 +539,18 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
 #[tokio::test]
 async fn message_paging_preserves_native_order_and_partial_completeness() {
     use nession_coding_agent::{
-        MessageBlock, MessageKind, MessageQuery, MessageRecord, MessageSnapshot, MessageTarget,
+        MessageBlock, MessageKind, MessageQuery, MessageRecord, MessageSnapshot,
     };
     struct Transcript;
     #[async_trait]
     impl Provider for Transcript {
         fn descriptor(&self) -> ProviderDescriptor {
-            let mut descriptor = HistoryProvider {
+            HistoryProvider {
                 id: "first",
                 generation: "one".into(),
                 rows: vec![],
             }
-            .descriptor();
-            descriptor.capabilities[0].operation = Operation::Messages;
-            descriptor
+            .descriptor()
         }
 
         async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
@@ -422,13 +571,41 @@ async fn message_paging_preserves_native_order_and_partial_completeness() {
                 completeness: Completeness::Partial,
             })
         }
+
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
     }
-    let service =
-        CodingAgentService::new("owner", [Arc::new(Transcript) as Arc<dyn Provider>]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [Arc::new(Transcript) as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
     let mut query = MessageQuery {
-        target: MessageTarget::Conversation {
-            conversation_ref: conversation("thread", None).conversation_ref,
-        },
+        conversation_ref: conversation("thread", None).conversation_ref,
         cursor: None,
         limit: Some(1),
     };
@@ -439,6 +616,10 @@ async fn message_paging_preserves_native_order_and_partial_completeness() {
     let second = service.messages(&query).await.unwrap();
     assert_eq!(second.items[0].message_id, "first-lexically");
     assert!(second.next_cursor.is_none());
+    query.conversation_ref.provider_conversation_id = "different-native-id".into();
+    assert_eq!(service.messages(&query).await, Err(Refusal::BackendError));
+    query.conversation_ref.scope.storage_scope_id = "unauthorized".into();
+    assert_eq!(service.messages(&query).await, Err(Refusal::Forbidden));
 }
 
 #[tokio::test]
@@ -448,23 +629,52 @@ async fn enter_refuses_a_foreign_resume_target_before_provider_dispatch() {
     #[async_trait]
     impl Provider for Launch {
         fn descriptor(&self) -> ProviderDescriptor {
-            let mut descriptor = HistoryProvider {
+            HistoryProvider {
                 id: "first",
                 generation: "one".into(),
                 rows: vec![],
             }
-            .descriptor();
-            descriptor.capabilities[0].operation = Operation::Enter;
-            descriptor
+            .descriptor()
         }
 
         async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
             self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(EnterOutcome::Pending)
         }
+
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
     }
     let launch = Arc::new(Launch(0.into()));
-    let service = CodingAgentService::new("owner", [launch.clone() as Arc<dyn Provider>]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [launch.clone() as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
     let session = SessionRef {
         agent_id: "owner".into(),
         session: "work".into(),
@@ -629,14 +839,30 @@ async fn a_dropped_submit_is_indeterminate_and_the_same_id_never_resends() {
             self.runtime.status(session).await
         }
 
-        async fn validate_submission(&self, target: &GuardedRuntime) -> Result<(), Refusal> {
-            self.runtime.validate_submission(target).await
-        }
-
         async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {
             self.runtime.submit(target, prompt).await;
             self.dispatched.notify_one();
             std::future::pending().await
+        }
+
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
         }
     }
 
@@ -667,12 +893,18 @@ async fn a_dropped_submit_is_indeterminate_and_the_same_id_never_resends() {
                 source: ObservationSource::TerminalFixture,
                 freshness: Freshness::Current,
             },
-            available: true.into(),
+            observable: true.into(),
+            ambiguous: false,
             submits: 0.into(),
         },
         dispatched: Notify::new(),
     });
-    let service = CodingAgentService::new("owner", [fixture.clone() as Arc<dyn Provider>]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [fixture.clone() as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
     let authority = MutationAuthority {
         caller: "principal",
         session: &session,
@@ -717,6 +949,77 @@ fn published_mcp_inventory_is_derived_from_the_common_argument_types() {
 }
 
 #[tokio::test]
+async fn addressed_runtime_must_be_idle_unambiguous_and_match_its_binding() {
+    use nession_coding_agent::{
+        Binding, Freshness, MutationAuthority, ObservationSource, ProcessPresence, RuntimeActivity,
+        RuntimeObservation, RuntimeRef,
+    };
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "one".into(),
+        runtime_instance_id: "process".into(),
+        provider_id: "runtime".into(),
+    };
+    let authority = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "one",
+    };
+    let mut exact = conversation("thread", None).conversation_ref;
+    exact.scope.provider_id = "runtime".into();
+    for (activity, ambiguous, binding) in [
+        (RuntimeActivity::Busy, false, Binding::Unbound),
+        (RuntimeActivity::Waiting, false, Binding::Unbound),
+        (RuntimeActivity::Idle, true, Binding::Unbound),
+        (
+            RuntimeActivity::Idle,
+            false,
+            Binding::Verified {
+                conversation_ref: exact.clone(),
+            },
+        ),
+    ] {
+        let fixture = Arc::new(RuntimeProvider {
+            observable: true.into(),
+            ambiguous,
+            submits: 0.into(),
+            observation: RuntimeObservation {
+                runtime_ref: runtime_ref.clone(),
+                process: ProcessPresence::Running,
+                activity,
+                waiting_reason: None,
+                native_turn_ref: None,
+                binding,
+                observed_at: Utc::now(),
+                source: ObservationSource::TerminalFixture,
+                freshness: Freshness::Current,
+            },
+        });
+        let service = CodingAgentService::new(
+            "owner",
+            [fixture.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+        )
+        .unwrap();
+        let target = GuardedRuntime {
+            runtime_ref: runtime_ref.clone(),
+            expected_conversation_ref: None,
+        };
+        assert_eq!(
+            service
+                .submit(&authority, &target, "submit", "literal")
+                .await,
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(fixture.submits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
 async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
     use nession_coding_agent::{
         Binding, Discovery, Freshness, GuardedRuntime, MutationAuthority, ObservationSource,
@@ -734,7 +1037,8 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
         provider_id: "runtime".into(),
     };
     let fixture = Arc::new(RuntimeProvider {
-        available: true.into(),
+        observable: true.into(),
+        ambiguous: false,
         submits: 0.into(),
         observation: RuntimeObservation {
             runtime_ref: runtime_ref.clone(),
@@ -748,7 +1052,12 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
             freshness: Freshness::Current,
         },
     });
-    let service = CodingAgentService::new("owner", [fixture.clone() as Arc<dyn Provider>]).unwrap();
+    let service = CodingAgentService::new(
+        "owner",
+        [fixture.clone() as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
     let observations = service.status(&session, Some("runtime")).await.unwrap();
     assert!(observations.iter().any(|(_, discovery)| matches!(
         discovery,

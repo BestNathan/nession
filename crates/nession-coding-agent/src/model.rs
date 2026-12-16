@@ -40,52 +40,6 @@ pub struct RuntimeRef {
     pub provider_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[derive(schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Operation {
-    Providers,
-    Status,
-    Enter,
-    Submit,
-    Cancel,
-    Exit,
-    Conversations,
-    Messages,
-}
-
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[derive(schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Availability {
-    Available,
-    Unavailable,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[derive(schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CapabilityMode {
-    Native,
-    TerminalEmulated,
-    Unsupported,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[derive(schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProviderCapability {
-    pub operation: Operation,
-    pub mode: CapabilityMode,
-    pub availability: Availability,
-    pub reason: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[derive(schemars::JsonSchema)]
@@ -93,9 +47,6 @@ pub struct ProviderCapability {
 pub struct ProviderDescriptor {
     pub provider_id: String,
     pub display_name: String,
-    pub detected_version: Option<String>,
-    pub availability: Availability,
-    pub capabilities: Vec<ProviderCapability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
@@ -289,15 +240,6 @@ pub enum SubmitOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[derive(schemars::JsonSchema)]
-#[serde(tag = "target_kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MessageTarget {
-    Conversation { conversation_ref: ConversationRef },
-    Runtime { runtime_ref: RuntimeRef },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
-#[derive(schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
     User,
@@ -346,7 +288,7 @@ pub struct MessageRecord {
 #[derive(schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessageQuery {
-    pub target: MessageTarget,
+    pub conversation_ref: ConversationRef,
     pub cursor: Option<String>,
     pub limit: Option<u16>,
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use nession_codex::{verifies_version, CodexProvider, Host, LaunchContext, Window};
+use nession_codex::{CodexProvider, Host, LaunchContext, Window};
 use nession_coding_agent::{EnterTarget, Provider, Refusal};
 use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
 use nession_tmux::ops::{NewWindow, PaneSummary};
@@ -22,15 +22,11 @@ fn window_marker(window: &Window) -> String {
     format!("{}:{}", window.id, window.pid)
 }
 
-pub(crate) async fn provider(tmux: Arc<SessionManager>) -> Arc<dyn Provider> {
-    let binary = probe_binary().await;
-    Arc::new(CodexProvider::new(
-        Arc::new(CodexSessionHost {
-            tmux,
-            binary: binary.clone(),
-        }),
-        binary.is_some(),
-    ))
+pub(crate) fn provider(tmux: Arc<SessionManager>) -> Arc<dyn Provider> {
+    Arc::new(CodexProvider::new(Arc::new(CodexSessionHost {
+        tmux,
+        binary: None,
+    })))
 }
 
 struct CodexSessionHost {
@@ -47,11 +43,6 @@ fn resolve_codex(path: &OsStr) -> Option<PathBuf> {
         let metadata = candidate.metadata().ok()?;
         (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(candidate)
     })
-}
-
-async fn probe_binary() -> Option<PathBuf> {
-    let binary = resolve_codex(&std::env::var_os("PATH")?)?;
-    verifies_version(&binary).await.then_some(binary)
 }
 
 fn window_of(pane: &PaneSummary) -> Option<Window> {
@@ -106,10 +97,11 @@ impl CodexSessionHost {
 #[async_trait]
 impl Host for CodexSessionHost {
     async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal> {
-        let binary = self.binary.clone().ok_or(Refusal::Unavailable)?;
-        if !verifies_version(&binary).await {
-            return Err(Refusal::Unavailable);
-        }
+        let binary = self
+            .binary
+            .clone()
+            .or_else(|| resolve_codex(&std::env::var_os("PATH")?))
+            .ok_or(Refusal::Unavailable)?;
         let sandbox = self
             .tmux
             .sandbox_context(&target.session.session)

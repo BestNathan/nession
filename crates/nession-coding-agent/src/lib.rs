@@ -11,6 +11,7 @@ mod service;
 pub mod tools;
 
 pub use endpoint::{dispatch_websocket, Endpoint};
+pub use history::{HistoryScopeResolver, HistorySelector};
 pub use model::*;
 pub use provider::{HistorySnapshot, MessageSnapshot, Provider};
 pub use service::{CodingAgentService, MutationAuthority};
