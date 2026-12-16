@@ -221,6 +221,53 @@ async function blurActive(page) {
   });
 }
 
+/** Replay panned zoom and the rectangle the old scale multiplication produced. */
+async function expectPannedZoomReveal(page, expect) {
+  const zoom = { offsetLeft: 4, offsetTop: 20, width: 346, height: 744, scale: 1.125 };
+  const composer = page.getByTestId('capsule-ghost-input');
+  const shell = page.locator('[data-app-viewport-environment]');
+  const shellBox = await shell.boundingBox();
+  if (!shellBox) throw new Error('App viewport shell must be laid out');
+
+  // Supply the old inflated rectangle at scale 1 so the same App path
+  // demonstrates what that geometry did to the focused control.
+  await setVisualViewport(page, {
+    ...zoom,
+    width: zoom.width * zoom.scale,
+    height: zoom.height * zoom.scale,
+    scale: 1,
+  });
+  await focusCapsuleComposer(page);
+  await expect.poll(() => viewportEnvironment(page)).toMatchObject({
+    editableFocus: true,
+    visibleLeft: 4, visibleTop: 20, visibleWidth: 386, visibleHeight: 824,
+    keyboard: 'closed',
+  });
+  const visibleBottom = shellBox.y + zoom.offsetTop + zoom.height;
+  const hidden = await composer.boundingBox();
+  expect(hidden.y + hidden.height).toBeGreaterThan(visibleBottom);
+  expect((await avoidanceState(page)).scrollTop).toBe(0);
+
+  await setVisualViewport(page, zoom);
+  await expect.poll(() => viewportEnvironment(page)).toMatchObject({
+    visibleLeft: 4, visibleTop: 20, visibleWidth: 346, visibleHeight: 744,
+    occludedLeft: 4, occludedTop: 20, occludedRight: 40, occludedBottom: 80,
+    keyboard: 'open',
+  });
+  await expect.poll(async () => (await avoidanceState(page)).scrollTop).toBeGreaterThan(0);
+  await expect(composer).toBeFocused();
+  const revealed = await composer.boundingBox();
+  expect(revealed.y).toBeGreaterThanOrEqual(shellBox.y + zoom.offsetTop);
+  expect(revealed.y + revealed.height).toBeLessThanOrEqual(visibleBottom - 8);
+  expect(revealed.x).toBeGreaterThanOrEqual(shellBox.x + zoom.offsetLeft);
+  expect(revealed.x + revealed.width).toBeLessThanOrEqual(shellBox.x + zoom.offsetLeft + zoom.width);
+
+  await blurActive(page);
+  await resetVisualViewport(page);
+  await expect.poll(async () => (await avoidanceState(page)).scrollTop).toBe(0);
+  await expect.poll(async () => (await viewportEnvironment(page)).visibleHeight).toBe(844);
+}
+
 module.exports = {
   installVisualViewportFixture,
   setKeyboardInset,
@@ -234,4 +281,5 @@ module.exports = {
   markTerminal,
   focusCapsuleComposer,
   blurActive,
+  expectPannedZoomReveal,
 };

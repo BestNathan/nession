@@ -139,10 +139,9 @@ export interface AppViewportInput {
  * Build one snapshot from raw readings.
  *
  * Coordinate space: `layoutBounds` comes from `getBoundingClientRect()`; the
- * visual viewport is expressed in layout-viewport coordinates as
- * `offset + size * scale` (identical at scale 1), then translated into the
- * shell-local space by subtracting the layout origin. A missing or degenerate
- * visual viewport yields `visibleBounds === layoutBounds`, zero occlusion and
+ * visual viewport's offsets and size are already CSS pixels, including under
+ * pinch zoom. Subtract the layout origin to translate into shell-local space.
+ * A missing or degenerate visual viewport yields `visibleBounds === layoutBounds`, zero occlusion and
  * `keyboard: 'closed'`; absence is never interpreted as an open keyboard.
  */
 export function computeAppViewportSnapshot(input: AppViewportInput): AppViewportSnapshot {
@@ -169,13 +168,10 @@ export function computeAppViewportSnapshot(input: AppViewportInput): AppViewport
     };
   }
 
-  const scale = Number.isFinite(visual.scale) && visual.scale > 0 ? visual.scale : 1;
   const left = finite(visual.offsetLeft) - layout.left;
   const top = finite(visual.offsetTop) - layout.top;
-  const width = nonNegative(visual.width) * scale;
-  const height = nonNegative(visual.height) * scale;
-  const right = left + width;
-  const bottom = top + height;
+  const right = left + nonNegative(visual.width);
+  const bottom = top + nonNegative(visual.height);
 
   const occludedEdges: AppOccludedEdges = {
     top: nonNegative(top),
