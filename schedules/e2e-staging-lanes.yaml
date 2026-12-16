@@ -1,0 +1,14 @@
+version: 1
+name: e2e-staging-lanes
+description: Periodic staging lanes E2E admission check on main
+enabled: false
+schedule:
+  cron: "23,53 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: e2e-staging-lanes.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

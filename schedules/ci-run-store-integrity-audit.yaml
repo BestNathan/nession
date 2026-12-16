@@ -1,0 +1,14 @@
+version: 1
+name: ci-run-store-integrity-audit
+description: Daily trusted-main Run Store integrity audit
+enabled: false
+schedule:
+  cron: "23 5 * * *"
+  timezone: UTC
+target:
+  type: repository_dispatch
+  workflow: ci-run-store-integrity-audit.yml
+  event_type: nession-run-store-integrity-audit
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

@@ -1,0 +1,14 @@
+version: 1
+name: ci-run-store-anchor
+description: Weekly signed Run Store checkpoint anchor on main
+enabled: false
+schedule:
+  cron: "17 5 * * 0"
+  timezone: UTC
+target:
+  type: repository_dispatch
+  workflow: ci-run-store-anchor.yml
+  event_type: nession-run-store-anchor
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

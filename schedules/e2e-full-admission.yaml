@@ -1,0 +1,16 @@
+version: 1
+name: e2e-full-admission
+description: Periodic Main E2E full regression admission check
+enabled: false
+schedule:
+  cron: "7,37 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: e2e-full-regression.yml
+  ref: main
+  inputs:
+    mode: admission
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

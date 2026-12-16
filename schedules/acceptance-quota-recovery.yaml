@@ -1,0 +1,14 @@
+version: 1
+name: acceptance-quota-recovery
+description: Periodic acceptance quota recovery sweep on main
+enabled: false
+schedule:
+  cron: "7,22,37,52 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: acceptance-quota-recovery.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

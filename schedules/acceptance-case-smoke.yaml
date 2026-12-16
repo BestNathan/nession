@@ -1,0 +1,14 @@
+version: 1
+name: acceptance-case-smoke
+description: Weekly representative infrastructure acceptance case smoke on main
+enabled: false
+schedule:
+  cron: "23 5 * * 1"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: acceptance-case-smoke.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

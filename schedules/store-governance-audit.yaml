@@ -1,0 +1,14 @@
+version: 1
+name: store-governance-audit
+description: Daily Run Store governance read-only audit on main
+enabled: false
+schedule:
+  cron: "43 3 * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: store-governance-audit.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

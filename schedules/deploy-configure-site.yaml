@@ -1,0 +1,18 @@
+version: 1
+name: deploy-configure-site
+description: Hourly read-only site configuration plan and drift audit
+enabled: false
+schedule:
+  cron: "17 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: deploy-configure-site.yml
+  ref: main
+  inputs:
+    action: plan
+    environment: staging
+    site: all
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

@@ -1,0 +1,14 @@
+version: 1
+name: store-agent-dispatch-reconcile
+description: Periodic Agent dispatch reconciliation on main
+enabled: false
+schedule:
+  cron: "17,47 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: store-agent-dispatch-reconcile.yml
+  ref: main
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2

@@ -1,0 +1,16 @@
+version: 1
+name: deploy-issue-environment
+description: Hourly scheduled Issue Environment cleanup and reconciliation
+enabled: false
+schedule:
+  cron: "37 * * * *"
+  timezone: UTC
+target:
+  type: workflow_dispatch
+  workflow: deploy-issue-environment.yml
+  ref: main
+  inputs:
+    action: reconcile
+delivery:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2
