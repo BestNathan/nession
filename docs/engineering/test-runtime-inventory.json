@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2141,
-    "references": 1339,
+    "entries": 2142,
+    "references": 1340,
     "unresolved": 0
   },
   "crates": [
@@ -1193,7 +1193,7 @@
       "file": "crates/nession-cli/src/update/snapshot.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 946
+      "line": 955
     },
     {
       "file": "crates/nession-cli/src/update/transaction.rs",
@@ -1206,6 +1206,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 193
+    },
+    {
+      "file": "crates/nession-cli/src/update/transaction/services/managed.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 392
     },
     {
       "file": "crates/nession-cli/src/update/transaction/services/manager_peer.rs",
@@ -13817,7 +13823,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/snapshot.rs",
-      "line": 964,
+      "line": 973,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13826,7 +13832,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/snapshot.rs",
-      "line": 969,
+      "line": 978,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13835,7 +13841,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/snapshot.rs",
-      "line": 1276,
+      "line": 1314,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13876,6 +13882,15 @@
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
       "reference": "let original_config = \"listen_address = \\\"127.0.0.1:19090\\\"\\n\";",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-cli/src/update/transaction/services/managed.rs",
+      "line": 398,
+      "kind": "fixed-tmp-path",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let directory = Path::new(\"/private/tmp/nession-test-runtime.abcdef-n5178-sc05/runtime\");",
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
