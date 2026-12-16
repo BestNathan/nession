@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "0a189fbed6e6403cb41410e0ba5a947d945246e018220607e0fe8933ba42a57e",
+  "run_id": 49715511829,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-05",
+  "criterion_text": "Native supervisor and ownership safety: uniquely proven systemd user / launchd instances (including supported custom state paths) are stopped/restored through the manager, with enablement unchanged, no unintended respawn or duplicate listener. Unsupported/ambiguous/missing-record-unprovable/foreign instances are refused before signals or mutation, with actual original processes intact; verified lost-record instance uses #5086 recovery. Native manager-specific assertions must be separately recorded; no mock-only Pass.",
+  "stage": "post-merge",
+  "target_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "contract_sha256": "069026e4eb4b7b680489aa397edee2ec6b5a113d09afdba82f2135bb4eace96f",
+  "case_revision": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "case_tree_sha": "2528f0787194bd56221a22bcd1d60aecb2acbbe2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T05:34:50.472Z",
+  "finished_at": "2026-12-16T05:43:48.190Z",
+  "duration_ms": 537718,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: SC-05 native systemd fail-closed refusal, commit-abort rollback, and committed upgrade passed in authorized disposable lane on linux/x64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 (systemd): legacy 1.4.2 managed Agent pid=20781 refused fail-closed with registration/enablement/binaries/tmux intact"
+        },
+        {
+          "type": "runtime",
+          "value": "linux/x64 (systemd): commit-abort rollback restored 1.4.6 (pid 26919 -> 27362) with registration/enablement/tmux intact"
+        },
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 96ec1c8bf2dda404dcd76c90be610a5359efb88d (systemd): committed 1.4.6 -> 1.4.7 (pid 27362 -> 27495), registration sha256=bfa672f16b79, enablement=enabled, tmux pane=20740 preserved"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 174585,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "macOS: AssertionError [ERR_ASSERTION]: error connecting to /private/tmp/nession-test-runtime.ixsTkj-n5178-sc05/tmux.sock (No such file or directory)\n\n\n1 !== 0\n\n    at tmux (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-05/verify.cjs:245:14)\n    at verify (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-05/verify.cjs:378:18)\n    at process.processTicksAndRejections (node:internal/process/task_queues:104:5)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Disposable native service-manager installer verification failed"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 506581,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49715511829,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "record_path": "runs/2026-12-16/49715511829-1/5178/SC-05.json",
+    "source_result_sha256": "2e27131288779285cc958fadf779dd840e5c5e420032cb78ef734d6ded187f19"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49715511829-1",
+    "sha256": "2e27131288779285cc958fadf779dd840e5c5e420032cb78ef734d6ded187f19",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e317b7bb844c6f7c3ad8d314edf426f0ac29df4580d9ace7c4dbc4b3fd010f74",
+  "run_id": 49715511829,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-02",
+  "criterion_text": "Real native isolated upgrade parity: for identical initial fixtures execute CLI v2→newer v2 and curl shell→same candidate with Agent only, Server only, both running and both stopped; actual binaries, preserved configuration/identity/credential fixture hashes, independent archive coverage, original running topology, serving release and no duplicate listener match. Original tmux session/pane process and sentinel output survive Agent restart and can be reattached. Services continue running during delayed download; no restart for same/lower target or --no-restart rejection. Native macOS and Linux where approved; report separately by platform.",
+  "stage": "post-merge",
+  "target_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "contract_sha256": "069026e4eb4b7b680489aa397edee2ec6b5a113d09afdba82f2135bb4eace96f",
+  "case_revision": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "case_tree_sha": "30f302aece5f8c50de1af49ac17b6dfe4a42e4ac",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T05:23:57.500Z",
+  "finished_at": "2026-12-16T05:24:21.907Z",
+  "duration_ms": 24405,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: SC-02 native CLI/shell upgrade parity passed across all 4 topologies, tmux continuity, delayed download, and --no-restart on linux/x64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 96ec1c8bf2dda404dcd76c90be610a5359efb88d: current=1.4.6, candidate=1.4.7 (CLI sha256 f8e52fe2ca40fbcaddff32b8300151d4e62c02c286d556371f566df89a7a6ff7, asset sha256 5b8c8da8907560f1d73d42c59ed3562f98a5894d036a4e9b5b75c85d0c2095f2)"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=stopped: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=agent-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=server-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=both: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "same-version no-op, CLI+shell --no-restart refusal, and live serving during delayed download verified"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 221180,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "macOS: AssertionError [ERR_ASSERTION]: candidate build failed:\ninfo: syncing channel updates for 1.96.0-x86_64-apple-darwin\ninfo: latest update on 2026-05-28 for version 1.96.0 (ac68faa20 2026-05-25)\ninfo: downloading 6 components\nerror: component download failed for rustfmt-x86_64-apple-darwin: partially downloaded file was kept for resumption, please try again: could not download file from 'https://static.rust-lang.org/dist/2026-05-28/rustfmt-1.96.0-x86_64-apple-darwin.tar.xz' to '/private/tmp/nession-test-runtime.KNlHKC-nession-acceptance/home/.rustup/downloads/665d8977139cca07d75d5b491dbfea086109d7605167bc5b1e83ce5b80de1068.partial': error downloading file: error sending request for url (https://static.rust-lang.org/dist/2026-05-28/rustfmt-1.96.0-x86_64-apple-darwin.tar.xz): client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known\n\n\n1 !== 0\n\n    at buildNextReleaseTarball (/Users/runner/work/nession/nession/workspace/e2e/acceptance/shared/installer-v2-fixture.cjs:104:10)\n    at verify (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-02/verify.cjs:185:23)\n    at Object.<anonymous> (/Users/runner/work/nession/nession/workspace/e2e/acceptance/cases/5178/SC-02/verify.cjs:219:1)\n    at Module._compile (node:internal/modules/cjs/loader:1941:14)\n    at Object..js (node:internal/modules/cjs/loader:2072:10)\n    at Module.load (node:internal/modules/cjs/loader:1663:32)\n    at Module._load (node:internal/modules/cjs/loader:1453:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)\n    at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:154:5)\n    at node:internal/main/run_main_module:33:47",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-02 native upgrade parity verification failed"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 16610,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49715511829,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "record_path": "runs/2026-12-16/49715511829-1/5178/SC-02.json",
+    "source_result_sha256": "df2605280e9f38f5b4abb11e99b3861b90389c968972bdf7bac78b46f0148a68"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49715511829-1",
+    "sha256": "df2605280e9f38f5b4abb11e99b3861b90389c968972bdf7bac78b46f0148a68",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "durability": "time-limited; object archival not configured"
+  }
+}

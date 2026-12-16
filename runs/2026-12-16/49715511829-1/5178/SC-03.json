@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "f2bbcf4666b9cc53fc3b06bb049546df7505b2470998f4edad1811cbc669dbb0",
+  "run_id": 49715511829,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-03",
+  "criterion_text": "Legacy bridge: real published pre-v2 1.3.0/1.4.2 fixture and an older no-token fixture can use updated official shell to a verified v2 candidate without manual stop for proven direct-running services; old mutating installer never invoked, only one asset transfer, actual Current/config/identity and old archive verified. Old direct CLI limitation documented; unknown/tampered target or unresolved journal is fail-closed. Verify on Linux published fixture; macOS native readback tracked separately where supported.",
+  "stage": "post-merge",
+  "target_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "contract_sha256": "069026e4eb4b7b680489aa397edee2ec6b5a113d09afdba82f2135bb4eace96f",
+  "case_revision": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+  "case_tree_sha": "e03944a0958e8a592d391e7cad6262e781a4a4fb",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T04:17:41.626Z",
+  "finished_at": "2026-12-16T04:18:35.498Z",
+  "duration_ms": 53872,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Published stopped bridges and active safety verified; a live historical startup with proven replay inputs is still required",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 96ec1c8bf2dda404dcd76c90be610a5359efb88d; candidate CLI sha256 c38fbc6054d3c0a34b0f5d46d7004cc292e71a699245661cbd11b19be70f7e3c; asset sha256 db3a64f33bb413789fc925a40cbea7d5515c7353b75325a73a8998817c290a36"
+        },
+        {
+          "type": "runtime",
+          "value": "published 1.4.2 (v1, CLI sha256 361868692fd7a4f1d6616bad7f7f995f0715516f57d0a3a54edfd749b018e4d4) stopped bridge committed with one GET; archive and Current digests match; config, identity and credential retained; bad checksum and unknown journal refused; active legacy Agent refused with its original PID and listener intact"
+        },
+        {
+          "type": "runtime",
+          "value": "published 1.0.1 (no-token, CLI sha256 f541e799b75a3d44a9aa731b3fea3d469e7dc09c5e926fd0b1e5d2b8f42cca54) stopped bridge committed with one GET; archive and Current digests match; config, identity and credential retained; bad checksum and unknown journal refused"
+        }
+      ],
+      "duration_ms": 48002,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49715511829,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "96ec1c8bf2dda404dcd76c90be610a5359efb88d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "record_path": "runs/2026-12-16/49715511829-1/5178/SC-03.json",
+    "source_result_sha256": "7b609a578ac44c9c24e0e83955571d8cd7d26ba5d187cb8aa020d863e4d29751"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49715511829-1",
+    "sha256": "7b609a578ac44c9c24e0e83955571d8cd7d26ba5d187cb8aa020d863e4d29751",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49715511829",
+    "durability": "time-limited; object archival not configured"
+  }
+}
