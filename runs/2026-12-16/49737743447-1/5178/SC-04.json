@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "d0828c6cb0dd6dda7ed6135e6bad9f1cc547af1aab81fcacdd0f23d2092ae03f",
+  "run_id": 49737743447,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-04",
+  "criterion_text": "Real recovery and contention: inject download/verify/stop/snapshot/publish/start/readiness failures, cancellation and hard-kill at persisted transition boundaries, including partially stopped or started roles, then invoke recovery repeatedly. Assert old healthy topology and data when safe to roll back, candidate healthy commit when safely reconciled, or explicit recovery-blocked with retained preimages when rollback not proven. No mixed release reported healthy, duplicate listener, lost tmux or foreign signal; concurrent start/stop/update cannot bypass barrier or deadlock; rollback failure stays visible. Use native isolated process fixtures and deterministic injection, never production state.",
+  "stage": "post-merge",
+  "target_sha": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+  "contract_sha256": "72c97f474898c6a850dc8beec10d4862cd6d6f68d66b4cda99240a5aba0d78ea",
+  "case_revision": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+  "case_tree_sha": "aa9871ed6c7706c53bbd5162335357ea835dad19",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Error",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T08:05:47.544Z",
+  "finished_at": "2026-12-16T08:15:57.869Z",
+  "duration_ms": 610327,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: SC-04 native recovery, fault/abort rollback, recovery-blocked retention, and contention passed on linux/x64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 8b96932ce5e6841b23e6d299d57074662416cf0f: current=1.4.6, candidate=1.4.7 (CLI sha256 95f0aa59dfb3c3bb7e397dc2fcbc0fd14456f2b70e65bbd6bf7a0e1cdd8c76bf)"
+        },
+        {
+          "type": "runtime",
+          "value": "fault + hard-kill rollback verified across staging, snapshot-config, service-stopped, binary-swap, commit with restored old release, hashes, and tmux pane"
+        },
+        {
+          "type": "runtime",
+          "value": "post-activation service-ready abort reconciled cleanly without mixed release or tmux loss"
+        },
+        {
+          "type": "runtime",
+          "value": "unknown-journal recovery-blocked retention and concurrent upgrade contention verified without deadlock"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 292143,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Error",
+      "summary": "macOS: verifier timed out",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 600242,
+      "infrastructure_error": "timeout"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49737743447,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49737743447",
+    "record_path": "runs/2026-12-16/49737743447-1/5178/SC-04.json",
+    "source_result_sha256": "b3d37e93fc52df2d9b56d4b60fd1111d64d452d66e6db65454b68d20089ae7cb"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49737743447-1",
+    "sha256": "b3d37e93fc52df2d9b56d4b60fd1111d64d452d66e6db65454b68d20089ae7cb",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49737743447",
+    "durability": "time-limited; object archival not configured"
+  }
+}

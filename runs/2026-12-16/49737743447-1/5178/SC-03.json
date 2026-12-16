@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "ea70abd4e54f92a40dbee79b6a0b15ad5df85f19d1f2e0446f5bba25c73a328e",
+  "run_id": 49737743447,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-03",
+  "criterion_text": "V2 compatibility floor and unsupported-legacy safe refusal (Owner scope update 2026-12-16): pre-v2 installations (v1-only token and no-token CLIs lacking `nession-install-handoff-v2`) are refused fail-closed (`outcome=unchanged result=failed`) by the official shell/target handoff with zero destructive mutation (original binaries, config, identity, credentials intact; no archive or journal created; old mutating installer never invoked; single asset transfer). Tampered target checksum and unknown/unresolved journal fail closed (`recovery-blocked`, journal preserved). Fresh V2 bootstrap installation remains supported. Compatibility floor and clean-reinstall guidance are documented; verify via isolated Linux Case.",
+  "stage": "post-merge",
+  "target_sha": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+  "contract_sha256": "72c97f474898c6a850dc8beec10d4862cd6d6f68d66b4cda99240a5aba0d78ea",
+  "case_revision": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+  "case_tree_sha": "3b23ab5209fa731fb2beec6ae0fbb31b01d48410",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T06:54:04.869Z",
+  "finished_at": "2026-12-16T06:54:44.446Z",
+  "duration_ms": 39577,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "V2 compatibility floor enforced: pre-v2 v1-only and no-token fixtures refused fail-closed without mutation, tampered target and unknown journal refused, and fresh V2 bootstrap committed",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 8b96932ce5e6841b23e6d299d57074662416cf0f; candidate CLI sha256 410e026f0cd105ed2572b1f3af84edff8ae3598c29a349c1bf02cefe225830d1; asset sha256 f9843d766500094c8f0b8e574cbed80fbfcbf4c193605891f4bb88299902f1a1"
+        },
+        {
+          "type": "runtime",
+          "value": "pre-v2 1.4.2 (v1, CLI sha256 c5b9f71ba387a893e3530eba1777e36b318c0ba4dbf82f20a36b711859d2dc59) refused fail-closed at V2 floor with one GET; legacy mutator never invoked; binaries, config, identity and credential unchanged; bad checksum and unknown journal refused"
+        },
+        {
+          "type": "runtime",
+          "value": "pre-v2 1.0.1 (no-token, CLI sha256 def4c6c504bfdb68fd47f9da73a4483260837f82d8a43a7ac9e440ab560b26cc) refused fail-closed at V2 floor with one GET; legacy mutator never invoked; binaries, config, identity and credential unchanged; bad checksum and unknown journal refused"
+        },
+        {
+          "type": "runtime",
+          "value": "fresh V2 bootstrap committed 1.4.6 with one GET; all three binary digests match"
+        }
+      ],
+      "duration_ms": 33685,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49737743447,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "8b96932ce5e6841b23e6d299d57074662416cf0f",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49737743447",
+    "record_path": "runs/2026-12-16/49737743447-1/5178/SC-03.json",
+    "source_result_sha256": "6736887bf9c8d50e591358d5fda68463f7280b11dd622443ff4c6f2026586736"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49737743447-1",
+    "sha256": "6736887bf9c8d50e591358d5fda68463f7280b11dd622443ff4c6f2026586736",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49737743447",
+    "durability": "time-limited; object archival not configured"
+  }
+}
