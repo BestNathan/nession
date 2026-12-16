@@ -1632,3 +1632,10 @@
 - Categories: architecture, protocol, agent, session, ownership, integration
 - Reason: Record Codex native runtime discovery, managed control boundaries and independent rollout history
 - Source: https://github.com/BestNathan/nession/issues/5094
+
+## 2026-12-16T16:05:27Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the native hs-mac benchmark retirement and the independent official ACR replication paths
+- Source: https://github.com/BestNathan/nession/pull/5415
