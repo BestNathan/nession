@@ -128,7 +128,11 @@ export function verifyQualificationWorkloads(record, run, jobs, prefix) {
     qualificationDigest,executedIds:selected,jobs:observed.map(job=>job.id).sort((a,b)=>a-b),inlineRequired};
 }
 
-function qualify([root, preflightPath, observationPath, outputPath]) {
+function qualify(argv) {
+  const contractOnly = argv[0] === '--contract-only';
+  const [root, preflightPath, third, fourth] = contractOnly ? argv.slice(1) : argv;
+  const observationPath = contractOnly ? null : third;
+  const outputPath = contractOnly ? third : fourth;
   const env = process.env;
   const report = JSON.parse(fs.readFileSync(preflightPath,'utf8'));
   assert.deepEqual(report.blockers,[],'policy preflight has blockers');
@@ -146,14 +150,21 @@ function qualify([root, preflightPath, observationPath, outputPath]) {
   const registry=report.registryCommit!==undefined;
   const reference = planFromRevisions({...inputs,policySha:report.candidate.revision,
     ...(registry && {baselinePolicy:report.baseline.revision})});
-  const observation = JSON.parse(fs.readFileSync(observationPath,'utf8'));
-  assert.equal(typeof observation.outputs,'string','missing candidate outputs');
-  const integrity = verifyPlannerExercise(observation.plan,reference,readOutputs(observation.outputs),baseline);
+  let integrity;
+  if (contractOnly) {
+    const expectedOutputs = Object.fromEntries(
+      Object.entries(qualityJobOutputs(reference)).map(([k, v]) => [k, String(v)]));
+    integrity = verifyPlannerExercise(reference, reference, expectedOutputs, baseline);
+  } else {
+    const observation = JSON.parse(fs.readFileSync(observationPath,'utf8'));
+    assert.equal(typeof observation.outputs,'string','missing candidate outputs');
+    integrity = verifyPlannerExercise(observation.plan,reference,readOutputs(observation.outputs),baseline);
+  }
   const record = {schemaVersion:1,kind:'quality-planner-qualification',repository:inputs.repo,
     runId:inputs.runId,attempt:inputs.attempt,control:env.GITHUB_SHA,active:report.baseline.revision,
     candidate:report.candidate.revision,manifest:report.candidate.manifestDigest,base:inputs.base,
     source:inputs.head,registryCommit:report.registryCommit ?? null,...integrity,
-    workloadRequested:env.EXECUTE_GATES==='true',selectedIds:reference.selectedIds,matrix:reference.matrix,
+    workloadRequested:!contractOnly && env.EXECUTE_GATES==='true',selectedIds:reference.selectedIds,matrix:reference.matrix,
     inline:reference.inline};
   if (record.workloadRequested) {
     assert.ok(reference.matrix.include.every(entry=>supportedWorkloadRunners.has(entry.runsOn)),
