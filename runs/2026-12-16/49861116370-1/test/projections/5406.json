@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5406,
+  "run_id": 49861116370,
+  "run_attempt": 1,
+  "target_sha": "82e5dee902d3c06580dbc69d25da41be775f5878",
+  "plan_digest": "3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb",
+  "artifact_digest": "sha256:aaecfc78fd2fadaa02df8471e6a592d3888d7d3457557a44572519b6586930ea",
+  "ingest_run_id": 49863559113,
+  "ingest_attempt": 1,
+  "declaration_digest": "ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae",
+  "before_body_sha256": "b317928ba06f0757cecfa96e6a2898beb6123f7a8b6208861038c7e9ffe97b0c",
+  "body_sha256": "ffe35f7ead269d5d1ffae40572c04ba8f0476e8a559ee653532e79ce69799dd6",
+  "readback_body": "## Requirements: Icon-first Web sidebar\n\nImplement the reviewed icon-first revision of the #5379 prototype after #5385. The sidebar keeps Session names readable and gives secondary controls less visual weight.\n\n### Success Criteria\n\n- [ ] SC-01 Web shows named icon controls for search, creation, view and filters. Search opens on demand, and the rail Search shortcut reveals and focuses the same input. List, By Project and By Agent share query and selection across views.\n- [ ] SC-02 Web Session rows prioritize names, mark selection and unreachable Agents, and keep supporting information reachable through assistive text or existing details. Projects and Agents each have a compact icon, label, actions menu and separate disclosure. Existing creation, refresh and Project destination still work; compact Web actions retain 44px targets and drawer keyboard behavior.\n\n**SC → scenario.** SCN-02 for both criteria. Exact-head Chromium fixture at 1180/1024 and 390/375 exercises search, view and filter transitions, resource actions and rail/drawer focus. Playwright and visual fixture outputs provide execution evidence.\n\n### Interactive prototype\n\n- Decision: Required\n- Status: Published and browser-verified. Reuses the icon-first revision of the #5379 Web sidebar prototype.\n- Artifact: [Interactive prototype](https://bestnathan.github.io/nession/prototypes/web-sidebar-5379/index.html) · [Pinned source](https://github.com/BestNathan/nession/tree/fb174cce3394e776e161c6f10f055c8d73f88c1e/web-sidebar-5379) · [Pages readback](https://github.com/BestNathan/nession/actions/runs/49812358264)\n- Fidelity: Synthetic Sessions, Projects, Agents and Terminal. Desktop, narrow Web and resource actions were validated on the published prototype. Production proof is separate.\n\n### Knowledge Impact\n\n- Decision: Update\n- Related knowledge: Web Session-first navigation, reserved rail and explicit experience mode\n- Reason: Record the icon-first entry points and progressive disclosure in the current navigation article.\n- Owner and timing: Web owner after implementation is merged.\n- Evidence: #5379, #5385 and the published prototype.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n  SC-02:\n    when: pr\n    method: agent\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | - |\n| SC-02 | Pending | - |\n\n## E2E Verification\n\n### New\n\n- none: extend the existing sidebar and Project browser specs\n\n### Regression\n- sidebar-session-views\n- sidebar-session-first\n- sidebar-navigation-rail\n- fixture-visual\n- fixture-visual-web-compact\n- project-location-directory-picker\n- project-management\n- project-session-create\n- ui-contract-assertions\n- agent-process-discovery\n- ui-contract-web\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| agent-process-discovery | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| fixture-visual | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| fixture-visual-web-compact | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| project-location-directory-picker | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| project-management | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| project-session-create | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| sidebar-navigation-rail | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| sidebar-session-first | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| sidebar-session-views | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| ui-contract-assertions | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n| ui-contract-web | Regression | Error | run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370) |\n\n## Product alignment\n\n- [x] The Session remains the primary return-to-work destination.\n- [x] Compared with the Web interaction model and reserved rail contract.\n\n---\n\n**Status:** Approved\n\n",
+  "patch_updated_at": "2026-12-16T17:48:08Z",
+  "readback_updated_at": "2026-12-16T17:48:08Z",
+  "rows": [
+    {
+      "id": "agent-process-discovery",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "fixture-visual",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "fixture-visual-web-compact",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "project-location-directory-picker",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "project-management",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "project-session-create",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "sidebar-navigation-rail",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "sidebar-session-first",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "sidebar-session-views",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "ui-contract-assertions",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    },
+    {
+      "id": "ui-contract-web",
+      "result": "Error",
+      "evidence": "run 49861116370/1, SHA 82e5dee902d3c06580dbc69d25da41be775f5878, contract ad4640e6f23c77a5f8369cdcd90ec11f391b35141a7354086c3bb19506c13dae, plan 3a1ff6ae5bb16bb4c73b2aeffe4a57088a014f2c082ba398e28fedf9f1c69fdb, tests 0/0 (https://github.com/BestNathan/nession/actions/runs/49861116370)"
+    }
+  ]
+}
