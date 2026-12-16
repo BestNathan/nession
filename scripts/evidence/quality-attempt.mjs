@@ -217,6 +217,21 @@ function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical
 }
 
 const verifiedJobLists = new WeakMap();
+const verifiedQualityPlans = new WeakMap();
+
+function recordVerifiedPlan(jobs, run, identity, report) {
+  verifiedQualityPlans.set(jobs, {
+    repo: run.repository?.full_name,
+    runId: run.id,
+    attempt: run.run_attempt,
+    head: run.head_sha,
+    base: report.base,
+    policySha: identity.policySha,
+    digest: identity.digest,
+    flags: report.flags && typeof report.flags === 'object' ? { ...report.flags } : {},
+    selectedIds: Array.isArray(report.selectedIds) ? [...report.selectedIds] : [],
+  });
+}
 // GitHub clears a run's live pull_requests association after the PR head
 // advances or merges, while the merged PR stays associated with the run's
 // exact commit. Derive the reviewed historical locator from that immutable
@@ -331,6 +346,7 @@ function verifyMovedPrQualityAttempt(run, jobs, identity, pr, mapping, read, rea
           policySha: identity.policySha, runId: String(run.id), attempt: String(run.run_attempt),
           reportDigest: identity.digest};
         verifyCompletedAttempt({report, expected, run, jobs, artifacts});
+        recordVerifiedPlan(jobs, run, identity, report);
         return then(report.base === pr.base.sha || hasExactMergeBase(read, report.base, pr.base.sha),
           baseOnPr => {
             assert.ok(baseOnPr, 'moved Quality event base is outside the PR base');
@@ -490,11 +506,30 @@ async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact
   const verifier=only(jobs.filter(job=>job.id===receipt.verifierId),'merged Quality verifier');
   assert.ok(Date.parse(verifier.completed_at)<=Date.parse(pr.merged_at),
     'Quality attempt finished after the merge');
+  recordVerifiedPlan(jobs,run,identity,report);
   return [run.head_sha,pr.base.sha];
 }
 
+async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifact) {
+  const repo=run.repository.full_name;
+  const expected={repo,event:run.event,head:run.head_sha,base,policySha:identity.policySha,
+    runId:String(run.id),attempt:String(run.run_attempt),reportDigest:identity.digest};
+  let artifacts;
+  try {
+    artifacts=await read('actions/runs/'+run.id+'/artifacts?per_page=100');
+  } catch {
+    return;
+  }
+  if (!Array.isArray(artifacts?.artifacts)) return;
+  const artifact=verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
+    identity.scope,run,expected);
+  const report=await readArtifact(artifact,'quality-impact.json');
+  verifyCompletedAttempt({report,expected,run,jobs,artifacts});
+  recordVerifiedPlan(jobs,run,identity,report);
+}
+
 export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES,
-  {approveWorkflow,recoverMerged,recoverHistorical,readArtifact=readQualityArtifact}={}) {
+  {approveWorkflow,recoverMerged,recoverHistorical,verifyOpenPlan,readArtifact=readQualityArtifact}={}) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -515,8 +550,11 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
       : mappingMoved
         ? readMovedPrSources(run,identity,payload.jobs,read,readArtifact)
         : workflowSources(run);
-    return then(then(sources, revisions=>authenticatePolicy(expected,revisions,
-      (_,resource)=>read(resource),approveWorkflow)), () => {
+    return then(then(sources, revisions=>then(authenticatePolicy(expected,revisions,
+      (_,resource)=>read(resource),approveWorkflow), () =>
+      verifyOpenPlan && run.event==='pull_request' && mappingPresent && !mappingMoved &&
+        run.status==='completed' && run.conclusion==='success' && revisions.length===2
+        ? verifyOpenPlan(payload.jobs,identity,revisions[1]) : undefined)), () => {
       verifiedJobLists.set(payload.jobs,{repo,runId:run.id,attempt:run.run_attempt,head:run.head_sha,
         policySha:identity.policySha,digest:identity.digest});
       return payload;
@@ -552,7 +590,22 @@ export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifac
         (pr,source)=>recoverHistorical(jobs,identity,pr,source));
     },
     recoverHistorical,
+    verifyOpenPlan:(jobs,identity,base)=>verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifact),
   });
+}
+
+export function observedSealedQualityPlan(run,jobs) {
+  const identity = scopeIdentity(jobs);
+  if (!identity) return null;
+  const plan = verifiedQualityPlans.get(jobs);
+  if (!plan) return null;
+  assert.deepEqual(
+    {repo:plan.repo,runId:plan.runId,attempt:plan.attempt,head:plan.head,
+      policySha:plan.policySha,digest:plan.digest},
+    {repo:run.repository?.full_name,runId:run.id,attempt:run.run_attempt,
+      head:run.head_sha,policySha:identity.policySha,digest:identity.digest},
+    'Sealed Quality plan identity mismatch');
+  return plan;
 }
 
 export function observedAtomicGateJobs(run,jobs) {

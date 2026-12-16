@@ -887,7 +887,8 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
     }
     if (stage === 'pr' && result.result === 'Pass' &&
         requiresExactHeadRustQuality(contract.criteria.get(id)) &&
-        !validRustQualityReceipt(normalized.pr_rust_quality_receipt, normalized.target_ref)) {
+        !validRustQualityReceipt(normalized.pr_rust_quality_receipt, normalized.target_ref,
+          contract.criteria.get(id))) {
       throw new Error(id + ' Pass lacks authenticated exact-head Rust Quality receipt');
     }
   }
