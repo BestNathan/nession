@@ -15,6 +15,7 @@ GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/repository-health-gate.sh'
   'scripts/collect-repo-health.mjs'
+  'scripts/repository-health-applicability.mjs'
   'Cargo.toml'
   'Cargo.lock'
   'rust-toolchain'
@@ -31,6 +32,7 @@ GATE_INPUTS=(
   'scripts/check-coverage.sh'
   'scripts/filtered-test.sh'
   'scripts/rust-test-route.mjs'
+  'scripts/rust-test-target-runner.sh'
   'scripts/test-runtime.sh'
   'scripts/tmux-run-socket.sh'
 )

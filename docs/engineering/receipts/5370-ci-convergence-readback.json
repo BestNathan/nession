@@ -1,0 +1,110 @@
+{
+  "schema_version": 1,
+  "kind": "ci_convergence_readback",
+  "issue": 5370,
+  "repository": "BestNathan/nession",
+  "branch": "main",
+  "observed_at": "2026-12-16T04:40:00Z",
+  "observed_main_sha": "f7cc9e83436af5399c3ed5ede9ec2ffe0d6ea465",
+  "scope": "Point-in-time sanitized repository-owner readback of effective Main branch protection, ordered CI convergence merges, ordinary and CI-policy PR canaries, and #5364/#5363 supersession using authorized read-only GitHub APIs.",
+  "source_endpoints": [
+    "/repos/BestNathan/nession/branches/main",
+    "/repos/BestNathan/nession/branches/main/protection",
+    "/repos/BestNathan/nession/rules/branches/main"
+  ],
+  "configuration": {
+    "required_status_checks": {
+      "strict": true,
+      "contexts": [
+        "rust-check",
+        "web-check",
+        "nession/convergence-qualification"
+      ],
+      "checks": [
+        {
+          "context": "rust-check",
+          "app_id": 15368
+        },
+        {
+          "context": "web-check",
+          "app_id": 15368
+        },
+        {
+          "context": "nession/convergence-qualification",
+          "app_id": 15368
+        }
+      ]
+    },
+    "required_pull_request_reviews": {
+      "dismiss_stale_reviews": false,
+      "require_code_owner_reviews": false,
+      "require_last_push_approval": false,
+      "required_approving_review_count": 0
+    },
+    "enforce_admins": true,
+    "required_linear_history": false,
+    "allow_force_pushes": false,
+    "allow_deletions": false,
+    "restrictions": null
+  },
+  "rules": [],
+  "migration_sequence": {
+    "unprotected_merge_interval": false,
+    "admin_bypass_used": false,
+    "phase_1": {
+      "pr": 5371,
+      "head_sha": "ffe9439d664e178f6283bbf20c4e16ca23b7d5c3",
+      "merge_commit_sha": "e6f7b57a24b204e766b9f81cb44e2025ead957f4",
+      "merged_at": "2026-12-16T02:43:18Z",
+      "runs": {
+        "ci_quality_gate": 49703351866,
+        "acceptance_case_smoke": 49703351832,
+        "release_staging_convergence": 49703351761
+      }
+    },
+    "phase_2_ci_policy_canary": {
+      "pr": 5373,
+      "head_sha": "ec87bb67aab9250e3452b2f69ec3788c0f9cf751",
+      "merge_commit_sha": "23096a9300f2c1a2e116918ef98dbfa5a7413db2",
+      "merged_at": "2026-12-16T03:49:44Z",
+      "modified_policy_file": "scripts/ci/quality-lightweight.sh",
+      "second_heavy_ci_executed_gate_count": 0,
+      "runs": {
+        "ci_quality_gate": 49711774037,
+        "e2e_tests": 49711773990,
+        "acceptance_case_smoke": 49711773971,
+        "release_staging_convergence": 49711770134
+      }
+    },
+    "ordinary_pr_canary": {
+      "pr": 5358,
+      "issue": 5357,
+      "head_sha": "cd05a61799bd91ea397fe7b74090ee6bed5e4f96",
+      "merge_commit_sha": "f7cc9e83436af5399c3ed5ede9ec2ffe0d6ea465",
+      "merged_at": "2026-12-16T04:31:46Z",
+      "runs": {
+        "ci_quality_gate": 49717549397,
+        "e2e_tests": 49717549472,
+        "ci_pages": 49717549433,
+        "acceptance_case_smoke": 49717549434,
+        "release_staging_convergence": 49717546802,
+        "acceptance_orchestrator": 49717546944
+      }
+    }
+  },
+  "superseded_symptom_fix": {
+    "pr": 5364,
+    "issue": 5363,
+    "pr_state": "CLOSED",
+    "pr_merged": false,
+    "issue_state": "CLOSED",
+    "issue_state_reason": "not planned",
+    "pr_evidence_comment_id": 7759115395,
+    "issue_evidence_comment_id": 7759125117,
+    "reason": "Duplicate heavy quality_preflight workloads were retired in PR #5371 and unused workload subcommands were deleted in PR #5373 (which also added apt-get Acquire::Retries=3 to prepare)."
+  },
+  "notes": [
+    "Sanitized public configuration and immutable GitHub run/commit identifiers only; no credentials, tokens, or private data.",
+    "Branch protection remained strict: true and enforce_admins: true with identical required status checks throughout Phase 1, Phase 2, and ordinary PR canary verification."
+  ]
+}

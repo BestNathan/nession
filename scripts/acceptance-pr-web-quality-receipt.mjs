@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Trusted-main PR Acceptance proof boundary for explicitly required Web tests.
 // Model prose/test source is never evidence that a GitHub Quality Gate executed.
-import {observedAtomicGateJobs,readQualityAttemptJobs,readQualifiedQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {observedAtomicGateJobs,observedSealedQualityPlan,readQualityAttemptJobs,readQualifiedQualityAttemptJobs} from './evidence/quality-attempt.mjs';
 import {completeAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
 import {readSuite} from '../gates/lib/catalog.mjs';
@@ -68,11 +68,22 @@ function positiveInteger(value) {
 // atomic run lacking those Gates remains useful aggregate evidence only.
 const suiteRoot=fileURLToPath(new URL('../',import.meta.url));
 const webExecutionIds=['design-system-full','web-eslint','web-typecheck','web-test-unit','web-test-integration'];
+const INVENTORY_QUALITY_GATES = Object.freeze([
+  'run-store-inventory',
+  'test-isolation',
+  'test-isolation-selftest',
+  'websocket-route-inventory',
+]);
+const GATE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 function validAtomicExecution(receipt,ids) {
   return /^[a-f0-9]{64}$/.test(receipt.plan_digest ?? '') &&
     positiveInteger(receipt.verifier_job_id) && Array.isArray(receipt.gate_jobs) &&
     receipt.gate_jobs.length===ids.length &&
     ids.every(id=>receipt.gate_jobs.filter(g=>g.id===id && positiveInteger(g.jobId)).length===1);
+}
+function sameIdList(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    actual.every((id, index) => id === expected[index]);
 }
 function atomicObservation(run,payload) {
   try { return observedAtomicGateJobs(run,payload.jobs); }
@@ -95,14 +106,40 @@ export function validWebQualityReceipt(receipt, sha) {
     receipt.web_check_step === CHECK_STEP);
 }
 
-export function validRustQualityReceipt(receipt, sha) {
-  return Boolean(receipt && SHA.test(String(sha)) &&
-    ((receipt.kind === 'pr_rust_quality_execution_v1' && receipt.rust_gate_step === RUST_STEP) ||
-     (receipt.kind === 'pr_rust_quality_execution_v2' && validAtomicExecution(receipt,readSuite(suiteRoot,'quality-rust')))) &&
-    receipt.repository === REPO && receipt.workflow === WORKFLOW &&
-    receipt.head_sha === sha && receipt.result === 'success' &&
-    positiveInteger(receipt.run_id) && positiveInteger(receipt.run_attempt) &&
-    positiveInteger(receipt.rust_job_id));
+export function validRustQualityReceipt(receipt, sha, criterion = null) {
+  if (!receipt || !SHA.test(String(sha)) ||
+      receipt.repository !== REPO || receipt.workflow !== WORKFLOW ||
+      receipt.head_sha !== sha || receipt.result !== 'success' ||
+      !positiveInteger(receipt.run_id) || !positiveInteger(receipt.run_attempt) ||
+      !positiveInteger(receipt.rust_job_id)) {
+    return false;
+  }
+  const qualityRust = readSuite(suiteRoot, 'quality-rust');
+  if (receipt.kind === 'pr_rust_quality_execution_v1') {
+    return receipt.rust_gate_step === RUST_STEP;
+  }
+  if (receipt.kind === 'pr_rust_quality_execution_v2') {
+    return validAtomicExecution(receipt, qualityRust);
+  }
+  if (receipt.kind === 'pr_rust_affected_quality_execution_v1') {
+    if (!criterion || !requiresAffectedRustQuality(criterion)) return false;
+    if (!SHA.test(String(receipt.base_sha ?? '')) || !SHA.test(String(receipt.policy_sha ?? ''))) {
+      return false;
+    }
+    if (!Array.isArray(receipt.selected_ids) || !receipt.selected_ids.length ||
+        receipt.selected_ids.some(id => !GATE_ID.test(String(id))) ||
+        new Set(receipt.selected_ids).size !== receipt.selected_ids.length) {
+      return false;
+    }
+    if (!validAtomicExecution(receipt, receipt.selected_ids)) return false;
+    const expectedRust = receipt.selected_ids.filter(id => qualityRust.includes(id));
+    if (!expectedRust.length || !sameIdList(receipt.rust_selected_ids, expectedRust)) return false;
+    const expectedInventory = receipt.selected_ids.filter(id => INVENTORY_QUALITY_GATES.includes(id));
+    if (!sameIdList(receipt.inventory_selected_ids, expectedInventory)) return false;
+    if (requiresInventoryQuality(criterion) && !expectedInventory.length) return false;
+    return true;
+  }
+  return false;
 }
 
 function successfulJob(jobs, name, step, run, attempt) {
@@ -180,6 +217,25 @@ export function requiresExactHeadRustQuality(criterion) {
     /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(sentence) &&
     /\b(?:quality|coverage|ci|test|gate)\b/i.test(sentence) &&
     /\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|complete(?:s|d)?|execut(?:e|ed)|run(?:s|ning)?|green)\b/i.test(sentence));
+}
+
+export function requiresAffectedRustQuality(criterion) {
+  const text = String(criterion?.text ?? '');
+  return text.split(/(?<=[.!?])\s+/).some(sentence =>
+    /\brust\b/i.test(sentence) &&
+    /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(sentence) &&
+    /\b(?:quality|coverage|ci|test|gate)\b/i.test(sentence) &&
+    /\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|complete(?:s|d)?|execut(?:e|ed)|run(?:s|ning)?|green)\b/i.test(sentence) &&
+    /\b(?:all\s+affected|affected\s+(?:rust|inventory|quality))\b/i.test(sentence) &&
+    !/\b(?:full[- ]profile|quality-rust|all\s+rust\s+quality|rust\s+coverage)\b/i.test(sentence));
+}
+
+function requiresInventoryQuality(criterion) {
+  const text = String(criterion?.text ?? '');
+  return text.split(/(?<=[.!?])\s+/).some(sentence =>
+    /\brust\b/i.test(sentence) &&
+    /\binventory\b/i.test(sentence) &&
+    /\b(?:exact[- ]head|exact[- ]sha|pr[- ]head|head[- ]sha)\b/i.test(sentence));
 }
 
 export function requiresPrRustQualityEvidence(context) {
@@ -371,11 +427,35 @@ export function attestPrRustQuality(sha, runsPayload, jobsPayload) {
   const atomic=atomicObservation(run,jobsPayload);
   if (atomic) {
     if (atomic.reason) return {status:'pending',reason:atomic.reason};
-    const fields=atomicFields(atomic,readSuite(suiteRoot,'quality-rust'));
+    const qualityRust = readSuite(suiteRoot,'quality-rust');
+    const fields=atomicFields(atomic,qualityRust);
     const rust=successfulJob(jobsPayload.jobs,'rust-check','Confirm selected Rust Gate outcomes',run,run.run_attempt);
-    if (!fields || !rust.id) return {status:'pending',reason:'Required exact-head Rust Quality profile has not executed'};
-    return {status:'pass',receipt:{kind:'pr_rust_quality_execution_v2',repository:REPO,workflow:WORKFLOW,
-      head_sha:sha,result:'success',run_id:run.id,run_attempt:run.run_attempt,rust_job_id:rust.id,...fields}};
+    if (fields && rust.id) {
+      return {status:'pass',receipt:{kind:'pr_rust_quality_execution_v2',repository:REPO,workflow:WORKFLOW,
+        head_sha:sha,result:'success',run_id:run.id,run_attempt:run.run_attempt,rust_job_id:rust.id,...fields}};
+    }
+    if (rust.id) {
+      let sealed = null;
+      try { sealed = observedSealedQualityPlan(run, jobsPayload.jobs); }
+      catch { sealed = null; }
+      if (sealed && sealed.flags?.rust === true && sealed.digest === atomic.digest &&
+          Array.isArray(sealed.selectedIds) && sealed.selectedIds.length > 0 &&
+          new Set(sealed.selectedIds).size === sealed.selectedIds.length) {
+        const selectedFields = atomicFields(atomic, sealed.selectedIds);
+        const rustSelectedIds = sealed.selectedIds.filter(id => qualityRust.includes(id));
+        const inventorySelectedIds = sealed.selectedIds.filter(id => INVENTORY_QUALITY_GATES.includes(id));
+        if (selectedFields && selectedFields.gate_jobs.length === atomic.gates.length &&
+            rustSelectedIds.length > 0) {
+          return {status:'pass',receipt:{
+            kind:'pr_rust_affected_quality_execution_v1',repository:REPO,workflow:WORKFLOW,
+            head_sha:sha,base_sha:sealed.base,policy_sha:sealed.policySha,result:'success',
+            run_id:run.id,run_attempt:run.run_attempt,rust_job_id:rust.id,
+            selected_ids:[...sealed.selectedIds],rust_selected_ids:rustSelectedIds,
+            inventory_selected_ids:inventorySelectedIds,...selectedFields}};
+        }
+      }
+    }
+    return {status:'pending',reason:'Required exact-head Rust Quality profile has not executed'};
   }
   const rust = successfulJob(jobsPayload.jobs, 'rust-check', RUST_STEP,
     run, run.run_attempt);
@@ -450,25 +530,33 @@ export function enforcePrWebQuality(context, normalized) {
 
 export function enforcePrRustQuality(context, normalized) {
   if (context.stage !== 'pr') return normalized;
-  const required = new Set((context.criteria ?? [])
+  const requiredById = new Map((context.criteria ?? [])
     .filter(requiresExactHeadRustQuality)
-    .map(item => item.criterion));
-  if (!required.size) return normalized;
+    .map(item => [item.criterion, item]));
+  if (!requiredById.size) return normalized;
   const observation = context.pr_rust_quality;
-  const receipt = observation?.status === 'pass' &&
-    validRustQualityReceipt(observation.receipt, context.target_ref)
-    ? observation.receipt : null;
+  let acceptedReceipt = null;
   const criteria = normalized.criteria.map(item => {
-    if (!required.has(item.criterion) || item.result !== 'Pass') return item;
+    const criterion = requiredById.get(item.criterion);
+    if (!criterion || item.result !== 'Pass') return item;
+    const receipt = observation?.status === 'pass' &&
+      validRustQualityReceipt(observation.receipt, context.target_ref, criterion)
+      ? observation.receipt : null;
     if (!receipt) {
+      const reason = observation?.status === 'pass' &&
+        observation.receipt?.kind === 'pr_rust_affected_quality_execution_v1'
+        ? (requiresAffectedRustQuality(criterion)
+          ? 'sealed affected Rust/inventory Quality receipt does not satisfy criterion requirements'
+          : 'Required exact-head Rust Quality profile has not executed')
+        : String(observation?.reason ?? 'missing authenticated Quality Gate receipt');
       return {
         ...item, result: 'Pending',
-        summary: 'Required exact-HEAD Rust Quality execution not verified: ' +
-          String(observation?.reason ?? 'missing authenticated Quality Gate receipt').slice(0,240),
+        summary: 'Required exact-HEAD Rust Quality execution not verified: ' + reason.slice(0,240),
         evidence: [{ type: 'quality-gate', value: 'Pending: required Rust Quality job is not completed successfully at ' +
           context.target_ref }],
       };
     }
+    acceptedReceipt = receipt;
     return { ...item, evidence: [...item.evidence, {
       type: 'quality-gate',
       value: 'CI / Quality Gate run ' + receipt.run_id + '/' + receipt.run_attempt +
@@ -477,7 +565,7 @@ export function enforcePrRustQuality(context, normalized) {
   });
   return {
     ...normalized, criteria,
-    ...(receipt ? { pr_rust_quality_receipt: receipt } : {}),
+    ...(acceptedReceipt ? { pr_rust_quality_receipt: acceptedReceipt } : {}),
   };
 }
 
@@ -759,6 +847,80 @@ function selfTest() {
     rustProposal).criteria[0].result, 'Pending');
   assert.deepEqual(enforcePrRustQuality({ ...rustContext, stage: 'staging' }, rustProposal),
     rustProposal);
+
+  // Narrow affected-gate Rust + inventory receipt (#5368 SC-02 verbatim).
+  const affectedSc02 = {
+    criterion: 'SC-02',
+    text: 'Non-vanished procfs errors (`EACCES`, `EPERM`, `EIO`, `ErrorKind::PermissionDenied`) remain fail-closed (`Err`) preserving the underlying `std::io::Error`, and all affected Rust and inventory Quality Gates pass at PR HEAD.',
+  };
+  const fullProfileSc = {
+    criterion: 'SC-03',
+    text: 'All quality-rust Gates pass at PR HEAD.',
+  };
+  assert.equal(requiresExactHeadRustQuality(affectedSc02), true);
+  assert.equal(requiresAffectedRustQuality(affectedSc02), true);
+  assert.equal(requiresAffectedRustQuality(rustSc), false, 'full Rust coverage criterion must stay full-profile');
+  assert.equal(requiresAffectedRustQuality(fullProfileSc), false, 'explicit quality-rust criterion must stay full-profile');
+  const affectedReceipt = {
+    kind: 'pr_rust_affected_quality_execution_v1',
+    repository: REPO,
+    workflow: WORKFLOW,
+    head_sha: sha,
+    base_sha: other,
+    policy_sha: other,
+    result: 'success',
+    run_id: 42,
+    run_attempt: 2,
+    rust_job_id: 21,
+    plan_digest: 'c'.repeat(64),
+    verifier_job_id: 22,
+    selected_ids: ['rust-format', 'rust-clippy', 'rust-test-unit', 'test-isolation-selftest'],
+    rust_selected_ids: ['rust-format', 'rust-clippy', 'rust-test-unit'],
+    inventory_selected_ids: ['test-isolation-selftest'],
+    gate_jobs: [
+      { id: 'rust-format', jobId: 30, step: 2, durationSeconds: 1 },
+      { id: 'rust-clippy', jobId: 31, step: 2, durationSeconds: 1 },
+      { id: 'rust-test-unit', jobId: 32, step: 2, durationSeconds: 1 },
+      { id: 'test-isolation-selftest', jobId: 33, step: 2, durationSeconds: 1 },
+    ],
+  };
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha, affectedSc02), true);
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha), false, 'affected receipt without criterion must fail closed');
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha, rustSc), false, 'affected receipt must not satisfy full-profile criterion');
+  assert.equal(validRustQualityReceipt(affectedReceipt, sha, fullProfileSc), false, 'affected receipt must not satisfy quality-rust criterion');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, head_sha: other }, sha, affectedSc02), false, 'wrong head_sha rejected');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, base_sha: 'invalid' }, sha, affectedSc02), false, 'invalid base_sha rejected');
+  assert.equal(validRustQualityReceipt({ ...affectedReceipt, gate_jobs: affectedReceipt.gate_jobs.slice(0, 3) }, sha, affectedSc02), false, 'missing selected gate_job row rejected');
+  assert.equal(validRustQualityReceipt({
+    ...affectedReceipt,
+    selected_ids: ['rust-format', 'rust-clippy', 'rust-test-unit'],
+    inventory_selected_ids: [],
+    gate_jobs: affectedReceipt.gate_jobs.slice(0, 3),
+  }, sha, affectedSc02), false, 'missing inventory gate rejected when criterion requires inventory');
+  assert.equal(validRustQualityReceipt({
+    ...affectedReceipt,
+    rust_selected_ids: ['rust-format'],
+  }, sha, affectedSc02), false, 'forged rust_selected_ids subset rejected');
+  assert.equal(validRustQualityReceipt({
+    ...affectedReceipt,
+    plan_digest: 'not-a-digest',
+  }, sha, affectedSc02), false, 'forged plan_digest rejected');
+  // Enforcement: affected SC passes while sibling full-profile SC stays Pending.
+  const mixedEnforced = enforcePrRustQuality({
+    stage: 'pr',
+    target_ref: sha,
+    requirement_body: '',
+    criteria: [affectedSc02, { ...rustSc, criterion: 'SC-03' }],
+    pr_rust_quality: { status: 'pass', receipt: affectedReceipt },
+  }, {
+    criteria: [
+      { criterion: 'SC-02', result: 'Pass', evidence: [{ type: 'source', value: 'native.rs' }] },
+      { criterion: 'SC-03', result: 'Pass', evidence: [{ type: 'source', value: 'coverage' }] },
+    ],
+  });
+  assert.equal(mixedEnforced.criteria[0].result, 'Pass');
+  assert.equal(mixedEnforced.criteria[1].result, 'Pending');
+  assert.equal(mixedEnforced.pr_rust_quality_receipt?.kind, 'pr_rust_affected_quality_execution_v1');
 
   const body = 'Scenario mapping: SCN-01 Web integration fixtures; exact PR HEAD Quality/Web.';
   const executable = { criterion: 'SC-03', text: 'A deterministic integration test records bounded requests and checks navigation-away behavior.' };

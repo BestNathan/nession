@@ -11,9 +11,9 @@ repository_health_run() {
   inventory="$tmp/inventory.json"
   case "$key" in
     rust-test-*)
-      report="$tmp/output.txt"
-      NSESSION_RUST_TEST_INVENTORY="$inventory" "$@" 2>&1 | tee "$report"
-      rc=${PIPESTATUS[0]}
+      report="$tmp/rust-report"
+      mkdir -p "$report"
+      NSESSION_RUST_TEST_INVENTORY="$inventory" NSESSION_RUST_TEST_REPORT_DIR="$report" "$@" || rc=$?
       ;;
     rust-coverage)
       report="${NSESSION_COVERAGE_JSON:-$report}"

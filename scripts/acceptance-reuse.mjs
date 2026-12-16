@@ -60,8 +60,8 @@ export function proofCovers(proof, context, criterion, candidate) {
   // reused without the authenticated current and historical receipts.
   if (context.stage === 'pr' && requiresExactHeadRustQuality(criterion)) {
     if (context.pr_rust_quality?.status !== 'pass' ||
-        !validRustQualityReceipt(context.pr_rust_quality.receipt, context.target_ref) ||
-        !validRustQualityReceipt(result.pr_rust_quality_receipt, context.target_ref)) return false;
+        !validRustQualityReceipt(context.pr_rust_quality.receipt, context.target_ref, criterion) ||
+        !validRustQualityReceipt(result.pr_rust_quality_receipt, context.target_ref, criterion)) return false;
   }
   return Boolean(accepted && accepted.result === 'Pass');
 }

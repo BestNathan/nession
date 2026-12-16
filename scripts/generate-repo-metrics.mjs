@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { ancestor, execution, mergeHealth } from './collect-repo-health.mjs';
+import { aggregateObservedTests } from './repository-health-applicability.mjs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -395,10 +396,11 @@ function readSnapshot(path) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-function loadHealth(candidateFile, previousFile, sha) {
+function loadHealth(candidateFile, previousFile, sha, generatedAt, sourceRepo = process.cwd()) {
   const previous = readSnapshot(previousFile);
   const candidates = readSnapshot(candidateFile);
-  return mergeHealth(previous.schema_version === 3 ? previous.health : {}, candidates, sha);
+  const prevHealth = [3, 4].includes(previous.schema_version) ? previous.health : {};
+  return mergeHealth(prevHealth, candidates, sha, ancestor, { generatedAt, sourceRepo });
 }
 
 function protocolStats() {
@@ -426,40 +428,87 @@ function protocolStats() {
 }
 
 function sampleOf(health, key) { return health[key]?.sample ?? null; }
-function compatible(...samples) {
-  return samples.length > 0 && samples.every(s => s && s.source_sha === samples[0].source_sha);
-}
-function sumTests(...samples) {
-  return compatible(...samples) ? samples.reduce((n,s)=>n+s.value.total,0) : null;
-}
-function aggregateExecution(...samples) {
-  if (!compatible(...samples)) return {passed:null,failed:null,skipped:null,pass_rate:null};
-  const passed=samples.reduce((n,s)=>n+s.value.passed,0);
-  const failed=samples.reduce((n,s)=>n+s.value.failed,0);
-  const skipped=samples.reduce((n,s)=>n+s.value.skipped,0);
-  return {passed,failed,skipped,pass_rate:passed+failed?passed/(passed+failed):null};
-}
-function assembleRepository(source, health, protocols) {
-  const ru=sampleOf(health,'rust-test-unit'),ri=sampleOf(health,'rust-test-integration');
-  const wu=sampleOf(health,'web-test-unit'),wi=sampleOf(health,'web-test-integration');
-  const e=sampleOf(health,'e2e-playwright');
-  const tests={
-    unit:{total:sumTests(ru,wu),rust:ru?.value.total??null,web:wu?.value.total??null},
-    integration:{total:sumTests(ri,wi),rust:ri?.value.total??null,web:wi?.value.total??null},
-    e2e:{total:sumTests(e),playwright:e?.value.total??null},
-    total:sumTests(ru,wu,ri,wi,e)
+function executionOf(group) {
+  return {
+    passed: group.passed,
+    failed: group.failed,
+    skipped: group.skipped,
+    pass_rate: group.pass_rate,
   };
-  const missingCoverage={status:'unavailable',lines:{covered:null,total:null,rate:null}};
-  return {source,tests,execution:{unit:aggregateExecution(ru,wu),integration:aggregateExecution(ri,wi),
-    e2e:aggregateExecution(e)},coverage:{
-      rust:sampleOf(health,'rust-coverage')?.value??missingCoverage,
-      web:sampleOf(health,'web-coverage')?.value??missingCoverage
-    },protocols};
 }
-function healthTag(metrics,...keys) {
+function assembleRepository(source, health, protocols, sha = null) {
+  const ru = sampleOf(health, 'rust-test-unit');
+  const ri = sampleOf(health, 'rust-test-integration');
+  const wu = sampleOf(health, 'web-test-unit');
+  const wi = sampleOf(health, 'web-test-integration');
+  const e = sampleOf(health, 'e2e-playwright');
+  const observed = aggregateObservedTests(health);
+  const tests = {
+    unit: {
+      total: observed.unit.total,
+      known_subtotal: observed.unit.known_subtotal,
+      rust: ru?.value.total ?? null,
+      web: wu?.value.total ?? null,
+      status: observed.unit.status,
+      mixed_revision: observed.unit.mixed_revision,
+    },
+    integration: {
+      total: observed.integration.total,
+      known_subtotal: observed.integration.known_subtotal,
+      rust: ri?.value.total ?? null,
+      web: wi?.value.total ?? null,
+      status: observed.integration.status,
+      mixed_revision: observed.integration.mixed_revision,
+    },
+    e2e: {
+      total: observed.e2e.total,
+      playwright: e?.value.total ?? null,
+      status: observed.e2e.status,
+    },
+    total: observed.all.total,
+    observed,
+    inventory: {
+      status: 'unavailable',
+      reason: 'no_static_case_inventory',
+      source_sha: sha,
+    },
+  };
+  const missingCoverage = { status: 'unavailable', lines: { covered: null, total: null, rate: null } };
+  return {
+    source,
+    tests,
+    execution: {
+      unit: executionOf(observed.unit),
+      integration: executionOf(observed.integration),
+      e2e: executionOf(observed.e2e),
+    },
+    coverage: {
+      rust: sampleOf(health, 'rust-coverage')?.value ?? missingCoverage,
+      web: sampleOf(health, 'web-coverage')?.value ?? missingCoverage,
+    },
+    protocols,
+  };
+}
+function slotTag(slot) {
+  if (!slot) return '';
+  const app = slot.applicability?.state;
+  const overdue = slot.age?.overdue === true;
+  if (slot.status === 'unavailable' || app === 'unavailable') return ' · N/A';
+  const parts = [];
+  if (app && app !== 'current') parts.push(app);
+  else if (!app && slot.status === 'stale') parts.push('stale');
+  if (overdue) parts.push('overdue');
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}
+function healthTag(metrics, ...keys) {
   if (!metrics.health) return '';
-  const states=keys.map(k=>metrics.health[k]?.status??'unavailable');
-  return states.includes('unavailable')?' · N/A':states.includes('stale')?' · stale':'';
+  if (keys.length === 1) return slotTag(metrics.health[keys[0]]);
+  const slots = keys.map((k) => metrics.health[k]);
+  if (slots.some((s) => !s || s.status === 'unavailable')) return ' · partial';
+  if (slots.some((s) => s.age?.overdue === true)) return ' · overdue';
+  if (slots.some((s) => s.applicability?.state === 'changed')) return ' · changed';
+  if (slots.some((s) => s.applicability?.state === 'unknown')) return ' · unknown';
+  return '';
 }
 
 function formatNumber(value) {
@@ -548,8 +597,11 @@ function renderSvg(metrics, theme) {
     const slot = metrics.health?.[key];
     const sample = slot?.sample;
     const runId = Number.isSafeInteger(sample?.run_id) && sample.run_id > 0 ? sample.run_id : null;
+    const app = slot?.applicability?.state;
     const status = slot?.status ?? 'unavailable';
-    const suffix = status === 'fresh' ? '' : ` · ${status}`;
+    const stateLabel = status === 'unavailable' ? 'unavailable' : (app && app !== 'current' ? app : (status === 'fresh' ? '' : status));
+    const overdue = slot?.age?.overdue === true ? ' · overdue' : '';
+    const suffix = (stateLabel ? ` · ${stateLabel}` : '') + overdue;
     const text = xml(`${label}: ${runId ?? 'N/A'}${suffix}`);
     return runId
       ? `<a href="https://github.com/BestNathan/nession/actions/runs/${runId}" target="_blank">` +
@@ -563,6 +615,32 @@ function renderSvg(metrics, theme) {
         sourceLink(key, label, 86 + index * 270, 328 + rowIndex * 18)).join(''))
     .join('');
 
+  const obs = repository.tests.observed;
+  const obsAll = obs?.all;
+  const testsPrimary = obsAll
+    ? (obsAll.status === 'complete'
+      ? `${formatNumber(obsAll.total)} observed${obsAll.mixed_revision ? ' · mixed' : ''}`
+      : obsAll.status === 'partial'
+        ? `known ${formatNumber(obsAll.known_subtotal)} (${obsAll.measured_domains}/${obsAll.expected_domains})`
+        : 'N/A')
+    : `${formatNumber(repository.tests.total)} total`;
+  const groupCountText = (group, fallback) => {
+    if (!group) return formatNumber(fallback);
+    if (group.status === 'complete') return formatNumber(group.total);
+    if (group.status === 'partial') return `${formatNumber(group.known_subtotal)} (${group.measured_domains}/${group.expected_domains})`;
+    return 'N/A';
+  };
+  const groupPassText = (group, fallback) => {
+    if (!group) return formatPercent(fallback);
+    if (group.status === 'partial') return `N/A (${group.measured_domains}/${group.expected_domains})`;
+    return formatPercent(group.pass_rate);
+  };
+  const mixedHealthSuffix = (obs?.unit?.mixed_revision || obs?.integration?.mixed_revision) ? ' · mixed' : '';
+  const totalSkipped = [obs?.unit, obs?.integration, obs?.e2e]
+    .filter((g) => g?.status === 'complete' && Number.isSafeInteger(g.skipped))
+    .reduce((n, g) => n + g.skipped, 0);
+  const skippedSuffix = totalSkipped > 0 ? ` · ${formatNumber(totalSkipped)} skip` : '';
+
   const repositoryCards = [
     {
       label: 'Source',
@@ -570,26 +648,26 @@ function renderSvg(metrics, theme) {
       secondary: `${formatNumber(repository.source.files)} tracked files`,
     },
     {
-      label: 'Tests',
-      primary: `${formatNumber(repository.tests.total)} total`,
+      label: obs ? 'Latest Observed Tests' : 'Tests',
+      primary: testsPrimary,
       secondary:
-        `U ${formatNumber(repository.tests.unit.total)} · ` +
-        `I ${formatNumber(repository.tests.integration.total)} · ` +
-        `E2E ${formatNumber(repository.tests.e2e.total)}`,
+        `U ${groupCountText(obs?.unit, repository.tests.unit.total)} · ` +
+        `I ${groupCountText(obs?.integration, repository.tests.integration.total)} · ` +
+        `E2E ${groupCountText(obs?.e2e, repository.tests.e2e.total)}`,
       kind: 'accent',
     },
     {
       label: 'Coverage',
-      primary: `Rust ${formatPercent(repository.coverage.rust.lines.rate)}${healthTag(metrics,'rust-coverage')}`,
-      secondary: `Web ${formatPercent(repository.coverage.web.lines.rate)}${healthTag(metrics,'web-coverage')}`,
+      primary: `Rust ${formatPercent(repository.coverage.rust.lines.rate)}${healthTag(metrics, 'rust-coverage')}`,
+      secondary: `Web ${formatPercent(repository.coverage.web.lines.rate)}${healthTag(metrics, 'web-coverage')}`,
       kind: 'accent',
     },
     {
       label: 'Test Health',
       primary:
-        `U ${formatPercent(repository.execution.unit.pass_rate)} · ` +
-        `I ${formatPercent(repository.execution.integration.pass_rate)}${healthTag(metrics,'rust-test-unit','web-test-unit','rust-test-integration','web-test-integration')}`,
-      secondary: `E2E ${formatPercent(repository.execution.e2e.pass_rate)}${healthTag(metrics,'e2e-playwright')}`,
+        `U ${groupPassText(obs?.unit, repository.execution.unit.pass_rate)} · ` +
+        `I ${groupPassText(obs?.integration, repository.execution.integration.pass_rate)}${mixedHealthSuffix}`,
+      secondary: `E2E ${groupPassText(obs?.e2e, repository.execution.e2e.pass_rate)}${healthTag(metrics, 'e2e-playwright')}${skippedSuffix}`,
       kind: 'accent',
     },
     {
@@ -904,23 +982,40 @@ async function runSelfTest() {
 
   const missing=assembleRepository({loc:1,files:1},{},{units:{total:0}});
   assert.equal(missing.tests.total,null);
+  assert.equal(missing.tests.observed.all.status,'unavailable');
+  assert.equal(missing.tests.inventory.status,'unavailable');
   assert.equal(missing.execution.unit.pass_rate,null);
   assert.equal(missing.coverage.rust.lines.rate,null);
   assert.equal(formatNumber(null),'N/A');
-  const value={total:5,passed:4,failed:1,skipped:0,pass_rate:0.8};
-  const mixed=assembleRepository({},{
-    'rust-test-unit':{sample:{source_sha:'a',value}},
-    'web-test-unit':{sample:{source_sha:'b',value}}
-  },{});
-  assert.equal(mixed.tests.unit.total,null);
-  assert.equal(mixed.tests.unit.rust,5);
-  assert.equal(mixed.execution.unit.pass_rate,null);
-  const shaA='a'.repeat(40),shaB='b'.repeat(40);
-  const sampleFor=(key,source,measuredAt,runId,passed=10)=>({
+  const shaA='a'.repeat(40),shaB='b'.repeat(40),shaC='c'.repeat(40);
+  const sampleFor=(key,source,measuredAt,runId,passed=10,failed=0,skipped=0)=>({
     schema_version:1,repository:'BestNathan/nession',gate_id:key,scope:'full',source_sha:source,
-    run_id:runId,run_attempt:1,workflow_id:2,job_id:3,measured_at:measuredAt,outcome:'success',
-    completeness:'complete',report_digest:'d'.repeat(64),value:execution(passed,0,0),
+    run_id:runId,run_attempt:1,workflow_id:2,job_id:3,measured_at:measuredAt,
+    outcome:failed>0?'failure':'success',
+    completeness:'complete',report_digest:'d'.repeat(64),value:execution(passed,failed,skipped),
   });
+  // Mixed-revision incident fixture (SC-03): 4228 + 2127 = 6355 unit (100% pass),
+  // missing Rust integration -> partial known 9047 across 4/5, total/pass_rate null.
+  const mixed=assembleRepository({},{
+    'rust-test-unit':{sample:sampleFor('rust-test-unit',shaA,'2026-12-15T09:50:00Z',1,4228,0,0)},
+    'web-test-unit':{sample:sampleFor('web-test-unit',shaB,'2026-12-15T08:00:00Z',2,2127,0,0)},
+    'web-test-integration':{sample:sampleFor('web-test-integration',shaB,'2026-12-15T08:05:00Z',3,2132,0,0)},
+    'e2e-playwright':{sample:sampleFor('e2e-playwright',shaC,'2026-12-15T04:00:00Z',4,560,0,0)},
+  },{},shaB);
+  assert.equal(mixed.tests.unit.total,6355);
+  assert.equal(mixed.tests.unit.mixed_revision,true);
+  assert.equal(mixed.tests.unit.rust,4228);
+  assert.equal(mixed.tests.unit.web,2127);
+  assert.equal(mixed.execution.unit.pass_rate,1);
+  assert.equal(mixed.tests.integration.total,null);
+  assert.equal(mixed.tests.integration.known_subtotal,2132);
+  assert.equal(mixed.execution.integration.pass_rate,null);
+  assert.equal(mixed.tests.total,null);
+  assert.equal(mixed.tests.observed.all.status,'partial');
+  assert.equal(mixed.tests.observed.all.known_subtotal,9047);
+  assert.equal(mixed.tests.observed.all.measured_domains,4);
+  assert.equal(mixed.tests.observed.all.expected_domains,5);
+  assert.equal(mixed.tests.observed.all.mixed_revision,true);
   const attemptFor=(key,source,measuredAt,runId,outcome='success')=>({
     source_sha:source,workflow_id:2,run_id:runId,run_attempt:1,job_id:3,measured_at:measuredAt,outcome,
   });
@@ -929,12 +1024,13 @@ async function runSelfTest() {
     'web-test-unit':{sample:samples.web??null,latest_attempt:samples.webAttempt??null},
   });
   const candidateSnapshot=(sha,generatedAt,health)=>({
-    schema_version:3,health,repository_name:'BestNathan/nession',branch:'main',
+    schema_version:4,health,repository_name:'BestNathan/nession',branch:'main',
     commit_sha:sha,generated_at:generatedAt,
     repository:{source:{loc:12345,files:100},protocols:{units:{total:58,server:21,agent:29,other:8}}},
     efficiency:fixture.efficiency,
   });
   const isAB=(a,b)=>a===b||(a===shaA&&b===shaB);
+  // Migrate schema 3 previous snapshot -> schema 4 preserving authenticated samples.
   const previousSnapshot={
     schema_version:3,commit_sha:shaA,generated_at:'2026-12-15T00:00:00.000Z',
     health:snapshotHealthFor({
@@ -952,6 +1048,7 @@ async function runSelfTest() {
   };
   const staged=buildStagedProjection(candidate,previousSnapshot,shaB,isAB);
   assert.equal(staged.skipped,false);
+  assert.equal(staged.metrics.schema_version,4);
   assert.deepEqual(buildStagedProjection(candidate,previousSnapshot,shaB,isAB).files,
     staged.files,'repeated projection of the same evidence must be deterministic');
   assert.equal(staged.files['metrics.json'],`${JSON.stringify(staged.metrics,null,2)}\n`);
@@ -960,17 +1057,25 @@ async function runSelfTest() {
   assert.equal(staged.metrics.health['web-test-unit'].sample.source_sha,shaB);
   assert.equal(staged.metrics.health['web-test-unit'].latest_attempt.run_id,3);
   assert.equal(staged.metrics.health['rust-test-unit'].status,'stale');
+  assert.equal(staged.metrics.health['rust-test-unit'].applicability.state,'unknown');
+  assert.equal(staged.metrics.health['rust-test-unit'].age.hours,2);
   assert.equal(staged.metrics.health['web-test-unit'].status,'fresh');
+  assert.equal(staged.metrics.health['web-test-unit'].applicability.state,'current');
+  assert.equal(staged.metrics.repository.tests.unit.total,35);
+  assert.equal(staged.metrics.repository.tests.unit.mixed_revision,true);
+  assert.equal(staged.metrics.repository.tests.observed.all.status,'partial');
+  assert.equal(staged.metrics.repository.tests.observed.all.known_subtotal,35);
   assert.deepEqual(Object.keys(staged.metrics.health['web-test-unit']).sort(),
-    ['discovery','latest_attempt','sample','status']);
+    ['age','applicability','availability','discovery','latest_attempt','revision','sample','status']);
   const svgMixed = renderSvg(staged.metrics, 'light');
   assert.ok(svgMixed.includes(`main · ${shaB} · updated 2026-12-15T02:00:00Z`));
   assert.ok(svgMixed.includes('href="https://github.com/BestNathan/nession/actions/runs/1"'));
   assert.ok(svgMixed.includes('href="https://github.com/BestNathan/nession/actions/runs/3"'));
-  assert.ok(svgMixed.includes('Rust unit: 1 · stale'));
+  assert.ok(svgMixed.includes('Rust unit: 1 · unknown'));
   assert.ok(svgMixed.includes('Web unit: 3'));
   assert.ok(svgMixed.includes('Rust coverage: N/A · unavailable'));
-  assert.ok(svgMixed.includes('N/A total'));
+  assert.ok(svgMixed.includes('known 35 (2/5)'));
+  assert.ok(svgMixed.includes('U 100% · I N/A · mixed'));
   assert.ok(svgMixed.includes('Rust N/A'));
   // Late older measurement at the same source cannot replace newer evidence.
   const newerPrevious={
@@ -1068,7 +1173,7 @@ function runRepoMetricsCasSelfTest(fixture) {
       measured_at:measuredAt,outcome:'success',
     });
     const candidate=(sha,generatedAt,health)=>({
-      schema_version:3,health,repository_name:'BestNathan/nession',branch:'main',
+      schema_version:4,health,repository_name:'BestNathan/nession',branch:'main',
       commit_sha:sha,generated_at:generatedAt,
       repository:{source:{loc:12345,files:100},
         protocols:{units:{total:58,server:21,agent:29,other:8}}},
@@ -1314,10 +1419,10 @@ function writeProjection(metrics, outputDir) {
 // Pure stage merge: the owner of monotonic replacement and per-key health
 // retention. Both the initial stage and a CAS contention retry consume this
 // same projection so the published bytes are identical for identical inputs.
-export function buildStagedProjection(candidate, previous, sha, isAncestor = ancestor) {
+export function buildStagedProjection(candidate, previous, sha, isAncestor = ancestor, options = {}) {
   assert.ok(candidate && typeof candidate === 'object' && !Array.isArray(candidate));
   assert.ok(previous && typeof previous === 'object' && !Array.isArray(previous));
-  assert.equal(candidate.schema_version, 3);
+  assert.ok([3, 4].includes(candidate.schema_version), 'unsupported candidate schema_version');
   assert.equal(candidate.repository_name, 'BestNathan/nession');
   assert.equal(candidate.branch, 'main');
   assert.equal(candidate.commit_sha, sha);
@@ -1332,19 +1437,25 @@ export function buildStagedProjection(candidate, previous, sha, isAncestor = anc
       Date.parse(previous.generated_at) > Date.parse(candidate.generated_at)) {
     return { skipped: true, message: 'A newer projection at this source is already published' };
   }
-  const health = mergeHealth(previous.schema_version === 3 ? previous.health : {},
-    candidate.health, sha, isAncestor);
+  const prevHealth = [3, 4].includes(previous.schema_version) ? previous.health : {};
+  const health = mergeHealth(prevHealth, candidate.health, sha, isAncestor, {
+    generatedAt: candidate.generated_at,
+    sourceRepo: options.sourceRepo ?? null,
+    cadenceHours: options.cadenceHours,
+    maxDiffPaths: options.maxDiffPaths,
+  });
   const metrics = {
     ...candidate,
+    schema_version: 4,
     health,
     repository: assembleRepository(candidate.repository.source, health,
-      candidate.repository.protocols),
+      candidate.repository.protocols, sha),
   };
   return { skipped: false, metrics, files: projectionFiles(metrics) };
 }
 // A CAS contention retry re-reads the latest remote snapshot and rebuilds the
-// projection from the unchanged candidate. History/ancestry is checked in the
-// source main checkout, not in the orphan metrics clone.
+// projection from the unchanged candidate. History/ancestry and applicability
+// are checked in the source main checkout, not in the orphan metrics clone.
 export function reconcileRepoMetricsProjection({ candidate, previous, sourceRepo }) {
   assert.ok(typeof sourceRepo === 'string' && sourceRepo.length > 0 &&
     !sourceRepo.startsWith('-'), 'invalid source repository');
@@ -1352,7 +1463,8 @@ export function reconcileRepoMetricsProjection({ candidate, previous, sourceRepo
     'invalid previous metrics snapshot');
   const sha = git(['rev-parse', 'HEAD'], sourceRepo);
   const staged = buildStagedProjection(candidate, previous, sha,
-    (earlier, later) => isAncestorAt(sourceRepo, earlier, later));
+    (earlier, later) => isAncestorAt(sourceRepo, earlier, later),
+    { sourceRepo });
   return staged.skipped
     ? { skipped: true, message: staged.message }
     : { skipped: false, files: staged.files };
@@ -1360,7 +1472,7 @@ export function reconcileRepoMetricsProjection({ candidate, previous, sourceRepo
 function stageProjection(candidateFile, previousFile, outputDir) {
   const candidate=readSnapshot(candidateFile),previous=readSnapshot(previousFile);
   const sha=git(['rev-parse','HEAD']);
-  const staged=buildStagedProjection(candidate,previous,sha);
+  const staged=buildStagedProjection(candidate,previous,sha,ancestor,{sourceRepo:process.cwd()});
   if(staged.skipped){
     console.log(staged.message);
     return;
@@ -1421,7 +1533,7 @@ async function main() {
 
   const source7d = sourceStats(cutoff7dIso);
   const source30d = sourceStats(cutoff30dIso);
-  const health = loadHealth(candidateFile, previousFile, commitSha);
+  const health = loadHealth(candidateFile, previousFile, commitSha, now.toISOString(), process.cwd());
   const protocols = protocolStats();
   const commits = commitStats(cutoff7dIso, cutoff30dIso);
   const [{ issues, pull_requests }, workflow_runs] = await Promise.all([
@@ -1431,7 +1543,7 @@ async function main() {
   ]);
 
   const metrics = {
-    schema_version: 3,
+    schema_version: 4,
     health,
     repository_name: repository,
     branch: 'main',
@@ -1441,6 +1553,7 @@ async function main() {
       source7d.repository,
       health,
       protocols,
+      commitSha,
     ),
     efficiency: {
       window: '7d',

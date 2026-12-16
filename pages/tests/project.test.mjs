@@ -388,3 +388,57 @@ test('repository v3 exposes independent SHA-bound health, not fabricated zeroes'
   assert.equal(p.repository.health['rust-test-unit'].status,'unavailable');
   assert.throws(()=>validateProjection({...p,repository:{...p.repository,health:{...p.repository.health,'rust-coverage':{...p.repository.health['rust-coverage'],status:'fresh'}}}}),/invalid public repository health/);
 });
+
+// #5357: schema 4 projects labeled mixed-revision observed aggregates, partial
+// subtotals, applicability separate from age, and availability reasons.
+test('repository v4 projects mixed-revision observed aggregates and independent applicability/age',()=>{
+  const shaA='d'.repeat(40), shaB='b'.repeat(40), shaC='c'.repeat(40);
+  const mkSlot=(sha,run_id,total,passed,failed,skipped,appState,appReason,hours,overdue)=>({
+    status:sha===main?'fresh':'stale',
+    availability:{state:'available',reason:'verified_sample'},
+    revision:{relation:sha===main?'exact':'ancestor'},
+    applicability:{state:appState,reason:appReason},
+    age:{hours,expected_cadence_hours:24,overdue},
+    sample:{source_sha:sha,measured_at:now,run_id,outcome:failed>0?'failure':'success',completeness:'complete',
+      value:{total,passed,failed,skipped,pass_rate:passed+failed?passed/(passed+failed):null}},
+    latest_attempt:{source_sha:sha,run_id,outcome:failed>0?'failure':'success'},
+    discovery:'complete',
+  });
+  const repository={
+    ...base.repository,
+    schema_version:4,
+    repository:{
+      ...base.repository.repository,
+      tests:{
+        total:null,
+        observed:{
+          unit:{label:'latest_observed',status:'complete',measured_domains:2,expected_domains:2,mixed_revision:true,total:6355,known_subtotal:6355,passed:6355,failed:0,skipped:0,pass_rate:1,oldest_measured_at:now,newest_measured_at:now},
+          integration:{label:'latest_observed',status:'partial',measured_domains:1,expected_domains:2,mixed_revision:false,total:null,known_subtotal:2132,passed:null,failed:null,skipped:null,pass_rate:null,oldest_measured_at:now,newest_measured_at:now},
+          e2e:{label:'latest_observed',status:'complete',measured_domains:1,expected_domains:1,mixed_revision:false,total:560,known_subtotal:560,passed:560,failed:0,skipped:0,pass_rate:1,oldest_measured_at:now,newest_measured_at:now},
+          all:{label:'latest_observed',status:'partial',measured_domains:4,expected_domains:5,mixed_revision:true,total:null,known_subtotal:9047,passed:null,failed:null,skipped:null,pass_rate:null,oldest_measured_at:now,newest_measured_at:now},
+        },
+      },
+      execution:{unit:{pass_rate:1}},
+    },
+    health:{
+      'rust-test-unit':mkSlot(shaA,10,4228,4228,0,0,'unchanged','inputs_unchanged',30,true),
+      'web-test-unit':mkSlot(shaB,11,2127,2127,0,0,'changed','inputs_changed',4,false),
+      'rust-test-integration':{status:'unavailable',availability:{state:'unavailable',reason:'rejected_or_incomplete_report'},applicability:{state:'unavailable',reason:'no_sample'},age:{hours:null,expected_cadence_hours:24,overdue:null},sample:null,latest_attempt:{outcome:'success',run_id:12},discovery:'incomplete'},
+      'web-test-integration':mkSlot(shaB,13,2132,2132,0,0,'changed','inputs_changed',4,false),
+      'e2e-playwright':mkSlot(shaC,14,560,560,0,0,'unknown','unknown_dependency_closure',12,false),
+    },
+  };
+  const p=validateProjection(makeProjection({...base,repository}));
+  assert.equal(p.repository.observed.unit.total,6355);
+  assert.equal(p.repository.observed.unit.mixed_revision,true);
+  assert.equal(p.repository.observed.unit.pass_rate,1);
+  assert.equal(p.repository.observed.all.status,'partial');
+  assert.equal(p.repository.observed.all.total,null);
+  assert.equal(p.repository.observed.all.known_subtotal,9047);
+  assert.equal(p.repository.observed.all.pass_rate,null);
+  assert.equal(p.repository.health['rust-test-unit'].applicability,'unchanged');
+  assert.equal(p.repository.health['rust-test-unit'].overdue,true);
+  assert.equal(p.repository.health['rust-test-integration'].availability_reason,'rejected_or_incomplete_report');
+  // Partial observed group cannot claim a definitive total or pass rate.
+  assert.throws(()=>validateProjection({...p,repository:{...p.repository,observed:{...p.repository.observed,all:{...p.repository.observed.all,total:9047}}}}),/invalid public repository observed/);
+});

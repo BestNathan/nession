@@ -1011,3 +1011,197 @@ test('live verification waits for provisional GitHub steps and requires complete
   invalid[1].run_attempt = 1;
   await assert.rejects(verifyLiveMatrix(ready, () => invalid, assert.fail), /foreign attempt job/);
 });
+
+test('sealed affected Rust and inventory quality receipt enforces selected rows and never weakens full-profile criteria', async () => {
+  const { attestPrRustQuality, enforcePrRustQuality, validRustQualityReceipt } =
+    await import('../acceptance-pr-web-quality-receipt.mjs');
+  const repo = 'BestNathan/nession';
+  const base = id('1'), head = id('2'), policySha = id('1'), merge = id('4'), tip = id('5'), tree = id('6');
+  const selectedIds = ['rust-format', 'rust-clippy', 'rust-test-unit', 'test-isolation-selftest', 'run-store-inventory'];
+  const nested = { repo, base, head, selectedIds };
+  const payload = {
+    schemaVersion: 1,
+    enforcement: 'atomic',
+    repo,
+    event: 'pull_request',
+    runId: '555',
+    attempt: '1',
+    base,
+    head,
+    policySha,
+    selectedIds,
+    baseline: { ...nested, policySha },
+    candidate: { ...nested, policySha: head },
+    comparison: { blockers: [], changes: [] },
+    flags: { rust: true, tooling: true, web: false },
+    matrix: {
+      include: [
+        { id: 'light-1', kind: 'group', ids: ['test-isolation-selftest', 'run-store-inventory'], runsOn: 'ubuntu-24.04' },
+        { id: 'rust-format', kind: 'gate', ids: ['rust-format'], runsOn: 'ubuntu-24.04' },
+        { id: 'rust-clippy', kind: 'gate', ids: ['rust-clippy'], runsOn: 'ubuntu-24.04' },
+        { id: 'rust-test-unit', kind: 'gate', ids: ['rust-test-unit'], runsOn: 'ubuntu-24.04' },
+      ],
+    },
+    inline: [],
+  };
+  const reportDigest = digest(payload);
+  const report = { ...payload, reportDigest };
+  const expected = { repo, event: 'pull_request', head, base, policySha, runId: '555', attempt: '1', reportDigest };
+  const makeStep = (name, number = 1, conclusion = 'success') => ({
+    name, number, status: 'completed', conclusion,
+    started_at: '2026-12-16T01:00:00Z', completed_at: '2026-12-16T01:00:05Z',
+  });
+  const baseJobs = () => [
+    {
+      id: 10, run_id: 555, run_attempt: 1, head_sha: head, name: 'scope', labels: ['ubuntu-24.04'],
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:00Z', completed_at: '2026-12-16T01:00:10Z',
+      steps: [
+        makeStep('Bind protected Quality policy [' + policySha + ']', 1),
+        makeStep('Plan exact-source Quality Gates and producers', 2),
+        makeStep('Preserve exact-source Quality plan [' + reportDigest + ']', 3),
+      ],
+    },
+    {
+      id: 11, run_id: 555, run_attempt: 1, head_sha: head, labels: ['ubuntu-24.04'],
+      name: 'Gate group light-1 [' + reportDigest + ']',
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:10Z', completed_at: '2026-12-16T01:00:20Z',
+      steps: [
+        makeStep('Prepare isolated Linux Gate environment', 1),
+        makeStep('Execute Gate test-isolation-selftest', 2),
+        makeStep('Execute Gate run-store-inventory', 3),
+      ],
+    },
+    {
+      id: 12, run_id: 555, run_attempt: 1, head_sha: head, labels: ['ubuntu-24.04'],
+      name: 'Gate rust-format [' + reportDigest + ']',
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:10Z', completed_at: '2026-12-16T01:00:20Z',
+      steps: [makeStep('Verify required execution capabilities', 1), makeStep('Execute Gate rust-format', 2)],
+    },
+    {
+      id: 13, run_id: 555, run_attempt: 1, head_sha: head, labels: ['ubuntu-24.04'],
+      name: 'Gate rust-clippy [' + reportDigest + ']',
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:10Z', completed_at: '2026-12-16T01:00:20Z',
+      steps: [makeStep('Verify required execution capabilities', 1), makeStep('Execute Gate rust-clippy', 2)],
+    },
+    {
+      id: 14, run_id: 555, run_attempt: 1, head_sha: head, labels: ['ubuntu-24.04'],
+      name: 'Gate rust-test-unit [' + reportDigest + ']',
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:10Z', completed_at: '2026-12-16T01:00:20Z',
+      steps: [makeStep('Verify required execution capabilities', 1), makeStep('Execute Gate rust-test-unit', 2)],
+    },
+    {
+      id: 15, run_id: 555, run_attempt: 1, head_sha: head, name: 'atomic-receipts', labels: ['ubuntu-24.04'],
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:20Z', completed_at: '2026-12-16T01:00:25Z',
+      steps: [makeStep('Authenticate planned Gate jobs', 1)],
+    },
+    {
+      id: 16, run_id: 555, run_attempt: 1, head_sha: head, name: 'rust-check', labels: ['ubuntu-24.04'],
+      status: 'completed', conclusion: 'success',
+      started_at: '2026-12-16T01:00:25Z', completed_at: '2026-12-16T01:00:28Z',
+      steps: [makeStep('Confirm selected Rust Gate outcomes', 1)],
+    },
+  ];
+  const repository = { full_name: repo };
+  const pr = {
+    number: 5369, state: 'closed', created_at: '2026-12-16T00:55:00Z', merged_at: '2026-12-16T01:05:00Z',
+    merge_commit_sha: merge,
+    head: { sha: head, ref: 'fix/cli-procfs-esrch', repo: repository },
+    base: { sha: base, ref: 'main', repo: repository },
+  };
+  const run = {
+    id: 555, run_attempt: 1, name: 'CI / Quality Gate', path: '.github/workflows/ci-quality.yml',
+    event: 'pull_request', head_sha: head, head_branch: pr.head.ref,
+    created_at: '2026-12-16T01:00:00Z', status: 'completed', conclusion: 'success',
+    repository, head_repository: repository, pull_requests: [],
+  };
+  const artifact = {
+    id: 77, name: 'quality-impact-555-1', expired: false, size_in_bytes: 128,
+    created_at: '2026-12-16T01:00:08Z', digest: 'sha256:' + 'd'.repeat(64),
+    workflow_run: { id: 555, head_sha: head },
+  };
+  const { roots, read: readObjects } = sourceReads({ expected });
+  roots.set(base, roots.get(policySha));
+  const route = 'actions/runs/555/attempts/1/jobs?per_page=100';
+  const makeRequest = (jobsList, artifactList = [artifact]) => {
+    const reads = {
+      [route]: { total_count: jobsList.length, jobs: jobsList },
+      ['pulls/' + pr.number]: pr,
+      ['commits/' + head + '/pulls?per_page=100']: [pr],
+      ['git/commits/' + merge]: { sha: merge, tree: { sha: tree }, parents: [{ sha: base }, { sha: head }] },
+      ['git/commits/' + head]: { sha: head, tree: { sha: tree } },
+      'branches/main': { name: 'main', protected: true, commit: { sha: tip } },
+      ['compare/' + base + '...' + head + '?per_page=1&page=2']: { merge_base_commit: { sha: base } },
+      ['compare/' + merge + '...' + tip + '?per_page=1&page=2']: { merge_base_commit: { sha: merge } },
+      'actions/runs/555/artifacts?per_page=100': { total_count: artifactList.length, artifacts: artifactList },
+    };
+    const prefix = '/repos/' + repo + '/';
+    return async url => {
+      assert.ok(url.startsWith(prefix));
+      const resource = url.slice(prefix.length);
+      return reads[resource] ?? readObjects(repo, resource);
+    };
+  };
+  const prefix = '/repos/' + repo + '/';
+  const checked = await readQualifiedQualityAttemptJobs(
+    makeRequest(baseJobs()), run, prefix + route, () => report);
+  const attested = attestPrRustQuality(head, { workflow_runs: [run] }, checked);
+  assert.equal(attested.status, 'pass');
+  assert.equal(attested.receipt.kind, 'pr_rust_affected_quality_execution_v1');
+  assert.deepEqual(attested.receipt.selected_ids, selectedIds);
+  assert.deepEqual(attested.receipt.rust_selected_ids, ['rust-format', 'rust-clippy', 'rust-test-unit']);
+  assert.deepEqual(attested.receipt.inventory_selected_ids, ['test-isolation-selftest', 'run-store-inventory']);
+
+  const sc02 = {
+    criterion: 'SC-02',
+    text: 'Non-vanished procfs errors (`EACCES`, `EPERM`, `EIO`, `ErrorKind::PermissionDenied`) remain fail-closed (`Err`) preserving the underlying `std::io::Error`, and all affected Rust and inventory Quality Gates pass at PR HEAD.',
+  };
+  const fullSc = { criterion: 'SC-03', text: 'Exact-head Rust coverage/Quality completes successfully.' };
+  assert.equal(validRustQualityReceipt(attested.receipt, head, sc02), true);
+  assert.equal(validRustQualityReceipt(attested.receipt, head, fullSc), false);
+  const enforced = enforcePrRustQuality({
+    stage: 'pr', target_ref: head, requirement_body: '',
+    criteria: [sc02, fullSc], pr_rust_quality: attested,
+  }, {
+    criteria: [
+      { criterion: 'SC-02', result: 'Pass', evidence: [{ type: 'source', value: 'native.rs' }] },
+      { criterion: 'SC-03', result: 'Pass', evidence: [{ type: 'source', value: 'coverage' }] },
+    ],
+  });
+  assert.equal(enforced.criteria[0].result, 'Pass');
+  assert.equal(enforced.criteria[1].result, 'Pending');
+
+  // Negative 1: unverified/forged jobs bypassing readQualifiedQualityAttemptJobs fail closed.
+  assert.equal(attestPrRustQuality(head, { workflow_runs: [run] }, { total_count: baseJobs().length, jobs: baseJobs() }).status, 'pending');
+
+  // Negative 2: missing selected row fails closed.
+  const missingRowJobs = baseJobs().filter(j => j.id !== 14);
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(makeRequest(missingRowJobs), run, prefix + route, () => report),
+    /matrix job set differs/);
+
+  // Negative 3: failed selected row fails closed.
+  const failedRowJobs = baseJobs();
+  failedRowJobs[1].steps[2].conclusion = 'failure';
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(makeRequest(failedRowJobs), run, prefix + route, () => report),
+    /unsuccessful Gate/);
+
+  // Negative 4: wrong head or wrong base in sealed plan fails closed.
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(makeRequest(baseJobs()), run, prefix + route, () => ({ ...report, head: tip })),
+    /corrupt plan/);
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(makeRequest(baseJobs()), run, prefix + route, () => ({ ...report, base: tip })),
+    /corrupt plan/);
+
+  // Negative 5: forged/stale reportDigest fails closed.
+  await assert.rejects(
+    readQualifiedQualityAttemptJobs(makeRequest(baseJobs()), run, prefix + route, () => ({ ...report, reportDigest: 'f'.repeat(64) })),
+    /corrupt plan/);
+});

@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {analyzeCargoStructuredReport, parseCargoStructuredReport} from './collect-repo-health.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SUITE_PATH = path.join(ROOT, 'gates/suites/quality-rust.gates');
@@ -109,15 +110,20 @@ export function loadWorkspace(manifestPath = null) {
   const members = new Set(metadata.workspace_members);
   const packages = metadata.packages
     .filter(pkg => members.has(pkg.id))
-    .map(pkg => ({
-      name: pkg.name,
-      targets: pkg.targets.map(target => ({
-        name: target.name,
-        kind: target.kind,
-        test: target.test !== false,
-        srcPath: target.src_path
-      }))
-    }))
+    .map(pkg => {
+      const manifestDir = path.dirname(pkg.manifest_path);
+      return {
+        name: pkg.name,
+        manifestDir,
+        targets: pkg.targets.map(target => ({
+          name: target.name,
+          kind: target.kind,
+          test: target.test !== false,
+          srcPath: target.src_path,
+          relSrcPath: path.relative(manifestDir, target.src_path).replaceAll('\\', '/')
+        }))
+      };
+    })
     .sort((left, right) => left.name.localeCompare(right.name));
   if (!packages.length) fail('cargo metadata reported no workspace members');
   return {packages};
@@ -140,7 +146,12 @@ export function allTestTargets(workspace, mode) {
   for (const pkg of workspace.packages) {
     for (const target of pkg.targets) {
       if (!target.test || !wanted(target)) continue;
-      targets.push({package: pkg.name, target: target.name, kind: kindOf(target)});
+      targets.push({
+        package: pkg.name,
+        target: target.name,
+        kind: kindOf(target),
+        ...(target.relSrcPath ? {src_path: target.relSrcPath} : {})
+      });
     }
   }
   return targets.sort((left, right) => targetKey(left).localeCompare(targetKey(right)));
@@ -369,7 +380,15 @@ function writeFixture(root) {
     '    if std::env::var_os("NSESSION_ROUTE_FIXTURE_FAIL").is_some() {\n' +
     '        panic!("controlled failing test in a crate outside the coverage thresholds");\n' +
     '    }\n' +
-    '}\n');
+    '    if std::env::var_os("NSESSION_ROUTE_FIXTURE_NESTED").is_some() {\n' +
+    '        let status = std::process::Command::new(std::env::current_exe().unwrap())\n' +
+    '            .args(["--ignored", "--exact", "nested_probe_child", "--nocapture"])\n' +
+    '            .status()\n' +
+    '            .expect("spawn nested probe");\n' +
+    '        assert!(status.success());\n' +
+    '    }\n' +
+    '}\n' +
+    '#[test]\n#[ignore = "spawned by nested fixture"]\nfn nested_probe_child() {}\n');
 }
 
 function selftest() {
@@ -432,13 +451,43 @@ function selftest() {
 
     const passing = run('bash', [route, '--route', 'integration', '--manifest-path', manifestPath],
       {cwd: ROOT, env: Object.fromEntries(Object.entries(process.env)
-        .filter(([key]) => key !== 'NSESSION_ROUTE_FIXTURE_FAIL'))});
+        .filter(([key]) => key !== 'NSESSION_ROUTE_FIXTURE_FAIL' && key !== 'NSESSION_ROUTE_FIXTURE_NESTED'))});
     const passingOutput = `${passing.stdout}\n${passing.stderr}`;
     if (passing.status !== 0) fail(`the positive fixture run failed:\n${passingOutput}`);
     if (!passingOutput.includes('route_fixture')) {
       fail(`the positive fixture run did not execute the target:\n${passingOutput}`);
     }
     console.log('  ✓ the same fixture crate passes when its test passes');
+
+    // Structured per-target report proof (#5357 SC-01): real single-invocation
+    // execution captures exact counts and rejects nested filtered child output.
+    const cleanEnv = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !key.startsWith('NSESSION_ROUTE_FIXTURE_')));
+    const okReportDir = path.join(tmp, 'report-ok');
+    const okInvPath = path.join(tmp, 'inv-ok.json');
+    const okRun = run('bash', [route, '--route', 'integration', '--manifest-path', manifestPath],
+      {cwd: ROOT, env: {...cleanEnv, NSESSION_RUST_TEST_REPORT_DIR: okReportDir, NSESSION_RUST_TEST_INVENTORY: okInvPath}});
+    if (okRun.status !== 0) fail(`structured report positive run failed: ${okRun.stderr}`);
+    const okParsed = parseCargoStructuredReport(okReportDir, JSON.parse(fs.readFileSync(okInvPath, 'utf8')), okRun.status);
+    if (okParsed.value.passed !== 1 || okParsed.value.failed !== 0 || okParsed.value.skipped !== 1) {
+      fail(`unexpected structured report counts: ${JSON.stringify(okParsed.value)}`);
+    }
+    console.log('  ✓ structured per-target report captures exact passed/ignored counts in one invocation');
+
+    const nestedReportDir = path.join(tmp, 'report-nested');
+    const nestedInvPath = path.join(tmp, 'inv-nested.json');
+    const nestedRun = run('bash', [route, '--route', 'integration', '--manifest-path', manifestPath],
+      {cwd: ROOT, env: {...cleanEnv, NSESSION_ROUTE_FIXTURE_NESTED: '1',
+        NSESSION_RUST_TEST_REPORT_DIR: nestedReportDir, NSESSION_RUST_TEST_INVENTORY: nestedInvPath}});
+    if (nestedRun.status !== 0) fail(`nested probe fixture unexpectedly failed cargo: ${nestedRun.stderr}`);
+    const nestedAnalysis = analyzeCargoStructuredReport(
+      nestedReportDir, JSON.parse(fs.readFileSync(nestedInvPath, 'utf8')), nestedRun.status);
+    if (nestedAnalysis.ok || nestedAnalysis.diagnostic.reason !== 'ambiguous_target_summary' ||
+        !nestedAnalysis.diagnostic.ambiguous_targets.includes('omitted-crate:test:custom_target') ||
+        !nestedAnalysis.diagnostic.filtered_targets.includes('omitted-crate:test:custom_target')) {
+      fail(`nested child libtest summary was not rejected with target identity: ${JSON.stringify(nestedAnalysis.diagnostic)}`);
+    }
+    console.log('  ✓ nested filtered child libtest summary is rejected with exact offending target identity');
   } finally {
     fs.rmSync(tmp, {recursive: true, force: true});
   }
