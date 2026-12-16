@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_test_run",
+  "mode": "test",
+  "target_sha": "8255844fa700912b6e534177bf9f3d44e2ad03f0",
+  "source_tree_sha": "07031c0915201a245808beb2659f6df9afda8a43",
+  "run_id": 49866211869,
+  "run_attempt": 1,
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 382193593,
+    "run_id": 49866211869,
+    "run_attempt": 1,
+    "head_sha": "8255844fa700912b6e534177bf9f3d44e2ad03f0",
+    "head_branch": "main",
+    "event": "push"
+  },
+  "started_at": "2026-12-16T18:00:22Z",
+  "status": "Completed",
+  "evaluation": null,
+  "test_scope": "selected",
+  "test_scope_receipt": {
+    "kind": "verified_e2e_selected_run",
+    "run_id": 49866211869,
+    "run_attempt": 1,
+    "sha": "8255844fa700912b6e534177bf9f3d44e2ad03f0",
+    "event": "push",
+    "branch": "main",
+    "selected_ids": [
+      "agent-process-discovery",
+      "fixture-visual",
+      "fixture-visual-web-compact",
+      "project-location-directory-picker",
+      "project-management",
+      "project-session-create",
+      "sidebar-navigation-rail",
+      "sidebar-session-first",
+      "sidebar-session-views",
+      "ui-contract-assertions",
+      "ui-contract-web"
+    ],
+    "selected_count": 11,
+    "provisioned_runtimes": 1,
+    "reused_full": null,
+    "one_runtime_for_selected_run": true,
+    "evidence": "GitHub API Run/Attempt/job/step outcomes + exact original selected E2E job log receipt emitted by the measured run"
+  },
+  "test_scope_assertion": {
+    "scope": "selected",
+    "target_sha": "8255844fa700912b6e534177bf9f3d44e2ad03f0",
+    "run_id": 49866211869,
+    "run_attempt": 1,
+    "verified_ids": [
+      "agent-process-discovery",
+      "fixture-visual",
+      "fixture-visual-web-compact",
+      "project-location-directory-picker",
+      "project-management",
+      "project-session-create",
+      "sidebar-navigation-rail",
+      "sidebar-session-first",
+      "sidebar-session-views",
+      "ui-contract-assertions",
+      "ui-contract-web"
+    ],
+    "plan_digest": "12a30797021bf8ef75bee46b1daa7d6bcfe0b52741057e50b34105cf5ab94fcc",
+    "evidence": "authenticated SHA256 artifact + independent per-ID assertions"
+  },
+  "selected_e2e_artifact": {
+    "artifact_id": 17034047398,
+    "name": "issue-e2e-verification",
+    "size_bytes": 43999,
+    "sha256": "42bff671ddbd0456b1ed82e1234b55b856150b7a90651012268cd2fa2393834d",
+    "expires_at": "2026-12-30T18:25:52Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "test_job": {
+    "job_id": 153663989664,
+    "name": "e2e",
+    "conclusion": "success",
+    "run_attempt": 1
+  },
+  "evidence": {
+    "artifact_id": 17034047398,
+    "name": "issue-e2e-verification",
+    "size_bytes": 43999,
+    "sha256": "42bff671ddbd0456b1ed82e1234b55b856150b7a90651012268cd2fa2393834d",
+    "expires_at": "2026-12-30T18:25:52Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "execution_id": "b1a249fc3ef66caae6cb7896a5cee0725055e941f48e5176de464f7b83124726"
+}
