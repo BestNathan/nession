@@ -187,14 +187,18 @@ for (const row of viewports.filter((v) => v.experience === 'web')) {
 
       // Text-entry fields match :focus-visible on pointer focus, so the border
       // itself carries the focus state — no second frame may appear.
-      const search = page.locator('[data-slot="input"]').first();
+      await page.getByTestId('sidebar-search-toggle').click();
+      const search = page.getByRole('textbox', { name: 'Search sessions' });
       await search.click();
       await expect(search).toBeFocused();
       await expectQuietPointerFocus(search, optsFor(SESSION_LIST, 'web', row.id), { border: 'ring' });
 
-      // A real Tab step: the next primitive is the search field's filter action,
-      // which must show the token inset outline, not an outer ring or a
-      // duplicate ring+outline.
+      // The Sessions header follows the search field. Both icon controls
+      // use the token inset outline for keyboard focus.
+      await page.keyboard.press('Tab');
+      const view = page.getByRole('button', { name: 'Session view' });
+      await expect(view).toBeFocused();
+      await expectInsetFocusOutline(view, optsFor(SESSION_LIST, 'web', row.id));
       await page.keyboard.press('Tab');
       const filters = page.getByTestId('session-list-filters');
       await expect(filters).toBeFocused();
@@ -241,7 +245,8 @@ for (const row of viewports.filter((v) => v.experience === 'web')) {
 
     test('a focused invalid field keeps its error border and still shows focus (#2750)', async ({ page }) => {
       await page.goto('/#/fixture');
-      const search = page.locator('[data-slot="input"]').first();
+      await page.getByTestId('sidebar-search-toggle').click();
+      const search = page.getByRole('textbox', { name: 'Search sessions' });
       await search.evaluate((el) => el.setAttribute('aria-invalid', 'true'));
       await search.click();
       await expect(search).toBeFocused();
