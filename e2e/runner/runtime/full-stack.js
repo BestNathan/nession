@@ -717,6 +717,39 @@ function selfTest() {
     assert.equal(verified.manifest.lifecycle, 'active');
     assert.notEqual(sanitizedEnv(run.root, run.tmuxSocket).HOME, process.env.HOME);
     assert.ok(sanitizedEnv(run.root, run.tmuxSocket).HOME.startsWith(run.root));
+    const toolchainKeys = [
+      'HOME', 'CARGO_HOME', 'RUSTUP_HOME', 'SCCACHE_DIR',
+      'NSESSION_BUILD_CACHE_HOME', 'XDG_CACHE_HOME',
+    ];
+    const previousToolchainEnv = Object.fromEntries(
+      toolchainKeys.map((key) => [key, process.env[key]]),
+    );
+    try {
+      process.env.HOME = '/synthetic/original-home';
+      process.env.XDG_CACHE_HOME = '/synthetic/xdg-cache';
+      for (const key of ['CARGO_HOME', 'RUSTUP_HOME', 'SCCACHE_DIR', 'NSESSION_BUILD_CACHE_HOME']) {
+        delete process.env[key];
+      }
+      const derived = sanitizedEnv(run.root, run.tmuxSocket);
+      assert.equal(derived.HOME, path.join(run.root, 'home'));
+      assert.equal(derived.CARGO_HOME, path.join('/synthetic/original-home', '.cargo'));
+      assert.equal(derived.RUSTUP_HOME, path.join('/synthetic/original-home', '.rustup'));
+      assert.equal(derived.SCCACHE_DIR, process.platform === 'darwin'
+        ? path.join('/synthetic/original-home', 'Library', 'Caches', 'Mozilla.sccache')
+        : path.join('/synthetic/xdg-cache', 'sccache'));
+      assert.equal(derived.NSESSION_BUILD_CACHE_HOME,
+        path.join('/synthetic/original-home', '.nession', 'build-cache', 'nession'));
+      process.env.CARGO_HOME = '/synthetic/shared-cargo';
+      process.env.RUSTUP_HOME = '/synthetic/shared-rustup';
+      const explicit = sanitizedEnv(run.root, run.tmuxSocket);
+      assert.equal(explicit.CARGO_HOME, '/synthetic/shared-cargo');
+      assert.equal(explicit.RUSTUP_HOME, '/synthetic/shared-rustup');
+    } finally {
+      for (const key of toolchainKeys) {
+        if (previousToolchainEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = previousToolchainEnv[key];
+      }
+    }
     const previousKey = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = 'synthetic-canary';
     try {

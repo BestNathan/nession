@@ -397,7 +397,7 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
-        with: { cache-workspaces: "workspace", cache-all-crates: "true" }
+        with: { rust-src-dir: "workspace", cache-workspaces: "workspace", cache-all-crates: "true" }
 
       - name: Install runtime dependencies
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
@@ -926,7 +926,7 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         if: steps.select.outputs.count != '0'
-        with: { cache-workspaces: "workspace", cache-all-crates: "true" }
+        with: { rust-src-dir: "workspace", cache-workspaces: "workspace", cache-all-crates: "true" }
 
       # The full-stack-local runtime is provisioned even for a runtime-only
       # Case, so the macOS job needs the same Web and Rust artifacts as the

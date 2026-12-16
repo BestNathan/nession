@@ -261,6 +261,23 @@ function sanitizedEnv(runRoot, tmuxSocket, overrides = {}) {
   for (const key of PASS_THROUGH) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }
+  // Mirror scripts/test-runtime.sh: the run-owned HOME must not hide the
+  // shared read-only toolchain and build caches. Keep the caller's Cargo and
+  // rustup homes (and the local build cache roots) unless the harness already
+  // supplied them, so a Case that invokes cargo/rustup uses the installed
+  // toolchain instead of downloading a second copy into the run root (#4597).
+  const originalHome = process.env.HOME;
+  const originalXdgCacheHome = process.env.XDG_CACHE_HOME;
+  if (!env.CARGO_HOME && originalHome) env.CARGO_HOME = path.join(originalHome, '.cargo');
+  if (!env.RUSTUP_HOME && originalHome) env.RUSTUP_HOME = path.join(originalHome, '.rustup');
+  if (!env.SCCACHE_DIR && originalHome) {
+    env.SCCACHE_DIR = process.platform === 'darwin'
+      ? path.join(originalHome, 'Library', 'Caches', 'Mozilla.sccache')
+      : path.join(originalXdgCacheHome || path.join(originalHome, '.cache'), 'sccache');
+  }
+  if (!env.NSESSION_BUILD_CACHE_HOME && originalHome) {
+    env.NSESSION_BUILD_CACHE_HOME = path.join(originalHome, '.nession', 'build-cache', 'nession');
+  }
   env.HOME = home;
   env.NESSION_HOME = path.join(home, '.nession');
   env.NESSION_RUNTIME_DIR = path.join(root, 'runtime');
