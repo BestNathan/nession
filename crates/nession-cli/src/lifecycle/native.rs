@@ -117,10 +117,9 @@ mod platform {
     }
 
     pub fn process(pid: u32, boot: &str) -> Result<Option<Process>> {
-        let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(stat) => stat,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(stat) = super::read_procfs_entry(fs::read_to_string(format!("/proc/{pid}/stat")))?
+        else {
+            return Ok(None);
         };
         let (_, fields) = stat.rsplit_once(") ").context("invalid process stat")?;
         if matches!(fields.as_bytes().first(), Some(b'Z' | b'X')) {
@@ -136,10 +135,10 @@ mod platform {
             .nth(19)
             .context("missing process start")?
             .parse()?;
-        let status = match fs::read_to_string(format!("/proc/{pid}/status")) {
-            Ok(status) => status,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
+        let Some(status) =
+            super::read_procfs_entry(fs::read_to_string(format!("/proc/{pid}/status")))?
+        else {
+            return Ok(None);
         };
         let uid = status
             .lines()
@@ -441,6 +440,24 @@ mod platform {
     }
 }
 
+/// Linux procfs returns `ENOENT` when `/proc/<pid>` is already gone and `ESRCH`
+/// when the task exits between `open()` and `read()` on `/proc/<pid>/stat` or
+/// `/proc/<pid>/status`. Both mean the process vanished; permission (`EACCES`,
+/// `EPERM`) and other I/O errors remain fail-closed.
+#[cfg(any(test, target_os = "linux"))]
+fn read_procfs_entry(result: std::io::Result<String>) -> Result<Option<String>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[cfg(any(test, target_os = "linux"))]
 fn nession_service_cgroup(cgroups: &str) -> bool {
     cgroups.lines().any(|line| {
@@ -476,5 +493,50 @@ mod tests {
         assert!(super::nession_service_cgroup(
             "0::/user.slice/user-1000.slice/user@1000.service/app.slice/nession-agent.service"
         ));
+    }
+
+    #[test]
+    fn procfs_read_treats_enoent_and_esrch_as_vanished() {
+        assert_eq!(
+            super::read_procfs_entry(Ok("123 (nession) S 1".to_owned())).unwrap(),
+            Some("123 (nession) S 1".to_owned())
+        );
+        assert_eq!(
+            super::read_procfs_entry(Err(std::io::Error::from_raw_os_error(libc::ENOENT))).unwrap(),
+            None
+        );
+        assert_eq!(
+            super::read_procfs_entry(Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "gone"
+            )))
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            super::read_procfs_entry(Err(std::io::Error::from_raw_os_error(libc::ESRCH))).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn procfs_read_keeps_permission_and_io_errors_fail_closed() {
+        for raw in [libc::EACCES, libc::EPERM, libc::EIO] {
+            let err = super::read_procfs_entry(Err(std::io::Error::from_raw_os_error(raw)))
+                .expect_err("permission and I/O errors must remain fail-closed");
+            let io_err = err
+                .downcast_ref::<std::io::Error>()
+                .expect("preserve underlying io::Error");
+            assert_eq!(io_err.raw_os_error(), Some(raw));
+        }
+        let err = super::read_procfs_entry(Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "denied",
+        )))
+        .expect_err("PermissionDenied must remain fail-closed");
+        let io_err = err
+            .downcast_ref::<std::io::Error>()
+            .expect("preserve underlying io::Error");
+        assert_eq!(io_err.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }
