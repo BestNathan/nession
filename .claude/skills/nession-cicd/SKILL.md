@@ -58,33 +58,21 @@ Rollback depends on previously published artifacts remaining available.
 
 ## Repository merge and branch policy
 
-These are repository policy, not GitHub UI defaults:
+Main is the single code integration trunk. Ordinary implementation PRs
+(including docs and workflow changes) are based on current `origin/main`,
+target `main`, and squash-merge with the reviewed head pinned:
+`gh pr merge <N> --squash --match-head-commit <sha>`. Give workflow-definition
+changes their own focused main PR. Version-bump, release, snapshot/GitOps and
+trusted convergence synchronization PRs retain merge commits and their own
+protected targets. Rebase merges are outside repository policy.
 
-- **Ordinary product PRs target `main` and squash-merge exactly once**: `gh pr merge <N> --squash --match-head-commit <sha>`. This is the #5029 single-trunk contract activated by `docs/engineering/single-trunk-cutover.json`; `main` is the only code integration trunk.
-- Release, version-bump, snapshot/GitOps and convergence-synchronization PRs use merge commits (`--merge`). Branch-local history cleanup may happen before an ordinary PR is merged, but release artifacts keep their original commit ancestry.
-- **Never merge with `--rebase`.**
-- **All human/Agent-authored implementation PRs** (including feature, fix, refactor, permanent test/chore/docs, direct-to-main workflow repair, draft and Reviewer/Developer repair) require a **preexisting, live, scope-matching Requirement/Bug Issue** and an explicit `Refs #<issue_number>` / appropriate `Fixes #<issue_number>` in the PR body. The [nession-development](../nession-development/SKILL.md) Issue-first preflight is mandatory **before editing or PR publication**; missing Issue or linkage means **do not create or submit the PR**. Passing CI never waives this requirement.
-- **Exception for `.github/workflows/*`:** workflow-definition changes are fast-tracked in a separate worktree based on `origin/main`, submitted as their own PR directly to `main`, and squash-merged like any other ordinary product PR. Do not bury a workflow fix inside a feature PR waiting on staging.
-- After cutover the `staging` branch is a shared deployment snapshot, not a code trunk; it receives no ordinary product PRs.
-
-### PR base routing
-
-Choose the target branch from the changed surface:
-
-| Change | PR base |
-|---|---|
-| anything under `crates/` or `web/src/` | `main` — runtime/build inputs integrate and deploy from the single trunk |
-| release/version-bump or convergence-synchronization PRs | `main` for version bumps; the protected lane target for retained synchronization history — always `--merge`, never squash |
-| `.github/workflows/*` | `main` — separate fast-track workflow PR |
-| docs-only changes | `main` |
-| repository chore/config/cleanup with no runtime build input | `main` |
-| `scripts/**` / `justfile` changes with no runtime build-input change | `main` |
-
-If a “chore”, script, or config change also changes runtime/build inputs under `crates/` or `web/src/`, the runtime rule wins and it goes to `main`.
-
-Direct-to-main changes still use a worktree; ordinary product PRs squash-merge and release/synchronization PRs use `--merge`. They do not get a free pass around the relevant local/Gate checks.
-
-The long historical rationale is intentionally not carried in this entrypoint; this section preserves the operational invariants agents must follow.
+The 2026-12-16 decision in [#5383](https://github.com/BestNathan/nession/issues/5383)
+supersedes blanket pre-merge deployment and acceptance from #5029. Read
+effective protection and the publishers for the current PR. Applicable
+protected build and Quality checks govern integration. Issue SCs and selected
+E2E govern closure. Review, optional owner preview, Knowledge publication,
+periodic Full Regression and release remain independent of ordinary merge
+admission. Preserve protected checks and trusted exact-source evidence.
 
 ## 3. Current workflow owners
 
@@ -143,27 +131,20 @@ Acceptance execution belongs to `nession-acceptance`; issue structure belongs to
 
 The GitHub workflow is only the router around the canonical acceptance validator. In `pull_request_target`, never execute untrusted PR-head code with credentials.
 
-## Scheduled Staging branch convergence (#2926)
+## 6. Staging snapshots and release
 
-`Release / Staging Convergence` legacy `converge` controller and non-PR triggers (`schedule`, `push`, `issues`, `issue_comment`, `workflow_run`) are **retired (#5370)**; the workflow now runs only `pull_request_target` to publish `nession/convergence-qualification` (immediate not-applicable success for ordinary PRs, and fast contract-only verification via `ci-quality-policy-preflight.yml` for CI policy PRs, with no duplicate heavy Gate execution). The legacy description below is retained solely for historical estate/reader context; do not re-enable staging-convergence writers without a reviewed governance change. Eligible source **branches** are extracted from trusted push-triggered staging GitOps deployment workflows by `scripts/staging-branch-convergence.mjs`; do **not** select every name containing `staging` or confuse the on-demand `staging-01` environment with a branch. The controller materializes an **immutable, source-pinned integration branch** for main→eligible-branch syncs: Git's conflict-free merge tree, Staging as first parent and main as second parent. This is necessary because a direct main→diverged-staging PR cannot satisfy staging's protected rust-check/web-check on the test merge commit, even if its source-head Quality and E2E succeed. The checked integration branch is pushed without force by the main-owned scoped Publisher App; failed merge-tree operations retain a direct-source PR only as a conflict-analysis surface. Superseded automation-owned sync PRs are closed only after verifying their source marker and protected repo identity. The controller then creates/reuses integration→eligible-branch sync PRs and eligible-branch→main promotion PRs. It merges with GitHub's **merge commit API only after** exact integration-head required PR checks, non-draft conflict-free mergeability (GitHub `clean` or `unstable` only after independent exact-head required checks pass), source/target SHA revalidation and, for promotions, source Staging release plus linked Issue acceptance and unchanged existing version/tag. It never force-pushes, bypasses Gates, or bumps Production. Actual conflicts dispatch one SHA-bound `Agent / Staging Convergence Review` read-only analysis; a separate PR-writer publishes its nonauthoritative suggestions. A model suggestion is not a code fix or an Acceptance Pass; a controlled Developer repair PR is still required before retrying. Inspect the workflow Job Summary and run `node scripts/staging-branch-convergence.mjs self-test` and `node scripts/staging-convergence-readiness.mjs self-test` before changing discovery or merge policy.
+The retired Staging convergence controller is historical. The remaining
+`Release / Staging Convergence` PR trigger publishes
+`nession/convergence-qualification` (#5370). CI policy changes use its targeted
+preflight. See [historical convergence](../../../docs/engineering/staging-convergence-history.md)
+for old PR, receipt and release milestone interpretation.
 
-For each new automatic main→Staging integration, the **PR is the batch**, not a generated Requirement Issue. This exception is exclusive to source-pinned trusted release/convergence sync PRs, not arbitrary feature/fix/repair branches. `scripts/staging-convergence-batch.mjs` derives a deterministic, source-bound historical risk and E2E catalog from the exact two-parent Git integration SHA; `scripts/staging-convergence-pr.mjs` owns the PR metadata digest and autonomous verification policy. One immutable PR remains active while unrelated Main commits arrive; an actual Staging parent change invalidates the pinned approval evidence. Historical Issue-backed PRs remain readable for backward compatibility; new batches never create synthetic Issues.
-
-**#3465 owner decision: all convergence merges are diff-scoped.** No recurring Owner approval comment or Full E2E Pass is a merge prerequisite in either direction. For a native `main → staging` integration the controller verifies the immutable two-parent Git source/digest, actual exact-HEAD Quality / Case Smoke / selected E2E, GitHub `mergeable=true` with no conflicts or unsafe state, and unchanged protected lane head. An `unstable` PR may proceed only when the independently required scoped checks are green; unrelated optional in-progress/red checks are not universal merge gates. A `dirty`, `behind`, `blocked` or `unknown` PR remains denied and the protected GitHub merge API has final authority. Risk-bearing runtime/mixed batches are **not** dispatched to Full E2E. Unrecognized source scope and removed runnable tests remain explicit repair conditions; missing, failed, skipped or stale *required scoped* checks never become Pass. For `staging → main` the promoter verifies this same historical **scoped source** provenance, current promotion PR checks, applicable linked Issue acceptance, Staging deployment and unchanged release/version policy — **never** historical per-batch Full receipts or a release-candidate Full result. Both directions retain merge commits. `E2E / Full Regression` runs independently on a configurable periodic **Main** cadence (12h default, with manual investigation) and failure intake dispatches deduplicated Bug diagnosis; a red periodic Full produces an Issue, **not a merge deadlock**. Do not re-introduce Full as a Gate through an indirect history check or workflow wake.
-
-## 6. Staging and release
-
-Under the #5029 single-trunk cutover (executed 2026-12-14 via PR #5326), shared `staging` is deployed from a reviewed main snapshot (`Release / Snapshot Artifacts` + `Deploy / Manual`, attested by `Deploy / Identity`); the staging→main promotion path below is legacy, retained for the historical estate and rollback.
-
-Before promotion (legacy):
-
-1. identify the exact commit/PR being promoted;
-2. verify required quality/acceptance evidence;
-3. verify version policy if the release changes version;
-4. merge with the repository policy above (`--merge`, never squash or rebase);
-5. observe the resulting workflow and deployment until the requested boundary is proven.
-
-Do not assume an old staging/main relationship; inspect current workflow triggers and branch state.
+Shared staging is an environment deployed from a reviewed main snapshot.
+Use **Release / Snapshot Artifacts**, **Deploy / Manual**, and **Deploy /
+Identity** with trusted ingest. Request deployment only for an applicable
+deployed SC or separately authorized preview, debug, environment or release
+work. Respect Issue Environment allocation and reuse eligible deployments
+only with independently verified source and environment identity.
 
 Version consistency is enforced by `release-version-consistency`. Version files must move together when a bump is required.
 
@@ -180,7 +161,7 @@ Decide from what shipped:
 | fix-only runtime release | patch bump |
 | tests/docs/CI/config only | normally no bump |
 
-Nession is pre-1.0, so normal release decisions are minor or patch, not major.
+Apply the current version policy to the release scope. Major release decisions require explicit authorization.
 
 The bump is a **separate PR after the runtime changes have merged to `main`**:
 
@@ -208,19 +189,16 @@ Keep one owner per layer.
 
 ## 8. Deployment monitoring
 
-Use the repository's canonical end-to-end monitor instead of reconstructing partial `gh` / `kubectl` checks:
+For an authorized staging deployment, follow the selected snapshot and
+**Deploy / Manual** run, then verify the actual rollout and **Deploy /
+Identity** record for that environment and revision. The staging mode in
+`scripts/deploy-watch.sh` tracks legacy branch-triggered runs.
 
-```bash
-# after merging to staging
-./scripts/deploy-watch.sh staging
-
-# after release/version promotion to production
-./scripts/deploy-watch.sh prod
-```
-
-`scripts/deploy-watch.sh` owns the combined view of the relevant GitHub Actions phases plus Kubernetes rollout/pod health, and exits non-zero on failure. Its prerequisites are `gh`, `kubectl`, and `jq`.
-
-After a merge/release, report the concrete workflow run, deployed revision, and runtime rollout result. Do not claim deployment success from “workflow green” when the requested boundary includes Kubernetes/application rollout proof.
+For an authorized versioned production release, inspect the exact version,
+source and production workflow run; `./scripts/deploy-watch.sh prod` can
+assist with workflow and rollout readback. Report the actual run, revision and
+rollout result when deployment is in scope. Functional deployed acceptance
+also requires the criterion's real assertion.
 
 ## 9. Router design
 

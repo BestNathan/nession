@@ -20,7 +20,7 @@ A minimal manifest:
 schema_version: 1
 issue: 1474
 criterion: SC-14
-stage: staging
+stage: pr
 runtime: full-stack-local
 verifiers:
   - type: browser
@@ -37,7 +37,7 @@ Discovery is derived from the directory tree and manifest. There is no shared mu
 Choose the effective Acceptance runner stage from the trusted Requirement contract: **derive it from `Acceptance Plan.when/branch/environment` for new canonical three-column Reports**, or use the explicit Stage for historical four-column Reports. See [SC authoring format](acceptance-sc-format.md).
 
 - `pr`: source-aligned PR Case Smoke runs on the exact PR head. A selected `when: pr, method: case` criterion receives a formal Case verdict only after trusted main ingestion authenticates the original Run/Attempt, implementing PR/head, successful Case Job/Steps, artifact, required exact-head CI, Case Git tree and unchanged SC contract. `method: agent` remains independently evaluated; neither method substitutes for the other.
-- `staging`: evidence that needs the merged staging SHA and integration environment.
+- `staging`: historical compatibility for evidence bound to a merged staging SHA.
 - `post-merge`: evidence that can only be established after the main merge. A main merge alone is not evidence that production deployed.
 
 Current Case manifests use `stage: pr` for PR-head smoke and retain exact old stage bytes for historical manifests. The manifest's compatibility `stage` must match the trusted **effective SC stage** (Plan-derived for new Issues, Report-derived for legacy Issues). This source-aligned Case metadata is an execution selector, not a second authority defining SC timing. Automatic `staging` and `main` runs pin `github.sha`; manual replay requires an exact 40-character SHA plus Issue, SC, stage and runtime profile.
@@ -128,11 +128,11 @@ A `when: deployed` criterion additionally requires a `deployment` binding: `envi
 
 Large browser traces/screenshots/logs stay in GitHub Actions artifacts. Compact immutable records are ingested separately.
 
-## Automatic staging and post-merge execution
+## Automatic post-merge execution and historical staging routing
 
 The repository-owned `Acceptance / Cases` workflow uses the same runner for both merged branches.
 
-- staging push → `stage=staging`;
+- historical staging push → `stage=staging`;
 - main push → `stage=post-merge`;
 - trusted `discover-ref <exact-sha>` resolves associated Requirement Issues from the PR(s) that produced the commit;
 - only Case manifests whose Issue and stage match are selected;
@@ -241,10 +241,10 @@ Remote verifiers must never infer "deployed" from a main merge or image build. T
 
 Remote profile implementation is **deferred until VPN runner and deployment-identity infrastructure are ready**. Until then, the schema intentionally enables only `full-stack-local`; the remote contract exists so enabling it later does not redefine the trust boundary.
 
-## Generic PR Case Smoke and staging merge-proofs
+## PR Case Smoke and original-head recovery
 
 The `Acceptance / Case Smoke` PR Gate executes source-aligned Cases at the exact PR head, alongside representative generic protocol/browser Cases on its separate main lane. The trusted selector chooses only Issue-linked, eligible `when: pr, method: case` SCs for PR runs. The read-only runner receives no Issue-write credentials. `Acceptance / Case Ingest` is the sole main-owned writer: it authenticates the original successful source Run/Attempt and Case Job/Steps, binds the PR association and exact source SHA, verifies CI / Quality Gate and E2E / Tests on that same head, attests immutable Case tree/SC digest and persists a unique Run Store record before projecting only the declared Case-method SC. Replayed/failed/skipped/expired or ambiguous evidence fails closed. Ingest runs are isolated by authenticated source Run/Attempt, not a single global GitHub Actions concurrency group: GitHub retains only one pending run per group and otherwise silently cancels older pending evidence. Concurrent writers still use the bounded, non-forcing Run Store CAS publisher and Git-byte readback. Historical PR-head proof must use GitHub's native re-run of the original Case Smoke Run/job, which creates a new authenticated Run attempt and source-bound artifact. The trusted main `workflow_run` ingester independently verifies that attempt; the privileged Store writer intentionally exposes no manual dispatch. An older artifact alone cannot be manually projected. Ordinary staging/post-merge/deployed Case paths and read-only PR Agent evaluation remain separate; neither may be used to manufacture a PR Case verdict.
 
-Generic Smoke is an infrastructure check: its successful representative Cases do **not** imply every Requirement's own SC has been accepted. A Requirement's staging/production obligations are evaluated by the separate source-aligned `Acceptance / Cases` push workflow and its trusted Ingest.
+Generic Smoke is an infrastructure check: its successful representative Cases do **not** imply every Requirement's own SC has been accepted. Merged-source obligations use the source-aligned push workflow. A deployed obligation uses explicit deployed execution and authenticated environment evidence.
 
-For explicit `when: merged, branch: staging` criteria, an Issue's `staging` Acceptance Report row remains Pending on the source PR because the merge SHA does not yet exist. The canonical final PR Gate may defer that row **only for a PR targeting staging**, with an actionable evidence plan. Once staging is merged, the merged-SHA Agent/Case execution and trusted projector must provide independent evidence before promoting the same Requirement to main or closing it. A passing staging Case never serves as a main or production-deployed Case without a validator-approved equivalence contract.
+Historical merged staging contracts retain their original proof target and receipts. Ordinary implementation PRs integrate through the protected main flow. Pending SC proof remains an Issue obligation at its declared source.
