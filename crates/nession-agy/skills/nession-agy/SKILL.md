@@ -34,7 +34,10 @@ The AGY capability currently exposes four typed MCP Tools. Read the advertised s
 | `nession_agy_list_conversations` | List native AGY conversations (via `agy conversations list` or auxiliary `history.jsonl`) with explicit completeness and binding state |
 | `nession_agy_get_conversation` | Read semantic conversation messages for one explicitly addressed `conversation_id` with cursor pagination, provenance, and completeness |
 
-No OAuth, login, token-export, or generic terminal-scraping Tools exist. Conditional ACP write/control operations are gated on proven TUI/ACP co-presence ownership and are not exposed as unverified Tools.
+No OAuth, login, token-export, or generic terminal-scraping Tools exist. Structured task dispatch (`enter`, `submit`, `cancel`, `exit`) and authorized persistent history are exposed through Nession's common Coding Agent provider contract (`provider_id = "agy"`, `display_name = "Antigravity CLI"`, `#5416`):
+
+- **Default manual TUI (`NESSION_AGY_CONTROL_MODE` unset or `tui`)**: launches ordinary `agy` (or `agy --conversation <exact-id>` on verified resume) in a dedicated Session tmux window. Because interactive `agy` TUI exposes no documented shared local RPC endpoint, manual TUI runtimes remain observation-only for unsupported structured mutations (never PTY `send-keys` fallback).
+- **Explicit Nession-managed ACP (`NESSION_AGY_CONTROL_MODE=acp`)**: runs one owned `agy acp --stdio` child process with stdout/stderr separation, single-writer fencing across live TUI and ACP candidates sharing the authorized storage scope, non-auto-approved permission prompts (`waiting` / `permission_required`), native `session/cancel`, and safe idle `exit`.
 
 ## References
 
