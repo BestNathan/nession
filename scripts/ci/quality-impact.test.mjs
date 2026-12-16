@@ -26,19 +26,13 @@ test('the hosted Quality planning shell parses with YAML block indentation remov
   execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
 });
 
-test('hosted qualification sends all requested Rust tools as components of the protected toolchain',t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-rust-toolchain-'));
-  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+test('ci-quality-policy-preflight retires duplicate heavy workload execution in favor of single-pipeline CI Quality',() => {
   const preflight = fs.readFileSync(path.join(root,'.github/workflows/ci-quality-policy-preflight.yml'),'utf8');
-  const step = preflight.split('      - name: Install the protected Rust toolchain\n')[1].split('      - name:')[0];
-  const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
-  fs.writeFileSync(path.join(dir,'rust-toolchain.toml'),'[toolchain]\nchannel = "1.96.0"\n');
-  fs.writeFileSync(path.join(dir,'rustup'),'#!/bin/sh\nprintf "%s\\n" "$@"\n',{mode:0o755});
-  for (const [coverage,components] of [['false','rustfmt,clippy'],['true','rustfmt,clippy,llvm-tools-preview']]) {
-    const args=execFileSync('bash',['-c',shell],{cwd:dir,encoding:'utf8',
-      env:{...process.env,PATH:dir+':'+process.env.PATH,COVERAGE:coverage}}).trim().split('\n');
-    assert.deepEqual(args,['toolchain','install','1.96.0','--profile','minimal','--component',components]);
-  }
+  assert.ok(!/^  workload:\s*$/m.test(preflight),'retired duplicate workload job must not return');
+  assert.ok(!preflight.includes('qualify-workload') && !preflight.includes('qualify-native-workload'),
+    'preflight must not invoke duplicate Gate workload runners');
+  assert.ok(preflight.includes('quality-plan-qualification.mjs --contract-only'),
+    'preflight must authenticate contract-only qualification without heavy Gate execution');
 });
 
 test('a skipped matrix ancestor does not suppress required Quality lanes or Web dist',() => {
@@ -76,17 +70,12 @@ test('the protected workload stages native plugin clients before disconnecting i
   assert.ok(ordered[0] >= 0 && ordered[0] < ordered[1] && ordered[1] < ordered[2]);
 });
 
-test('protected preflight supports native macOS ARM64 and new Gate capabilities with fail-closed runner checks',() => {
+test('canonical CI Quality owns all Gate capabilities without duplicate preflight provisioning',() => {
   const preflight = fs.readFileSync(path.join(root,'.github/workflows/ci-quality-policy-preflight.yml'),'utf8');
-  const shell = fs.readFileSync(path.join(root,'scripts/ci/quality-lightweight.sh'),'utf8');
-  assert.match(preflight, /runs-on: \$\{\{ matrix\.runsOn \}\}/);
-  assert.match(preflight, /qualify-native-workload/);
-  assert.match(shell, /qualify-native-workload\)/);
-  assert.match(shell, /test "\$\(uname -sm\)" = 'Darwin arm64'/);
+  assert.ok(!/^  workload:\s*$/m.test(preflight),'preflight must not define a duplicate workload matrix');
   for (const cap of ['actionlint','analytics-deps','analytics-tools']) {
     assert.ok(yaml.includes(`contains(matrix.requires, '${cap}')`), 'ci-quality missing capability setup: '+cap);
-    assert.ok(preflight.includes(`contains(matrix.requires, '${cap}')`), 'preflight missing capability setup: '+cap);
-    assert.ok(shell.includes(cap), 'quality-lightweight missing capability: '+cap);
+    assert.ok(!preflight.includes(`contains(matrix.requires, '${cap}')`), 'preflight must not duplicate capability setup: '+cap);
   }
 });
 

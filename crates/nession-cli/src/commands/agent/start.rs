@@ -132,6 +132,8 @@ pub(crate) async fn run_with(
     release::ensure_no_mixed_release(pid_file::Component::Server, pid_file::Component::Agent)?;
     pid_file::Inspection::of(&state).clean_dead();
 
+    let recipe_fingerprint =
+        crate::update::transaction::services::config_fingerprint(&selection.path);
     let loaded = configuration::load_agent(&selection, &server_url_override, &auth_token_override)
         .map_err(|error| {
             let note = record_startup("config", &format!("{error:#}"));
@@ -139,7 +141,12 @@ pub(crate) async fn run_with(
         })?;
     let from_file = loaded.from_file;
     let mut config = loaded.config;
-    config.apply_env_overrides()?;
+    let environment_override = std::cell::Cell::new(false);
+    config.apply_env_overrides_from(|name| {
+        let value = std::env::var(name).ok();
+        environment_override.set(environment_override.get() || value.is_some());
+        value
+    })?;
     config.validate()?;
     crate::lifecycle::listener::check(&config.listen_address, None).await?;
     let config_path = selection.path.to_string_lossy().into_owned();
@@ -164,8 +171,26 @@ pub(crate) async fn run_with(
         // A foreground daemon owns the terminal for its whole lifetime. Holding
         // the lifecycle lock here would block every later stop/restart/install,
         // so release it once this process has recorded its identity.
-        let readiness =
-            startup::identity_readiness(state.current.clone(), identity.clone(), lock.inherited());
+        if !environment_override.get()
+            && server_url_override.is_none()
+            && auth_token_override.is_none()
+        {
+            crate::update::transaction::services::record_recipe(
+                &identity,
+                &state.current,
+                &selection.path,
+                recipe_fingerprint,
+                &config.listen_address,
+                Some(nession_common::tmux_socket::resolve_socket_path(
+                    config.tmux_socket_path.as_deref(),
+                )),
+            );
+        }
+        let readiness = startup::identity_readiness(
+            state.current.clone(),
+            identity.clone(),
+            lock.inherited() && lock.manager_attempt().is_none(),
+        );
         drop(lock);
         let result = run_agent_foreground(config, selection.path.clone(), readiness).await;
 
@@ -311,7 +336,7 @@ pub(crate) fn background_child_command(
     server_url_override: Option<&str>,
     auth_token_override: Option<&str>,
 ) -> Command {
-    let mut cmd = Command::new(exe);
+    let mut cmd = Command::new(exe); // not-tmux: re-exec the CLI as Agent
     let mut child_args: Vec<String> = vec!["agent".to_string(), "start".to_string()];
     if selection.explicit {
         child_args.push("--config".to_string());

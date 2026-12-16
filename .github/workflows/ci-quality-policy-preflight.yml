@@ -20,7 +20,7 @@ on:
         type: string
         required: false
       execute_gates:
-        description: Execute all selected Gates for the optional planner exercise
+        description: Retired duplicate workload flag (must remain false on automatic PR preflight)
         type: boolean
         default: false
 
@@ -40,7 +40,8 @@ on:
         required: true
       execute_gates:
         type: boolean
-        required: true
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -50,8 +51,6 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     outputs:
-      matrix: ${{ steps.exercise.outputs.matrix }}
-      has_gates: ${{ steps.exercise.outputs.has_gates }}
       digest: ${{ steps.exercise.outputs.digest }}
     steps:
       - name: Validate immutable revisions
@@ -67,9 +66,9 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
             test "$BASELINE" = "$GITHUB_SHA"
             test "$CANDIDATE" = "$EXERCISE_SOURCE"
-            test "$EXECUTE_GATES" = true
+            test "$EXECUTE_GATES" = false
           fi
-          if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" || "$EXECUTE_GATES" == true ]]; then
+          if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" ]]; then
             [[ "$EXERCISE_BASE" =~ ^[0-9a-f]{40}$ && "$EXERCISE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           fi
       - name: Checkout protected inspection code
@@ -126,20 +125,6 @@ jobs:
           git -C objects fetch --no-tags origin "$EXERCISE_SOURCE"
           test "$(git -C objects rev-parse FETCH_HEAD)" = "$EXERCISE_SOURCE"
           git -C objects merge-base --is-ancestor "$EXERCISE_BASE" "$EXERCISE_SOURCE"
-      - name: Prepare isolated planner environment
-        if: inputs.exercise_source != ''
-        env:
-          REQUIRED_CAPABILITIES: bash git node
-        run: control/scripts/ci/quality-lightweight.sh prepare
-      - name: Exercise candidate planner without credentials
-        if: inputs.exercise_source != ''
-        env:
-          CANDIDATE: ${{ inputs.candidate }}
-          EXERCISE_BASE: ${{ inputs.exercise_base }}
-          EXERCISE_SOURCE: ${{ inputs.exercise_source }}
-        run: |
-          set -euo pipefail
-          control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
       - name: Authenticate observed planner outputs
         id: exercise
         if: inputs.exercise_source != ''
@@ -147,10 +132,10 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           EXERCISE_BASE: ${{ inputs.exercise_base }}
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
-          EXECUTE_GATES: ${{ inputs.execute_gates }}
+          EXECUTE_GATES: 'false'
         run: |
-          node control/scripts/ci/quality-plan-qualification.mjs objects "$RUNNER_TEMP/quality-preflight.json" \
-            "$RUNNER_TEMP/candidate-planner.json" "$RUNNER_TEMP/quality-planner-qualification.json"
+          node control/scripts/ci/quality-plan-qualification.mjs --contract-only objects "$RUNNER_TEMP/quality-preflight.json" \
+            "$RUNNER_TEMP/quality-planner-qualification.json"
       - name: Preserve authenticated planner exercise
         if: inputs.exercise_source != ''
         uses: actions/upload-artifact@v4
@@ -159,147 +144,15 @@ jobs:
           path: ${{ runner.temp }}/quality-planner-qualification.json
           if-no-files-found: error
 
-  workload:
-    needs: inspect
-    if: inputs.execute_gates && needs.inspect.outputs.has_gates == 'true'
-    name: ${{ format('Qualify Gate {0}{1} [{2}]', matrix.kind == 'group' && 'group ' || '', matrix.id, needs.inspect.outputs.digest) }}
-    runs-on: ${{ matrix.runsOn }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    env:
-      REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
-      PLANNED_GATES: ${{ join(matrix.ids, ' ') }}
-      EXERCISE_BASE: ${{ inputs.exercise_base }}
-      EXERCISE_SOURCE: ${{ inputs.exercise_source }}
-      QUALITY_BASE_SHA: ${{ inputs.exercise_base }}
-      QUALITY_HEAD_SHA: ${{ inputs.exercise_source }}
-      RUSTC_WRAPPER: ""
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.inspect.outputs.matrix || '{"include":[]}') }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: control
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.exercise_source }}
-          path: objects
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify source and protected runner
-        run: |
-          set -euo pipefail
-          test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C objects rev-parse HEAD)" = "$EXERCISE_SOURCE"
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            test "$(uname -sm)" = 'Darwin arm64'
-          fi
-      - uses: actions/setup-node@v4
-        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser') || contains(matrix.requires, 'analytics-deps')
-        with:
-          node-version: '24'
-      - name: Install the protected Rust toolchain
-        if: matrix.runsOn == 'ubuntu-24.04' && (contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov'))
-        working-directory: control
-        env:
-          COVERAGE: ${{ contains(matrix.requires, 'cargo-llvm-cov') }}
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          components=rustfmt,clippy
-          if [[ "$COVERAGE" == true ]]; then components+=,llvm-tools-preview; fi
-          rustup toolchain install "$version" --profile minimal --component "$components"
-      - name: Set up native macOS Rust toolchain
-        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'cargo')
-        uses: dtolnay/rust-toolchain@stable
-      - name: Restore native macOS Cargo cache
-        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'cargo')
-        uses: Swatinem/rust-cache@v2
-        with: { workspaces: "objects", cache-all-crates: "true" }
-      - name: Ensure native macOS tmux
-        if: matrix.runsOn == 'macos-latest' && contains(matrix.requires, 'tmux')
-        run: command -v tmux >/dev/null || brew install tmux
-      - name: Install Cargo coverage tool
-        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'cargo-llvm-cov')
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-llvm-cov
-          fallback: none
-      - name: Install pinned actionlint
-        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'actionlint')
-        run: |
-          set -euo pipefail
-          version=1.7.12
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          mkdir -p "$RUNNER_TEMP/quality-actionlint"
-          curl --fail --silent --show-error --location --retry 2 \
-            --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/rhysd/actionlint/releases/download/v${version}/$archive"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/$archive" | sha256sum --check --status
-          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/quality-actionlint" actionlint
-      - name: Install pinned repository analytics LOC tools
-        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'analytics-tools')
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/quality-analytics-tools"
-          mkdir -p "$tools"
-          curl --fail --silent --show-error --location --retry 3 \
-            https://raw.githubusercontent.com/AlDanial/cloc/465ed6d12883781f59c6e6e34b3c458f7b83a2b1/cloc \
-            -o "$tools/cloc"
-          [[ "$(git hash-object "$tools/cloc")" == 3c730cffaaf7f279efc4e94a6b13c7b93e8eb5b7 ]]
-          chmod 755 "$tools/cloc"
-          GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
-      - name: Install Chromium from the protected lockfile
-        if: matrix.runsOn == 'ubuntu-24.04' && contains(matrix.requires, 'browser')
-        working-directory: control/e2e
-        run: |
-          set -euo pipefail
-          npm ci --ignore-scripts --no-audit --no-fund
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/quality-browsers" ./node_modules/.bin/playwright install chromium
-      - name: Prepare isolated workload image
-        if: matrix.runsOn == 'ubuntu-24.04'
-        run: control/scripts/ci/quality-lightweight.sh prepare-workload
-      - name: Execute planned Gates
-        env:
-          MATRIX_RUNS_ON: ${{ matrix.runsOn }}
-        run: |
-          if [[ "$MATRIX_RUNS_ON" == macos-latest ]]; then
-            control/scripts/ci/quality-lightweight.sh qualify-native-workload
-          else
-            control/scripts/ci/quality-lightweight.sh qualify-workload
-          fi
-      - name: Upload native qualification diagnostics on failure
-        if: failure() && matrix.runsOn == 'macos-latest'
-        uses: actions/upload-artifact@v4
-        with:
-          name: quality-preflight-native-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.id }}
-          path: /tmp/nession-native-*/
-          if-no-files-found: warn
-          retention-days: 14
-
-
   automatic_result:
     if: always() && github.event_name == 'pull_request_target'
-    needs: [inspect, workload]
+    needs: [inspect]
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
       - name: Require the complete protected preflight
         env:
           INSPECT: ${{ needs.inspect.result }}
-          HAS_GATES: ${{ needs.inspect.outputs.has_gates }}
-          WORKLOAD: ${{ needs.workload.result }}
         run: |
           set -euo pipefail
           test "$INSPECT" = success
-          if [[ "$HAS_GATES" == true ]]; then
-            test "$WORKLOAD" = success
-          else
-            test "$HAS_GATES" = false
-            test "$WORKLOAD" = skipped
-          fi

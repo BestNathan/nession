@@ -11,13 +11,10 @@ a service or container.
 
 ## Shipped vs target
 
-The workspace version and the latest published GitHub release are both `1.1.0`.
-Nession's product index states the **1.x generation is "In development; target,
-not a released product claim"**, while the repository "can continue shipping 0.x
-releases while designing and building 1.x". So: the binaries below are real and
-installable, but a 1.x product capability described in a design document is not
-proof that your installed build has it. Discover what an endpoint actually
-offers from its advertised Tool schemas, never from documentation.
+Use GitHub Releases to select a published binary and `nession --version` to
+identify the installed release. The product index describes the longer-term
+1.x direction. Inspect an endpoint's advertised Tool schemas to determine its
+available capabilities.
 
 ## What ships
 
@@ -70,8 +67,9 @@ them:
 - Arch from `uname -m`: `x86_64`/`amd64` → `amd64`, `aarch64`/`arm64` → `arm64`.
 - Binaries default to all three; `-b/--bins` narrows the list **only for a
   fresh install** (see the constraint below).
-- Install directory defaults to `/usr/local/bin`, falling back to
-  `~/.local/bin` when it is not writable and you are not root.
+- An explicit install directory takes precedence. Otherwise the installer
+  uses the sole existing managed directory on PATH. On a fresh system it
+  chooses an owned `/usr/local/bin` or `~/.local/bin`.
 
 ## Install commands
 
@@ -86,7 +84,7 @@ pinned version after `--`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/BestNathan/nession/main/scripts/install.sh \
-  | sh -s -- --version 1.1.0
+  | sh -s -- --version <compatible-target-version>
 ```
 
 From a checkout, with options:
@@ -114,22 +112,23 @@ Two constraints worth knowing before you run it:
   exists in the target directory, the script refuses `--bins` and tells you to
   use `nession install <version>` instead, because the versioned transaction
   always publishes all three binaries together.
-- **An upgrade of an existing installation refuses a live daemon.** Before the
-  download, the script probes `nession agent status` and `nession server status`
-  and exits if either is running, telling you to stop it first. Nession never
-  stops a service implicitly.
+- A newer release preserves eligible running Agent and Server roles, including
+  direct daemons, supported systemd user services, and the generated macOS
+  launchd Agent LaunchAgent. The official installer runs noninteractively and
+  may briefly interrupt those services. Use `--no-restart` to refuse an
+  upgrade that needs a restart, or `--dry-run` to preview it. See `upgrade.md`.
+- The script requires a target advertising the verified handoff capability.
+  Use the updated script for the first hop from a published v1 Current such
+  as 1.4.2. See [the handoff architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#verified-target-owned-handoff).
 
-Every download is verified against `checksums.txt` before anything is written;
-a missing entry or a digest mismatch aborts the install rather than publishing
-an unverified binary. Staging next to the destination plus a rename means an
-interrupted copy cannot leave a half-written binary.
+The script verifies the asset with `checksums.txt` before running its CLI. That
+CLI owns publication, recovery and the final result. Use a directory your
+effective user owns. The installer does not automatically use `sudo`.
 
 ## Prerequisites
 
-The installer needs `curl` or `wget`, and one of `sha256sum`, `shasum` or
-`openssl`. It is POSIX `sh` (`set -eu`). If the install directory is not
-writable it will use `sudo` when available, otherwise it tells you to pass
-`--dir`.
+The installer needs `curl` or `wget`, `tar`, and one of `sha256sum`, `shasum`
+or `openssl`. It runs under POSIX `sh`.
 
 ## Installing from source
 
@@ -154,7 +153,7 @@ Run these in order. Each is a real command with real output, not a convention.
 ```bash
 nession --version            # prints the installed (Current) release
 nession version list         # Current / Archived / Running
-nession --upgrade-contract   # "nession-upgrade-v1 <version>", or absent on an old CLI
+nession --install-handoff-contract   # probe for verified target-owned apply
 nession --help               # the command tree is reachable
 ```
 

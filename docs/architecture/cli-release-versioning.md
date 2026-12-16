@@ -61,14 +61,11 @@ the same live process.
 ## Install and archive
 
 `nession install <version>`, `nession update [--version <version>]` and
-`scripts/install.sh --version <version>` converge on one rule. The script
-delegates to the installed CLI **only when it advertises the versioned upgrade
-contract** (`nession --upgrade-contract` prints `nession-upgrade-v1 <release>`);
-`install --help` alone is not proof, because an old CLI can support `install`
-and still run the superseded move-based transaction:
+`scripts/install.sh --version <version>` use the Rust installer and the same
+SemVer ordering.
 
-- **target == Current**: idempotent no-op; no network access is needed and no
-  user data is touched.
+- **target == Current**: idempotent no-op. An explicit CLI invocation can
+  resolve this locally. A shell bootstrap may first need to obtain its installer.
 - **target < Current**: install only into `versions/<target>/`. Current, its
   configuration/state and every other archive are unchanged. Reinstalling a
   complete archive is a no-op; an existing archive's configuration and data are
@@ -175,55 +172,166 @@ compatible recovery owner: moved entries are restored to Current by the old
 algorithm, or the recovery refuses with precise instructions. They are never
 guessed by the schema-2 path.
 
-### First safe upgrade and the installer bridge
+### Verified target-owned handoff
 
-`scripts/install.sh` verifies the release SHA256 before extracting and before
-publishing anything. When the existing CLI does not advertise the upgrade
-contract — **including CLIs that support `install` but run the move-based
-transaction** — the script downloads and hash-verifies the target, checks the
-target's own contract, and hands the upgrade to the verified **target**
-transaction with the actual installed directory/version. The old CLI's own
-install/update code never runs. A fresh machine still bootstraps the selected
-binaries from staging in one publication step. Neither path stops a running
-daemon. Bootstrap curl/wget calls are bounded (connect/total/idle budgets and
-bounded retries).
+The Current CLI resolves and verifies a newer release, then invokes its staged
+CLI. The handoff pins the installation directory, home, runtime scope, effective
+UID, Current version and binary digests. The target rehashes the supplied local
+archive, verifies that its staged CLI matches the running installer, and checks
+Current again under the shared lifecycle lock. The parent streams the target's
+output and forwards cancellation and exit status. The v1 upgrade probe remains
+available for retention compatibility. Target-owned apply requires
+`--install-handoff-contract` and its versioned journal and result capabilities.
 
-**The shell is bootstrap only (#4660).** It performs a read-only live-process
-preflight through the existing CLI's `agent|server status` *before* the large
-transfer (a proven live writer is refused with zero asset GETs; an inconclusive
-probe defers to the authoritative under-lock recheck). It downloads the archive
-**once** and hands the owner-private staged tarball plus its verified digest to
-the canonical target installer (`install <ver> --local-artifact <path>
---artifact-sha256 <hex>`); the target never re-downloads the same asset. The CLI
-independently re-hashes the local artifact, extracts safely (only the three
-named binaries, no path escape) and proves the target version/platform through
-the upgrade-contract handshake before any mutation — a tampered, wrong-version
-or wrong-platform artifact is refused with Current unchanged.
+The official shell bootstrap detects the platform and downloads the release
+archive once. After verifying its SHA256 against the release checksum list, it
+extracts only the CLI to a private directory and invokes the verified target.
+The target resolves the explicit `--dir` or `NESSION_INSTALL_DIR` override, or
+discovers a single managed binary directory on PATH. Multiple candidates require
+an explicit selection. Fresh installation also uses Rust publication, with a
+schema-3 journal for no-clobber publication and recovery of the selected
+binaries. Automatic privilege escalation has been removed. Run under the
+account that owns the chosen installation and durable home.
 
-After the transaction the CLI prints one authoritative versioned result line:
+A published v1 Current, including 1.3.0 and 1.4.2, cannot gain target-owned
+behavior through its existing `nession update`. Use the updated shell script
+with a compatible target release for the first hop. A target without the
+handoff capability yields a compatibility diagnostic. Same-version operations
+keep Current unchanged. The Current installer owns archive-only operations.
 
-```text
-nession-install-result-v1 outcome=<committed|unchanged|rolled-back|recovery-blocked> result=<ok|failed> [from=… to=… archive=… coverage=<complete|gaps>]
+The installer streams progress and prints one `nession-install-result-v1` line.
+`outcome` describes Current's binary state, `result` describes the operation,
+`from` and `to` carry Current-before and target where known, and `coverage`
+describes an archive independently. A dry run or prompt cancellation adds an
+`operation` field. The shell relays the installer's receipt and exit status
+directly. An interrupted supported journal can be reconciled by running the
+same installer again or running `nession version list` from that installation.
+An unknown schema or unresolved recovery leaves the journal in place.
+
+### Lifecycle handoff for service-aware replacement
+
+The installer acquires the canonical lifecycle lock and observes each role with
+`discovery::observe_installation`. Lifecycle owns installation-scoped
+observation, legacy lock exclusion, exact-instance signals and startup
+readiness. The installer owns service intent and file publication.
+
+| Lifecycle operation | Required proof |
+| --- | --- |
+| Resolve scope and acquire maintenance | One canonical installation anchor for binaries, durable home, runtime and effective owner. A bounded exclusive guard covers supported Current, archived and legacy lifecycle writers, including transitional locks during runtime migration. An unsupported historical writer that can race the transaction blocks replacement. |
+| Observe and revalidate | Read-only observations for Agent and Server distinguish verified absence, an exact owned instance, foreign or ambiguous instances, and unknown inspection. An owned result identifies the actual running release, configuration scope and supervisor. A missing record requires reconciliation inside the lifecycle owner. |
+| Quiesce | The guard stays held. The lifecycle owner revalidates the exact instance before a bounded graceful stop and proves exit and listener release. Managed instances use the verified supervisor through its maintenance path, preserving enablement and preventing respawn during publication. |
+| Restore and verify | A narrow authorization lets the installer start the recorded topology under the existing guard without a second lock acquisition. The lifecycle owner verifies the new instance, expected release, local serving and uniqueness. Remote registration degradation is separate from local readiness. |
+| Recover | A restart reference and any supervisor maintenance state needed after a crash have a versioned, nonsecret representation. Replay takes a fresh observation before another operation. Persisted PIDs alone carry no authority. |
+
+The installer owns the scope of consent and the journal for service intent.
+It records the original topology and the restart references before stopping
+any role. Revalidation under the guard must confirm the agreed stop scope.
+When both roles run, quiesce Agent before Server and restore Server before
+Agent. The transport interruption ends through normal reconnection to the
+existing tmux session.
+
+Existing schema-1, schema-2 and schema-3 readers keep their current semantics.
+A service transaction needs a separate versioned journal contract so a legacy
+reader cannot interpret a provisional binary publication as a completed
+service-aware upgrade. In the service schema, persist stop and start intent
+before the corresponding side effects, record verified progress per role, and
+commit only after the preserved topology passes local readiness. Recovery
+reacquires the guard, reconciles process and supervisor state and checks
+rollback preimages. If the candidate may have accepted writes and a compatible
+rollback is unproved, retain those writes and the journal and report blocked
+recovery.
+
+The integration supports direct CLI daemons that recorded a file-based restart
+recipe. The receipt binds the process instance, owned config digest, runtime
+state path and loopback listener. Agent receipts also bind the resolved tmux
+socket. The installer refuses a historical process without such a receipt, an
+environment or CLI configuration override, or an unproven scope. For
+a running Server, the default installation database must have an independently
+verified archive preimage before candidate activation.
+
+Published 1.3.0 and 1.4.2 can supply process and installation provenance for
+lifecycle reconciliation. Their start paths allow flag or environment overrides
+and do not record the loaded config digest, launch PATH, or effective tmux
+socket. The shell bridge can replace a stopped installation of these releases.
+For an active historical daemon, the operator stops and starts it explicitly
+using its original launch context.
+
+Managed maintenance covers systemd user Agent and Server roles with the
+matching stock unit, explicitly pinned installation home and runtime, and a
+file-based restart receipt for a config-backed credential. Both releases must
+advertise the affected role's manager activation capability
+(`manager=systemd-user-v1`, `manager=systemd-server-v1`, or on macOS
+`manager=launchd-agent-v1`). The installer requires the Server's default
+installation-owned database and a fixed loopback listener without external
+TLS files. The installer pins the user bus, loaded unit definition and its
+effective command, enablement, and original invocation. The generated unit
+restricts shutdown to its main process without forced escalation so the
+manager does not terminate tmux or its descendants. Existing control-group
+kill policies are refused. It checks the manager's MainPID against the
+canonical process instance. Only the manager issues stop and start. The
+installer keeps the lifecycle lock, lends its descriptors to the exact new
+manager process, and commits after that invocation serves on the owned
+listener. The unit definition and enablement are preserved. Unknown job
+generations and drop-ins remain refused.
+
+On macOS, managed maintenance covers the Agent role through the generated
+launchd LaunchAgent when the plist is unaliased and byte-identical to the
+expected generated definition with explicit installation home and runtime,
+the owning unprivileged user's `gui/<uid>` or `user/<uid>` domain reports one
+active registered job without sibling disagreement, enablement is default or
+enabled, and launchd reports the recorded canonical PID. The installer pins
+the domain, plist digest, enablement and invocation; both releases must
+advertise `manager=launchd-agent-v1`. Only the manager stops and starts the
+job (`bootout` then `bootstrap` in that domain), and the plist definition and
+enablement are preserved. Launchd Server maintenance is unsupported, and
+aliased or non-generated plists, conflicting domains, disabled, foreign or
+ambiguous registrations remain refused before signals or mutation.
+
+For a user-managed Server registration, the maintainer supplies
+$HOME/.config/systemd/user/nession-server.service (or its XDG config equivalent)
+before using the installer. Its contents follow this stock definition after
+substituting the installation's absolute paths. The installer leaves the file
+and its enablement in place.
+
+```ini
+[Unit]
+Description=Nession Server (boot autostart)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart="/path/bin/nession" "server" "start" "--config" "/path/home/server-config.toml" "--foreground" "--pid-file" "/path/runtime/server.pid"
+Restart=on-failure
+RestartSec=5
+KillMode=process
+SendSIGKILL=no
+TimeoutStopSec=10s
+Environment="NESION_MANAGED_SERVER=1"
+Environment="NESSION_HOME=/path/home"
+Environment="NESSION_RUNTIME_DIR=/path/runtime"
+
+[Install]
+WantedBy=default.target
 ```
 
-The shell consumes that line: `result=ok` reports success (a `committed`
-outcome with `coverage=gaps` is still a committed, intact Current — only a
-warning); `result=failed` reports the proven Current state truthfully. The shell
-**never** infers archive completeness from directory existence and **never**
-asserts a rollback merely because the subprocess exited nonzero. An older
-upgrade-v1 target that predates the result line is reported by its exit status
-alone, with the target's own output authoritative. Any mandatory verification
-belongs before commit; after commit the outcome is reported truthfully without
-a destructive retry. The transaction owner — not the shell — decides the
-outcome and preserves the three-binary digest checks, journal recovery,
-retention and no implicit process stop/start.
 
-**Limitation:** an already-released old CLI's direct `nession update` cannot be
-retroactively changed by a new target artifact. Affected users must use the
-updated official installer (`curl -fsSL
-https://raw.githubusercontent.com/BestNathan/nession/main/scripts/install.sh |
-sh -s -- --version <target>`) as the supported first hop; release notes route
-them there.
+The service journal uses schema 4 for direct roles and schema 5 when it carries a manager binding. `install` and `update` reconcile it under
+the maintenance guard when invoked against its installation. Before candidate
+activation, recovery can restore verified old binaries and restore only the
+roles that exited. Once the journal permits candidate startup, durable writes
+are possible. Recovery commits forward only after all expected roles have
+verified readiness and the binary digests match. A partial or unverified
+candidate topology can resume forward when each missing role still has a
+durable stopped step and no start attempt. Recovery validates the whole
+topology before issuing another start. A missing role with a previous start
+intent or an unverified listener keeps the candidate binaries and journal
+in place for operator reconciliation. A recovered commit emits
+`outcome=committed operation=recovery`. The failure receipt reports the
+operation's phase independently of its rollback or recovery verdict.
+`--no-restart` refuses pending service recovery. An installer child uses inherited lock descriptors
+and a journal-bound startup attempt, with the verified installer process as
+parent.
 
 ### Recovery for already-affected installations
 
@@ -267,10 +375,10 @@ captured as an independent snapshot (#4592 coverage honesty):
 
 Current's own config is never rewritten by the upgrade.
 
-A Current replacement is **refused while an Agent or Server is live**: a
-consistent snapshot of the configuration and durable state cannot be proven
-under a live writer, and install never stops or restarts a service implicitly.
-Installing an older release into an archive is unaffected.
+The [service-aware installer requirement](https://github.com/BestNathan/nession/issues/5178)
+uses preserve-running as the default. See the lifecycle handoff above for
+recipe eligibility and recovery limits. Archive-only publication has no
+service effects.
 
 ### Upgrade transport policy
 
@@ -408,32 +516,8 @@ unresolved peer or a peer on an incompatible release blocks a new start.
 [Runtime directories](runtime-directories.md) owns the path, record, and lock
 contract.
 
-### Lifecycle handoff for service-aware replacement
-
-The installer acquires `LifecycleLock` and asks
-`discovery::observe_installation(&lock, component)` about each role. Running
-observations carry the verified instance and state path, whether a record was
-available, and whether direct supervision is safe. Unknown ownership and
-multiple plausible instances return errors. Use
-`discovery::require_stopped(&lock)` before writing a snapshot or replacing
-Current. The #5086 installer path requires both roles to be stopped. It
-preserves archives and journals from previous releases.
-
-The #5178 service transaction owns upgrade consent and the original topology's
-restart recipes. It must record intent before calling
-`terminate::stop_instance(&lock, &running)` for a direct daemon. This primitive
-sends TERM and waits a bounded interval. The transaction then observes both
-roles again and calls `listener::wait_released` for its validated listen addresses.
-Manager-owned or unreproducible launches require a separate, validated restart
-recipe. The installer may reuse the startup descriptor handoff and attempt
-readiness check when implementing journal-bound candidate activation. A PID
-record alone does not authorize a restart or prove health.
-
-Published historical CLIs have their original direct upgrade behavior. The
-bootstrap uses their read-only probes and delegates replacement only to a
-recovery-capable release. #5178 supersedes the stop-first policy for upgrades
-whose original service topology it can preserve, and owns the opt-out and
-transaction recovery behavior.
+The [installer handoff](#lifecycle-handoff-for-service-aware-replacement)
+uses the same lifecycle owner for upgrades.
 
 ## State and protocol compatibility
 

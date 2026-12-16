@@ -90,10 +90,17 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
   assert.equal(proof.base,expected.base);
   assert.equal(proof.candidate,expected.head);
   assert.equal(proof.source,expected.head);
-  assert.equal(proof.workloadRequested,true);
-  const workload=verifyQualificationWorkloads({...proof,qualificationDigest},run,jobs,'quality_preflight / Qualify Gate ');
-  return {...workload,workflow:automaticPreflightWorkflow,artifact:artifact.id,artifactDigest:artifact.digest,
-    aggregateJob:result.id,verdictJob:finish.id};
+  assert.equal(typeof proof.workloadRequested,'boolean','missing preflight workloadRequested mode');
+  if (proof.workloadRequested) {
+    const workload=verifyQualificationWorkloads({...proof,qualificationDigest},run,jobs,'quality_preflight / Qualify Gate ');
+    return {...workload,workflow:automaticPreflightWorkflow,artifact:artifact.id,artifactDigest:artifact.digest,
+      aggregateJob:result.id,verdictJob:finish.id,contractOnly:false};
+  }
+  const inlineRequired=(proof.inline ?? []).filter(item=>item.decision==='required').map(item=>item.id);
+  return {run:run.id,attempt:run.run_attempt,control:proof.control,source:proof.source,
+    qualificationDigest,executedIds:[],jobs:[],inlineRequired,
+    workflow:automaticPreflightWorkflow,artifact:artifact.id,artifactDigest:artifact.digest,
+    aggregateJob:result.id,verdictJob:finish.id,contractOnly:true};
 }
 
 // The Acceptance reader only admits the same exact workflow objects that the

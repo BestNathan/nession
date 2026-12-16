@@ -55,6 +55,18 @@ pub async fn check(address: &str, owner: Option<&Running>) -> Result<()> {
         .unwrap_or_else(|| anyhow::anyhow!("daemon listen address resolved to no endpoints")))
 }
 
+/// Verify a serving endpoint belongs to the exact lifecycle observation.
+pub(crate) async fn require_owned(address: &str, owner: &Running) -> Result<()> {
+    let address: SocketAddr = address
+        .parse()
+        .context("invalid verified listener address")?;
+    anyhow::ensure!(
+        owns_listener(owner, address).await?,
+        "expected instance does not own listener {address}"
+    );
+    Ok(())
+}
+
 /// Wait briefly for the OS to release a stopped instance's listener.
 pub async fn wait_released(address: &str) -> Result<()> {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);

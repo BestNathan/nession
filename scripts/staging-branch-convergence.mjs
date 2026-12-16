@@ -1137,125 +1137,20 @@ function selfTest() {
   const repairBody=conflictRepairIssueBody('staging','a'.repeat(40),'b'.repeat(40));
   assert.ok(repairBody.includes(sourceMarker)&&repairBody.includes('## Acceptance Plan'));
   assert.throws(()=>conflictRepairIssueMarker('../evil','a'.repeat(40),'b'.repeat(40)));
-  // A YAML comment indented *inside* an `if: >-` block scalar is not a
-  // comment: GitHub parses it as part of the job expression and rejects the
-  // entire workflow before any job is created (#2953, run 42569835883).
+  // #5370: Legacy dual-trunk `converge` job and non-PR triggers are retired
+  // from release-staging-convergence.yml. Only trusted-main pull_request_target
+  // PR classification and contract-only policy preflight remain active.
   const workflow = fs.readFileSync(
     path.join(WORKFLOWS, 'release-staging-convergence.yml'), 'utf8');
-  const convergeJob = /^  converge:\n([\s\S]*?)(?=^  [a-z][a-z0-9_]*:\s*$|(?![\s\S]))/m.exec(workflow)?.[1];
-  assert.ok(convergeJob, 'missing named Convergence controller job');
-  const jobIf = /^    if: >-\n((?:^ {6,}[^\n]*\n)+)/m.exec(convergeJob);
-  assert.ok(jobIf, 'staging convergence must retain the guarded job expression');
-  assert.doesNotMatch(jobIf[1], /^\s*#/m,
-    'YAML comment is embedded in GitHub job-if folded expression');
-  // #3465: Full Regression is deliberately independent from convergence.
-  // A Full success or failure must not wake, veto or authorize this controller.
-  assert.doesNotMatch(workflow,
-    /workflows: \[[^\n]*E2E \/ Full Regression/);
-  assert.doesNotMatch(jobIf[1],
-    /e2e-full-regression\.yml|Convergence Full/);
-  assert.match(jobIf[1],
-    /github\.event\.workflow_run\.conclusion == 'success'/);
-  assert.match(jobIf[1],
-    /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/);
-  // #3211: an authenticated completion for the native Staging -> Main PR
-  // must wake the same trusted controller (not require owner/schedule).
-  assert.match(jobIf[1],/github\.event\.workflow_run\.head_branch == 'staging'/);
-  assert.match(jobIf[1],/github\.event\.workflow_run\.pull_requests\[0\]\.head\.ref == 'staging'/);
-  assert.match(jobIf[1],/github\.event\.workflow_run\.pull_requests\[0\]\.base\.ref == 'main'/);
-  assert.match(jobIf[1],/github\.event\.workflow_run\.event == 'pull_request'/);
-  // A real Main run must expose immutable source-run identity/attempt/SHA;
-  // nearby timestamps or a green workflow cannot substitute for this receipt.
-  const receiptStep=workflow.match(/- name: Record authenticated workflow wake receipt[\s\S]*?(?=\n      - name: Verify trusted main)/)?.[0];
-  assert.ok(receiptStep, 'source wake receipt must remain in the trusted job');
-  assert.match(receiptStep, /if: github\.event_name == 'workflow_run'/);
-  for (const field of ['source_run_id', 'source_attempt', 'source_event',
-    'source_path', 'source_repository', 'source_head_repository',
-    'source_sha', 'source_branch', 'source_conclusion']) {
-    assert.ok(receiptStep.includes(field+': .workflow_run.'),
-      'missing authenticated wake field: '+field);
-  }
-  assert.match(receiptStep, /\$GITHUB_EVENT_PATH/);
-  assert.match(receiptStep, /CONVERGENCE_WAKE_V1/);
-  assert.match(receiptStep, /source_name: \.workflow_run\.name/);
-  assert.match(receiptStep, /controller_run: \(\$controller_run \| tonumber\)/);
-  // #3689: protected qualification must not strand ordinary main/staging PRs.
-  // The native status is required branch-wide; the trusted classifier
-  // publishes NOT_APPLICABLE success for nonnative PR identities.
-  if(workflow.includes('  classify_pr:')){
-    assert.match(workflow,/pull_request_target:[\s\S]*?branches: \[main, staging\]/);
-    assert.match(workflow,/classify_pr:[\s\S]*?statuses: write/);
-    assert.match(workflow,/node scripts\/staging-convergence-automerge\.mjs classify/);
-    assert.match(jobIf[1],/needs\.classify_pr\.result == 'success'/);
-    assert.match(jobIf[1],/always\(\)/);
-  }
-  // #3247: prove the actual workflow job-if accepts the authenticated
-  // post-deployment completion, not merely a copied JS approximation.
-  assert.match(workflow,
-    /workflows: \[[^\n]*'Deploy \/ Staging GHCR'[^\n]*\]/);
-  const releaseWake = {
-    event: 'push',
-    name: 'Deploy / Staging GHCR',
-    path: '.github/workflows/deploy-staging-ghcr.yml',
-    head_branch: 'staging',
-    conclusion: 'success',
-    repository: {full_name: 'BestNathan/nession'},
-    head_repository: {full_name: 'BestNathan/nession'},
-    pull_requests: [],
-  };
-  const acceptsWake = (source, root={}) => vm.runInNewContext(
-    jobIf[1], {
-      github: {
-        repository: 'BestNathan/nession', repository_owner: 'BestNathan',
-        ref: 'refs/heads/main', event_name: 'workflow_run',
-        event: {workflow_run: source}, ...root,
-      },
-      startsWith: (value, prefix) =>
-        typeof value === 'string' && value.startsWith(prefix),
-      always: () => true,
-      needs: {'classify_pr': {result: 'success'}},
-    }, {timeout: 1000});
-  assert.equal(acceptsWake(releaseWake), true,
-    'successful verified GHCR GitOps push must re-wake convergence');
-  assert.equal(acceptsWake({...releaseWake, event: 'workflow_dispatch'}), true,
-    'independently retried verified GHCR GitOps deployment must also wake convergence');
-  // #4798: Identity/Ingest completion is a hint that wakes the same controller.
-  // Success, failure and cancellation are all accepted so a late receipt can
-  // qualify and a newer adverse observation can revoke stale qualification;
-  // the controller independently re-reads the store and current GitOps target.
-  const identityWake = {
-    event: 'workflow_run',
-    name: 'Deploy / Identity',
-    path: '.github/workflows/deploy-identity.yml',
-    head_branch: 'main',
-    conclusion: 'success',
-    repository: {full_name: 'BestNathan/nession'},
-    head_repository: {full_name: 'BestNathan/nession'},
-    pull_requests: [],
-  };
-  assert.equal(acceptsWake(identityWake), true,
-    'trusted Identity completion must wake convergence');
-  assert.equal(acceptsWake({...identityWake, conclusion: 'failure'}), true,
-    'a failed Identity observation must wake revocation');
-  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity Ingest',
-    path: '.github/workflows/deploy-identity-ingest.yml'}), true,
-    'verified deployment identity ingest must wake convergence');
-  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (staging)'}), true,
-    'run-name identity completion must wake convergence');
-  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (staging-01)'}), true);
-  assert.equal(acceptsWake({...identityWake, head_branch: 'staging'}), false,
-    'unanchored Identity wake must be refused');
-  assert.equal(acceptsWake({...identityWake, path: '.github/workflows/other.yml'}), false);
-  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (forged)'}), false);
-  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (production)'}), false);
-  assert.match(workflow,
-    /workflows: \[[^\n]*'Deploy \/ Identity'[^\n]*'Deploy \/ Identity Ingest'/);
-  assert.match(workflow, /node scripts\/deployment-promotion-identity\.mjs self-test/);
-  assert.match(workflow, /\.identity\.execution_id/,
-    'convergence summary must record the authenticated receipt identity');
-  assert.match(workflow, /Read-only deployment identity readback for deploy-eligible lanes/);
-  assert.match(workflow, /identity-readback/);
-  assert.match(workflow, /DEPLOYMENT_IDENTITY_READBACK_V1/);
+  assert.doesNotMatch(workflow, /^  converge:\s*$/m,
+    'retired legacy Staging Convergence controller job must not return');
+  assert.doesNotMatch(workflow, /^  (?:schedule|push|issues|issue_comment|workflow_run):\s*$/m,
+    'retired legacy Staging Convergence triggers must not return');
+  assert.match(workflow, /pull_request_target:[\s\S]*?branches: \[main, staging\]/);
+  assert.match(workflow, /classify_pr:[\s\S]*?statuses: write/);
+  assert.match(workflow, /node scripts\/staging-convergence-automerge\.mjs classify/);
+  assert.match(workflow, /uses: \.\/\.github\/workflows\/ci-quality-policy-preflight\.yml/);
+  assert.match(workflow, /execute_gates: false/);
   const readinessSource = fs.readFileSync(
     new URL('./staging-convergence-readiness.mjs', import.meta.url), 'utf8');
   assert.match(readinessSource, /promotionIdentityReadback/);
@@ -1263,32 +1158,6 @@ function selfTest() {
   assert.match(convergenceSource, /assertPromotionIdentityCurrent/,
     'promotion must re-read current identity before publishing qualification');
   assert.match(convergenceSource, /record\.identity=identityRecheck\.evidence/);
-  const refusedWake = [
-    {event: 'schedule'},
-    {name: 'Deploy / Staging GHCR (forged)'},
-    {path: '.github/workflows/foreign.yml'},
-    {head_branch: 'main'},
-    {head_branch: 'integration/staging'},
-    {conclusion: 'skipped'},
-    {head_repository: {full_name: 'attacker/fork'}},
-    {repository: {full_name: 'attacker/fork'}},
-  ];
-  for (const mutation of refusedWake) {
-    assert.equal(acceptsWake({...releaseWake, ...mutation}), false,
-      'untrusted Staging release wake must not start convergence: '+
-        JSON.stringify(mutation));
-  }
-  // #3689: failure/cancellation wakes revoke a previously green exact-HEAD
-  // qualification after source evidence changes. The source filter remains.
-  const revocationWakeEnabled=jobIf[1].includes("conclusion == 'failure'");
-  assert.equal(acceptsWake({...releaseWake,conclusion:'failure'}),
-    revocationWakeEnabled, 'failure wake migration must be deliberate');
-  assert.equal(acceptsWake({...releaseWake,conclusion:'cancelled'}),
-    revocationWakeEnabled, 'cancellation must invalidate stale readiness');
-  assert.equal(acceptsWake(releaseWake, {ref:'refs/heads/staging'}), false,
-    'only protected main may run the release controller');
-  assert.equal(acceptsWake(releaseWake, {repository:'attacker/fork'}), false,
-    'the wake must not execute in an unrelated repository');
   const deploy = [
     'name: Deploy / Staging GHCR', 'on:', '  push:',
     "    branches: ['staging']", '  workflow_dispatch:',
