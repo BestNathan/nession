@@ -1625,3 +1625,10 @@
 - Categories: architecture, cli, lifecycle, process, security, storage
 - Reason: Link the related Chrome capability runtime and generation ownership
 - Source: https://github.com/BestNathan/nession/issues/5307
+
+## 2026-12-16T13:48:08Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record Codex native runtime discovery, managed control boundaries and independent rollout history
+- Source: https://github.com/BestNathan/nession/issues/5094
