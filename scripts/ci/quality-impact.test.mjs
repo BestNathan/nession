@@ -55,19 +55,13 @@ test('receipt authentication waits only on the planned matrix and no standalone 
   assert.ok(aggregate.includes('atomic-receipts'));
 });
 
-test('the protected workload stages native plugin clients before disconnecting its network',() => {
+test('quality-lightweight.sh retains only prepare/execute for lightweight Gate groups and retires heavy preflight workloads',() => {
   const shell = fs.readFileSync(path.join(root,'scripts/ci/quality-lightweight.sh'),'utf8');
-  const workload = shell.split('  qualify-workload)\n')[1];
-  assert.match(workload, /if \[\[ " \${gates\[\*\]} " == \*' agent-plugin-install-smoke '\* \]\]/);
-  assert.match(workload, /git -C control rev-parse "\$GITHUB_SHA:\$installer"/);
-  assert.match(workload, /target=\/opt\/install-native-clients\.sh,readonly/);
-  assert.match(workload, /docker exec "\$container" env -i/);
-  const ordered = [
-    "run 'exec bash /opt/install-native-clients.sh /work/agent-clients'",
-    'docker network disconnect bridge',
-    './gates/run "$gate"',
-  ].map(step => workload.indexOf(step));
-  assert.ok(ordered[0] >= 0 && ordered[0] < ordered[1] && ordered[1] < ordered[2]);
+  assert.match(shell, /^  prepare\)$/m);
+  assert.match(shell, /^  execute\)$/m);
+  for (const retired of ['prepare-workload)', 'qualify-plan)', 'qualify-workload)', 'qualify-native-workload)']) {
+    assert.ok(!shell.includes(retired), 'retired heavy preflight subcommand returned: ' + retired);
+  }
 });
 
 test('canonical CI Quality owns all Gate capabilities without duplicate preflight provisioning',() => {
@@ -156,7 +150,7 @@ test('ordinary and protected standalone light Gates use the same private executi
     '',
   ].join('\n'),{mode:0o755});
   const shell=path.join(root,'scripts/ci/quality-lightweight.sh');
-  for (const [command,checkout] of [[['execute','fixture-gate'],'source'],[['qualify-workload'],'objects']]) {
+  for (const [command,checkout] of [[['execute','fixture-gate'],'source']]) {
     assert.throws(()=>execFileSync('bash',[shell,...command],{cwd:dir,
       env:{...process.env,PATH:dir+':'+process.env.PATH,RUNNER_TEMP:dir,GITHUB_WORKSPACE:dir,
         EXACT_HEAD:sha,EXERCISE_SOURCE:sha,GITHUB_SHA:sha,REQUIRED_CAPABILITIES:'bash',PLANNED_GATES:'fixture-gate'},
