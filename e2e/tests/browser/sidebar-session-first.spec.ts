@@ -175,7 +175,7 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
   );
 
   // A scrolling list dismisses an open anchored menu.
-  await page.setViewportSize({ width: 1440, height: 400 });
+  await page.setViewportSize({ width: 1440, height: 480 });
   await page.getByTestId('session-item-devbox-01:design-system').hover();
   await page.getByTestId('session-actions-devbox-01:design-system').click();
   await expect(page.getByRole('menu')).toBeVisible();

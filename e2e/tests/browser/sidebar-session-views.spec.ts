@@ -68,6 +68,10 @@ for (const width of [1180, 1024]) {
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('1 of 7');
     await expect(page.getByTestId('sidebar-current-session')).toContainText('fix-terminal-reconnect');
     expect(await rowIds(page)).toEqual(['sg-prod:prod-shell']);
+    const offlineRow = page.getByTestId('session-item-sg-prod:prod-shell');
+    await expect(offlineRow).toHaveAccessibleDescription(/Agent offline/);
+    await expect(offlineRow.getByTestId('session-item-activity')).toHaveAttribute('data-activity', 'unknown');
+    await expect(offlineRow.getByTitle('Agent offline', { exact: true })).toBeVisible();
     await search.fill('no match');
     await page.getByRole('button', { name: 'Close search' }).click();
     await expect(search).toBeHidden();

@@ -260,16 +260,12 @@ function spokenActivity(activity: EffectiveActivity): string {
  * Monochrome by design: this is not a second colored status dot, and it never
  * encodes connectivity, lifecycle or attachment.
  */
-function SessionActivityGlyph({ activity, compact, selected }: { activity: EffectiveActivity; compact: boolean; selected: boolean }) {
+function SessionActivityGlyph({ activity }: { activity: EffectiveActivity }) {
   const spoken = spokenActivity(activity);
   const glyph = activity.attention === 'input_required' ? (
     <CircleAlert className="size-[length:var(--nession-icon-sm)] text-warning" />
   ) : activity.state === 'working' ? (
     <LoaderCircle className="size-[length:var(--nession-icon-sm)] text-foreground motion-safe:animate-spin" />
-  ) : compact && activity.stale ? (
-    <CircleHelp className="size-[length:var(--nession-icon-sm)] text-warning" />
-  ) : compact && selected ? (
-    <Circle className="size-[length:var(--nession-shell-space-1)] fill-current text-foreground" />
   ) : activity.state === 'idle' ? (
     <Circle className="size-[length:var(--nession-icon-sm)] opacity-60" />
   ) : (
@@ -539,6 +535,15 @@ function SessionRowDetails({
   );
 }
 
+function SessionReachabilityMark({ copy }: { copy: string | null }) {
+  if (copy === null) {return null;}
+  return (
+    <span title={copy} aria-hidden="true" className="inline-flex shrink-0 text-warning">
+      <TriangleAlert className="size-[length:var(--nession-icon-sm)]" />
+    </span>
+  );
+}
+
 function sessionRowDescription(lastActivity: Session['last_activity'] | null, agentCopy: string | null) {
   const recency = lastActivity === null ? null : formatRelativeTime(lastActivity);
   return [recency, agentCopy].filter(Boolean).join(' · ');
@@ -618,7 +623,7 @@ export function SessionItem({
             bug rather than a second line of information; the mockup sets
             `white-space: nowrap` on both for the same reason. */}
         <span className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]">
-          <SessionActivityGlyph activity={activity} compact={compact} selected={selected} />
+          <SessionActivityGlyph activity={activity} />
           <span
             data-testid="session-item-title"
             className={cn(
@@ -630,6 +635,7 @@ export function SessionItem({
           >
             {title}
           </span>
+          <SessionReachabilityMark copy={compact ? domain.agent.copy : null} />
         </span>
         <SessionRowDetails session={session} agentLabel={agentLabel} showRecency={showRecency}
           compact={compact} association={association} activity={activity} agent={domain.agent}
