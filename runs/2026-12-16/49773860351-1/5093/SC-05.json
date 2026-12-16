@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "6fd8cf9be4f7312732109a5853f28db913a0f7e68122cead23de42a1197ca9fe",
+  "run_id": 49773860351,
+  "run_attempt": 1,
+  "issue": 5093,
+  "criterion": "SC-05",
+  "criterion_text": "In the approved isolated integration lane, the shared Service fixture produces equivalent business results and refusal-without-side-effect through existing direct/relayed WS and embedded/standalone MCP routes, including history without runtime, unsupported operation and stale Session identity. Actual runtime/provider compatibility is not inferred from this fixture.",
+  "stage": "post-merge",
+  "target_sha": "8563b5592dee17d648b21d24c2bbb08bddbf2136",
+  "contract_sha256": "444a73b8fc5c74eab733279e24def784315a254612cd7508ae24af35bb087a3d",
+  "case_revision": "8563b5592dee17d648b21d24c2bbb08bddbf2136",
+  "case_tree_sha": "a7401a6dcdf7234756bec5cb31829967347be1df",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T10:27:40.092Z",
+  "finished_at": "2026-12-16T10:29:29.758Z",
+  "duration_ms": 109666,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Shared Coding Agent service route parity verified in an isolated fixture.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Exact merged SHA 8563b5592dee17d648b21d24c2bbb08bddbf2136 passed standalone::coding_agent_routes_share_one_admission_and_receipt. Direct and relayed WebSocket plus all four embedded and standalone MCP routes read the same inactive conversation and partial transcript without a runtime. Unsupported history and stale Session writes were refused. Matching submissions produced one literal write across all routes. Released v1 projections were exercised."
+        }
+      ],
+      "duration_ms": 103616,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49773860351,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "8563b5592dee17d648b21d24c2bbb08bddbf2136",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49773860351",
+    "record_path": "runs/2026-12-16/49773860351-1/5093/SC-05.json",
+    "source_result_sha256": "89290ae7172f497e6139f95bfd8ee0535a2ef3c7ac15a12b60fee446332b8a62"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49773860351-1",
+    "sha256": "89290ae7172f497e6139f95bfd8ee0535a2ef3c7ac15a12b60fee446332b8a62",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49773860351",
+    "durability": "time-limited; object archival not configured"
+  }
+}
