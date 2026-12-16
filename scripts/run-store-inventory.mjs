@@ -312,10 +312,12 @@ export function checkInventory(manifest,workflows){
           return /^  workflow_run:\s*\n    workflows: \["Agent \/ E2E Failure Analysis"\]\s*\n    types: \[completed\]/m.test(triggers)&&
             /^  workflow_dispatch:\s*\n    inputs:\s*\n      incident_decision:/m.test(triggers)&&
             /^  schedule:\s*\n    - cron: '13,43 \* \* \* \*'/m.test(triggers)&&
+            /^  repository_dispatch:\s*\n    types: \[nession-scheduled-e2e-failure-bug\]/m.test(triggers)&&
             /^  push:\s*\n    branches: \[main\]/m.test(triggers)&&
-            !/^  (pull_request|pull_request_target|issue_comment|repository_dispatch):/m.test(triggers)&&
+            !/^  (pull_request|pull_request_target|issue_comment):/m.test(triggers)&&
             guard.includes("github.repository == 'BestNathan/nession'")&&
             guard.includes("(github.event_name != 'workflow_dispatch' || (github.actor == github.repository_owner && github.ref == 'refs/heads/main'))")&&
+            guard.includes("(github.event_name != 'repository_dispatch' || (github.event.action == 'nession-scheduled-e2e-failure-bug' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'))")&&
             guard.includes("github.event.workflow_run.head_branch == 'main'")&&
             guard.includes("github.event.workflow_run.repository.full_name == github.repository")&&
             body.includes('ref: main')&&
@@ -432,7 +434,7 @@ export function checkInventory(manifest,workflows){
       // trusted checkout cannot establish the privileged writer's source.
       const metricsWriterJob=(body.split(/^  ingest:\s*$/m)[1]??'').split(/^  [a-z][a-z0-9_-]*:\s*$/m)[0];
       const reviewerWake=writer.workflow==='.github/workflows/metrics-agent-telemetry.yml'&&
-        /^  repository_dispatch:\s*\n    types: \[nession-agent-review-completed, nession-agent-metrics-history-recover\]\s*$/m.test(triggers)&&
+        /^  repository_dispatch:\s*\n    types: \[nession-agent-review-completed, nession-agent-metrics-history-recover, nession-scheduled-metrics-agent-recovery, nession-scheduled-metrics-agent-hourly\]\s*$/m.test(triggers)&&
         body.includes(metricsTrustedReviewerGuard)&&
         body.includes(metricsTrustedHistoryGuard)&&
         body.includes("if: github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-review-completed')")&&
@@ -496,7 +498,7 @@ export function checkInventory(manifest,workflows){
         writer.depends_on?.includes('.github/workflows/deploy-identity.yml')&&
         writer.depends_on?.includes('.github/workflows/deploy-issue-environment.yml')&&
         (triggers.match(/^  repository_dispatch:\s*$/gm)||[]).length===1&&
-        /^  repository_dispatch:\s*\n    types: \[nession-issue-deployment-ingest\]\s*$/m.test(triggers)&&
+        /^  repository_dispatch:\s*\n    types: \[nession-issue-deployment-ingest, nession-scheduled-deploy-identity-ingest\]\s*$/m.test(triggers)&&
         /^  workflow_run:\s*\n    workflows: \["Deploy \/ Identity"\]\s*$/m.test(triggers)&&
         !/^  (pull_request|pull_request_target|issue_comment|workflow_dispatch):/m.test(triggers)&&
         identityGuard.includes("github.repository == 'BestNathan/nession'")&&
@@ -932,7 +934,7 @@ function selfTest(){
   const metricsOriginal=sources.get(metricsWake);
   for(const [name,modify] of [
     ['arbitrary repository_dispatch type',x=>x.replace(
-      'types: [nession-agent-review-completed, nession-agent-metrics-history-recover]','types: [any-event]')],
+      'types: [nession-agent-review-completed, nession-agent-metrics-history-recover, nession-scheduled-metrics-agent-recovery, nession-scheduled-metrics-agent-hourly]','types: [any-event]')],
     ['foreign sender',x=>x.replace(
       "github.event.sender.login == 'github-actions[bot]'",
       "github.event.sender.login == 'attacker'")],

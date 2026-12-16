@@ -8,7 +8,7 @@ on:
     workflows: ["Deploy / Identity"]
     types: [completed]
   repository_dispatch:
-    types: [nession-issue-deployment-ingest]
+    types: [nession-issue-deployment-ingest, nession-scheduled-deploy-identity-ingest]
   # Backstop for a source run that a GITHUB_TOKEN-triggered dispatch created
   # (GitHub suppresses its downstream workflow_run events). Both fallbacks are
   # unattended, so a privileged Store writer still has no arbitrary
@@ -36,6 +36,9 @@ jobs:
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'push' ||
        github.event.workflow_run.conclusion == 'success' ||
+       (github.event_name == 'repository_dispatch' &&
+        github.event.action == 'nession-scheduled-deploy-identity-ingest' &&
+        github.actor == github.repository_owner) ||
        (github.event_name == 'repository_dispatch' &&
         github.event.action == 'nession-issue-deployment-ingest' &&
         github.actor == 'github-actions[bot]' && github.event.sender.id == 41898282 &&
@@ -84,7 +87,7 @@ jobs:
               "${{ github.event.workflow_run.html_url }}"
             exit 0
           fi
-          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch && "${{ github.event.action }}" == "nession-issue-deployment-ingest" ]]; then
             run="$(node trusted/scripts/issue-environment-command.mjs read-identity "$ISSUE_SOURCE_RUN_ID")"
             jq -n --argjson run "$run" '{workflow_run:$run}' > "$RUNNER_TEMP/source-event.json"
             resolve "$(jq -er .id <<<"$run")" "$(jq -er .run_attempt <<<"$run")" "$(jq -er .html_url <<<"$run")"
@@ -163,7 +166,7 @@ jobs:
             # identity and artifact environment have been attested.
             durable_path="$(node trusted/scripts/deployment-attestation-ingest.mjs attest \
               "$receipt" "$artifact_name" "$SOURCE_EVENT_PATH")"
-            if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == repository_dispatch && "${{ github.event.action }}" == "nession-issue-deployment-ingest" ]]; then
               jq -e '.issue_deployment.kind == "nession_issue_deployment_evidence"' "$receipt" >/dev/null
             fi
             printf '%s\t%s\t%s\n' "$receipt" "$artifact_name" "$durable_path" \

@@ -16,6 +16,14 @@ on:
         required: false
         default: ''
         type: string
+      wake_mode:
+        description: 'operator_plan (manual read-only) or scheduled_scan (AWS EventBridge Scheduler)'
+        required: false
+        default: operator_plan
+        type: choice
+        options:
+          - operator_plan
+          - scheduled_scan
   schedule:
     - cron: '*/15 * * * *'
 
@@ -34,15 +42,15 @@ jobs:
   reconcile:
     if: >-
       github.repository == 'BestNathan/nession' &&
-      (github.event_name == 'workflow_dispatch' ||
+      ((github.event_name == 'workflow_dispatch' && inputs.wake_mode != 'scheduled_scan') ||
        vars.AGENT_RECONCILE_V2_ENABLED == 'true' ||
        vars.AGENT_RECONCILE_V2_ENABLED == '1')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
-      WAKE_SOURCE: ${{ github.event_name == 'schedule' && 'schedule' || 'manual' }}
-      WAKE_REASON: ${{ github.event_name == 'schedule' && 'scheduled_scan' || 'operator_plan' }}
+      WAKE_SOURCE: ${{ (github.event_name == 'schedule' || inputs.wake_mode == 'scheduled_scan') && 'schedule' || 'manual' }}
+      WAKE_REASON: ${{ (github.event_name == 'schedule' || inputs.wake_mode == 'scheduled_scan') && 'scheduled_scan' || 'operator_plan' }}
     steps:
       - name: Checkout only trusted current main
         uses: actions/checkout@v4
