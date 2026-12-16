@@ -52,6 +52,20 @@ pub trait Host: Send + Sync {
     async fn discover(&self, session: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal>;
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
 
+    async fn verify_unowned(&self, conversation: &ConversationRef) -> Result<(), Refusal>;
+    async fn verify_writer(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal>;
+    async fn claim_thread(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal>;
+
     async fn launch(
         &self,
         context: &LaunchContext,
@@ -214,9 +228,13 @@ impl CodexProvider {
             .native_thread(&runtime, &mut client)
             .await?
             .ok_or(Refusal::Unavailable)?;
-        if Some(runtime.conversation(thread.id.clone())) != target.expected_conversation_ref {
+        let conversation = runtime.conversation(thread.id.clone());
+        if target.expected_conversation_ref.as_ref() != Some(&conversation) {
             return Err(Refusal::Conflict);
         }
+        self.host
+            .verify_writer(&runtime.context, &runtime.server, &conversation)
+            .await?;
         Ok((runtime, client, thread))
     }
 
@@ -509,6 +527,7 @@ impl Provider for CodexProvider {
                     return Err(Refusal::Forbidden);
                 }
                 self.messages(conversation_ref).await?;
+                self.host.verify_unowned(conversation_ref).await?;
                 let runtimes: Vec<_> = self
                     .runtimes
                     .lock()
@@ -528,6 +547,24 @@ impl Provider for CodexProvider {
             }
         };
         let runtime = self.launch_server(context, resume.clone()).await?;
+        if let EnterMode::Resume { conversation_ref } = &target.mode {
+            if let Err(error) = self
+                .host
+                .claim_thread(&runtime.context, &runtime.server, conversation_ref)
+                .await
+            {
+                if self
+                    .host
+                    .close(&runtime.context, &runtime.server)
+                    .await
+                    .is_ok()
+                {
+                    self.forget(&runtime).await;
+                    return Err(error);
+                }
+                return Ok(EnterOutcome::Indeterminate);
+            }
+        }
         let mut client = match self.wait_client(&runtime).await {
             Ok(client) => client,
             Err(error) => {
@@ -578,10 +615,21 @@ impl Provider for CodexProvider {
         })
         .await;
         match thread {
-            Ok(Ok((thread, reference))) => Ok(EnterOutcome::Entered {
-                runtime_ref: Box::new(reference),
-                conversation_ref: Some(runtime.conversation(thread.id)),
-            }),
+            Ok(Ok((thread, reference))) => {
+                let conversation = runtime.conversation(thread.id);
+                if self
+                    .host
+                    .claim_thread(&runtime.context, &runtime.server, &conversation)
+                    .await
+                    .is_err()
+                {
+                    return Ok(EnterOutcome::Indeterminate);
+                }
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(reference),
+                    conversation_ref: Some(conversation),
+                })
+            }
             Ok(Err(_)) => Ok(EnterOutcome::Indeterminate),
             Err(_) => Ok(EnterOutcome::Pending),
         }

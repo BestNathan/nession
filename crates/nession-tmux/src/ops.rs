@@ -2566,6 +2566,36 @@ impl TmuxOps {
         Ok((!value.is_empty()).then_some(value))
     }
 
+    /// Observe a user option across Sessions on this socket in one snapshot.
+    pub async fn list_session_option(&self, name: &str) -> Result<Vec<(String, String)>> {
+        if name.strip_prefix('@').is_none_or(|key| {
+            key.is_empty()
+                || key
+                    .bytes()
+                    .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'_')
+        }) {
+            anyhow::bail!("invalid tmux Session user option");
+        }
+        let format = format!("#{{session_id}}|#{{{name}}}");
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", &format]),
+        )
+        .await??;
+        if !output.status.success() {
+            anyhow::bail!("tmux Session option observation failed");
+        }
+        let contents = String::from_utf8(output.stdout)?;
+        Ok(contents
+            .lines()
+            .filter_map(|line| {
+                let (session, value) = line.split_once('|')?;
+                (!value.is_empty()).then(|| (session.to_owned(), value.to_owned()))
+            })
+            .collect())
+    }
+
     pub async fn set_option(&self, session: &str, name: &str, value: &str) -> Result<()> {
         let output = self
             .command

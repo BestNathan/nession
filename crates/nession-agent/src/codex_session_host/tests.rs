@@ -352,7 +352,7 @@ async fn native_codex_manual_discovery_survives_service_recreation() {
     let native_pid = |root, pane: &str, runtime: &RuntimeRef| {
         ProcessTable::observe()
             .unwrap()
-            .foreground_executables(root)
+            .pane_executables(root)
             .unwrap()
             .into_iter()
             .find(|process| {
@@ -559,6 +559,14 @@ async fn native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes() {
     .await
     .expect("RPC reply visible in the same native TUI");
 
+    let recreated_host = CodexSessionHost::new(
+        fixture.tmux.clone(),
+        Some(load_or_create_scope_key(&fixture.scope_key).unwrap()),
+    );
+    assert_eq!(
+        recreated_host.verify_unowned(&conversation).await,
+        Err(Refusal::Conflict)
+    );
     let messages = provider.messages(&conversation).await.unwrap();
     let text: Vec<_> = messages
         .items

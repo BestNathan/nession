@@ -122,7 +122,9 @@ async fn observed_instance(
     tmux: &SessionManager,
     target: &SessionRef,
 ) -> Result<Option<String>, Refusal> {
-    tmux.list_sessions()
+    tmux.tmux_dep()
+        .ops()
+        .list_sessions_observing()
         .await
         .map_err(|_| Refusal::Unavailable)?
         .into_iter()

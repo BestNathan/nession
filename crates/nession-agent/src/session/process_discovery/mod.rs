@@ -129,9 +129,9 @@ pub(crate) fn process_start(pid: u32) -> Option<(u64, u64)> {
     }
 }
 
-/// Foreground executable evidence for one authorized Pane. No argv or
+/// Executable evidence for one authorized Pane. No argv or
 /// environment is needed, even for processes that are not Codex.
-pub(crate) struct ForegroundExecutable {
+pub(crate) struct PaneExecutable {
     pub pid: u32,
     pub start: (u64, u64),
     pub path: std::path::PathBuf,
@@ -144,7 +144,7 @@ impl ProcessTable {
         platform_table().map(Self)
     }
 
-    pub(crate) fn foreground_executables(&self, root: u32) -> Option<Vec<ForegroundExecutable>> {
+    pub(crate) fn pane_executables(&self, root: u32) -> Option<Vec<PaneExecutable>> {
         let tty = self.0.get(&root)?.tty.as_ref()?;
         let (members, truncated) = descendants(root, &self.0, MAX_PROCESSES, MAX_DEPTH);
         if truncated {
@@ -153,12 +153,6 @@ impl ProcessTable {
         let mut evidence = Vec::new();
         for pid in members {
             if self.0.get(&pid)?.tty.as_ref() != Some(tty) {
-                continue;
-            }
-            let Some((own, foreground)) = platform_process_groups(pid) else {
-                continue;
-            };
-            if own != foreground {
                 continue;
             }
             let Some(start) = process_start(pid) else {
@@ -171,7 +165,7 @@ impl ProcessTable {
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let path: Option<std::path::PathBuf> = None;
             if let Some(path) = path.filter(|_| process_start(pid) == Some(start)) {
-                evidence.push(ForegroundExecutable { pid, start, path });
+                evidence.push(PaneExecutable { pid, start, path });
             }
         }
         Some(evidence)

@@ -65,7 +65,7 @@ environment and share native Threads and Turns. Managed Sandbox launch
 requires a proven equivalent execution and storage boundary. The Agent
 refuses it with the current integration.
 
-Status asks the Session process owner for foreground executable evidence
+Status asks the Session process owner for executable evidence
 in its Panes. The Session incarnation, Pane, PID and native start identity
 produce a stable observation reference while that process survives. A manual
 TUI, or a surviving managed TUI whose control ownership cannot be recovered,
@@ -79,7 +79,8 @@ mutation. The native idle check can race terminal input from the Remote TUI.
 Cancel acknowledges a request and clients use status to observe termination.
 Exit requires idle, closes the owned TUI and App Server, and preserves the
 original Session and Codex storage. Resume checks storage authorization and
-the exact native ID before launch, then checks the restored Thread. Runtime
+the exact native ID before launch, then checks the restored Thread. A verified managed server records its exact conversation claim in the Session so another
+managed runtime on that Agent can refuse a duplicate restore after service recreation. Runtime
 references change when the TUI process changes, including on resume.
 
 Codex inventory and messages read native JSONL rollouts in the authorized

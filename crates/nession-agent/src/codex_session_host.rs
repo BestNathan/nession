@@ -17,12 +17,13 @@ use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use nession_codex::{runtime_reference, CodexProvider, Host, LaunchContext, Window};
 use nession_coding_agent::{
-    EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider, Refusal,
-    RuntimeRef, SessionRef,
+    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider,
+    Refusal, RuntimeRef, SessionRef,
 };
 use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
 use nession_tmux::ops::{NewWindow, PaneSummary};
 use rand::{rngs::OsRng, RngCore};
+use sha2::{Digest, Sha256};
 
 use crate::{
     session::process_discovery::{process_start, ProcessTable},
@@ -37,6 +38,22 @@ fn window_marker(window: &Window) -> String {
         "{}:{}:{}:{}",
         window.id, window.pid, window.start.0, window.start.1
     )
+}
+
+fn owns_marker(marker: &str, window: &Window) -> bool {
+    let identity = window_marker(window);
+    marker == identity
+        || marker
+            .strip_prefix(&identity)
+            .is_some_and(|suffix| suffix.starts_with(':'))
+}
+
+fn thread_marker(conversation: &ConversationRef) -> String {
+    let mut digest = Sha256::new();
+    digest.update(conversation.scope.storage_scope_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(conversation.provider_conversation_id.as_bytes());
+    format!("{:x}", digest.finalize())
 }
 
 pub(crate) fn integration(
@@ -141,6 +158,10 @@ fn window_of(pane: &PaneSummary) -> Option<Window> {
     if pane.window_linked {
         return None;
     }
+    observed_window(pane)
+}
+
+fn observed_window(pane: &PaneSummary) -> Option<Window> {
     let pid = pane.pane_pid?;
     Some(Window {
         id: pane.window_id.clone(),
@@ -366,11 +387,14 @@ impl Host for CodexSessionHost {
                 let mut found = Vec::new();
                 for pane in panes {
                     let window = window_of(&pane).ok_or(Refusal::Unavailable)?;
-                    if marker.as_deref() == Some(window_marker(&window).as_str()) {
+                    if marker
+                        .as_deref()
+                        .is_some_and(|value| owns_marker(value, &window))
+                    {
                         continue;
                     }
                     let foreground = processes
-                        .foreground_executables(window.pid)
+                        .pane_executables(window.pid)
                         .ok_or(Refusal::Unavailable)?;
                     if process_start(window.pid) != Some(window.start) {
                         return Err(Refusal::Conflict);
@@ -433,6 +457,86 @@ impl Host for CodexSessionHost {
             return Err(Refusal::Forbidden);
         }
         Ok(root)
+    }
+
+    async fn verify_unowned(&self, conversation: &ConversationRef) -> Result<(), Refusal> {
+        self.verify_user()?;
+        let claim = thread_marker(conversation);
+        let ops = self.tmux.tmux_dep().ops();
+        let claimed = ops
+            .list_session_option(RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let panes = self.panes().await?;
+        for (session, marker) in claimed {
+            let Some((identity, current)) = marker.rsplit_once(':') else {
+                continue;
+            };
+            if current != claim {
+                continue;
+            }
+            let Some((window, _)) = identity.split_once(':') else {
+                continue;
+            };
+            if panes
+                .iter()
+                .filter(|pane| pane.session_id == session && pane.window_id == window)
+                .filter_map(observed_window)
+                .any(|observed| owns_marker(&marker, &observed))
+            {
+                return Err(Refusal::Conflict);
+            }
+        }
+        Ok(())
+    }
+
+    async fn verify_writer(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal> {
+        if conversation.scope != context.scope || !self.exists(context, server).await? {
+            return Err(Refusal::Conflict);
+        }
+        let marker = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&context.native_session_id, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let expected = format!("{}:{}", window_marker(server), thread_marker(conversation));
+        if marker.as_deref() != Some(expected.as_str()) {
+            return Err(Refusal::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn claim_thread(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal> {
+        if conversation.scope != context.scope || !self.exists(context, server).await? {
+            return Err(Refusal::Conflict);
+        }
+        let ops = self.tmux.tmux_dep().ops();
+        let marker = ops
+            .show_option(&context.native_session_id, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let identity = window_marker(server);
+        let claim = format!("{identity}:{}", thread_marker(conversation));
+        match marker.as_deref() {
+            Some(current) if current == claim => Ok(()),
+            Some(current) if current == identity => ops
+                .set_option(&context.native_session_id, RUNTIME_OPTION, &claim)
+                .await
+                .map_err(|_| Refusal::Unavailable),
+            _ => Err(Refusal::Conflict),
+        }
     }
 
     async fn launch(
@@ -534,13 +638,12 @@ impl Host for CodexSessionHost {
             .iter()
             .any(|pane| pane.window_id == window.id && pane.window_active);
         let ops = self.tmux.tmux_dep().ops();
-        let marker = window_marker(window);
         let runtime = ops
             .show_option(&context.native_session_id, RUNTIME_OPTION)
             .await
             .map_err(|_| Refusal::Unavailable)?
             .as_deref()
-            == Some(marker.as_str());
+            .is_some_and(|value| owns_marker(value, window));
         ops.kill_window(&window.id)
             .await
             .map_err(|_| Refusal::Unavailable)?;
