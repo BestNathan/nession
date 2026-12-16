@@ -27,38 +27,17 @@ pub struct MessageSnapshot {
 pub trait Provider: Send + Sync {
     fn descriptor(&self) -> ProviderDescriptor;
 
-    async fn status(&self, _session: &SessionRef) -> Result<Discovery, Refusal> {
-        Err(Refusal::Unsupported)
-    }
+    async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal>;
+    async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal>;
 
-    async fn conversations(&self, _scope: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
-        Err(Refusal::Unsupported)
-    }
-    async fn messages(&self, _conversation: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
-        Err(Refusal::Unsupported)
-    }
+    /// Recheck identity, readiness and any writer fence within the actual
+    /// control boundary, before writing. A PTY write proves dispatch only.
+    async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome;
 
-    async fn enter(&self, _target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
-        Err(Refusal::Unsupported)
-    }
+    /// Prove the addressed turn or terminal work under the writer fence.
+    async fn cancel(&self, target: &CancelTarget) -> Result<CancelOutcome, Refusal>;
+    async fn exit(&self, target: &GuardedRuntime) -> Result<ExitOutcome, Refusal>;
 
-    async fn cancel(&self, _target: &CancelTarget) -> Result<CancelOutcome, Refusal> {
-        Err(Refusal::Unsupported)
-    }
-
-    async fn exit(&self, _target: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
-        Err(Refusal::Unsupported)
-    }
-
-    /// Verify composer readiness and writer ownership inside the provider's
-    /// control boundary. The write must recheck any guard that can go stale.
-    async fn validate_submission(&self, _target: &GuardedRuntime) -> Result<(), Refusal> {
-        Err(Refusal::Unsupported)
-    }
-
-    async fn submit(&self, _target: &GuardedRuntime, _prompt: &str) -> SubmitOutcome {
-        SubmitOutcome::RefusedBeforeSend {
-            reason: Refusal::Unsupported,
-        }
-    }
+    async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal>;
+    async fn messages(&self, conversation: &ConversationRef) -> Result<MessageSnapshot, Refusal>;
 }

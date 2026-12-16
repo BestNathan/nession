@@ -2,7 +2,28 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{HistoryPage, HistoryQuery, HistorySnapshot, Refusal};
+use crate::{HistoryPage, HistoryQuery, HistoryScope, HistorySnapshot, Refusal, SessionRef};
+
+/// The client selects a context or an opaque ID. Only the owning Agent can
+/// map either to an authorized storage namespace.
+#[derive(Clone, Copy)]
+pub enum HistorySelector<'a> {
+    Default,
+    Session(&'a SessionRef),
+    Explicit(&'a str),
+}
+
+#[async_trait::async_trait]
+pub trait HistoryScopeResolver: Send + Sync {
+    /// Resolve from the current execution profile and storage authorization.
+    /// The returned identity must survive runtime exit and Agent restart.
+    async fn resolve(
+        &self,
+        agent_id: &str,
+        provider_id: &str,
+        selector: HistorySelector<'_>,
+    ) -> Result<HistoryScope, Refusal>;
+}
 
 const MAX_PAGE_ITEMS: u16 = 200;
 const MAX_PAGE_BYTES: usize = 256 * 1024;
@@ -46,11 +67,10 @@ pub(crate) fn page(
         return Err(Refusal::BackendError);
     }
 
-    if snapshot
-        .items
-        .iter()
-        .any(|row| row.conversation_ref.scope != query.scope)
-    {
+    if snapshot.items.iter().any(|row| {
+        row.conversation_ref.scope != query.scope
+            || row.conversation_ref.provider_conversation_id.is_empty()
+    }) {
         return Err(Refusal::BackendError);
     }
 

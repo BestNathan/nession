@@ -1,4 +1,4 @@
-use crate::protocol::messages::v1::MessagesArguments;
+use crate::protocol::messages::v2::MessagesArguments;
 use crate::MessagePage;
 
 tool!(

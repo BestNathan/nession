@@ -1,0 +1,81 @@
+# Coding Agent integration
+
+The Agent owns one Coding Agent service. Web/App, the typed Rust client and
+MCP reach it through the Nession Protocol Kernel and authenticated routes.
+The Agent composes providers by unique ID, exposes their display names, and
+authorizes Session control and history scope resolution. The Session runtime
+owns the PTY, tmux, input ordering and control leases.
+[Requirement #5093](https://github.com/BestNathan/nession/issues/5093)
+
+## Registry and runtime
+
+Listing providers reads registration metadata. Each adapter implements status,
+enter, submit, cancel, exit, conversations and messages. The addressed
+operation reports Unsupported when the adapter cannot provide its semantics.
+Executable lookup belongs to launch. A failed launch has no effect on registry
+membership, history, or unrelated operations. CLI, App Server, native APIs and
+ACP are adapter implementation choices.
+
+A Session incarnation and opaque process instance fence a runtime reference.
+A manually started CLI is eligible when the provider can verify membership.
+Observation records process presence, activity, conversation binding, source
+and freshness independently. Ambiguity blocks control until the target is
+verified.
+
+The authenticated mutation lane checks the caller-observed Session incarnation.
+The service verifies the current process, freshness and any expected exact
+conversation. A verified binding requires the caller to name it, while an
+unbound runtime can proceed with no expected conversation. The adapter must
+recheck the target and prove readiness and writer ownership where input is
+applied. Busy, waiting and unknown activity block submit. Cancel requires
+proof of the current work and confirms only observed termination. Exit
+preserves the Session shell and workspace.
+
+An applied literal PTY write reports input dispatched. Accepted requires native
+evidence associated with the addressed conversation. If a write may have crossed
+the boundary and the result is uncertain, return indeterminate. A same-ID retry
+replays the original receipt for the same authenticated operator, operation and
+payload. Conflicting reuse is refused. Receipts are bounded and live within an
+Agent process. Reconcile uncertain sends before resubmitting, including after
+an Agent restart.
+
+## Persistent history
+
+The owning Agent resolves a history scope from an authorized default profile,
+Session execution context, or explicit opaque scope ID. IDs denote provider
+storage authorized for the Agent, effective user/profile and filesystem or
+Sandbox boundary. Scope identity survives runtime exit and Agent restart while
+the storage and authorization remain. The resolver refuses ambiguity and
+unauthorized selectors. A cwd filter narrows an authorized result.
+
+A conversation reference combines an authorized scope with an exact native
+ID. List orders by newest activity first, missing timestamps last, with the
+conversation reference as deterministic tie-breaker. Message pages retain
+native chronology and available native item/turn IDs. Both reads are bounded
+and preserve completeness. A continuation is bound to the resolved scope,
+query and snapshot generation. Resume checks authorization and delegates the
+exact conversation to the adapter, which checks launch-context compatibility.
+
+The Agent currently reports Unsupported for persistent storage resolution.
+The existing managed Codex App Server integration observes and fences its own
+runtime and Thread. Its idle read and native RPC write can race a separate
+native TUI writer. Its runtime-bound references cannot be used as persistent
+history scopes. Codex discovery and persistent storage authorization are
+tracked in [#5094](https://github.com/BestNathan/nession/issues/5094).
+
+## Transport succession
+
+The eight Coding Agent Protocol Units retain their identities. The
+[Protocol Kernel](protocol.md) selects contract versions independently of
+provider product versions. Registry, conversations and messages offer v2 with
+the ID/name descriptor, scope selectors and exact conversation references.
+Registry v1 projects unknown availability, no detected version and an empty
+capability list. History v1 translates explicit references through the scope
+resolver and returns Unsupported for the obsolete runtime selector. Status and
+mutation wire contracts remain v1. The existing MCP tools publish typed schemas
+from the current arguments.
+
+The [#4949 framework design](../superpowers/specs/2026-12-04-coding-agent-runtime-standard-design.md)
+and [#4950 Codex design](../superpowers/specs/2026-12-04-codex-provider-design.md)
+record the original delivery and acceptance. Claude and AGY retain their
+existing route and transcript contracts.

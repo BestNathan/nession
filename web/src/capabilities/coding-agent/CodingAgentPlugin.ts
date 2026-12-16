@@ -4,7 +4,7 @@ import {
   WIRE as PROVIDERS_WIRE,
   type ProvidersRequest,
   type ProvidersResponse,
-} from '@/generated/protocol/coding-agent/agent-coding-agent-providers/v1';
+} from '@/generated/protocol/coding-agent/agent-coding-agent-providers/v2';
 import {
   PROTOCOL as STATUS_PROTOCOL,
   VERSION as STATUS_VERSION,
@@ -46,14 +46,14 @@ import {
   WIRE as CONVERSATIONS_WIRE,
   type ConversationsRequest,
   type ConversationsResponse,
-} from '@/generated/protocol/coding-agent/agent-coding-agent-conversations/v1';
+} from '@/generated/protocol/coding-agent/agent-coding-agent-conversations/v2';
 import {
   PROTOCOL as MESSAGES_PROTOCOL,
   VERSION as MESSAGES_VERSION,
   WIRE as MESSAGES_WIRE,
   type MessagesRequest,
   type MessagesResponse,
-} from '@/generated/protocol/coding-agent/agent-coding-agent-messages/v1';
+} from '@/generated/protocol/coding-agent/agent-coding-agent-messages/v2';
 import { addressedPayload } from '@/platform/protocol';
 import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
 

@@ -1,5 +1,8 @@
 # Codex Provider for the common Coding Agent runtime
 
+This design records the original delivery and acceptance. The current provider
+contract and history ownership are in the [Coding Agent architecture](../../architecture/coding-agent.md).
+
 [#4950](https://github.com/BestNathan/nession/issues/4950) delivers Codex through the existing [#4949](https://github.com/BestNathan/nession/issues/4949) Provider contract.
 
 A verified native Nession Session can launch a private Codex App Server and native Remote TUI in separate Agent-owned windows of that Session. Both windows inherit the native tmux Session context and start at its observed working directory. The Agent verifies Session incarnation and exact window and pane ownership before using or removing these resources. Launches inside a managed Sandbox are unavailable until the existing Sandbox owner can prove both processes use the same execution boundary.

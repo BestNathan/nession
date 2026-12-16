@@ -234,6 +234,7 @@ fn workspace_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
 
 fn coding_agent_unit<Request, Reply>(
     cfg: &ts_rs::Config,
+    version: u32,
     wires: &'static [&'static str; 1],
     request: &'static str,
     response: &'static str,
@@ -248,7 +249,7 @@ where
     Unit {
         owner: "coding-agent",
         id: wire,
-        version: 1,
+        version,
         wires,
         decls,
         request: Some((request, Request::inline, schema_of::<Request>)),
@@ -261,19 +262,31 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
     vec![
         coding_agent_unit::<nession_coding_agent::protocol::providers::v1::ProvidersRequestV1, nession_coding_agent::protocol::providers::v1::ProvidersResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::providers::v1::WIRE],
             "ProvidersRequest",
             "ProvidersResponse",
             vec![
+                decl_of::<nession_coding_agent::protocol::providers::v1::ProviderDescriptor>(cfg),
+                decl_of::<nession_coding_agent::protocol::providers::v1::ProviderCapability>(cfg),
+                decl_of::<nession_coding_agent::protocol::providers::v1::Operation>(cfg),
+                decl_of::<nession_coding_agent::protocol::providers::v1::CapabilityMode>(cfg),
+                decl_of::<nession_coding_agent::protocol::providers::v1::Availability>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::providers::v2::ProvidersRequestV2, nession_coding_agent::protocol::providers::v2::ProvidersResponseV2>(
+            cfg,
+            2,
+            &[nession_coding_agent::protocol::providers::v2::WIRE],
+            "ProvidersRequest",
+            "ProvidersResponse",
+            vec![
                 decl_of::<nession_coding_agent::ProviderDescriptor>(cfg),
-                decl_of::<nession_coding_agent::ProviderCapability>(cfg),
-                decl_of::<nession_coding_agent::Operation>(cfg),
-                decl_of::<nession_coding_agent::CapabilityMode>(cfg),
-                decl_of::<nession_coding_agent::Availability>(cfg),
             ],
         ),
         coding_agent_unit::<nession_coding_agent::protocol::status::v1::StatusRequestV1, nession_coding_agent::protocol::status::v1::StatusResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::status::v1::WIRE],
             "StatusRequest",
             "StatusResponse",
@@ -294,6 +307,7 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::enter::v1::EnterRequestV1, nession_coding_agent::protocol::enter::v1::EnterResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::enter::v1::WIRE],
             "EnterRequest",
             "EnterResponse",
@@ -308,6 +322,7 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::submit::v1::SubmitRequestV1, nession_coding_agent::protocol::submit::v1::SubmitResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::submit::v1::WIRE],
             "SubmitRequest",
             "SubmitResponse",
@@ -320,6 +335,7 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::cancel::v1::CancelRequestV1, nession_coding_agent::protocol::cancel::v1::CancelResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::cancel::v1::WIRE],
             "CancelRequest",
             "CancelResponse",
@@ -331,6 +347,7 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::exit::v1::ExitRequestV1, nession_coding_agent::protocol::exit::v1::ExitResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::exit::v1::WIRE],
             "ExitRequest",
             "ExitResponse",
@@ -342,7 +359,23 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::conversations::v1::ConversationsRequestV1, nession_coding_agent::protocol::conversations::v1::ConversationsResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::conversations::v1::WIRE],
+            "ConversationsRequest",
+            "ConversationsResponse",
+            vec![
+                decl_of::<nession_coding_agent::HistoryPage>(cfg),
+                decl_of::<nession_coding_agent::ConversationSummary>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+                decl_of::<nession_coding_agent::Activity>(cfg),
+                decl_of::<nession_coding_agent::Completeness>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::conversations::v2::ConversationsRequestV2, nession_coding_agent::protocol::conversations::v2::ConversationsResponseV2>(
+            cfg,
+            2,
+            &[nession_coding_agent::protocol::conversations::v2::WIRE],
             "ConversationsRequest",
             "ConversationsResponse",
             vec![
@@ -356,13 +389,32 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         ),
         coding_agent_unit::<nession_coding_agent::protocol::messages::v1::MessagesRequestV1, nession_coding_agent::protocol::messages::v1::MessagesResponseV1>(
             cfg,
+            1,
             &[nession_coding_agent::protocol::messages::v1::WIRE],
             "MessagesRequest",
             "MessagesResponse",
             vec![
-                decl_of::<nession_coding_agent::MessageTarget>(cfg),
+                decl_of::<nession_coding_agent::protocol::messages::v1::MessageTarget>(cfg),
                 decl_of::<nession_coding_agent::RuntimeRef>(cfg),
                 decl_of::<nession_coding_agent::SessionRef>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+                decl_of::<nession_coding_agent::MessagePage>(cfg),
+                decl_of::<nession_coding_agent::ConversationSummary>(cfg),
+                decl_of::<nession_coding_agent::Activity>(cfg),
+                decl_of::<nession_coding_agent::Completeness>(cfg),
+                decl_of::<nession_coding_agent::MessageRecord>(cfg),
+                decl_of::<nession_coding_agent::MessageKind>(cfg),
+                decl_of::<nession_coding_agent::MessageBlock>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::messages::v2::MessagesRequestV2, nession_coding_agent::protocol::messages::v2::MessagesResponseV2>(
+            cfg,
+            2,
+            &[nession_coding_agent::protocol::messages::v2::WIRE],
+            "MessagesRequest",
+            "MessagesResponse",
+            vec![
                 decl_of::<nession_coding_agent::ConversationRef>(cfg),
                 decl_of::<nession_coding_agent::HistoryScope>(cfg),
                 decl_of::<nession_coding_agent::MessagePage>(cfg),

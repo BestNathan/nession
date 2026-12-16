@@ -1,7 +1,10 @@
 /// Define both transports from one argument declaration. The WebSocket
 /// envelope adds the contract version, while MCP negotiates its own version.
 macro_rules! request {
-    ($request:ident, $arguments:ident, { $($(#[$meta:meta])* $field:ident: $type:ty),+ $(,)? }) => {
+    ($request:ident, $arguments:ident, $fields:tt) => {
+        request!(1, $request, $arguments, $fields);
+    };
+    ($version:literal, $request:ident, $arguments:ident, { $($(#[$meta:meta])* $field:ident: $type:ty),+ $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
         #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
         #[serde(deny_unknown_fields)]
@@ -19,7 +22,7 @@ macro_rules! request {
         impl From<$arguments> for $request {
             fn from(arguments: $arguments) -> Self {
                 Self {
-                    contract_version: 1,
+                    contract_version: $version,
                     $($field: arguments.$field,)+
                 }
             }
@@ -27,7 +30,7 @@ macro_rules! request {
 
         impl $request {
             pub(crate) fn into_arguments(self) -> Result<$arguments, crate::Refusal> {
-                if self.contract_version != 1 {
+                if self.contract_version != $version {
                     return Err(crate::Refusal::Unsupported);
                 }
                 Ok($arguments {
@@ -70,11 +73,14 @@ pub fn descriptors() -> Result<Vec<ProtocolDescriptor>, IdentityError> {
     WIRES
         .iter()
         .map(|&wire| {
-            ProtocolDescriptor::new(
+            let mut contracts = vec![ContractDescriptor::new(ContractVersion::V1, &[wire])];
+            if matches!(
                 wire,
-                OWNER,
-                vec![ContractDescriptor::new(ContractVersion::V1, &[wire])],
-            )
+                providers::v1::WIRE | conversations::v1::WIRE | messages::v1::WIRE
+            ) {
+                contracts.push(ContractDescriptor::new(ContractVersion::new(2)?, &[wire]));
+            }
+            ProtocolDescriptor::new(wire, OWNER, contracts)
         })
         .collect()
 }

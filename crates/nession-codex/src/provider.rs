@@ -8,11 +8,11 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 use nession_coding_agent::{
-    Availability, Binding, CancelOutcome, CancelTarget, CapabilityMode, Completeness,
-    ConversationRef, Discovery, EnterMode, EnterOutcome, EnterTarget, ExitOutcome, Freshness,
-    GuardedRuntime, HistoryScope, HistorySnapshot, MessageSnapshot, ObservationSource, Operation,
-    ProcessPresence, Provider, ProviderCapability, ProviderDescriptor, Refusal, RuntimeActivity,
-    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, CancelTarget, Completeness, ConversationRef, Discovery, EnterMode,
+    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
+    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
+    ProviderDescriptor, Refusal, RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,6 @@ use crate::{
     rpc::{Client, RpcError},
 };
 
-pub const VERSION: &str = "0.173.0";
 const PROVIDER: &str = "codex";
 const MAX_RUNTIMES: usize = 64;
 const MAX_HISTORY_PAGES: usize = 8;
@@ -66,7 +65,6 @@ pub trait Host: Send + Sync {
 }
 
 pub struct CodexProvider {
-    available: bool,
     host: Arc<dyn Host>,
     runtimes: Mutex<HashMap<String, Arc<Runtime>>>,
     capacity: Arc<Semaphore>,
@@ -113,10 +111,9 @@ fn read_error(error: RpcError) -> Refusal {
 }
 
 impl CodexProvider {
-    pub fn new(host: Arc<dyn Host>, available: bool) -> Self {
+    pub fn new(host: Arc<dyn Host>) -> Self {
         Self {
             host,
-            available,
             runtimes: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(MAX_RUNTIMES)),
         }
@@ -389,42 +386,15 @@ fn generation(value: &impl serde::Serialize) -> Result<String, Refusal> {
 #[async_trait]
 impl Provider for CodexProvider {
     fn descriptor(&self) -> ProviderDescriptor {
-        let availability = if self.available {
-            Availability::Available
-        } else {
-            Availability::Unavailable
-        };
         ProviderDescriptor {
             provider_id: PROVIDER.into(),
             display_name: "Codex".into(),
-            // The executable is probed in the target Session on enter.
-            detected_version: self.available.then(|| VERSION.to_owned()),
-            availability,
-            capabilities: [
-                Operation::Status,
-                Operation::Enter,
-                Operation::Submit,
-                Operation::Cancel,
-                Operation::Exit,
-                Operation::Conversations,
-                Operation::Messages,
-            ]
-            .into_iter()
-            .map(|operation| ProviderCapability {
-                operation,
-                mode: CapabilityMode::Native,
-                availability,
-                reason: Some(format!(
-                    "Requires verified native Session and Codex {VERSION}"
-                )),
-            })
-            .collect(),
         }
     }
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
         let Some(runtime) = self.current_runtime(session).await else {
-            return Ok(Discovery::Absent);
+            return Ok(Discovery::Unknown);
         };
         if !self.server_exists(&runtime).await? {
             return Ok(Discovery::Absent);
@@ -547,11 +517,6 @@ impl Provider for CodexProvider {
             Ok(Err(_)) => Ok(EnterOutcome::Indeterminate),
             Err(_) => Ok(EnterOutcome::Pending),
         }
-    }
-
-    async fn validate_submission(&self, _target: &GuardedRuntime) -> Result<(), Refusal> {
-        // Rechecked on the actual App Server connection immediately before send.
-        Ok(())
     }
 
     async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {
