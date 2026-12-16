@@ -478,6 +478,25 @@ class TestReconcileLifecycle(unittest.TestCase):
         self.assertIn("/nession/scheduler/github-repository-dispatch-token", self.aws.ssm_params)
         self.assertIn("/aws/lambda/nession-github-dispatcher", self.aws.log_groups)
 
+    def test_iam_propagation_retry_and_lambda_waiter(self) -> None:
+        calls = 0
+
+        def flaky() -> str:
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise RuntimeError("The role defined for the function cannot be assumed by Lambda.")
+            return "ok"
+
+        sleeps: list[float] = []
+        self.assertEqual(reconcile._retry_iam_propagation(flaky, sleep_fn=sleeps.append), "ok")
+        self.assertEqual(calls, 3)
+        self.assertEqual(sleeps, [2.0, 4.0])
+
+        # Non-propagation error fails immediately without retry
+        with self.assertRaises(ValueError):
+            reconcile._retry_iam_propagation(lambda: (_ for _ in ()).throw(ValueError("bad")), sleep_fn=sleeps.append)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import sys
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -483,6 +484,37 @@ def _sync_ssm_token(ssm: Any, param_name: str, secret_value: str) -> dict[str, A
     return {"parameter": param_name, "type": meta["Type"], "version": meta.get("Version")}
 
 
+def _wait_lambda_ready(lam: Any, fn_name: str, *, max_polls: int = 20, sleep_fn: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """Wait for Lambda State/LastUpdateStatus to settle before subsequent updates."""
+    for _ in range(max_polls):
+        cfg = lam.get_function_configuration(FunctionName=fn_name)
+        state = cfg.get("State", "Active")
+        upd = cfg.get("LastUpdateStatus", "Successful")
+        if state == "Active" and upd == "Successful":
+            return cfg
+        if state == "Failed" or upd == "Failed":
+            raise ReconcileError(f"Lambda {fn_name!r} entered failed state: state={state} update={upd}")
+        sleep_fn(1.5)
+    raise ReconcileError(f"timed out waiting for Lambda {fn_name!r} to become Active/Successful")
+
+
+def _retry_iam_propagation(fn: Callable[[], Any], *, attempts: int = 6, sleep_fn: Callable[[float], None] = time.sleep) -> Any:
+    """Retry narrowly on AWS IAM eventual-consistency role-assumption errors during initial bootstrap."""
+    for idx in range(attempts):
+        try:
+            return fn()
+        except Exception as exc:
+            msg = str(exc)
+            is_iam_prop = (
+                "cannot be assumed by Lambda" in msg
+                or "must allow AWS EventBridge Scheduler to assume the role" in msg
+                or type(exc).__name__ == "ResourceConflictException"
+            )
+            if not is_iam_prop or idx == attempts - 1:
+                raise
+            sleep_fn(2.0 * (idx + 1))
+
+
 def _ensure_lambda(
     lam: Any,
     logs: Any,
@@ -493,6 +525,7 @@ def _ensure_lambda(
     expected_sha256_b64: str,
     lambda_dlq_arn: str,
     log_retention_days: int,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     log_group = f"/aws/lambda/{fn_name}"
     try:
@@ -507,33 +540,48 @@ def _ensure_lambda(
         tags = existing.get("Tags") or {}
         if tags.get(MANAGED_TAG["Key"]) != MANAGED_TAG["Value"]:
             raise ReconcileError(f"Lambda function {fn_name!r} exists without managed tag; refusing to adopt")
-        lam.update_function_configuration(
-            FunctionName=fn_name,
-            Role=role_arn,
-            Handler="dispatcher.handler",
-            Runtime="python3.12",
-            Timeout=15,
-            MemorySize=128,
+        _wait_lambda_ready(lam, fn_name, sleep_fn=sleep_fn)
+        _retry_iam_propagation(
+            lambda: lam.update_function_configuration(
+                FunctionName=fn_name,
+                Role=role_arn,
+                Handler="dispatcher.handler",
+                Runtime="python3.12",
+                Timeout=15,
+                MemorySize=128,
+            ),
+            sleep_fn=sleep_fn,
         )
-        lam.update_function_code(FunctionName=fn_name, ZipFile=zip_bytes)
+        _wait_lambda_ready(lam, fn_name, sleep_fn=sleep_fn)
+        _retry_iam_propagation(
+            lambda: lam.update_function_code(FunctionName=fn_name, ZipFile=zip_bytes),
+            sleep_fn=sleep_fn,
+        )
     except Exception as exc:
         if type(exc).__name__ != "ResourceNotFoundException":
             raise
-        lam.create_function(
-            FunctionName=fn_name,
-            Runtime="python3.12",
-            Role=role_arn,
-            Handler="dispatcher.handler",
-            Code={"ZipFile": zip_bytes},
-            Timeout=15,
-            MemorySize=128,
-            Tags={MANAGED_TAG["Key"]: MANAGED_TAG["Value"]},
+        _retry_iam_propagation(
+            lambda: lam.create_function(
+                FunctionName=fn_name,
+                Runtime="python3.12",
+                Role=role_arn,
+                Handler="dispatcher.handler",
+                Code={"ZipFile": zip_bytes},
+                Timeout=15,
+                MemorySize=128,
+                Tags={MANAGED_TAG["Key"]: MANAGED_TAG["Value"]},
+            ),
+            sleep_fn=sleep_fn,
         )
 
-    lam.put_function_event_invoke_config(
-        FunctionName=fn_name,
-        MaximumRetryAttempts=0,
-        DestinationConfig={"OnFailure": {"Destination": lambda_dlq_arn}},
+    _wait_lambda_ready(lam, fn_name, sleep_fn=sleep_fn)
+    _retry_iam_propagation(
+        lambda: lam.put_function_event_invoke_config(
+            FunctionName=fn_name,
+            MaximumRetryAttempts=0,
+            DestinationConfig={"OnFailure": {"Destination": lambda_dlq_arn}},
+        ),
+        sleep_fn=sleep_fn,
     )
 
     cfg = lam.get_function_configuration(FunctionName=fn_name)
@@ -726,14 +774,16 @@ def reconcile(
         aws_name = act["aws_schedule_name"]
         if act["action"] == "CREATE":
             sched = desired_by_aws[aws_name]
-            scheduler_client.create_schedule(
-                **_schedule_kwargs(
-                    sched,
-                    group_name=group,
-                    state="DISABLED",
-                    function_arn=lambda_rb["function_arn"],
-                    scheduler_role_arn=sched_role_arn,
-                    scheduler_dlq_arn=sched_dlq_arn,
+            _retry_iam_propagation(
+                lambda s=sched: scheduler_client.create_schedule(
+                    **_schedule_kwargs(
+                        s,
+                        group_name=group,
+                        state="DISABLED",
+                        function_arn=lambda_rb["function_arn"],
+                        scheduler_role_arn=sched_role_arn,
+                        scheduler_dlq_arn=sched_dlq_arn,
+                    )
                 )
             )
             applied.append({"step": "create-disabled", "aws_schedule_name": aws_name})
