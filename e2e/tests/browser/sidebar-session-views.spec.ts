@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { freezeFixtureClock, waitForFixtureTerminal } from '../../helpers/fixtureVisual';
+import { waitForSettledBox } from '../../helpers/ui-assert/assertions';
 
 const fixture = '/#/fixture?projects=canonical&agents=sidebar&sessions=sidebar&sessionProject=sidebar&sessionParent=relations';
 const current = '[data-session-row][data-selected="true"]';
@@ -114,6 +115,7 @@ for (const width of [390, 375]) {
     await page.goto(`${fixture}&experience=web`);
     const dialog = page.getByRole('dialog', { name: 'Sessions' });
     await expect(dialog).toBeVisible();
+    await waitForSettledBox(dialog);
     for (const action of ['Create Project', 'Refresh agents']) {
       const target = await dialog.getByRole('button', { name: action, exact: true }).boundingBox();
       expect(target!.width).toBeGreaterThanOrEqual(44);
