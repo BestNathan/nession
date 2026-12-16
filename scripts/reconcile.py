@@ -49,6 +49,16 @@ class StaleRevisionError(ReconcileError):
     """Raised when scheduler branch HEAD moved during reconciliation."""
 
 
+def _aws_error_code(exc: Exception) -> str:
+    """Return AWS Error.Code from botocore ClientError or Python exception class name."""
+    resp = getattr(exc, "response", None)
+    if isinstance(resp, dict):
+        err = resp.get("Error")
+        if isinstance(err, dict) and isinstance(err.get("Code"), str):
+            return err["Code"]
+    return type(exc).__name__
+
+
 def expected_schedule_arn(
     partition: str, region: str, account_id: str, group: str, aws_schedule_name: str
 ) -> str:
@@ -169,9 +179,10 @@ def list_all_schedules(scheduler_client: Any, group_name: str) -> list[dict[str,
             resp = scheduler_client.list_schedules(**kwargs)
         except Exception as exc:
             # ResourceNotFoundException means group does not exist yet (no schedules).
-            if type(exc).__name__ == "ResourceNotFoundException":
+            code = _aws_error_code(exc)
+            if code == "ResourceNotFoundException":
                 return []
-            raise ReconcileError(f"failed to list schedules in group {group_name!r}: {type(exc).__name__}") from None
+            raise ReconcileError(f"failed to list schedules in group {group_name!r}: {code}") from None
         batch = resp.get("Schedules", [])
         if not isinstance(batch, list):
             raise ReconcileError("invalid list_schedules response shape")
@@ -445,7 +456,7 @@ def _ensure_role(iam: Any, role_name: str, trust_policy: dict[str, Any], inline_
             raise ReconcileError(f"IAM role {role_name!r} exists without managed tag; refusing to adopt")
         iam.update_assume_role_policy(RoleName=role_name, PolicyDocument=trust_json)
     except Exception as exc:
-        if type(exc).__name__ != "NoSuchEntityException":
+        if _aws_error_code(exc) not in ("NoSuchEntity", "NoSuchEntityException"):
             raise
         role = iam.create_role(
             RoleName=role_name,
@@ -464,7 +475,7 @@ def _ensure_schedule_group(scheduler: Any, group_name: str) -> None:
     try:
         scheduler.get_schedule_group(Name=group_name)
     except Exception as exc:
-        if type(exc).__name__ != "ResourceNotFoundException":
+        if _aws_error_code(exc) != "ResourceNotFoundException":
             raise
         scheduler.create_schedule_group(Name=group_name, Tags=[MANAGED_TAG])
 
@@ -508,7 +519,7 @@ def _retry_iam_propagation(fn: Callable[[], Any], *, attempts: int = 6, sleep_fn
             is_iam_prop = (
                 "cannot be assumed by Lambda" in msg
                 or "must allow AWS EventBridge Scheduler to assume the role" in msg
-                or type(exc).__name__ == "ResourceConflictException"
+                or _aws_error_code(exc) == "ResourceConflictException"
             )
             if not is_iam_prop or idx == attempts - 1:
                 raise
@@ -531,7 +542,7 @@ def _ensure_lambda(
     try:
         logs.create_log_group(logGroupName=log_group, tags={MANAGED_TAG["Key"]: MANAGED_TAG["Value"]})
     except Exception as exc:
-        if type(exc).__name__ != "ResourceAlreadyExistsException":
+        if _aws_error_code(exc) != "ResourceAlreadyExistsException":
             raise
     logs.put_retention_policy(logGroupName=log_group, retentionInDays=log_retention_days)
 
@@ -558,7 +569,7 @@ def _ensure_lambda(
             sleep_fn=sleep_fn,
         )
     except Exception as exc:
-        if type(exc).__name__ != "ResourceNotFoundException":
+        if _aws_error_code(exc) != "ResourceNotFoundException":
             raise
         _retry_iam_propagation(
             lambda: lam.create_function(
@@ -970,7 +981,7 @@ def guarded_destroy(
         if (existing.get("Tags") or {}).get(MANAGED_TAG["Key"]) == MANAGED_TAG["Value"]:
             lam.delete_function(FunctionName=aws["dispatcher_function"])
     except Exception as exc:
-        if type(exc).__name__ != "ResourceNotFoundException":
+        if _aws_error_code(exc) != "ResourceNotFoundException":
             raise
 
     for role_name in (aws["scheduler_role"], aws["lambda_role"]):
@@ -981,7 +992,7 @@ def guarded_destroy(
                 iam.delete_role_policy(RoleName=role_name, PolicyName="nession-scheduler-scoped")
                 iam.delete_role(RoleName=role_name)
         except Exception as exc:
-            if type(exc).__name__ != "NoSuchEntityException":
+            if _aws_error_code(exc) not in ("NoSuchEntity", "NoSuchEntityException"):
                 raise
 
     return {

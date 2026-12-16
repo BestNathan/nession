@@ -497,6 +497,21 @@ class TestReconcileLifecycle(unittest.TestCase):
         with self.assertRaises(ValueError):
             reconcile._retry_iam_propagation(lambda: (_ for _ in ()).throw(ValueError("bad")), sleep_fn=sleeps.append)
 
+    def test_botocore_client_error_code_extraction(self) -> None:
+        class FakeClientError(Exception):
+            def __init__(self, code: str) -> None:
+                super().__init__(code)
+                self.response = {"Error": {"Code": code}}
+
+        self.assertEqual(reconcile._aws_error_code(FakeClientError("ResourceNotFoundException")), "ResourceNotFoundException")
+        self.assertEqual(reconcile._aws_error_code(FakeClientError("NoSuchEntity")), "NoSuchEntity")
+
+        class MissingGroupScheduler:
+            def list_schedules(self, **_kwargs: Any) -> Any:
+                raise FakeClientError("ResourceNotFoundException")
+
+        self.assertEqual(reconcile.list_all_schedules(MissingGroupScheduler(), "nession-scheduler"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
