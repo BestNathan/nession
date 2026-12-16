@@ -147,7 +147,12 @@ fn discover_panes(
     let snapshot_at_ms = chrono::Utc::now().timestamp_millis();
 
     let table = platform_table();
-    let mut memberships = resolve_memberships(memberships, table.as_ref());
+    let mut memberships = resolve_memberships(
+        memberships,
+        table.as_ref(),
+        #[cfg(target_os = "linux")]
+        linux::dedicated_cgroup,
+    );
     apply_process_budget(&mut memberships);
 
     let member_pids: Vec<u32> = {
@@ -177,6 +182,22 @@ fn discover_panes(
         snapshot_at_ms,
     );
 
+    Ok(project_snapshot(
+        session_name,
+        memberships,
+        panes_truncated,
+        snapshot_at_ms,
+        &processes_by_pid,
+    ))
+}
+
+fn project_snapshot(
+    session_name: &str,
+    memberships: Vec<PaneMembership>,
+    panes_truncated: bool,
+    snapshot_at_ms: i64,
+    processes_by_pid: &HashMap<u32, DiscoveredProcess>,
+) -> ProcessSnapshot {
     let mut truncated = panes_truncated;
     let mut methods: Vec<ProcessDiscoveryMethod> = Vec::new();
     let mut pane_snapshots = Vec::with_capacity(memberships.len());
@@ -207,7 +228,7 @@ fn discover_panes(
         });
     }
 
-    Ok(ProcessSnapshot {
+    ProcessSnapshot {
         session_name: session_name.to_string(),
         snapshot_at_ms,
         platform: platform_name().to_string(),
@@ -219,7 +240,7 @@ fn discover_panes(
             max_depth: u32::try_from(MAX_DEPTH).unwrap_or(u32::MAX),
             cpu_window_ms: u64::try_from(CPU_WINDOW.as_millis()).unwrap_or(u64::MAX),
         },
-    })
+    }
 }
 
 /// Group tmux rows into Pane resources.
@@ -290,6 +311,10 @@ fn group_panes(
 fn resolve_memberships(
     panes: Vec<PaneMembership>,
     table: Option<&HashMap<u32, ProcessFacts>>,
+    #[cfg(target_os = "linux")] dedicated_scope: impl Fn(
+        u32,
+    )
+        -> Result<linux::CgroupScope, &'static str>,
 ) -> Vec<PaneMembership> {
     #[cfg(target_os = "linux")]
     let mut cgroup_claims: HashMap<String, Vec<usize>> = HashMap::new();
@@ -299,7 +324,7 @@ fn resolve_memberships(
     #[cfg(target_os = "linux")]
     for (index, pane) in panes.iter().enumerate() {
         let Some(pid) = pane.pane_pid else { continue };
-        if let Ok(scope) = linux::dedicated_cgroup(pid) {
+        if let Ok(scope) = dedicated_scope(pid) {
             cgroup_claims
                 .entry(scope.path.clone())
                 .or_default()
@@ -309,9 +334,7 @@ fn resolve_memberships(
 
     panes
         .into_iter()
-        .enumerate()
-        .map(|(index, mut pane)| {
-            let _ = index;
+        .map(|mut pane| {
             let Some(table) = table else {
                 pane.method = ProcessDiscoveryMethod::Unavailable;
                 pane.coverage = ProcessCoverage::Unavailable;
@@ -335,7 +358,13 @@ fn resolve_memberships(
 
             #[cfg(target_os = "linux")]
             {
-                if try_cgroup_membership(&mut pane, root_pid, index, &cgroup_claims, table) {
+                if try_cgroup_membership(
+                    &mut pane,
+                    root_pid,
+                    dedicated_scope(root_pid),
+                    &cgroup_claims,
+                    table,
+                ) {
                     return pane;
                 }
             }
@@ -379,12 +408,11 @@ fn resolve_memberships(
 fn try_cgroup_membership(
     pane: &mut PaneMembership,
     root_pid: u32,
-    index: usize,
+    scope: Result<linux::CgroupScope, &'static str>,
     claims: &HashMap<String, Vec<usize>>,
     table: &HashMap<u32, ProcessFacts>,
 ) -> bool {
-    let _ = index;
-    let scope = match linux::dedicated_cgroup(root_pid) {
+    let scope = match scope {
         Ok(scope) => scope,
         Err(reason) => {
             pane.reason_codes.push(reason.to_string());

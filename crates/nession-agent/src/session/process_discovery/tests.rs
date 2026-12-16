@@ -158,11 +158,90 @@ fn a_missing_pane_root_is_not_mistaken_for_an_empty_tree() {
             truncated: false,
         }],
         Some(&table),
+        #[cfg(target_os = "linux")]
+        linux::dedicated_cgroup,
     );
     assert_eq!(panes[0].coverage, ProcessCoverage::Unavailable);
     assert!(panes[0]
         .reason_codes
         .contains(&"pane_process_missing".to_string()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn snapshot_serializes_cgroup_coverage_and_fallback_from_nested_fixtures() {
+    use std::fs;
+
+    const PANE: u32 = u32::MAX - 3;
+    const CHILD: u32 = PANE + 1;
+    const REPARENTED: u32 = PANE + 2;
+    let temp = tempfile::tempdir().unwrap();
+    let scope = temp.path().join("tmux-spawn-fixture.scope");
+    fs::create_dir(&scope).unwrap();
+    fs::write(scope.join("cgroup.procs"), format!("{PANE}\n{CHILD}\n")).unwrap();
+    let mut leaf = scope.clone();
+    for _ in 0..MAX_DEPTH {
+        leaf.push("nested");
+        fs::create_dir(&leaf).unwrap();
+        fs::write(leaf.join("cgroup.procs"), "").unwrap();
+    }
+
+    let table = HashMap::from([
+        (PANE, facts(1)),
+        (CHILD, facts(PANE)),
+        (REPARENTED, facts(1)),
+    ]);
+    let snapshot = || {
+        let panes = group_panes("s", vec![row("$0", "s", "@0", "%0", Some(PANE))]).unwrap();
+        let panes = resolve_memberships(panes, Some(&table), |_| {
+            Ok(linux::CgroupScope {
+                path: "/tmux-spawn-fixture.scope".to_string(),
+                dir: scope.clone(),
+            })
+        });
+        let processes = build_processes(
+            &panes[0].pids,
+            Some(&table),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            61_000,
+        );
+        serde_json::to_value(project_snapshot("s", panes, false, 61_000, &processes)).unwrap()
+    };
+
+    let leaf_procs = leaf.join("cgroup.procs");
+    fs::write(&leaf_procs, format!("{REPARENTED}\n")).unwrap();
+    let complete = snapshot();
+    let pane = &complete["panes"][0];
+    assert_eq!(pane["method"], "cgroup");
+    assert_eq!(pane["coverage"], "complete");
+    assert_eq!(pane["processes"][2]["pid"], REPARENTED);
+    assert_eq!(complete["truncated"], false);
+
+    fs::write(&leaf_procs, "").unwrap();
+    let below_limit = leaf.join("below-limit");
+    fs::create_dir(&below_limit).unwrap();
+    fs::write(below_limit.join("cgroup.procs"), format!("{REPARENTED}\n")).unwrap();
+    let truncated = snapshot();
+    let pane = &truncated["panes"][0];
+    assert_eq!(pane["method"], "cgroup");
+    assert_eq!(pane["coverage"], "partial");
+    assert_eq!(
+        pane["reason_codes"],
+        serde_json::json!(["process_limit_reached"])
+    );
+    assert_eq!(pane["processes"].as_array().unwrap().len(), 2);
+    assert_eq!(truncated["truncated"], true);
+
+    fs::remove_file(leaf_procs).unwrap();
+    let fallback = snapshot();
+    let pane = &fallback["panes"][0];
+    assert_eq!(pane["method"], "process_tree");
+    assert_eq!(pane["coverage"], "partial");
+    assert_eq!(pane["reason_codes"][0], "cgroup_unreadable");
+    assert_eq!(pane["processes"].as_array().unwrap().len(), 2);
+    assert_eq!(pane["processes"][1]["pid"], CHILD);
 }
 
 #[test]
@@ -411,6 +490,8 @@ fn a_fallback_pane_carries_sid_tty_evidence() {
             truncated: false,
         }],
         Some(&table),
+        #[cfg(target_os = "linux")]
+        linux::dedicated_cgroup,
     );
     assert_eq!(panes[0].method, ProcessDiscoveryMethod::ProcessTree);
     assert_eq!(panes[0].coverage, ProcessCoverage::Partial);
