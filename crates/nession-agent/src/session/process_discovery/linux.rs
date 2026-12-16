@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{ProcessDetails, ProcessFacts, Sample};
@@ -192,11 +193,33 @@ pub(super) fn cgroup_members(
     max_processes: usize,
     max_depth: usize,
 ) -> Result<CgroupMembers, &'static str> {
+    cgroup_members_with(scope, pane_pid, max_processes, max_depth, child_cgroups)
+}
+
+fn child_cgroups(
+    dir: &Path,
+) -> io::Result<impl Iterator<Item = io::Result<Option<PathBuf>>> + use<>> {
+    Ok(fs::read_dir(dir)?.map(|entry| {
+        let entry = entry?;
+        Ok(entry.file_type()?.is_dir().then(|| entry.path()))
+    }))
+}
+
+fn cgroup_members_with<I>(
+    scope: &CgroupScope,
+    pane_pid: u32,
+    max_processes: usize,
+    max_depth: usize,
+    read_children: impl Fn(&Path) -> io::Result<I>,
+) -> Result<CgroupMembers, &'static str>
+where
+    I: IntoIterator<Item = io::Result<Option<PathBuf>>>,
+{
     let mut procs = Vec::new();
     let mut truncated = false;
     let mut stack = vec![(scope.dir.clone(), 0usize)];
 
-    while let Some((dir, depth)) = stack.pop() {
+    'walk: while let Some((dir, depth)) = stack.pop() {
         let contents =
             fs::read_to_string(dir.join("cgroup.procs")).map_err(|_| "cgroup_unreadable")?;
         if u64::try_from(contents.len()).unwrap_or(u64::MAX) > MAX_CGROUP_PROC_BYTES {
@@ -209,22 +232,17 @@ pub(super) fn cgroup_members(
                 }
                 if procs.len() >= max_processes {
                     truncated = true;
-                    break;
+                    break 'walk;
                 }
             }
         }
-        if truncated {
-            break;
-        }
-        if depth >= max_depth {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                stack.push((entry.path(), depth + 1));
+        for child in read_children(&dir).map_err(|_| "cgroup_unreadable")? {
+            if let Some(child) = child.map_err(|_| "cgroup_unreadable")? {
+                if depth == max_depth {
+                    truncated = true;
+                    break;
+                }
+                stack.push((child, depth + 1));
             }
         }
     }
@@ -444,6 +462,64 @@ mod tests {
         .unwrap();
         assert_eq!(members.procs, vec![42, 43, 44]);
         assert!(!members.truncated);
+    }
+
+    #[test]
+    fn cgroup_depth_limit_is_partial_only_when_it_cuts_off_a_child() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = CgroupScope {
+            path: "/scope".to_string(),
+            dir: root.path().join("scope"),
+        };
+        write(&scope.dir.join("cgroup.procs"), "42\n");
+        write(&scope.dir.join("child/cgroup.procs"), "43\n");
+        let leaf = cgroup_members(&scope, 42, 16, 1).unwrap();
+        assert_eq!(leaf.procs, vec![42, 43]);
+        assert!(!leaf.truncated);
+
+        write(&scope.dir.join("child/grandchild/cgroup.procs"), "44\n");
+        let limited = cgroup_members(&scope, 42, 16, 1).unwrap();
+        assert_eq!(limited.procs, vec![42, 43]);
+        assert!(limited.truncated);
+
+        let complete = cgroup_members(&scope, 42, 16, 2).unwrap();
+        assert_eq!(complete.procs, vec![42, 43, 44]);
+        assert!(!complete.truncated);
+
+        let capped = cgroup_members(&scope, 42, 2, 2).unwrap();
+        assert_eq!(capped.procs, vec![42, 43]);
+        assert!(capped.truncated);
+    }
+
+    #[test]
+    fn cgroup_rejects_failed_nested_directory_reads_and_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let scope = CgroupScope {
+            path: "/scope".to_string(),
+            dir: root.path().join("scope"),
+        };
+        write(&scope.dir.join("cgroup.procs"), "42\n");
+        write(&scope.dir.join("child/cgroup.procs"), "43\n");
+        let child = scope.dir.join("child");
+
+        for entry_failure in [false, true] {
+            let result = cgroup_members_with(&scope, 42, 16, 1, |dir| {
+                if dir != child {
+                    return Ok(child_cgroups(dir)?.collect::<Vec<_>>());
+                }
+                let failure = io::Error::from(io::ErrorKind::PermissionDenied);
+                if entry_failure {
+                    Ok(vec![Err(failure)])
+                } else {
+                    Err(failure)
+                }
+            });
+            assert_eq!(
+                result,
+                Err("cgroup_unreadable"),
+                "entry failure: {entry_failure}"
+            );
+        }
     }
 
     #[test]

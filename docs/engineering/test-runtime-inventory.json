@@ -335,7 +335,7 @@
       "file": "crates/nession-agent/src/session/process_discovery/linux.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 371
+      "line": 389
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
@@ -347,7 +347,7 @@
       "file": "crates/nession-agent/src/session/process_discovery/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 742
+      "line": 770
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/redact.rs",
