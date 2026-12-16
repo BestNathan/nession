@@ -160,6 +160,30 @@ function readStart(pid, env) {
   return proc.stdout.trim();
 }
 
+function installerDiagnostics(env, home, state, result) {
+  const entries = dir => {
+    try { return fs.readdirSync(dir).sort().join(', ') || '(empty)'; } catch (error) {
+      return `(unreadable: ${error.code || error.message})`;
+    }
+  };
+  const recipeFile = state + '.install-recipe.json';
+  let recipe = '(missing)';
+  if (fs.existsSync(recipeFile)) {
+    try { recipe = JSON.stringify(JSON.parse(fs.readFileSync(recipeFile, 'utf8'))); } catch (error) {
+      recipe = `(unreadable: ${error.code || error.message})`;
+    }
+  }
+  return [
+    `installer status=${result.status} signal=${result.signal || 'none'}`,
+    `home=${home}`,
+    `home entries: ${entries(home)}`,
+    `runtime entries: ${entries(env.NESSION_RUNTIME_DIR)}`,
+    `recipe: ${recipe}`,
+    'installer output:',
+    String(result.output || '').slice(-6000),
+  ].join('\n');
+}
+
 async function verify() {
   const evidence = [];
   if (process.env.NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER !== '1' ||
@@ -309,9 +333,11 @@ async function verify() {
 
     // 2a. Rollback across NESSION_INSTALL_ABORT=commit
     const aborted = await bootstrap({ ...v2Env, NESSION_INSTALL_ABORT: 'commit' }, v2Dir, candidate.version, mirrorNext);
-    assert.notEqual(aborted.status, 0, 'commit abort must terminate installer');
     const journal = path.join(home, '.install-transaction.json');
-    assert.ok(fs.existsSync(journal), 'commit abort must leave a recovery journal');
+    assert.notEqual(aborted.status, 0,
+      'commit abort must terminate installer\n' + installerDiagnostics(v2Env, home, v2State, aborted));
+    assert.ok(fs.existsSync(journal),
+      'commit abort must leave a recovery journal\n' + installerDiagnostics(v2Env, home, v2State, aborted));
     const retained = fs.readFileSync(journal, 'utf8');
 
     // --no-restart explicitly refuses pending service recovery and must retain
@@ -383,7 +409,7 @@ async function verify() {
 
 verify().then(value => process.stdout.write(JSON.stringify(value) + '\n')).catch(error => {
   process.stdout.write(JSON.stringify({
-    status: 'fail', summary: String(error.stack || error).slice(-3500),
+    status: 'fail', summary: String(error.stack || error).slice(-12000),
     evidence: [{ type: 'runtime', value: 'Disposable native service-manager installer verification failed' }],
   }) + '\n');
   process.exitCode = 1;
