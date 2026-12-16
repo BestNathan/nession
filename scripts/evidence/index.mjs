@@ -143,8 +143,10 @@ export function buildLegacyCiEvidence(query, args) {
   } = args ?? {};
   const input = { ...rest };
   const passthrough = {};
-  for (const binding of SOURCE_BINDINGS) {
-    const field = binding.field;
+  // The typed receipt's compatibility contract exists independently of any
+  // currently registered historical locator.
+  const fields = new Set([...COMPAT_PASSTHROUGH_FIELDS, ...SOURCE_BINDINGS.map(binding => binding.field)]);
+  for (const field of fields) {
     if (!Object.prototype.hasOwnProperty.call(input, field)) continue;
     const value = input[field];
     delete input[field];
