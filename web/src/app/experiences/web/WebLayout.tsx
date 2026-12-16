@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { PanelLeftOpen } from 'lucide-react';
+import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
+import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import { cn } from '@/shared/lib/utils';
 import { Button } from '@/components/ui/button';
 import { ShellMain } from '@/app/ShellMain';
@@ -41,7 +43,7 @@ export interface WebLayoutProps {
   projectDetail?: ReactNode;
 }
 
-const sidebarColumnWidth = 'w-[min(var(--nession-shell-sidebar-width),90vw)]';
+const sidebarColumnWidth = 'w-[length:var(--nession-shell-sidebar-width)]';
 const railColumnWidth = 'w-[length:var(--nession-shell-rail-width)]';
 const shellWidthTransition =
   'transition-[width] duration-[var(--nession-motion-shell-duration)] ease-[var(--nession-motion-shell-ease)] motion-reduce:transition-none';
@@ -51,16 +53,19 @@ function FloatingDrawerOpen({
   testId,
   label,
   onClick,
+  buttonRef,
 }: {
   testId: string;
   label: string;
   onClick: () => void;
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
 }) {
   return (
     <Button
       type="button"
       variant="ghost"
       size="icon"
+      ref={buttonRef}
       data-testid={testId}
       aria-label={label}
       title={label}
@@ -113,6 +118,54 @@ function useSidebarFocus(
   };
 }
 
+function CompactSidebar({
+  showList, onCloseDrawer, sidebarProps, projectShell, onSelect, onConfigure, drawerTriggerRef, workRef,
+}: Pick<WebLayoutProps, 'showList' | 'onCloseDrawer' | 'sidebarProps' | 'onSelect' | 'onConfigure'> & {
+  projectShell: NonNullable<SidebarProps['projectShell']>;
+  drawerTriggerRef: React.RefObject<HTMLButtonElement | null>;
+  workRef: React.RefObject<HTMLElement | null>;
+}) {
+  const drawerDestination = useRef<'trigger' | 'work' | 'operation'>('trigger');
+  return (
+    <SessionDrawer
+      open={showList}
+      onClose={onCloseDrawer}
+      finalFocus={() => drawerDestination.current === 'trigger' ? drawerTriggerRef.current ?? false : false}
+      onDismissed={() => {
+        if (drawerDestination.current === 'work') {
+          requestAnimationFrame(() => workRef.current?.focus({ preventScroll: true }));
+        }
+        drawerDestination.current = 'trigger';
+      }}
+      sidebar={
+        <Sidebar
+          {...sidebarProps}
+          collapsible={false}
+          onCloseDrawer={onCloseDrawer}
+          projectShell={{
+            ...projectShell,
+            onSelect: (project) => {
+              drawerDestination.current = 'work';
+              projectShell.onSelect(project);
+              onCloseDrawer();
+            },
+          }}
+          onSelect={(session) => {
+            drawerDestination.current = 'work';
+            onCloseDrawer();
+            onSelect(session);
+          }}
+          onConfigure={(session) => {
+            drawerDestination.current = 'operation';
+            onCloseDrawer();
+            onConfigure(session);
+          }}
+        />
+      }
+    />
+  );
+}
+
 /**
  * The Web experience: one frame holding the Session navigation and the work
  * surface.
@@ -144,6 +197,11 @@ export function WebLayout(props: WebLayoutProps) {
     terminal,
     projectDetail,
   } = props;
+  const drawerTriggerRef = useRef<HTMLButtonElement>(null);
+  const workRef = useRef<HTMLElement>(null);
+  const selected = mainShared.selectedSession;
+  const selectedMetadata = useSessionMetadata(selected?.session_id ?? null);
+  const selectedName = selected ? metadataDisplayTitle(selectedMetadata.metadata, selected.session_name) : undefined;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const { searchInputRef, collapseButtonRef, railExpandRef, expand } =
     useSidebarFocus(sidebarCollapsed, setSidebarCollapsed);
@@ -192,6 +250,7 @@ export function WebLayout(props: WebLayoutProps) {
           {sidebarCollapsed ? (
             <SidebarRail
               expandRef={railExpandRef}
+              selectedName={selectedName}
               onExpand={() => expand('collapse')}
               onCreate={() => sidebarProps.onCreate()}
               createDisabled={createDisabled}
@@ -202,35 +261,27 @@ export function WebLayout(props: WebLayoutProps) {
           ) : null}
         </div>
       ) : (
-        <SessionDrawer
-          open={showList}
-          onClose={() => onCloseDrawer()}
-          sidebar={
-            <Sidebar
-              {...sidebarProps}
-              collapsible={false}
-              onCloseDrawer={onCloseDrawer}
-              onSelect={(session) => {
-                onCloseDrawer();
-                onSelect(session);
-              }}
-              onConfigure={(session) => {
-                onCloseDrawer();
-                onConfigure(session);
-              }}
-            />
-          }
+        <CompactSidebar
+          showList={showList}
+          onCloseDrawer={onCloseDrawer}
+          sidebarProps={sidebarProps}
+          projectShell={projectShell}
+          onSelect={onSelect}
+          onConfigure={onConfigure}
+          drawerTriggerRef={drawerTriggerRef}
+          workRef={workRef}
         />
       )}
       {/* `min-w-0` is load-bearing. As a flex item this column defaults to
           `min-width: auto`, which floors it at the Terminal's fixed grid width;
           collapsing was fine, but expanding could leave the row wider than the
           viewport. Keep it explicit. */}
-      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <main ref={workRef} tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {!isWide && !showList && onBackToSessions ? (
           <FloatingDrawerOpen
             testId="session-drawer-open"
             label="Open sessions"
+            buttonRef={drawerTriggerRef}
             onClick={onBackToSessions}
           />
         ) : null}

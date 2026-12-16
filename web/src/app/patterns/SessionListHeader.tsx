@@ -1,190 +1,61 @@
-import { useState, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, Filter, X } from 'lucide-react';
+import { useState, type ReactNode, type RefObject } from 'react';
+import { Filter, X } from 'lucide-react';
 import { SearchBar } from '@/product/session/components/SearchBar';
 import { Button } from '@/components/ui/button';
 import { RefreshButton } from '@/components/ui/RefreshButton';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { shellMotionClass, shellRowControlMinClass } from '@/app/shellStyles';
-import type { SortDirection, SortField, StatusFilter } from '@/app/useDashboard';
+
+export interface SessionFilterOption {
+  value: string;
+  label: string;
+}
+
+export interface SessionFilterField {
+  label: string;
+  value: string;
+  options: SessionFilterOption[];
+  onChange: (value: string) => void;
+}
+
+export function SessionNavigationSelect({ label, value, options, onChange }: SessionFilterField) {
+  return (
+    <Select
+      value={value}
+      items={options}
+      onValueChange={(next) => { if (next !== null) {onChange(next);} }}
+    >
+      <SelectTrigger size="sm" aria-label={label} className="max-w-full">
+        <SelectValue>{options.find((option) => option.value === value)?.label ?? value}</SelectValue>
+      </SelectTrigger>
+      <SelectContent align="end">
+        {options.map((option) => (
+          <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 export interface SessionListHeaderProps {
   searchQuery: string;
-  setSearchQuery: (q: string) => void;
-  statusFilter: StatusFilter;
-  setStatusFilter: (f: StatusFilter) => void;
-  onlineCount: number;
-  offlineCount: number;
-  sortField?: SortField;
-  sortDirection?: SortDirection;
-  toggleSort?: (field: SortField) => void;
+  setSearchQuery: (query: string) => void;
+  filters: SessionFilterField[];
+  sort: SessionFilterField;
+  relationshipControl?: ReactNode;
   onRefresh: () => void;
   loadingSessions: boolean;
-  /** The canonical Session search field, for the collapsed rail's Search action. */
   searchInputRef?: RefObject<HTMLInputElement | null>;
 }
 
-const STATUS_FILTERS: {
-  key: StatusFilter;
-  label: string;
-  countKey?: 'onlineCount' | 'offlineCount';
-}[] = [
-  { key: 'all', label: 'All' },
-  { key: 'online', label: 'Online', countKey: 'onlineCount' },
-  { key: 'offline', label: 'Offline', countKey: 'offlineCount' },
-];
-
-function SortButton({
-  label,
-  field,
-  activeField,
-  direction,
-  onToggle,
-}: {
-  label: string;
-  field: SortField;
-  activeField?: SortField;
-  direction?: SortDirection;
-  onToggle?: (field: SortField) => void;
-}) {
-  if (!onToggle) {
-    return <span>{label}</span>;
-  }
-  return (
-    <button
-      type="button"
-      className="flex items-center gap-1 hover:text-foreground"
-      onClick={() => onToggle(field)}
-    >
-      {label}
-      {activeField === field && (direction === 'asc' ? <ArrowUp className="size-3" /> : <ArrowDown className="size-3" />)}
-    </button>
-  );
-}
-
-function SessionFilterChip({ label, onClear }: { label: string; onClear: () => void }) {
-  return (
-    <button
-      type="button"
-      data-testid="session-list-filter-chip"
-      onClick={() => onClear()}
-      className={cn(
-        shellRowControlMinClass,
-        shellMotionClass,
-        'flex w-fit items-center gap-[var(--nession-shell-space-1)] rounded-full bg-muted px-[var(--nession-shell-space-2)] text-muted-foreground',
-        chromeSansRole('metadata'),
-      )}
-    >
-      {label}
-      <X aria-hidden className="size-3" />
-      <span className="sr-only">Clear filter</span>
-    </button>
-  );
-}
-
-function SessionFilterPanel({
-  statusFilter,
-  setStatusFilter,
-  onlineCount,
-  offlineCount,
-  sortField,
-  sortDirection,
-  toggleSort,
-  onRefresh,
-  loadingSessions,
-}: Omit<SessionListHeaderProps, 'searchQuery' | 'setSearchQuery'>) {
-  const countForFilter = (filter: (typeof STATUS_FILTERS)[number]): number | undefined => {
-    if (filter.countKey === 'onlineCount') { return onlineCount; }
-    if (filter.countKey === 'offlineCount') { return offlineCount; }
-    return undefined;
-  };
-
-  return (
-    <div
-      id="session-list-filters-panel"
-      data-testid="session-list-filters-panel"
-      className="flex flex-col gap-[var(--nession-shell-space-2)]"
-    >
-      <div className="flex flex-wrap items-center gap-1">
-        {STATUS_FILTERS.map((filter) => {
-          const count = countForFilter(filter);
-          const isActive = statusFilter === filter.key;
-          return (
-            <Button
-              key={filter.key}
-              variant={isActive ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setStatusFilter(filter.key)}
-              aria-pressed={isActive}
-              className={cn(shellRowControlMinClass, 'flex-shrink-0')}
-            >
-              {filter.label}
-              {count !== undefined && (
-                <span className={cn('ml-1 rounded-full bg-background/20 px-1.5 py-0.5', chromeSansRole('caption'))}>
-                  {count}
-                </span>
-              )}
-            </Button>
-          );
-        })}
-      </div>
-      <div className={cn('flex items-center gap-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
-        {toggleSort ? (
-          <>
-            <SortButton
-              label="Name"
-              field="name"
-              activeField={sortField}
-              direction={sortDirection}
-              onToggle={toggleSort}
-            />
-            <SortButton
-              label="Activity"
-              field="activity"
-              activeField={sortField}
-              direction={sortDirection}
-              onToggle={toggleSort}
-            />
-          </>
-        ) : null}
-        <RefreshButton
-          onClick={() => onRefresh()}
-          loading={loadingSessions}
-          variant="ghost"
-          ariaLabel="Refresh sessions"
-        />
-      </div>
-    </div>
-  );
-}
-
-/**
- * Search and the secondary filter/sort disclosure (#2851).
- *
- * Search is the only persistent control above the list. Status filters, sort
- * and refresh live behind one field action so the navigation column opens with
- * Sessions rather than a toolbar. A chosen status filter stays visible as a
- * removable chip — progressive disclosure is not permission for an active
- * filter to become invisible.
- */
 export function SessionListHeader({
-  searchQuery,
-  setSearchQuery,
-  statusFilter,
-  setStatusFilter,
-  onlineCount,
-  offlineCount,
-  sortField,
-  sortDirection,
-  toggleSort,
-  onRefresh,
-  loadingSessions,
-  searchInputRef,
+  searchQuery, setSearchQuery, filters, sort, relationshipControl,
+  onRefresh, loadingSessions, searchInputRef,
 }: SessionListHeaderProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const activeFilter = STATUS_FILTERS.find(
-    (filter) => filter.key === statusFilter && filter.key !== 'all',
-  );
+  const active = filters.filter((field) => field.value);
 
   return (
     <div
@@ -194,10 +65,10 @@ export function SessionListHeader({
       <SearchBar
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
-        statusFilter={statusFilter}
-        setStatusFilter={setStatusFilter}
-        onlineCount={onlineCount}
-        offlineCount={offlineCount}
+        statusFilter="all"
+        setStatusFilter={() => {}}
+        onlineCount={0}
+        offlineCount={0}
         showStatusFilters={false}
         placeholder="Search sessions..."
         inputAriaLabel="Search sessions"
@@ -205,40 +76,54 @@ export function SessionListHeader({
         inputRef={searchInputRef}
         fieldAction={
           <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
+            type="button" variant="ghost" size="icon-sm"
             data-testid="session-list-filters"
             aria-label="Filters"
             aria-expanded={filtersOpen}
             aria-controls="session-list-filters-panel"
-            title="Filters"
+            title="Filters and sort"
             onClick={() => setFiltersOpen((open) => !open)}
             className={cn('text-muted-foreground hover:text-foreground', shellMotionClass)}
           >
-            <Filter className="size-4" />
+            <Filter className="size-[length:var(--nession-icon-md)]" />
           </Button>
         }
       />
-      {activeFilter ? (
-        <SessionFilterChip
-          label={activeFilter.label}
-          onClear={() => setStatusFilter('all')}
-        />
-      ) : null}
-      {filtersOpen ? (
-        <SessionFilterPanel
-          statusFilter={statusFilter}
-          setStatusFilter={setStatusFilter}
-          onlineCount={onlineCount}
-          offlineCount={offlineCount}
-          sortField={sortField}
-          sortDirection={sortDirection}
-          toggleSort={toggleSort}
-          onRefresh={onRefresh}
-          loadingSessions={loadingSessions}
-        />
-      ) : null}
+      {active.length > 0 && (
+        <div className="flex flex-wrap gap-[var(--nession-shell-space-1)]">
+          {active.map((field) => (
+            <button
+              key={field.label} type="button" data-testid="session-list-filter-chip"
+              aria-label={`Clear ${field.label} filter`}
+              onClick={() => {
+                field.onChange('');
+                searchInputRef?.current?.focus();
+              }}
+              className={cn(shellRowControlMinClass, shellMotionClass, 'flex min-w-0 items-center gap-[var(--nession-shell-space-1)] rounded-full bg-muted px-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}
+            >
+              <span className="truncate">{field.options.find((option) => option.value === field.value)?.label ?? field.value}</span>
+              <X aria-hidden className="size-[length:var(--nession-icon-sm)] shrink-0" />
+            </button>
+          ))}
+        </div>
+      )}
+      {filtersOpen && (
+        <div
+          id="session-list-filters-panel" data-testid="session-list-filters-panel"
+          className="flex shrink-0 flex-col gap-[var(--nession-shell-space-2)]"
+        >
+          {[...filters, sort].map((field) => (
+            <div key={field.label} className={cn('flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
+              <span className="shrink-0">{field.label}</span>
+              <div className="min-w-0"><SessionNavigationSelect {...field} /></div>
+            </div>
+          ))}
+          <div className="flex items-center justify-between gap-[var(--nession-shell-space-1)]">
+            {relationshipControl}
+            <RefreshButton onClick={onRefresh} loading={loadingSessions} variant="ghost" ariaLabel="Refresh sessions" />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

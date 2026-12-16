@@ -1,61 +1,46 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Dialog } from '@base-ui/react/dialog';
+import { PopupPortalContainerContext, usePopupPortalContainer } from '@/components/ui/popup-portal';
 import { cn } from '@/shared/lib/utils';
 
 export interface SessionDrawerProps {
   open: boolean;
   onClose: () => void;
   sidebar: ReactNode;
+  finalFocus?: Dialog.Popup.Props['finalFocus'];
+  onDismissed?: () => void;
 }
 
-/** AI-style sessions drawer: left overlay with scrim, slides in over full-bleed content. */
-export function SessionDrawer({ open, onClose, sidebar }: SessionDrawerProps) {
-  const panelRef = useRef<HTMLElement>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onCloseRef.current();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    panelRef.current?.focus();
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [open]);
-
-  if (!open) {
-    return null;
-  }
+/** The compact Web navigation keeps its list mounted across dialog dismissal. */
+export function SessionDrawer({ open, onClose, sidebar, finalFocus, onDismissed }: SessionDrawerProps) {
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const container = usePopupPortalContainer();
   return (
-    <div className="absolute inset-0 z-40 lg:z-30" data-testid="session-drawer">
-      <button
-        type="button"
-        aria-label="Close sessions"
-        data-testid="session-drawer-scrim"
-        onClick={onClose}
-        className="absolute inset-0 bg-overlay/40"
-      />
-      <aside
-        ref={panelRef}
-        data-testid="session-drawer-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Sessions"
-        tabIndex={-1}
-        className={cn(
-          'absolute inset-y-0 left-0 flex w-[min(20rem,90vw)] flex-col border-r border-border/60 bg-background shadow-[var(--nession-elevation-floating)]',
-          'animate-in slide-in-from-left duration-200',
-        )}
-      >
-        {sidebar}
-      </aside>
-    </div>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => { if (!next) { onClose(); } }}
+      onOpenChangeComplete={(next) => { if (!next) { onDismissed?.(); } }}
+    >
+      <Dialog.Portal keepMounted container={container ?? undefined}>
+        <Dialog.Backdrop
+          data-testid="session-drawer-scrim"
+          className="fixed inset-0 z-[var(--nession-overlay-dialog-z)] bg-overlay/40"
+        />
+        <Dialog.Popup
+          data-testid="session-drawer-panel"
+          aria-label="Sessions"
+          finalFocus={finalFocus}
+          className={cn(
+            'fixed inset-y-0 left-0 z-[var(--nession-overlay-dialog-z)] flex w-[length:var(--nession-shell-session-drawer-width)] max-w-[length:var(--nession-overlay-viewport-max-width)] flex-col border-r border-border/60 bg-background shadow-[var(--nession-elevation-floating)] outline-none',
+            'data-open:animate-in data-open:slide-in-from-left duration-200 motion-reduce:animate-none',
+          )}
+        >
+          <PopupPortalContainerContext.Provider value={host}>
+            <div data-testid="session-drawer" className="min-h-0 flex-1">{sidebar}</div>
+            <div ref={setHost} data-experience={container?.getAttribute('data-experience') ?? undefined} className="contents" />
+          </PopupPortalContainerContext.Provider>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

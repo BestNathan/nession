@@ -121,7 +121,8 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
   await expect(page.getByTestId('session-item-row')).toHaveCount(6);
 
   await page.getByTestId('session-list-filters').click();
-  await page.getByTestId('session-list-filters-panel').getByRole('button', { name: 'Offline' }).click();
+  await page.getByRole('combobox', { name: 'Agent status' }).click();
+  await page.getByRole('option', { name: 'Offline', exact: true }).click();
   await expect(page.getByTestId('session-list-filter-chip')).toContainText('Offline');
   await expect(page.getByTestId('session-item-row')).toHaveCount(1);
   await expect(page.getByTestId('session-item-row')).toContainText('prod-shell');
@@ -189,8 +190,9 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
   await page.reload();
   await expect(page.getByTestId('session-item-row')).toHaveCount(6);
   await page.getByTestId('session-list-filters').click();
-  await page.getByTestId('session-list-filters-panel').getByRole('button', { name: 'Online' }).click();
-  await expect(page.getByTestId('session-search-miss')).toContainText('No sessions match this filter.');
+  await page.getByRole('combobox', { name: 'Agent status' }).click();
+  await page.getByRole('option', { name: 'Online', exact: true }).click();
+  await expect(page.getByTestId('session-search-miss')).toContainText('No sessions match these filters.');
   await page.getByTestId('session-filter-clear').click();
   await expect(page.getByTestId('session-item-row')).toHaveCount(6);
   await expect(page.getByTestId('create-session')).toBeDisabled();
@@ -285,7 +287,7 @@ test('narrow Web uses the overlay drawer and App stays spatial (#2851 SC-04)', a
   ).toBe(0);
 
   await page.getByTestId('sidebar-drawer-close').click();
-  await expect(page.getByTestId('session-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('session-drawer')).toBeHidden();
   const open = page.getByTestId('session-drawer-open');
   await expect(open).toBeVisible();
   const openBox = await open.boundingBox();
@@ -310,16 +312,16 @@ test('narrow Web uses the overlay drawer and App stays spatial (#2851 SC-04)', a
   }
   await page.keyboard.press('Escape');
   await page.getByTestId('session-item-devbox-01:design-system').click();
-  await expect(page.getByTestId('session-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('session-drawer')).toBeHidden();
   await open.click();
   await expect(page.getByTestId('session-item-devbox-01:design-system')).toHaveAttribute('aria-current', 'true');
   await page.keyboard.press('Escape');
-  await expect(page.getByTestId('session-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('session-drawer')).toBeHidden();
 
   await gotoFixtureApp(page);
   await expect(page.getByTestId('app-layer-root')).toBeVisible();
   await expect(page.getByTestId('sidebar-column')).toHaveCount(0);
-  await expect(page.getByTestId('session-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('session-drawer')).toBeHidden();
 });
 
 test('Agent detail and Server status stay separate dimensions (#2851 SC-05)', async ({ page }) => {
@@ -436,7 +438,7 @@ for (const viewport of [
     // No Web sidebar/rail/drawer controls leaked into the App composition.
     await expect(page.getByTestId('sidebar-column')).toHaveCount(0);
     await expect(page.getByTestId('sidebar-rail')).toHaveCount(0);
-    await expect(page.getByTestId('session-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('session-drawer')).toBeHidden();
     await expect(page.getByTestId('sidebar-collapse')).toHaveCount(0);
   });
 }

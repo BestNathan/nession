@@ -146,6 +146,7 @@ export function Shell({ connectionStatus, onRetry }: ShellProps) {
             agents={data.agents}
             filteredSessions={data.filteredSessions}
             sessions={data.sessions}
+            serverScope={state.serverScope}
             totalSessionCount={data.sessions.length}
             staleAgents={data.staleAgents}
             selectedId={state.selectedId}

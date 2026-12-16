@@ -499,6 +499,7 @@ for (const width of [1440, 1180, 1024]) {
 
       // ── Project Detail: ResourceDetail ──
       await page.goto('/#/fixture?projects=canonical');
+      await page.getByTestId('sidebar-projects-toggle').click();
       await page.getByTestId('project-item-row').first().click();
       const detail = page.getByTestId('project-detail');
       await expect(detail).toHaveAttribute('data-recipe', 'resource-detail');
@@ -544,6 +545,7 @@ for (const width of [1440, 1180, 1024]) {
 
       // ── Project Settings: OperationSurface + ConfigurationForm ──
       await page.goto('/#/fixture?projects=canonical');
+      await expect(page.getByTestId('sidebar-projects-toggle')).toHaveAttribute('aria-expanded', 'true');
       await page.getByTestId('project-item-row').first().click();
       await page.getByTestId('project-detail-settings').click();
       const settings = page.getByTestId('project-settings-dialog');
@@ -793,6 +795,7 @@ test.describe('capability recipe regression proofs (#3138)', () => {
       viewport: viewport.id,
     };
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     const detail = page.getByTestId('project-detail');
     const title = detail.locator('[data-recipe-part="detail-title"]').first();
@@ -820,6 +823,7 @@ test.describe('capability recipe regression proofs (#3138)', () => {
       viewport: viewport.id,
     };
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     const detail = page.getByTestId('project-detail');
     await detail
@@ -839,6 +843,7 @@ test.describe('capability recipe regression proofs (#3138)', () => {
 
     await page.setViewportSize({ width: webViewport.width, height: webViewport.height });
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     const webSection = page
       .getByTestId('project-detail')

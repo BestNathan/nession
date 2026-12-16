@@ -75,6 +75,7 @@ test.describe('Project Existing-location Session creation', () => {
   test('an offline Existing Location is explicit and cannot create', async ({ page }) => {
     test.skip(!process.env.CI, 'local only — runs in CI workflow only');
     await page.goto('/#/fixture?projects=offline');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await page.getByTestId('project-detail-create-session').click();
 
@@ -96,13 +97,8 @@ test.describe('Project Existing-location Session creation', () => {
       test.skip(!process.env.CI, 'local only — runs in CI workflow only');
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto('/#/fixture?experience=web&projects=long');
-      // The narrow Web route opens the overlay drawer; the Project destination
-      // opens behind it, so close the drawer before driving the detail.
-      await expect(page.getByTestId('project-item-row').first()).toBeVisible();
+      await page.getByTestId('sidebar-projects-toggle').click();
       await page.getByTestId('project-item-row').first().click();
-      if ('narrow' in viewport && viewport.narrow) {
-        await page.getByTestId('sidebar-drawer-close').click();
-      }
       await page.getByTestId('project-detail-create-session').click();
 
       const dialog = page.getByRole('dialog').filter({ hasText: 'Create Session in' });
@@ -215,6 +211,7 @@ test.describe('Project Existing-location Session creation', () => {
   test('a Project with no Existing Location explains the empty state', async ({ page }) => {
     test.skip(!process.env.CI, 'local only — runs in CI workflow only');
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     // The second canonical Project ("Ops notes") declares no locations.
     await page.getByTestId('project-item-row').nth(1).click();
     await page.getByTestId('project-detail-create-session').click();
@@ -235,6 +232,7 @@ test.describe('Project Existing-location Session creation', () => {
   test('Project settings edits the ordered default ENV references', async ({ page }) => {
     test.skip(!process.env.CI, 'local only — runs in CI workflow only');
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await page.getByTestId('project-detail-settings').click();
 
@@ -261,6 +259,7 @@ test.describe('Project Existing-location Session creation', () => {
   test('a missing inherited ENV reference fails visibly', async ({ page }) => {
     test.skip(!process.env.CI, 'local only — runs in CI workflow only');
     await page.goto('/#/fixture?projects=missing-env');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await expect(page.getByTestId('project-env-default-missing-1')).toHaveText('(missing)');
 
@@ -288,6 +287,7 @@ test.describe('Project Existing-location Session creation', () => {
   test('create Session distinguishes inherit, custom and no environment', async ({ page }) => {
     test.skip(!process.env.CI, 'local only — runs in CI workflow only');
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await page.getByTestId('project-detail-create-session').click();
 

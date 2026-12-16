@@ -40,15 +40,17 @@ The current Web column is **Session-first** (#2851):
 - **Top:** one stable sidebar toggle and one explicit New Session action, then one search
   field. This row is the sidebar's own top action group, not a permanent work-surface
   header.
-- **Middle:** flat Session history, optionally separated by when the work last happened
-  (Today / Previous 7 days / Older). Sessions are never filed under an Agent. One anchored
+- **Middle:** the [SessionList navigation views](../design-system/patterns/session-list.md#web-list-views)
+  default to Session history and can group the same results by Project or Agent. One anchored
   `···` menu owns Session details, Edit details, Attach settings and the separated Kill
   action on wide and narrow Web; it overlays the list and never changes selection by itself.
-- **Bottom:** one compact Agents / locations entry that reveals Agent detail on request,
-  followed by Server connection status alone. An offline Agent does not recolor the
+- **Bottom:** independently collapsible Projects and Agents / locations sections,
+  followed by Server connection status alone. Both start closed on a new browser/
+  Server scope and remember their own preference. Project creation remains available
+  when the list is closed. An offline Agent does not recolor the
   Server mark, and the footer does not aggregate Session or attachment state.
-- Filter, sort and refresh live behind one disclosure in the search field. A chosen
-  status filter remains visible as a removable chip. Creation is not repeated as a list
+- Filter, sort and refresh live behind one disclosure in the search field. Active
+  facet filters remain visible as removable chips. Creation is not repeated as a list
   toolbar row.
 - The Sessions refresh in that disclosure is a force re-query of the current scope
   (#4602); other mutable lists expose their manual refresh through their existing
@@ -91,7 +93,9 @@ historical #1196 static Agent/count rail):
 The default narrow viewport is the App spatial experience. The Web composition may also
 be selected explicitly with `experience=web` in the URL; its narrow form is the existing
 overlay SessionDrawer, not a squeezed column. The drawer closes on selection, its Close
-action, Escape or the scrim, and leaves a visible floating control to reopen it. The App
+action, Escape or the scrim, and leaves a visible floating control to reopen it.
+The modal keeps keyboard focus inside while open. Dismissal returns focus to
+that control, and choosing a Session moves focus into the work area. The App
 keeps its own `Sessions ← Terminal → Workspace` model and never inherits this collapse
 state. `experience=app` is the symmetric explicit override for a wide viewport.
 

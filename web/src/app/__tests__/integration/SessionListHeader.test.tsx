@@ -6,10 +6,8 @@ import { SessionListHeader } from '@/app/patterns/SessionListHeader';
 const baseProps = {
   searchQuery: '',
   setSearchQuery: vi.fn(),
-  statusFilter: 'all' as const,
-  setStatusFilter: vi.fn(),
-  onlineCount: 1,
-  offlineCount: 0,
+  filters: [{ label: 'Agent status', value: '', options: [{ value: '', label: 'All statuses' }, { value: 'offline', label: 'Offline' }], onChange: vi.fn() }],
+  sort: { label: 'Sort by', value: 'recent', options: [{ value: 'recent', label: 'Last active ↓' }], onChange: vi.fn() },
   onRefresh: vi.fn(),
   loadingSessions: false,
 };
@@ -20,21 +18,18 @@ describe('SessionListHeader', () => {
     render(
       <SessionListHeader
         {...baseProps}
-        toggleSort={vi.fn()}
-        sortField="name"
-        sortDirection="asc"
         onRefresh={onRefresh}
       />,
     );
 
     expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument();
     expect(screen.getByLabelText('Search sessions')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Online/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: 'Agent status' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Refresh sessions' })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByTestId('session-list-filters'));
-    expect(await screen.findByRole('button', { name: /Online/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Name/ })).toBeInTheDocument();
+    expect(await screen.findByRole('combobox', { name: 'Agent status' })).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Sort by' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Refresh sessions' }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
@@ -44,15 +39,14 @@ describe('SessionListHeader', () => {
     render(
       <SessionListHeader
         {...baseProps}
-        statusFilter="offline"
-        setStatusFilter={setStatusFilter}
+        filters={[{ ...baseProps.filters[0], value: 'offline', onChange: setStatusFilter }]}
       />,
     );
 
     const chip = screen.getByTestId('session-list-filter-chip');
     expect(chip).toHaveTextContent('Offline');
     await userEvent.click(chip);
-    expect(setStatusFilter).toHaveBeenCalledWith('all');
+    expect(setStatusFilter).toHaveBeenCalledWith('');
   });
 
   it('uses the large control band for the search field and token spacing', () => {

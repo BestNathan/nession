@@ -1,4 +1,5 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionDrawer } from '@/app/SessionDrawer';
 
@@ -15,13 +16,13 @@ describe('SessionDrawer', () => {
 
   it('is hidden when closed', () => {
     render(<SessionDrawer open={false} onClose={vi.fn()} sidebar={null} />);
-    expect(screen.queryByTestId('session-drawer')).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Sessions' })).not.toBeInTheDocument();
   });
 
-  it('closes on scrim click', () => {
+  it('dismisses with Escape', async () => {
     const onClose = vi.fn();
     render(<SessionDrawer open onClose={onClose} sidebar={null} />);
-    screen.getByTestId('session-drawer-scrim').click();
+    await userEvent.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ test.use({ viewport: { width: 1180, height: 900 } });
 
 async function openProjectSettings(page: Page): Promise<void> {
   await page.goto('/#/fixture?projects=canonical');
+  await page.getByTestId('sidebar-projects-toggle').click();
   await page.getByTestId('project-item-row').first().click();
   await expect(page.getByTestId('project-detail')).toBeVisible();
   await page.getByTestId('project-detail-settings').click();
@@ -84,6 +85,7 @@ test.describe('Server-owned Images in the Sandbox capability (#3181, #3408)', ()
 
   test('a failed Project build preserves the existing reference', async ({ page }) => {
     await page.goto('/#/fixture?projects=canonical&images=buildfail');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await page.getByTestId('project-detail-settings').click();
     const before = await page.getByTestId('project-image-digest-field').innerText();

@@ -29,6 +29,7 @@ export interface WorkspaceRegionProps {
   filteredSessions: Session[];
   /** Every Session, for the focused Project's related-Session list. */
   sessions?: Session[];
+  serverScope?: string;
   /**
    * Total Sessions before search/filter. The collapsed rail quotes this so a
    * hidden filter never redefines what the number means (#1196 §3).
@@ -215,7 +216,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
         showList={showList}
         onCloseDrawer={onCloseDrawer}
         onBackToSessions={onBackToSessions}
-        sidebarProps={sidebarProps}
+        sidebarProps={{ ...sidebarProps, sessions, serverScope: props.serverScope }}
         onSelect={onSelect}
         onConfigure={onConfigure}
         mainShared={mainShared}
