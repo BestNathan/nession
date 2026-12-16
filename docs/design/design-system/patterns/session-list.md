@@ -108,7 +108,7 @@ This supports work-first navigation without importing an IM/chat domain model or
 ## Web list views
 
 The Web list view chooser changes how the same Session results are arranged.
-Sessions is the default and opens in last-active order. By Project groups by
+List is the default view and opens in last-active order. By Project groups by
 the explicit Project binding. It puts unassociated Sessions under No project
 and unresolved bindings under Project unavailable once the registry has loaded.
 By Agent groups by the Agent ID, distinguishes duplicate display names using
@@ -132,7 +132,7 @@ flat and history-grouped; a declared association adds at most one quiet
 secondary line to its row (“Started from …”). It is not an Agent grouping and
 does not make the parent a navigation level.
 
-The Sessions view exposes **Show session relationships** alongside filters. The App can offer its own **flat / relationship** switch. In
+The List view exposes **Show session relationships** alongside filters. The App can offer its own **flat / relationship** switch. In
 relationship mode the same rows group by the exact parent **incarnation**
 (`session_id` + `instance_id`):
 

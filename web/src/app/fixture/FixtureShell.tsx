@@ -92,6 +92,7 @@ function useFixtureShellData(search: string) {
     experienceOverride,
     operationState,
     operationsReady,
+    onRefreshAgents: new URLSearchParams(search).get('agents') === 'sidebar' ? () => {} : undefined,
     isWide,
   };
 }
@@ -186,7 +187,7 @@ export function FixtureShell() {
     connectionStatus,
     experienceOverride,
     operationState,
-    operationsReady,
+    operationsReady, onRefreshAgents,
     isWide,
   } = useFixtureShellData(search);
   const {
@@ -233,7 +234,7 @@ export function FixtureShell() {
       <div className="relative flex min-h-0 flex-1 flex-col">
         <WorkspaceRegion
           agents={agents}
-          {...{ filteredSessions, sessions }}
+          {...{ filteredSessions, sessions, onRefreshAgents }}
           totalSessionCount={sessions.length}
           staleAgents={staleAgents}
           selectedId={selectedId}

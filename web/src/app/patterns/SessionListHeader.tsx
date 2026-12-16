@@ -20,14 +20,14 @@ export interface SessionFilterField {
   onChange: (value: string) => void;
 }
 
-export function SessionNavigationSelect({ label, value, options, onChange }: SessionFilterField) {
+export function SessionNavigationSelect({ label, value, options, onChange, className }: SessionFilterField & { className?: string }) {
   return (
     <Select
       value={value}
       items={options}
       onValueChange={(next) => { if (next !== null) {onChange(next);} }}
     >
-      <SelectTrigger size="sm" aria-label={label} className="max-w-full">
+      <SelectTrigger size="sm" aria-label={label} className={cn('max-w-full', className)}>
         <SelectValue>{options.find((option) => option.value === value)?.label ?? value}</SelectValue>
       </SelectTrigger>
       <SelectContent align="end">
@@ -60,7 +60,7 @@ export function SessionListHeader({
   return (
     <div
       data-testid="session-list-header"
-      className="flex shrink-0 flex-col gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-2)]"
+      className="flex shrink-0 flex-col gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-1)]"
     >
       <SearchBar
         searchQuery={searchQuery}
@@ -72,7 +72,7 @@ export function SessionListHeader({
         showStatusFilters={false}
         placeholder="Search sessions..."
         inputAriaLabel="Search sessions"
-        inputClassName="h-[length:var(--nession-control-lg)] rounded-[var(--nession-radius-control)]"
+        inputClassName={cn('h-[length:var(--nession-control-lg)] rounded-[var(--nession-radius-control)]', chromeSansRole('secondary'))}
         inputRef={searchInputRef}
         fieldAction={
           <Button
@@ -85,7 +85,7 @@ export function SessionListHeader({
             onClick={() => setFiltersOpen((open) => !open)}
             className={cn('text-muted-foreground hover:text-foreground', shellMotionClass)}
           >
-            <Filter className="size-[length:var(--nession-icon-md)]" />
+            <Filter className="size-[length:var(--nession-icon-sm)]" />
           </Button>
         }
       />

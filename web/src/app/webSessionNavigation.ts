@@ -13,7 +13,7 @@ export const agentStatusLabels: Record<WebAgentStatus, string> = {
 };
 
 export const webSessionViews = [
-  { value: 'flat', label: 'Sessions' },
+  { value: 'flat', label: 'List' },
   { value: 'project', label: 'By Project' },
   { value: 'agent', label: 'By Agent' },
 ] satisfies { value: WebSessionView; label: string }[];
