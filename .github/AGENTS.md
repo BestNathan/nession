@@ -93,6 +93,10 @@ Acceptance harness never reads artifacts. A successful Full workflow run whose
 `full` job was skipped proves the suite did **not** execute; the receipt, the
 scope job's steps and the exact push run/attempt must agree.
 
+## External scheduler orphan branch (#5378)
+
+Scheduled GitHub Actions triggers are moving to AWS EventBridge Scheduler managed on the permanent parentless orphan branch `scheduler` (`Automation / Scheduler Reconcile`). `scheduler` owns **when** schedules fire (one YAML per schedule, no central task list); `main` owns **what/how** runs, authorization, exact-SHA evidence, admission, and Stores. Do not merge `scheduler` into `main`, do not trigger `main` CI/release from `scheduler`-only changes, and do not reintroduce native `schedule:` triggers outside the temporary migration allowlist enforced by `scripts/scheduler-contract.mjs` (under the `workflow-conventions` Gate).
+
 ## Change discipline
 
 Workflow changes happen in a worktree and receive the same Gate/review treatment as code. Preserve concurrency/cancellation semantics deliberately; do not add broad retries that hide deterministic failures.

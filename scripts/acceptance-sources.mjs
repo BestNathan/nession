@@ -15,8 +15,10 @@ const BRANCHES = Object.freeze({
   knowledge: (p) => /^(topics\/|schema\/|index\.json$|CHANGELOG\.md$)/.test(p),
   gitops: (p) => /^(base\/|argocd\/|environments\/)/.test(p) &&
     !/(^|\/)(?:secret|secrets|credential|credentials|token|tokens|sealedsecret|private)(?:[-_.\/]|$)/i.test(p),
+  scheduler: (p) => /^(README\.md$|AGENTS\.md$|config\/|schedules\/|schema\/|aws\/|scripts\/|tests\/)/.test(p) &&
+    !/(^|\/)(?:secret|secrets|credential|credentials|token|tokens|sealedsecret|private)(?:[-_.\/]|$)/i.test(p),
 });
-const TEXT_EXT = /\.(?:md|markdown|txt|html|css|js|mjs|ts|tsx|json|yaml|yml|svg)$/i;
+const TEXT_EXT = /\.(?:md|markdown|txt|html|css|js|mjs|ts|tsx|json|yaml|yml|svg|py)$/i;
 const MAX_FILES = 128;
 const MAX_BYTES = 5 * 1024 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -64,7 +66,7 @@ export function parseAcceptanceSources(body, criteria, plan) {
       result.set(id, []);
       entry = null;
       inFiles = false;
-    } else if ((m = /^    - branch: (prototype|knowledge|gitops)$/.exec(line))) {
+    } else if ((m = /^    - branch: (prototype|knowledge|gitops|scheduler)$/.exec(line))) {
       if (!id) reject('source entry without criterion');
       if (result.get(id).length >= 2) reject(id + ' exceeds two source entries');
       entry = { branch: m[1], sha: null, files: [] };

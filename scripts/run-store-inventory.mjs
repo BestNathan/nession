@@ -50,8 +50,8 @@ function verifyAnalyticsWorkflow(body,quality) {
   // Scheduled reconciliation plus the unprivileged owner replay request are
   // the only admitted wakes. The request run is authenticated below through
   // GitHub REST; it never supplies refs, commands or artifacts.
-  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*\n  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]\s*$/m.test(trigger) ||
-     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule,workflow_run')
+  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*\n  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository-analytics\]\s*\n  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]\s*$/m.test(trigger) ||
+     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule,repository_dispatch,workflow_run')
     fail('analytics writer must be schedule-or-attested-request only');
   if(!/^permissions:\s*\n  contents: read\s*\n\njobs:/m.test(body)||/^concurrency:/m.test(body))
     fail('analytics writer must be read-only by default and job-scoped');
@@ -59,7 +59,7 @@ function verifyAnalyticsWorkflow(body,quality) {
   if([...jobs.matchAll(/^  ([a-z-]+):\s*$/gm)].map(x=>x[1]).join(',')!=='collect,publish')
     fail('analytics writer job inventory drift');
   const collect=jobs.split(/^  publish:\s*$/m)[0],publish=jobs.split(/^  publish:\s*$/m)[1]??'';
-  const guard="github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run')";
+  const guard="github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-scheduled-metrics-repository-analytics'))";
   if(!collect.includes('    if: '+guard+'\n')||
      !publish.includes('    if: '+guard+" && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'\n")||
      !publish.includes('    needs: collect\n'))
@@ -515,10 +515,15 @@ export function checkInventory(manifest,workflows){
         identityJob.includes('run-store-cas-push.mjs acceptance-results')&&
         workflows.get('.github/workflows/deploy-issue-environment.yml')?.includes('node scripts/issue-environment-observe.mjs');
 
+      const scheduledMetricsWake=
+        (writer.workflow==='.github/workflows/metrics-repository.yml'&&
+          /^  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository\]\s*$/m.test(triggers))||
+        (writer.workflow==='.github/workflows/metrics-repository-analytics.yml'&&
+          /^  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository-analytics\]\s*$/m.test(triggers));
       if(!/^on:\s*$/m.test(triggers)||
          !/^  (workflow_run|schedule):\s*$/m.test(triggers)||
          /^  workflow_dispatch:\s*$/m.test(triggers)||
-         (/^  repository_dispatch:\s*$/m.test(triggers)&&!reviewerWake&&!caseIngestWake&&!identityWake))
+         (/^  repository_dispatch:\s*$/m.test(triggers)&&!reviewerWake&&!caseIngestWake&&!identityWake&&!scheduledMetricsWake))
         fail('untrusted manual dispatch/trigger on privileged Store writer: '+writer.workflow);
       const trustedSource=(writer.workflow==='.github/workflows/metrics-repository.yml'||writer.workflow==='.github/workflows/metrics-repository-analytics.yml')
         ? body.includes('ref: ${{ github.sha }}')&&
@@ -969,8 +974,11 @@ function selfTest(){
       '        run: node scripts/metrics-replay-source.mjs authorize',
       '        run: echo skipped')],
     ['unattested analytics wake guard',x=>x.replace(
-      "(github.event_name == 'schedule' || github.event_name == 'workflow_run')",
+      "(github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-scheduled-metrics-repository-analytics'))",
       "(github.event_name == 'schedule' || true)")],
+    ['unapproved analytics repository_dispatch type',x=>x.replace(
+      'types: [nession-scheduled-metrics-repository-analytics]',
+      'types: [nession-evil-dispatch]')],
     ['writer permission in analytics collector',x=>x.replace(
       '    permissions:\n      contents: read\n      actions: read\n    outputs:',
       '    permissions:\n      contents: write\n      actions: read\n    outputs:')],

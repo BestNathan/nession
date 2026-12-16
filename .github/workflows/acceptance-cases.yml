@@ -875,13 +875,12 @@ jobs:
           path: workspace
           persist-credentials: false
 
+      # Do not enable setup-node caching here: on a persistent self-hosted
+      # runner its post step archives and uploads the shared host user's npm
+      # cache. The npm steps below use a job-scoped cache instead.
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: |
-            workspace/web/package-lock.json
-            workspace/e2e/package-lock.json
 
       - name: Verify Acceptance Case selection contract
         run: node trusted/scripts/acceptance-case-selection-contract.mjs self-test
@@ -949,12 +948,15 @@ jobs:
 
       - name: Install Web preview dependencies
         if: steps.select.outputs.count != '0'
+        env:
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: cd workspace/web && npm ci
 
       - name: Build Web
         if: steps.select.outputs.count != '0'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
+          npm_config_cache: ${{ runner.temp }}/npm-cache
         run: cd workspace/web && npm run build
 
       - name: Build Rust runtime
@@ -1049,6 +1051,11 @@ jobs:
             workspace/e2e/test-results/
           if-no-files-found: warn
           retention-days: 90
+
+      - name: Cleanup job-scoped npm cache
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/npm-cache"
 
   execute-macos:
     needs: execute
