@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8c279b0909523db900c2681085955ce72033b53554499ee7338cf27df9146f1e",
+  "run_id": 49767611616,
+  "run_attempt": 1,
+  "issue": 3926,
+  "criterion": "SC-02",
+  "criterion_text": ": In the approved Chromium/Playwright App fixture, deterministic non-unit-scale/offset readings publish the correct `data-app-visible-*` geometry and the active focused target is revealed within the actual visible rectangle without Terminal rows/cols or PTY resize changing. Include a negative control showing the previous `width*scale` implementation fails.",
+  "stage": "pr",
+  "target_sha": "a7f6604a288a1b0c4c5aa4bde54d0601ffd84892",
+  "contract_sha256": "1b0fd4b9b4d91bed8df659e9a6ab8871f166fd8cebae75a85bce09a0898a5226",
+  "case_revision": "a7f6604a288a1b0c4c5aa4bde54d0601ffd84892",
+  "case_tree_sha": "92ac1487490a281470687aabd8723e7e93824615",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T09:51:20.114Z",
+  "finished_at": "2026-12-16T09:51:35.161Z",
+  "duration_ms": 15047,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips (4 recovered assertion retries)",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=57"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 57
+      },
+      "duration_ms": 4110,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49767611616,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "a7f6604a288a1b0c4c5aa4bde54d0601ffd84892",
+      "head_branch": "fix/3926-viewport-1216",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5387,
+        "issue": 3926,
+        "head_sha": "a7f6604a288a1b0c4c5aa4bde54d0601ffd84892",
+        "case_job_id": 153317917565,
+        "artifact_id": 16983717106,
+        "quality_run_id": 49767611168,
+        "e2e_run_id": 49767611204
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49767611616",
+    "record_path": "runs/2026-12-16/49767611616-1/3926/SC-02.json",
+    "source_result_sha256": "bc5430cd54a79b8bfb750d5ccb2d118ea70452037b00f82ee8d9945e333c336f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49767611616-1",
+    "sha256": "bc5430cd54a79b8bfb750d5ccb2d118ea70452037b00f82ee8d9945e333c336f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49767611616",
+    "durability": "time-limited; object archival not configured"
+  }
+}
