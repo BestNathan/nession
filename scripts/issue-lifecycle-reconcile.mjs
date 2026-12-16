@@ -24,6 +24,7 @@ import {invalidatedConvergenceWriter4059Row,collectConvergenceWriter4059,
 
 import { intakePredicate, protectIntakeProjection } from './acceptance-intake-predicates.mjs';
 import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
+import { invalidatedChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -76,6 +77,11 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
         '#4059 SC-02 historical Pass is disproven; closure requires an authenticated ' +
         'convergence-writer operation receipt (#4137)' };
     }
+  }
+  const activeReport = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
+  if ([...activeReport.rows].some(([criterion, row]) =>
+    invalidatedChromeRuntimeRow(issue.number, criterion, row.evidence))) {
+    return { action: 'pending', reason: 'native Chrome Pass was retracted by its source-bound evidence audit (#5408)' };
   }
   const intake = intakeClosureLocators(issue);
   if (!intake.qualified) return {action:'pending',reason:intake.reason};

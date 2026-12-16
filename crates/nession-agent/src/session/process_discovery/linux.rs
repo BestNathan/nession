@@ -81,6 +81,19 @@ pub(super) fn process_groups(pid: u32) -> Option<(u32, u32)> {
     (stat.pgid > 0 && foreground > 0).then_some((stat.pgid, foreground))
 }
 
+pub(super) fn process_start(pid: u32) -> Option<(u64, u64)> {
+    let stat = read_stat(&Path::new(PROC_ROOT).join(pid.to_string()).join("stat"))?;
+    let proc_stat = fs::read_to_string(Path::new(PROC_ROOT).join("stat")).ok()?;
+    let boot = proc_stat
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))?;
+    Some((boot.trim().parse().ok()?, stat.start_ticks))
+}
+
+pub(super) fn executable_path(pid: u32) -> Option<std::path::PathBuf> {
+    fs::read_link(Path::new(PROC_ROOT).join(pid.to_string()).join("exe")).ok()
+}
+
 /// Read the command and I/O counters for one member.
 pub(super) fn details(pid: u32) -> ProcessDetails {
     let proc = PathBuf::from(PROC_ROOT).join(pid.to_string());

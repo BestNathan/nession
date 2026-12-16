@@ -182,9 +182,20 @@ registry index and platform digests. The producer binds the separate
 protected workflow SHA, GitHub Run and Attempt. Artifact ID and archive
 digest are authenticated against the publication job receipt. A repeat
 with the same source and build config verifies the existing published
-receipt and digest readbacks before skipping the build. The ACR mirror
-starts from the authenticated GHCR digests and records its own index
-digests and run identity independently.
+receipt and digest readbacks before skipping the build.
+
+GHCR is the sole GitOps deployment registry ([#4032](https://github.com/BestNathan/nession/issues/4032)).
+`Deploy / Staging ACR` handles independent replication of Staging release
+images and authenticated snapshots. `Release / Production` has its own ACR
+replication job. The replication paths preserve authenticated GHCR source
+digests and verify `linux/amd64` and `linux/arm64` for Server, Agent, UI and
+MCP. ACR records its own index digests and provenance independently of
+GitOps, deployment identity and release promotion.
+
+The owner retired the manual native `hs-mac` ACR benchmark
+([#3899](https://github.com/BestNathan/nession/issues/3899),
+[#3847](https://github.com/BestNathan/nession/issues/3847)). Its historical
+runs and acceptance records remain evidence about that benchmark.
 
 `Deploy / Manual` takes a registered `environment`, the verified snapshot
 `manifest_artifact_id`, and the inspected `expected_gitops_revision`. The

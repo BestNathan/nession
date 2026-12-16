@@ -96,7 +96,6 @@ export const CATALOG = [
   ['deploy-identity', 'deploy-identity.yml', 'Deploy / Identity', 'deploy-identity.yml', 'Deploy / Identity', 'delivery'],
   ['deploy-staging-acr', 'deploy-staging-acr.yml', 'Deploy / Staging ACR', 'deploy-staging-acr.yml', 'Deploy / Staging ACR', 'delivery'],
   ['deploy-staging-ghcr', 'deploy-staging-ghcr.yml', 'Deploy / Staging GHCR', 'deploy-staging-ghcr.yml', 'Deploy / Staging GHCR', 'delivery'],
-  ['deploy-acr-macos-mirror', 'deploy-acr-macos-mirror.yml', 'Deploy / ACR Mirror (hs-mac)', 'deploy-acr-macos-mirror.yml', 'Deploy / ACR Mirror (hs-mac)', 'delivery'],
   ['deploy-erofs-ghcr-smoke', 'deploy-erofs-ghcr-smoke.yml', 'Deploy / EROFS GHCR Smoke', 'deploy-erofs-ghcr-smoke.yml', 'Deploy / EROFS GHCR Smoke', 'delivery'],
   ['deploy-oci-pull-readback', 'deploy-oci-pull-readback.yml', 'Deploy / OCI Pull Readback', 'deploy-oci-pull-readback.yml', 'Deploy / OCI Pull Readback', 'delivery'],
   ['deploy-staging-rollout-readback', 'deploy-staging-rollout-readback.yml', 'Deploy / Staging Rollout Readback', 'deploy-staging-rollout-readback.yml', 'Deploy / Staging Rollout Readback', 'delivery'],
@@ -422,6 +421,19 @@ export function auditWorkflows(files, catalog = CATALOG, { complete = true, tele
 }
 
 function selfTest() {
+  const replication = new Map([
+    ['deploy-staging-acr.yml', 'name: Deploy / Staging ACR'],
+    ['release-production.yml', 'name: Release / Production'],
+  ]);
+  const replicationCatalog = CATALOG.filter(([, , , file]) => replication.has(file));
+  assert.equal(replicationCatalog.length, replication.size);
+  assert.deepEqual(auditWorkflows(replication, replicationCatalog).errors, []);
+  const retiredBenchmark = 'deploy-acr-macos-mirror.yml';
+  assert.ok(!CATALOG.some(([, oldFile, , file]) => oldFile === retiredBenchmark || file === retiredBenchmark));
+  replication.set(retiredBenchmark, 'name: Deploy / ACR Mirror (hs-mac)');
+  assert.deepEqual(auditWorkflows(replication, replicationCatalog).errors,
+    ['unclassified workflow: ' + retiredBenchmark]);
+
   const catalog = [
     ['agent-job', 'model.yml', 'Model', 'agent-model.yml', 'Agent / Model', 'agent'],
     ['task-job', 'task.yml', 'Task', 'task-task.yml', 'Task / Runner', 'task'],

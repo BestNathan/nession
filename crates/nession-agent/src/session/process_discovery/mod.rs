@@ -116,6 +116,62 @@ struct Sample {
     alive: bool,
 }
 
+/// Native start identity for a local PID. The units are platform-specific.
+pub(crate) fn process_start(pid: u32) -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    return linux::process_start(pid);
+    #[cfg(target_os = "macos")]
+    return macos::process_start(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Executable evidence for one authorized Pane. No argv or
+/// environment is needed, even for processes that are not Codex.
+pub(crate) struct PaneExecutable {
+    pub pid: u32,
+    pub start: (u64, u64),
+    pub path: std::path::PathBuf,
+}
+
+pub(crate) struct ProcessTable(HashMap<u32, ProcessFacts>);
+
+impl ProcessTable {
+    pub(crate) fn observe() -> Option<Self> {
+        platform_table().map(Self)
+    }
+
+    pub(crate) fn pane_executables(&self, root: u32) -> Option<Vec<PaneExecutable>> {
+        let tty = self.0.get(&root)?.tty.as_ref()?;
+        let (members, truncated) = descendants(root, &self.0, MAX_PROCESSES, MAX_DEPTH);
+        if truncated {
+            return None;
+        }
+        let mut evidence = Vec::new();
+        for pid in members {
+            if self.0.get(&pid)?.tty.as_ref() != Some(tty) {
+                continue;
+            }
+            let Some(start) = process_start(pid) else {
+                continue;
+            };
+            #[cfg(target_os = "linux")]
+            let path = linux::executable_path(pid);
+            #[cfg(target_os = "macos")]
+            let path = macos::executable_path(pid).map(std::path::PathBuf::from);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let path: Option<std::path::PathBuf> = None;
+            if let Some(path) = path.filter(|_| process_start(pid) == Some(start)) {
+                evidence.push(PaneExecutable { pid, start, path });
+            }
+        }
+        Some(evidence)
+    }
+}
+
 /// Discover one Session's read-only process snapshot.
 ///
 /// `session_name` is authorized by the caller (the transport handler): this

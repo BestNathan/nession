@@ -2,9 +2,10 @@
 
 #![cfg(unix)]
 
+mod history;
 mod native;
 mod provider;
 mod rpc;
 
 pub use native::{native_activity, require_idle};
-pub use provider::{CodexProvider, Host, LaunchContext, Window};
+pub use provider::{runtime_reference, CodexProvider, Host, LaunchContext, Window};

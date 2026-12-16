@@ -9,6 +9,7 @@ import { createEvidenceRegistry, collectEvidence, DEFAULT_COLLECTION_LIMITS } fr
 import { createPrQualityProvider } from './providers/pr-quality.mjs';
 import { createPrCiTriadProvider } from './providers/pr-ci-triad.mjs';
 import { createCiActionsProvider } from './providers/ci-actions.mjs';
+import { createChromeCanaryProvider } from './providers/chrome-canary.mjs';
 import { createGitLineageProvider } from './providers/git-lineage.mjs';
 import { createCaseE2eProvider } from './providers/case-e2e.mjs';
 import { createDeploymentLaneProvider } from './providers/deployment-lane.mjs';
@@ -52,6 +53,7 @@ export function createDefaultEvidenceRegistry() {
     .register(createPrQualityProvider())
     .register(createPrCiTriadProvider())
     .register(createCiActionsProvider())
+    .register(createChromeCanaryProvider())
     .register(createGitLineageProvider())
     .register(createCaseE2eProvider())
     .register(createDeploymentLaneProvider())

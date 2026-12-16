@@ -1,8 +1,4 @@
-use chrono::{DateTime, Utc};
-use nession_coding_agent::{
-    Activity, ConversationRef, ConversationSummary, MessageBlock, MessageKind, MessageRecord,
-    Refusal, RuntimeActivity,
-};
+use nession_coding_agent::{Refusal, RuntimeActivity};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -32,91 +28,16 @@ pub(crate) struct Thread {
     pub(crate) ephemeral: bool,
     #[serde(rename = "threadSource")]
     pub(crate) source_kind: Option<String>,
-    #[serde(default)]
-    pub(crate) name: Option<String>,
-    pub(crate) cwd: String,
-    #[serde(rename = "createdAt")]
-    pub(crate) created_at: i64,
-    #[serde(rename = "updatedAt")]
-    pub(crate) updated_at: i64,
-    #[serde(default)]
-    pub(crate) preview: Option<String>,
     pub(crate) status: Value,
-}
-
-impl Thread {
-    pub(crate) fn summary(self, conversation_ref: ConversationRef) -> ConversationSummary {
-        ConversationSummary {
-            conversation_ref,
-            title: self.name,
-            cwd: Some(self.cwd),
-            created_at: DateTime::<Utc>::from_timestamp(self.created_at, 0),
-            last_activity_at: DateTime::<Utc>::from_timestamp(self.updated_at, 0),
-            last_message_preview: self.preview,
-            activity: match native_activity(&self.status) {
-                RuntimeActivity::Idle => Activity::Inactive,
-                RuntimeActivity::Busy | RuntimeActivity::Waiting => Activity::Active,
-                RuntimeActivity::Unknown => Activity::Unknown,
-            },
-        }
-    }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct Turn {
     pub(crate) id: String,
     pub(crate) status: String,
-    pub(crate) items: Vec<Value>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct TurnPage {
     pub(crate) data: Vec<Turn>,
-    #[serde(rename = "nextCursor")]
-    pub(crate) next_cursor: Option<String>,
-}
-
-pub(crate) fn message(turn: &Turn, item: &Value) -> Option<MessageRecord> {
-    let id = item.get("id")?.as_str()?;
-    let native_kind = item.get("type")?.as_str()?;
-    let (kind, blocks) = match native_kind {
-        "userMessage" => (
-            MessageKind::User,
-            item.get("content")?
-                .as_array()?
-                .iter()
-                .map(|content| {
-                    match (
-                        content.get("type").and_then(Value::as_str),
-                        content.get("text").and_then(Value::as_str),
-                    ) {
-                        (Some("text"), Some(text)) => MessageBlock::Text { text: text.into() },
-                        (variant, _) => MessageBlock::Unknown {
-                            native_kind: variant.unwrap_or("unknown").into(),
-                        },
-                    }
-                })
-                .collect(),
-        ),
-        "agentMessage" => (
-            MessageKind::Assistant,
-            vec![MessageBlock::Text {
-                text: item.get("text")?.as_str()?.into(),
-            }],
-        ),
-        other => (
-            MessageKind::Unknown,
-            vec![MessageBlock::Unknown {
-                native_kind: other.into(),
-            }],
-        ),
-    };
-    Some(MessageRecord {
-        message_id: format!("{}:{id}", turn.id),
-        kind,
-        created_at: None,
-        blocks,
-        native_turn_ref: Some(turn.id.clone()),
-        native_item_ref: Some(id.into()),
-    })
 }

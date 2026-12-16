@@ -1191,7 +1191,7 @@ impl TmuxOps {
     ) -> Result<SessionEnvEntry> {
         let output = self
             .command
-            .output(&show_environment_args(session, name))
+            .output_observing(&show_environment_args(session, name))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux show-environment for {name} on session {session}")
@@ -1223,6 +1223,36 @@ impl TmuxOps {
                     "tmux show-environment -t {session} {name} printed no NAME=VALUE line: {line:?}"
                 )
             })
+    }
+
+    /// Read the environment a new window inherits, including the global
+    /// fallback when the Session has neither a value nor a removal marker.
+    pub async fn inherited_environment(&self, session: &str, name: &str) -> Result<Option<String>> {
+        match self.show_environment_entry(session, name).await? {
+            SessionEnvEntry::Set(value) => return Ok(Some(value)),
+            SessionEnvEntry::Removed => return Ok(None),
+            SessionEnvEntry::Absent => {}
+        }
+        let output = self
+            .command
+            .output_observing(&["show-environment", "-g", name])
+            .await?;
+        if !output.status.success() {
+            if String::from_utf8_lossy(&output.stderr).contains(UNKNOWN_VARIABLE) {
+                return Ok(None);
+            }
+            anyhow::bail!("tmux global environment observation failed");
+        }
+        let value = String::from_utf8(output.stdout)?;
+        let value = value.trim_end_matches(['\r', '\n']);
+        if value.strip_prefix('-') == Some(name) {
+            return Ok(None);
+        }
+        value
+            .strip_prefix(name)
+            .and_then(|value| value.strip_prefix('='))
+            .map(|value| Some(value.to_owned()))
+            .context("invalid tmux global environment response")
     }
 
     pub async fn show_environment(&self, session: &str, name: &str) -> Result<Option<String>> {
@@ -2387,7 +2417,7 @@ impl TmuxOps {
         let output = tokio::time::timeout(
             self.list_timeout,
             self.command
-                .output(&["list-panes", "-a", "-F", PANE_LIST_FORMAT]),
+                .output_observing(&["list-panes", "-a", "-F", PANE_LIST_FORMAT]),
         )
         .await
         .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
@@ -2414,7 +2444,7 @@ impl TmuxOps {
         let output = tokio::time::timeout(
             self.list_timeout,
             self.command
-                .output(&["list-sessions", "-F", SESSION_ID_FORMAT]),
+                .output_observing(&["list-sessions", "-F", SESSION_ID_FORMAT]),
         )
         .await
         .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
@@ -2523,7 +2553,7 @@ impl TmuxOps {
     pub async fn show_option(&self, session: &str, name: &str) -> Result<Option<String>> {
         let output = self
             .command
-            .output(&["show-options", "-qv", "-t", session, name])
+            .output_observing(&["show-options", "-qv", "-t", session, name])
             .await?;
         if !output.status.success() {
             anyhow::bail!(
@@ -2534,6 +2564,36 @@ impl TmuxOps {
         }
         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok((!value.is_empty()).then_some(value))
+    }
+
+    /// Observe a user option across Sessions on this socket in one snapshot.
+    pub async fn list_session_option(&self, name: &str) -> Result<Vec<(String, String)>> {
+        if name.strip_prefix('@').is_none_or(|key| {
+            key.is_empty()
+                || key
+                    .bytes()
+                    .any(|byte| !byte.is_ascii_alphanumeric() && byte != b'_')
+        }) {
+            anyhow::bail!("invalid tmux Session user option");
+        }
+        let format = format!("#{{session_id}}|#{{{name}}}");
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", &format]),
+        )
+        .await??;
+        if !output.status.success() {
+            anyhow::bail!("tmux Session option observation failed");
+        }
+        let contents = String::from_utf8(output.stdout)?;
+        Ok(contents
+            .lines()
+            .filter_map(|line| {
+                let (session, value) = line.split_once('|')?;
+                (!value.is_empty()).then(|| (session.to_owned(), value.to_owned()))
+            })
+            .collect())
     }
 
     pub async fn set_option(&self, session: &str, name: &str, value: &str) -> Result<()> {

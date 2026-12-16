@@ -16,8 +16,8 @@ function deny(message) { throw Error('staging GHCR source: ' + message); }
 // The automatic Staging ACR source waiter must not consume a long GHCR build
 // window for a SHA that has already left the protected staging HEAD.
 // Check at startup, every 4 x 15-second poll intervals and again immediately
-// before returning authenticated release outputs. Historical manual mirrors
-// deliberately do not require a current staging HEAD.
+// before returning authenticated release outputs. Legacy manual deploys can
+// authenticate a historical release without requiring the current staging HEAD.
 function shouldCheckStagingHead(staged, attempt) {
   return staged && Number.isInteger(attempt) && attempt >= 1 && (attempt - 1) % 4 === 0;
 }
@@ -33,8 +33,8 @@ export function verifyRelease(run, inventory, expectedSha) {
   return verifyReleaseJobs(run, inventory, expectedSha, JOBS);
 }
 
-// A manual historical benchmark authenticates only the requested product(s).
-// This cannot be called by the deployment verifier's "wait" path.
+// Legacy manual deploys authenticate the requested role against the original
+// release. The automatic "wait" path requires all four roles together.
 export function verifyMirrorRelease(run, inventory, expectedSha, selectedImage) {
   const roles = ['server', 'agent', 'mcp', 'ui'];
   if (selectedImage !== 'all' && !roles.includes(selectedImage)) {
