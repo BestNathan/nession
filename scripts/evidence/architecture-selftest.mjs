@@ -391,9 +391,9 @@ const qualityHistory = COLLECTOR_MIGRATION_LEDGER.filter(row =>
   ['quality-attempt-history', 'quality-activation-health', 'protected-quality-preflight-replay',
     'automatic-quality-registry-history'].includes(row.id));
 assert.equal(qualityHistory.length, 4);
-// exact-workflow-jobs + one derived row per binding outside the explicit inventory.
+// Exact workflow jobs, the Chrome canary, and derived bindings.
 assert.equal(stats.ledger_rows,
-  19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length + 1 +
+  19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length + 2 +
     stats.derived_binding_rows);
 assert.equal(stats.expanded_historical_issue_rows, 50);
 assert.deepEqual(stats.grouped_issue_rows, []);

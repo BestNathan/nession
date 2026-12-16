@@ -32,6 +32,9 @@ import {
 } from './evidence/index.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
 import {qualifyQualityLifecycleResult,readQualityLifecycle} from './acceptance-quality-lifecycle.mjs';
+import { chromeRuntimeReceipt, enforceChromeRuntimeProof, needsChromeRuntimeReceipt,
+  retractsChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
+import { selfTestChromeCanary, validChromeCanaryReceipt } from './evidence/providers/chrome-canary.mjs';
 import { enforceAdmissionIntakeProof, protectIntakeProjection, eligibleIntakeReceipt, intakePredicate, selfTestFullFailureIntakeProof } from './acceptance-intake-predicates.mjs';
 import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
@@ -140,7 +143,9 @@ export function buildAcceptanceContext(issue, stage, options = {}) {
     // Keep Pending/Fail and inconsistent checkbox/report states selectable.
     .filter((criterion) => options.skipAcceptedPrCriteria!==true ||
       normalizedStage!=='pr' ||
-      !acceptedPrSourceRef(criterion,contract.rows.get(criterion.id)))
+      !acceptedPrSourceRef(criterion,contract.rows.get(criterion.id)) ||
+      retractsChromeRuntimeRow(issue.number, criterion.id, contract.rows.get(criterion.id)?.evidence,
+        options.targetRef, contractDigest(contract)))
     .map((criterion) => {
       const row = contract.rows.get(criterion.id);
       return {
@@ -880,6 +885,11 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
   // execution proof when a PR criterion requires that integration test.
   // Never allow a model/caller-crafted Pass to skip the normalization barrier.
   for (const [id, result] of resultMap) {
+    if (stage === 'pr' && needsChromeRuntimeReceipt(normalized.issue, id) &&
+        (result.result === 'N/A' || (result.result === 'Pass' &&
+          !validChromeCanaryReceipt(normalized.chrome_runtime_receipt, normalized.target_ref)))) {
+      throw new Error(id + ' requires an authenticated exact-head Linux Chrome runtime receipt');
+    }
     if (stage === 'pr' && result.result === 'Pass' &&
         requiresWebIntegrationExecution(contract.criteria.get(id), body) &&
         !validWebQualityReceipt(normalized.pr_web_quality_receipt, normalized.target_ref)) {
@@ -920,6 +930,16 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
 
   let updated = updateCheckboxes(body, resultMap);
   updated = updateReport(updated, contract, resultMap, { ...normalized, run_id: runId });
+  const retracted = stage === 'pr' ? [...resultMap.keys()].filter(id =>
+    retractsChromeRuntimeRow(normalized.issue, id, contract.rows.get(id)?.evidence,
+      normalized.target_ref, normalized.contract_sha256)) : [];
+  if (retracted.length) {
+    const heading = '## Acceptance Source Recovery History';
+    updated += '\n\n' + (updated.includes(heading) ? '' : heading + '\n') +
+      retracted.map(id => '- ' + id + ' prior ' + contract.rows.get(id).result +
+        ' retracted by source-bound audit #5408 at run ' + runId +
+        ' (evidence: ' + escapeCell(contract.rows.get(id).evidence) + ')').join('\n');
+  }
   // Preserve the prior accepted SC row verbatim in a separate non-authority
   // history section; current Acceptance Report remains the only active row.
   // Without a trusted same-PR failed-Quality recovery selector, retain the
@@ -1203,7 +1223,7 @@ async function normalizeCommand(contextFile, rawFile, outFile, source) {
   // Trusted prepare-time source lineage is retained only as a locator;
   // the Issue writer re-authenticates it from independent GitHub REST.
   const frozen = {
-    ...enforceAdmissionIntakeProof(context, gated),
+    ...enforceChromeRuntimeProof(context, enforceAdmissionIntakeProof(context, gated)),
     ...(context.pr_quality_recovery
       ? {pr_quality_recovery: context.pr_quality_recovery} : {}),
     ...(context.pr_head_advance
@@ -1311,6 +1331,16 @@ async function applyCommand(issueNumber, resultFile) {
     throw new Error('Convergence workflow-writer Pass lacks authenticated operation-level proof (#4137)');
   if (!mayProjectNativeConvergenceAdmission4477(normalized))
     throw new Error('Native convergence admission Pass lacks authenticated operation-level proof (#4477)');
+  if (stageOf(normalized.stage) === 'pr' && (normalized.criteria ?? []).some(item =>
+      item.result === 'Pass' && needsChromeRuntimeReceipt(normalized.issue, item.criterion))) {
+    const verification = await populateCanonicalEvidence({
+      stage: 'pr', target_ref: normalized.target_ref, issue: { number: normalized.issue },
+      criteria: normalized.criteria,
+    });
+    const observed = chromeRuntimeReceipt(verification);
+    if (!observed || JSON.stringify(observed) !== JSON.stringify(normalized.chrome_runtime_receipt))
+      throw new Error('PR Acceptance Pass lacks independently authenticated Linux Chrome execution');
+  }
   // A downloadable normalized result is not permission to project Pass. The
   // trusted Issue writer MUST independently re-read the latest exact-run
   // Quality status and compare its identity with the prepare-time receipt.
@@ -1519,6 +1549,7 @@ function selfTestClosedIssueGuard() {
 }
 
 async function selfTest() {
+  await selfTestChromeCanary();
   await selfTestFullFailureIntakeProof();
   // Exercise the actual projector and closure gate, not just the predicate.
   const intakeSha = '5758f9340517b1c91e4e77f650dd5e8707a7af06';
