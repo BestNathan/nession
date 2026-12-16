@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nession Chrome sharing</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>Chrome sharing</h1>
+  <p id="connection" role="status">Connecting to the local Agent…</p>
+  <p id="agent" hidden></p>
+  <button id="retry" type="button" hidden>Retry connection</button>
+  <form id="pairing" hidden>
+    <label for="alias">Profile alias</label>
+    <input id="alias" value="Chrome" maxlength="64" required>
+    <label for="nonce">Code approved on the local Agent</label>
+    <input id="nonce" type="password" autocomplete="off" maxlength="128" required>
+    <button>Pair profile</button>
+  </form>
+  <section id="sharing" aria-labelledby="tab-label" hidden>
+    <h2 id="tab-label">Current tab</h2>
+    <p id="origin"></p>
+    <label for="access">Tab access</label>
+    <select id="access">
+      <option value="not_shared">Not shared</option>
+      <option value="read_only">Read only</option>
+      <option value="interactive">Interactive</option>
+    </select>
+    <div class="actions">
+      <button id="revoke" type="button">Revoke all</button>
+      <button id="unpair" type="button">Unpair profile</button>
+    </div>
+  </section>
+  <p id="result" role="status"></p>
+</body>
+</html>

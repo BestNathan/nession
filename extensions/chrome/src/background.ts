@@ -1,0 +1,271 @@
+import { isSecret, isUuid, label } from "./messages";
+import type { Agent, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
+import { NativeConnection } from "./native";
+
+type Pairing = { agent_id: string; alias: string; credential: string };
+
+const POPUP = chrome.runtime.getURL("popup.html");
+const TAB_LIMIT = 32;
+const grants = new Map<number, LocalTab>();
+let channel: NativeConnection | undefined;
+let agent: Agent | undefined;
+let generation: string | undefined;
+let pairing: Pairing | undefined;
+let connection: Connection = "offline";
+let retryDelay = 500;
+let timer: ReturnType<typeof setTimeout> | undefined;
+let busy = false;
+let dirty = false;
+let tabRevision = 0;
+
+const profile = initialize();
+
+async function initialize() {
+  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  const { installation_id, paired_agent } = await chrome.storage.local.get(["installation_id", "paired_agent"]);
+  const saved = paired_agent as Partial<Pairing> | undefined;
+  if (saved && label(saved.agent_id, 128) && label(saved.alias, 64) && isSecret(saved.credential)) {
+    pairing = { agent_id: saved.agent_id, alias: saved.alias, credential: saved.credential };
+  }
+  if (isUuid(installation_id)) return installation_id;
+  const id = crypto.randomUUID();
+  await chrome.storage.local.set({ installation_id: id });
+  return id;
+}
+
+function wake(delay: number, task: () => void) {
+  clearTimeout(timer);
+  timer = setTimeout(task, delay);
+}
+
+function disconnected(lost: NativeConnection) {
+  if (channel !== lost) return;
+  channel = undefined;
+  generation = undefined;
+  agent = undefined;
+  grants.clear();
+  dirty = false;
+  connection = "offline";
+  wake(retryDelay, () => void connect());
+  retryDelay = Math.min(retryDelay * 2, 15_000);
+}
+
+async function connect() {
+  if (channel) return;
+  if (busy) {
+    wake(retryDelay, () => void connect());
+    return;
+  }
+  busy = true;
+  let current: NativeConnection | undefined;
+  try {
+    await profile;
+    const port = new NativeConnection(() => disconnected(port));
+    current = channel = port;
+    const reply = await port.request({ type: "status" });
+    if (!label(reply.agent_id, 128) || !label(reply.agent_name, 128) || reply.type !== "status") {
+      port.close();
+      return;
+    }
+    agent = { agent_id: reply.agent_id, agent_name: reply.agent_name };
+    retryDelay = 500;
+    connection = "unpaired";
+    await attach(port);
+  } catch {
+    current?.close();
+  } finally {
+    busy = false;
+    publish();
+  }
+}
+
+async function attach(port: NativeConnection) {
+  if (!pairing || !agent) return;
+  if (pairing.agent_id !== agent.agent_id) {
+    connection = "permission_denied";
+    return;
+  }
+  const reply = await port.request({
+    type: "attach",
+    profile_id: await profile,
+    expected_agent_id: pairing.agent_id,
+    credential: pairing.credential,
+  });
+  if (channel !== port) return;
+  if (reply.type === "denied") {
+    connection = "permission_denied";
+    return;
+  }
+  if (reply.type !== "attached" || !isUuid(reply.generation)) {
+    port.close();
+    return;
+  }
+  generation = reply.generation;
+  connection = "paired";
+  dirty = true;
+}
+
+function publish() {
+  const port = channel;
+  const epoch = generation;
+  if (!port || !epoch || busy) return;
+  wake(dirty ? 0 : 5_000, () => void reconcile(port, epoch));
+}
+
+async function reconcile(port: NativeConnection, epoch: string) {
+  if (channel !== port || generation !== epoch || busy) return;
+  dirty = false;
+  busy = true;
+  try {
+    const reply = await port.request({ type: "inventory", generation: epoch, tabs: [...grants.values()] });
+    if (channel !== port) return;
+    if (reply.type === "denied") {
+      generation = undefined;
+      grants.clear();
+      connection = "permission_denied";
+    } else if (reply.type !== "ack") {
+      port.close();
+    }
+  } catch {
+    port.close();
+  } finally {
+    busy = false;
+    publish();
+  }
+}
+
+function originFor(tab: chrome.tabs.Tab): string | undefined {
+  if (tab.incognito || tab.status !== "complete" || !tab.url || tab.pendingUrl) return;
+  const url = new URL(tab.url);
+  if ((url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password
+      && url.origin.length <= 256) return url.origin;
+}
+
+async function selectedTab(id?: number) {
+  if (id === undefined || !Number.isSafeInteger(id) || id < 0) return;
+  try {
+    const tab = await chrome.tabs.get(id);
+    const origin = tab.active ? originFor(tab) : undefined;
+    if (origin) return { id, origin, access: grants.get(id)?.access };
+  } catch {
+    // A tab closing between query and readback has no authority.
+  }
+}
+
+function revoke(id: number) {
+  tabRevision++;
+  if (grants.delete(id)) {
+    dirty = true;
+    publish();
+  }
+}
+
+async function popup(command: PopupCommand): Promise<PopupState | boolean> {
+  switch (command.type) {
+    case "status":
+      return {
+        tab: await selectedTab(command.tab_id),
+        connection, agent, alias: pairing?.agent_id === agent?.agent_id ? pairing?.alias : undefined,
+        shared_count: grants.size,
+      };
+    case "retry":
+      if (!busy) {
+        channel?.close();
+        void connect();
+      }
+      return true;
+    case "revoke":
+      revoke(command.tab_id);
+      return true;
+    case "revoke_all":
+      tabRevision++;
+      grants.clear();
+      dirty = true;
+      publish();
+      return true;
+    case "grant": {
+      const epoch = generation;
+      if (!epoch || (command.access !== "read_only" && command.access !== "interactive")) return false;
+      const revision = tabRevision;
+      const tab = await selectedTab(command.tab_id);
+      if (!tab || tab.origin !== command.origin || epoch !== generation || revision !== tabRevision) return false;
+      if (!grants.has(tab.id) && grants.size >= TAB_LIMIT) return false;
+      if (grants.get(tab.id)?.access === command.access) return true;
+      grants.set(tab.id, { local_id: crypto.randomUUID(), origin: tab.origin, access: command.access });
+      dirty = true;
+      publish();
+      return true;
+    }
+    case "pair":
+    case "unpair":
+      return changePairing(command);
+    default:
+      return false;
+  }
+}
+
+async function changePairing(command: Extract<PopupCommand, { type: "pair" | "unpair" }>) {
+  const port = channel;
+  if (!port || busy || !agent) return false;
+  busy = true;
+  try {
+    if (command.type === "unpair") {
+      const epoch = generation;
+      if (!epoch) return false;
+      grants.clear();
+      dirty = true;
+      const reply = await port.request({ type: "unpair", generation: epoch });
+      if (reply.type !== "ack") {
+        port.close();
+        return false;
+      }
+      generation = undefined;
+      pairing = undefined;
+      await chrome.storage.local.remove("paired_agent");
+      if (channel === port) connection = "unpaired";
+      return true;
+    }
+    if (generation || command.agent_id !== agent.agent_id
+        || !label(command.alias, 64) || !isSecret(command.nonce)) return false;
+    const reply = await port.request({
+      type: "pair", profile_id: await profile, expected_agent_id: command.agent_id,
+      alias: command.alias, nonce: command.nonce,
+    });
+    if (reply.type === "denied") {
+      connection = "permission_denied";
+      return false;
+    }
+    if (reply.type !== "paired" || !isSecret(reply.credential)) {
+      port.close();
+      return false;
+    }
+    const record = { agent_id: command.agent_id, alias: command.alias, credential: reply.credential };
+    await chrome.storage.local.set({ paired_agent: record });
+    pairing = record;
+    if (channel === port) await attach(port);
+    return connection === "paired";
+  } catch {
+    port.close();
+    return false;
+  } finally {
+    busy = false;
+    publish();
+  }
+}
+
+chrome.runtime.onMessage.addListener((command: PopupCommand, sender, reply) => {
+  if (sender.id !== chrome.runtime.id || sender.url !== POPUP || sender.tab?.incognito
+      || !command || typeof command !== "object") return;
+  void popup(command).then(reply, () => reply(false));
+  return true;
+});
+
+chrome.tabs.onRemoved.addListener(revoke);
+chrome.tabs.onReplaced.addListener((_replacement, removed) => revoke(removed));
+chrome.tabs.onUpdated.addListener((id, change) => {
+  // Also revoke on same-origin document navigation. Chrome's activeTab access
+  // can outlive a document, but the user's grant here is to the current page.
+  if (change.status === "loading" || change.url !== undefined) revoke(id);
+});
+
+void connect();

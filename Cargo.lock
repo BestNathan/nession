@@ -2485,6 +2485,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nession-chrome-bridge"
+version = "1.4.6"
+dependencies = [
+ "nix 0.27.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "nession-claude-code"
 version = "1.4.6"
 dependencies = [

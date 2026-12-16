@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Nession",
+  "minimum_chrome_version": "120",
+  "description": "Pair this Chrome profile with a local Nession Agent and choose which tabs to share.",
+  "incognito": "not_allowed",
+  "permissions": ["activeTab", "nativeMessaging", "storage"],
+  "action": {
+    "default_title": "Nession Chrome sharing",
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

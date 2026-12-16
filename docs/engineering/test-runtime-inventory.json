@@ -3,15 +3,16 @@
   "generated_by": "scripts/test-runtime-inventory.mjs",
   "issue": 4597,
   "summary": {
-    "crates": 21,
-    "entries": 2164,
-    "references": 1352,
+    "crates": 22,
+    "entries": 2166,
+    "references": 1353,
     "unresolved": 0
   },
   "crates": [
     "crates/nession-agent",
     "crates/nession-agy",
     "crates/nession-chrome",
+    "crates/nession-chrome-bridge",
     "crates/nession-claude-code",
     "crates/nession-cli",
     "crates/nession-client",
@@ -679,6 +680,18 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
+    },
+    {
+      "file": "crates/nession-chrome-bridge/src/local.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 291
+    },
+    {
+      "file": "crates/nession-chrome-bridge/src/pairing.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 206
     },
     {
       "file": "crates/nession-chrome/src/manager.rs",
@@ -13273,6 +13286,15 @@
       "disposition": "test-runtime-root",
       "reference": "fs::remove_file(&unified_src).expect(\"remove source unified token\");",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-chrome-bridge/src/local.rs",
+      "line": 366,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(permitted_origin(\"http://127.0.0.1:8080\"));",
+      "replacement": "serialized path string, not a resolved host resource"
     },
     {
       "file": "crates/nession-claude-code/src/mcp/connect.rs",

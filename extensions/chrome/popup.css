@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light dark;
+  font: 14px/1.45 system-ui, sans-serif;
+}
+
+body {
+  box-sizing: border-box;
+  width: 320px;
+  margin: 0;
+  padding: 16px;
+  background: Canvas;
+  color: CanvasText;
+}
+
+h1, h2, p { margin: 0 0 8px; }
+h1 { font-size: 16px; }
+h2 { font-size: 14px; }
+p { overflow-wrap: anywhere; }
+label { display: block; margin-top: 8px; }
+input, select, button { font: inherit; min-height: 32px; }
+input, select { box-sizing: border-box; width: 100%; }
+form button, .actions { margin-top: 12px; }
+.actions { display: flex; gap: 8px; }
+#result:not(:empty) { margin-top: 8px; }

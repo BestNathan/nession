@@ -1,0 +1,16 @@
+{
+  "name": "@nession/chrome-extension",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test:browser": "node --test test/browser.test.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.1.38",
+    "esbuild": "0.27.3",
+    "playwright": "1.62.1",
+    "typescript": "5.9.3"
+  }
+}
