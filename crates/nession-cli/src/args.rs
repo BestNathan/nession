@@ -177,6 +177,17 @@ pub enum Commands {
         #[command(subcommand)]
         action: ImageAction,
     },
+    /// Manage Chrome's connection to the local Agent
+    Chrome {
+        #[command(subcommand)]
+        action: ChromeAction,
+        /// Use the separate development extension identity
+        #[arg(long, global = true)]
+        development: bool,
+        /// Chrome user-data directory for an explicitly selected installation
+        #[arg(long, global = true)]
+        chrome_data_dir: Option<std::path::PathBuf>,
+    },
     /// Manage client connection profiles (persistent remote targets, #4682)
     ///
     /// A profile is an installation-owned client connection context: a named
@@ -449,6 +460,22 @@ pub enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// Chrome Native Messaging installation and local pairing.
+#[derive(Subcommand)]
+pub enum ChromeAction {
+    /// Register an exact extension bundle with Chrome
+    Install {
+        #[arg(long)]
+        extension_dir: std::path::PathBuf,
+    },
+    /// Show the selected registration and local Agent connection
+    Status,
+    /// Remove the selected Nession registration
+    Uninstall,
+    /// Approve one local profile pairing and print its one-time code
+    Pair,
 }
 
 /// `nession image …` (#4930)

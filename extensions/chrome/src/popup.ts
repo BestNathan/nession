@@ -32,7 +32,7 @@ async function refresh() {
       paired: "Profile paired.",
       permission_denied: "The local Agent denied permission. Check the pairing and try again.",
     }[reply.connection];
-    retry.hidden = reply.connection !== "offline";
+    retry.hidden = reply.connection !== "offline" && reply.connection !== "permission_denied";
     agent.hidden = !reply.agent;
     agent.textContent = reply.agent ? [reply.agent.agent_name, reply.alias].filter(Boolean).join(" · ") : "";
     pairing.hidden = !reply.agent || reply.connection === "paired";
@@ -79,7 +79,7 @@ access.addEventListener("change", () => {
   const command: PopupCommand = access.value === "not_shared"
     ? { type: "revoke", tab_id: tab.id }
     : { type: "grant", tab_id: tab.id, origin: tab.origin, access: access.value as Access };
-  void submit(command, "Could not change access. Reopen the popup on the page you want to share.");
+  void submit(command, "Chrome could not grant access. Check the tab and any active debugger, then retry.");
 });
 revoke.addEventListener("click", () => void submit({ type: "revoke_all" }, "Could not revoke tab access."));
 element("unpair").addEventListener("click", () => void submit({ type: "unpair" }, "Could not unpair. Reconnect to the local Agent and try again."));

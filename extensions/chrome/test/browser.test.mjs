@@ -1,216 +1,247 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { createServer as createHttp } from "node:http";
-import { createServer as createSocket } from "node:net";
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { endianness, tmpdir } from "node:os";
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 
-const host = "com.nession.chrome";
-const nonce = "approved_fixture_code_000";
-const quiet = { timeout: 6_000 };
-
-function listen(server, ...args) {
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(...args, resolve);
-  });
-}
-
-function frame(message) {
-  const payload = Buffer.from(JSON.stringify(message));
-  const header = Buffer.alloc(4);
-  header[`writeUInt32${endianness()}`](payload.length);
-  return Buffer.concat([header, payload]);
-}
-
-// A deliberately small peer double for the dependency that #5307 will host.
-// Chrome, the manifest, bridge executable and Unix transport are real.
-function fixture() {
-  const approved = new Map();
-  const live = new Map();
-  const sockets = new Set();
-  const server = createSocket((socket) => {
-    sockets.add(socket);
-    let pending = Buffer.alloc(0);
-    let profile;
-    let generation;
-    socket.on("error", () => socket.destroy());
-    socket.on("close", () => {
-      sockets.delete(socket);
-      if (live.get(profile)?.generation === generation) live.delete(profile);
-    });
-    socket.on("data", (chunk) => {
-      pending = Buffer.concat([pending, chunk]);
-      while (pending.length >= 4) {
-        const size = pending[`readUInt32${endianness()}`](0);
-        if (!size || size > 16 * 1024) return socket.destroy();
-        if (pending.length < size + 4) break;
-        const request = JSON.parse(pending.subarray(4, size + 4));
-        pending = pending.subarray(size + 4);
-        let reply = { type: "denied" };
-        switch (request.type) {
-          case "status":
-            reply = { type: "status", agent_id: "fixture-agent", agent_name: "Fixture Agent" };
-            break;
-          case "pair":
-            if (request.nonce !== nonce || request.expected_agent_id !== "fixture-agent") break;
-            reply = { type: "paired", credential: randomUUID().replaceAll("-", "") };
-            approved.set(request.profile_id, reply.credential);
-            break;
-          case "attach":
-            if (request.expected_agent_id !== "fixture-agent"
-                || approved.get(request.profile_id) !== request.credential) break;
-            profile = request.profile_id;
-            generation = randomUUID();
-            live.set(profile, { generation, tabs: [] });
-            reply = { type: "attached", generation };
-            break;
-          case "inventory":
-            if (!generation || request.generation !== generation || live.get(profile)?.generation !== generation) break;
-            live.set(profile, { generation, tabs: request.tabs });
-            reply = { type: "ack" };
-            break;
-          case "unpair":
-            if (!generation || request.generation !== generation || live.get(profile)?.generation !== generation) break;
-            approved.delete(profile);
-            live.delete(profile);
-            reply = { type: "ack" };
-            break;
-        }
-        socket.write(frame(reply));
-      }
-    });
-  });
-  return { server, live, disconnect: () => { for (const socket of sockets) socket.destroy(); } };
-}
+const exec = promisify(execFile);
+const { release } = JSON.parse(await readFile(new URL("../identities.json", import.meta.url)));
+const quiet = { timeout: 12_000 };
 
 async function until(assertion) {
-  const deadline = Date.now() + 8_000;
+  const deadline = Date.now() + quiet.timeout;
   for (;;) {
     try {
-      assertion();
-      return;
+      return await assertion();
     } catch (error) {
       if (Date.now() >= deadline) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await sleep(50);
     }
   }
 }
 
-test("two disposable profiles pair through the real bridge and share only explicitly selected tabs", { timeout: 75_000 }, async (t) => {
+test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 100_000 }, async (t) => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "nx-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const executable = resolve(process.env.NESSION_CHROME_BRIDGE ?? "../../target/debug/nession-chrome-bridge");
-  const extension = join(root, "ext");
-  await cp("dist", extension, { recursive: true });
-
-  const { publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-  const key = publicKey.export({ format: "der", type: "spki" });
-  const id = createHash("sha256").update(key).digest("hex").slice(0, 32)
-    .replace(/[0-9a-f]/g, (nibble) => String.fromCharCode(97 + Number.parseInt(nibble, 16)));
-  const manifest = JSON.parse(await readFile(join(extension, "manifest.json")));
-  assert.deepEqual(manifest.permissions, ["activeTab", "nativeMessaging", "storage"]);
-  assert.equal(manifest.host_permissions, undefined);
-  // Playwright opens the packaged popup document as a regular extension page.
-  // A test-only host permission supplies active-tab metadata on loopback.
-  await writeFile(join(extension, "manifest.json"), JSON.stringify({
-    ...manifest, key: key.toString("base64"), host_permissions: ["http://127.0.0.1/*"],
-  }));
-
-  const endpoint = join(root, "a.sock");
-  const peer = fixture();
-  await listen(peer.server, endpoint);
-  await chmod(endpoint, 0o600);
-  t.after(() => { peer.disconnect(); peer.server.close(); });
-  const http = createHttp((_request, response) => response.end("Disposable Chrome fixture"));
-  await listen(http, 0, "127.0.0.1");
-  t.after(() => http.close());
-  const url = `http://127.0.0.1:${http.address().port}`;
-
-  const shellQuote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-  const launcher = join(root, "bridge");
-  await writeFile(launcher, `#!/bin/sh\nexec ${[executable, endpoint, id].map(shellQuote).join(" ")} "$@"\n`, { mode: 0o700 });
-
+  const cli = resolve(process.env.NESSION_CHROME_TEST_CLI ?? "../../target/debug/nession");
+  const agent = resolve(process.env.NESSION_CHROME_TEST_AGENT ?? "../../target/debug/nession-agent");
+  const tmux = (await exec("/usr/bin/which", ["tmux"])).stdout.trim();
+  const runtime = join(root, "r");
+  const home = join(root, "n");
+  const executableDir = join(root, "bin");
+  const tmuxSocket = join(runtime, "tmux.sock");
+  await Promise.all([mkdir(home, { mode: 0o700 }), mkdir(runtime, { mode: 0o700 }), mkdir(executableDir)]);
+  await symlink(tmux, join(executableDir, "tmux"));
+  const config = join(root, "agent.toml");
+  const fixtureToken = randomUUID();
+  await writeFile(config, [
+    'agent_id = "chrome-fixture"',
+    'display_name = "Disposable Chrome Agent"',
+    'server_url = ""',
+    'auth_token = ""',
+    'listen_address = "127.0.0.1:0"',
+    "disable_address_autodetect = true",
+    `agent_token = ${JSON.stringify(fixtureToken)}`,
+    `default_working_dir = ${JSON.stringify(root)}`,
+    `tmux_socket_path = ${JSON.stringify(tmuxSocket)}`,
+    'attach_mode = "plain"',
+    "",
+  ].join("\n"), { mode: 0o600 });
+  const env = {
+    PATH: `${executableDir}:/usr/bin:/bin`,
+    LANG: "C",
+    NESSION_HOME: home,
+    NESSION_RUNTIME_DIR: runtime,
+    NESSION_NO_UPDATE_CHECK: "1",
+  };
+  const command = (...args) => exec(cli, ["chrome", ...args], { cwd: root, env, timeout: 5_000 });
   const contexts = [];
-  t.after(async () => { for (const context of contexts) await context.close(); });
-  async function profile(name) {
-    const data = join(root, name);
-    const manifests = join(data, "NativeMessagingHosts");
-    await mkdir(manifests, { recursive: true });
-    await writeFile(join(manifests, host + ".json"), JSON.stringify({
-      name: host, description: "Disposable test host", path: launcher, type: "stdio",
-      allowed_origins: [`chrome-extension://${id}/`],
-    }));
-    const context = await chromium.launchPersistentContext(data, {
-      channel: "chromium", headless: true, chromiumSandbox: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  let daemon;
+  let http;
+  async function stopAgent() {
+    if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) return;
+    const exit = once(daemon, "exit");
+    daemon.kill("SIGTERM");
+    const force = setTimeout(() => daemon.kill("SIGKILL"), 5_000);
+    try {
+      await exit;
+    } finally {
+      clearTimeout(force);
+    }
+  }
+  t.after(async () => {
+    try {
+      for (const context of contexts) await context.close();
+      await stopAgent();
+      if (http) await new Promise((done) => http.close(done));
+      await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  async function startAgent() {
+    daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    daemon.stderr.setEncoding("utf8");
+    daemon.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-3000); });
+    let spawnError;
+    daemon.once("error", (error) => { spawnError = error; });
+    await until(async () => {
+      assert.equal(spawnError, undefined);
+      assert.equal(daemon.exitCode, null, errors.replaceAll(fixtureToken, "[fixture-token]") || "disposable Agent exited before its native endpoint was ready");
+      assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Local Agent Disposable Chrome Agent/);
     });
-    contexts.push(context);
-    const page = context.pages()[0] ?? await context.newPage();
-    await page.goto(url);
-    const popup = await context.newPage();
-    await popup.goto(`chrome-extension://${id}/popup.html`);
-    await page.bringToFront();
-    return { page, popup };
   }
 
-  const a = await profile("prof-a");
-  const b = await profile("prof-b");
+  const extension = join(root, "ext");
+  await cp("dist", extension, { recursive: true });
+  const manifest = JSON.parse(await readFile(join(extension, "manifest.json")));
+  assert.deepEqual(manifest.permissions, ["activeTab", "debugger", "nativeMessaging", "storage"]);
+  assert.equal(manifest.host_permissions, undefined);
+  assert.equal(manifest.key, release.public_key);
 
-  async function pair(popup, alias) {
-    await popup.getByText("This profile is ready to pair.").waitFor(quiet);
+  await startAgent();
+  http = createServer((_request, response) => response.end("Disposable Chrome fixture"));
+  http.listen(0, "127.0.0.1");
+  await once(http, "listening");
+  const url = `http://127.0.0.1:${http.address().port}`;
+
+  async function triggerToolbar(context, page) {
+    await page.bringToFront();
+    const browser = await context.browser().newBrowserCDPSession();
+    try {
+      const { targetInfos } = await browser.send("Target.getTargets", {
+        filter: [{ type: "tab" }, { exclude: true }],
+      });
+      const target = targetInfos.find((entry) => entry.url === page.url());
+      assert.ok(target, "no disposable Chrome tab target");
+      await browser.send("Extensions.triggerAction", { id: release.id, targetId: target.targetId });
+    } finally {
+      await browser.detach();
+    }
+  }
+
+  async function profile(name) {
+    const data = join(root, name);
+    const installArgs = ["install", "--chrome-data-dir", data, "--extension-dir", extension];
+    const installed = await command(...installArgs);
+    assert.match(installed.stdout, new RegExp(release.id));
+    assert.equal((await command(...installArgs)).stdout, installed.stdout);
+    const registration = JSON.parse(await readFile(join(data, "NativeMessagingHosts", release.host + ".json")));
+    assert.deepEqual(registration.allowed_origins, [`chrome-extension://${release.id}/`]);
+    const context = await chromium.launchPersistentContext(data, {
+      channel: "chromium", headless: true, chromiumSandbox: true,
+      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    contexts.push(context);
+    context.setDefaultTimeout(quiet.timeout);
+    context.setDefaultNavigationTimeout(quiet.timeout);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url);
+    await triggerToolbar(context, page);
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${release.id}/popup.html`);
+    await page.bringToFront();
+    return { context, page, popup, data };
+  }
+
+  async function pair(popup, alias, nonce) {
     await popup.getByLabel("Profile alias").fill(alias);
     await popup.getByLabel("Code approved on the local Agent").fill(nonce);
     await popup.getByRole("button", { name: "Pair profile" }).click();
-    await popup.getByText("Profile paired.").waitFor(quiet);
   }
 
-  await a.popup.getByLabel("Profile alias").fill("A");
-  await a.popup.getByLabel("Code approved on the local Agent").fill("incorrect_fixture_code_000");
-  await a.popup.getByRole("button", { name: "Pair profile" }).click();
+  async function debuggerAttached(popup, targetUrl, expected) {
+    await until(async () => {
+      const result = await popup.evaluate(async (pageUrl) => {
+        const tab = (await chrome.debugger.getTargets()).find((target) => target.url === pageUrl);
+        if (tab?.tabId === undefined) return false;
+        try {
+          // getTargets().attached also counts Playwright's own debugger. This
+          // fixed, fixture-only read requires the extension's attachment.
+          await chrome.debugger.sendCommand({ tabId: tab.tabId }, "Page.getFrameTree");
+          return true;
+        } catch {
+          return false;
+        }
+      }, targetUrl);
+      assert.equal(result, expected);
+    });
+  }
+
+  let a = await profile("profile-a");
+  const b = await profile("profile-b");
+  await a.popup.getByText("This profile is ready to pair.").waitFor(quiet);
+  await pair(a.popup, "Profile A", "incorrect_fixture_approval_code_000");
   await a.popup.getByText("The local Agent denied permission.", { exact: false }).waitFor(quiet);
-  await a.popup.getByLabel("Code approved on the local Agent").fill(nonce);
-  await a.popup.getByRole("button", { name: "Pair profile" }).click();
+  const code = (await command("pair")).stdout.trim();
+  await pair(a.popup, "Profile A", code);
   await a.popup.getByText("Profile paired.").waitFor(quiet);
-  await pair(b.popup, "B");
-  assert.equal(peer.live.size, 2);
-  const [aProfile, bProfile] = peer.live.keys();
-  assert.notEqual(aProfile, bProfile);
-  assert.equal(peer.live.get(aProfile).tabs.length, 0);
-  assert.equal(peer.live.get(bProfile).tabs.length, 0);
 
-  await a.popup.getByLabel("Tab access").selectOption("read_only", quiet);
-  await until(() => assert.equal(peer.live.get(aProfile).tabs[0]?.access, "read_only"));
-  assert.equal(peer.live.get(bProfile).tabs.length, 0);
-  await a.popup.getByLabel("Tab access").selectOption("interactive", quiet);
-  await until(() => assert.equal(peer.live.get(aProfile).tabs[0]?.access, "interactive"));
+  await b.popup.getByText("This profile is ready to pair.").waitFor(quiet);
+  await pair(b.popup, "Profile B", code);
+  await b.popup.getByText("The local Agent denied permission.", { exact: false }).waitFor(quiet);
+  await pair(b.popup, "Profile B", (await command("pair")).stdout.trim());
+  await b.popup.getByText("Profile paired.").waitFor(quiet);
+
+  const instances = join(home, "agent", "plugins", "chrome", "instances");
+  const records = await Promise.all((await readdir(instances)).map(async (dir) =>
+    JSON.parse(await readFile(join(instances, dir, "instance.json")))));
+  assert.equal(records.length, 2);
+  assert.equal(new Set(records.map((record) => record.source.profile_id)).size, 2);
+  assert.equal(new Set(records.map((record) => record.id)).size, 2);
+
+  let mode = a.popup.getByLabel("Tab access");
+  await debuggerAttached(a.popup, url + "/", false);
+  await mode.selectOption("read_only", quiet);
+  await debuggerAttached(a.popup, url + "/", true);
+  await debuggerAttached(b.popup, url + "/", false);
+  await mode.selectOption("interactive", quiet);
+  await until(async () => assert.equal(await mode.inputValue(), "interactive"));
   await a.popup.getByRole("button", { name: "Revoke all" }).click(quiet);
-  await until(() => assert.deepEqual(peer.live.get(aProfile).tabs, []));
-  await a.popup.getByLabel("Tab access").selectOption("interactive", quiet);
-  await until(() => assert.equal(peer.live.get(aProfile).tabs[0]?.access, "interactive"));
-  await a.page.goto(url + "/new-document");
-  await until(() => assert.deepEqual(peer.live.get(aProfile).tabs, []));
+  await debuggerAttached(a.popup, url + "/", false);
 
-  await a.popup.getByLabel("Tab access").selectOption("read_only", quiet);
-  await until(() => assert.equal(peer.live.get(aProfile).tabs[0]?.access, "read_only"));
-  const generation = peer.live.get(aProfile).generation;
-  peer.disconnect();
-  await until(() => {
-    assert.notEqual(peer.live.get(aProfile)?.generation, generation);
-    assert.deepEqual(peer.live.get(aProfile)?.tabs, []);
-    assert.deepEqual(peer.live.get(bProfile)?.tabs, []);
-  });
+  await mode.selectOption("interactive", quiet);
+  await debuggerAttached(a.popup, url + "/", true);
+  const nextUrl = url + "/new-document";
+  await a.page.goto(nextUrl);
+  await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
+  await debuggerAttached(a.popup, nextUrl, false);
+  await mode.selectOption("read_only", quiet);
+  await debuggerAttached(a.popup, nextUrl, true);
+
+  await stopAgent();
+  await a.popup.getByText("Local Agent offline.", { exact: false }).waitFor(quiet);
+  await debuggerAttached(a.popup, nextUrl, false);
+  await startAgent();
   await a.popup.getByText("Profile paired.").waitFor(quiet);
+  await b.popup.getByText("Profile paired.").waitFor(quiet);
+  await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
+
+  await mode.selectOption("read_only", quiet);
+  await debuggerAttached(a.popup, nextUrl, true);
+  assert.equal(await a.page.textContent("body"), "Disposable Chrome fixture");
+  await a.context.close();
+  a = await profile("profile-a");
+  mode = a.popup.getByLabel("Tab access");
+  await a.popup.getByText("Profile paired.").waitFor(quiet);
+  await debuggerAttached(a.popup, url + "/", false);
+  await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
+
   await a.popup.getByRole("button", { name: "Unpair profile" }).click(quiet);
   await a.popup.getByText("This profile is ready to pair.").waitFor(quiet);
-  assert.equal(peer.live.has(aProfile), false);
   assert.equal(await a.page.textContent("body"), "Disposable Chrome fixture");
 
   await b.page.goto("chrome://version");
   await b.popup.getByText("This page cannot be shared.").waitFor(quiet);
   assert.equal(await b.popup.getByLabel("Tab access").isDisabled(), true);
-  assert.deepEqual(peer.live.get(bProfile)?.tabs, []);
+  await command("uninstall", "--chrome-data-dir", a.data);
+  assert.match((await command("status", "--chrome-data-dir", a.data)).stdout, /native host is not installed/);
+  assert.match((await command("status", "--chrome-data-dir", b.data)).stdout, new RegExp(release.id));
 });

@@ -1,11 +1,8 @@
 //! Chrome starts this executable through a host manifest launcher.
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-mod local;
-
 fn main() -> std::process::ExitCode {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if local::bridge().is_ok() {
+    if nession_chrome_bridge::local::bridge(std::env::args_os().skip(1).collect()).is_ok() {
         return std::process::ExitCode::SUCCESS;
     }
 

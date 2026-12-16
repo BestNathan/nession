@@ -2400,6 +2400,7 @@ dependencies = [
  "mime_guess",
  "nession-agy",
  "nession-chrome",
+ "nession-chrome-bridge",
  "nession-claude-code",
  "nession-codex",
  "nession-coding-agent",
@@ -2488,6 +2489,8 @@ dependencies = [
 name = "nession-chrome-bridge"
 version = "1.4.6"
 dependencies = [
+ "nession-chrome",
+ "nession-common",
  "nix 0.27.1",
  "serde",
  "serde_json",
@@ -2540,6 +2543,7 @@ dependencies = [
  "keyring",
  "libc",
  "nession-agent",
+ "nession-chrome-bridge",
  "nession-client",
  "nession-common",
  "nession-protocol",

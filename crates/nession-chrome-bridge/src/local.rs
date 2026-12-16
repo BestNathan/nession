@@ -13,14 +13,15 @@ use uuid::Uuid;
 
 const FRAME_LIMIT: usize = 16 * 1024;
 const TAB_LIMIT: usize = 32;
-const DEADLINE: Duration = Duration::from_secs(4);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(4);
 
 // Private adapter transport. These identifiers do not address Protocol Kernel
 // resources. The registry integration maps a connection and its local tab keys
 // to its own opaque Chrome, instance and tab identities.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
+pub(crate) enum Request {
+    Approve {},
     Status {},
     Pair {
         profile_id: Uuid,
@@ -44,22 +45,25 @@ enum Request {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SharedTab {
-    local_id: Uuid,
-    origin: String,
-    access: Access,
+pub(crate) struct SharedTab {
+    pub local_id: Uuid,
+    pub origin: String,
+    pub access: Access,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Access {
+pub(crate) enum Access {
     ReadOnly,
     Interactive,
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Reply {
+pub(crate) enum Reply {
+    Approval {
+        nonce: String,
+    },
     Status {
         agent_id: String,
         agent_name: String,
@@ -74,7 +78,7 @@ enum Reply {
     Denied {},
 }
 
-fn rejected() -> io::Error {
+pub(crate) fn rejected() -> io::Error {
     io::Error::from(io::ErrorKind::InvalidData)
 }
 
@@ -97,9 +101,10 @@ fn permitted_origin(value: &str) -> bool {
 }
 
 impl Request {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Status {} => true,
+            Self::Approve {} => false,
             Self::Pair {
                 profile_id,
                 expected_agent_id,
@@ -133,6 +138,7 @@ impl Request {
     fn accepts(&self, reply: &Reply) -> bool {
         match (self, reply) {
             (_, Reply::Denied {}) => true,
+            (Self::Approve {}, Reply::Approval { nonce }) => secret(nonce),
             (
                 Self::Status {},
                 Reply::Status {
@@ -171,7 +177,7 @@ fn read_request(mut input: impl Read) -> io::Result<Option<Request>> {
     Ok(Some(request))
 }
 
-fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
+pub(crate) fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(value).map_err(|_| rejected())?;
     let header = u32::try_from(bytes.len())
         .map_err(|_| rejected())?
@@ -183,13 +189,24 @@ fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
     Ok(framed)
 }
 
-async fn exchange(socket: &mut UnixStream, request: &Request) -> io::Result<Reply> {
-    socket.write_all(&frame(request)?).await?;
+pub(crate) async fn read_async<T: serde::de::DeserializeOwned>(
+    socket: &mut UnixStream,
+) -> io::Result<Option<T>> {
     let mut header = [0; 4];
-    socket.read_exact(&mut header).await?;
+    if socket.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
+    }
+    socket.read_exact(&mut header[1..]).await?;
     let mut bytes = vec![0; frame_len(header)?];
     socket.read_exact(&mut bytes).await?;
-    let reply = serde_json::from_slice(&bytes).map_err(|_| rejected())?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| rejected())
+}
+
+async fn exchange(socket: &mut UnixStream, request: &Request) -> io::Result<Reply> {
+    socket.write_all(&frame(request)?).await?;
+    let reply = read_async(socket).await?.ok_or_else(rejected)?;
     if !request.accepts(&reply) {
         return Err(rejected());
     }
@@ -206,7 +223,7 @@ fn validate_origin(extension_id: &str, origin: &str) -> io::Result<()> {
     Err(rejected())
 }
 
-async fn connect(path: &Path) -> io::Result<UnixStream> {
+pub(crate) async fn connect(path: &Path) -> io::Result<UnixStream> {
     let uid = Uid::effective().as_raw();
     let parent = path.parent().ok_or_else(rejected)?;
     if !path.is_absolute() || parent.canonicalize()? != parent {
@@ -230,11 +247,10 @@ async fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(socket)
 }
 
-pub fn bridge() -> io::Result<()> {
+pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
     // The installed launcher pins the socket and extension ID, then appends
     // Chrome's argv. On Linux and macOS Chrome supplies the origin as argv[1]
     // of the launcher. No origin, path, or ID comes from a browser message.
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let [socket, extension_id, origin] = args.as_slice() else {
         return Err(rejected());
     };
@@ -254,6 +270,7 @@ pub fn bridge() -> io::Result<()> {
     while let Some(request) = read_request(&mut input)? {
         let allowed = match &request {
             Request::Status {} => true,
+            Request::Approve {} => false,
             Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
             Request::Inventory {
                 generation: expected,
@@ -286,6 +303,32 @@ pub fn bridge() -> io::Result<()> {
         output.flush()?;
     }
     Ok(())
+}
+
+/// Issue a one-time approval from the operator's local CLI.
+pub async fn approve(path: &Path) -> io::Result<String> {
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &Request::Approve {}).await? {
+            Reply::Approval { nonce } => Ok(nonce),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
+}
+
+pub async fn agent_status(path: &Path) -> io::Result<(String, String)> {
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &Request::Status {}).await? {
+            Reply::Status {
+                agent_id,
+                agent_name,
+            } => Ok((agent_id, agent_name)),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
 }
 
 #[cfg(test)]

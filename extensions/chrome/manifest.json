@@ -4,7 +4,7 @@
   "minimum_chrome_version": "120",
   "description": "Pair this Chrome profile with a local Nession Agent and choose which tabs to share.",
   "incognito": "not_allowed",
-  "permissions": ["activeTab", "nativeMessaging", "storage"],
+  "permissions": ["activeTab", "debugger", "nativeMessaging", "storage"],
   "action": {
     "default_title": "Nession Chrome sharing",
     "default_popup": "popup.html"

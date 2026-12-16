@@ -1,0 +1,12 @@
+{
+  "release": {
+    "host": "com.nession.chrome",
+    "id": "ipgmafgobhcfaklcloongomjaclabfcd",
+    "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyWlwHdMwAJaiMU2E6O0/U+PCL+JUBJEbWoPeOb4LjezZkXbrrEvofwwgCSRoRiUewiH4HbtztoaM5ZlG/NIKzrZEYfOxnX+BabCswKQmxjqh2Uelti5lWLGq65eRnTtIu5bWFMhNkpEa8l/xBtfLE29q087jiqbc7taV46rCqxu67OPU/ujKDUQXSqRLwOOCaYVHwT+oKB2Fbxc9NU2qMSfDVEgcjjwXjELwXWTXhrHJiJKDeasAqqhHombg55NOA6T1UvEbgtt/iqvO2JgqT1uFX6IFg1ELXn2nwOxhCb9B7TbfKcRluAnb8aojor4hQE4vvxoBw5Amn6dA4qZ/RQIDAQAB"
+  },
+  "development": {
+    "host": "com.nession.chrome.dev",
+    "id": "mpkleifkmjnfmikhegccppbhoeaijjan",
+    "public_key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA07UiQHwafd5nJB31NOYb3ohOKDEGTvJpUM/tQKwvC3l8okRwe4nn8MDaosS2KWo1gjIZfwG76b7fQuulcnC5BSVhUDZmKh7AtCRTfs/hueMjWgVo6mG48Eod5uX84CC8mPrS+2RRAhqwkrAf5ntLKy/C37JMzaHNla9BfEf02h1SRjvm7eAwHXHOVZPmGwWPaN8d4L8l9iHtFEdEBtw16yQlmepxRu8dBUMgU+Hii9zF5ml263vkrlGhzNzfsneMd/N4TZO9HpWVkMWi2biiuUQ9iAyvG5pN5Kp2OOYHio4mhCEFimdWACxfU7YsLXm6H2jO1oy6UtmuauEskj8ByQIDAQAB"
+  }
+}

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
+    "build:development": "tsc --noEmit && node build.mjs development",
     "test:browser": "node --test test/browser.test.mjs"
   },
   "devDependencies": {

@@ -1,6 +1,7 @@
 import type { NativeRequest } from "./messages";
 
-const HOST = "com.nession.chrome";
+declare const __NESSION_NATIVE_HOST__: string;
+const HOST = __NESSION_NATIVE_HOST__;
 const TIMEOUT_MS = 5_000;
 const FRAME_LIMIT = 16 * 1024;
 

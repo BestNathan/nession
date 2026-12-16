@@ -29,6 +29,7 @@ struct Approval {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
+    alias: String,
     credential_digest: [u8; 32],
     expires: u64,
 }
@@ -137,6 +138,7 @@ impl Pairings {
         expected_agent: &str,
         profile: Uuid,
         nonce: &str,
+        alias: String,
     ) -> io::Result<Option<String>> {
         if expected_agent != self.records.agent_id || profile.is_nil() || nonce.len() != 64 {
             return Ok(None);
@@ -164,6 +166,7 @@ impl Pairings {
         next.profiles.insert(
             profile,
             Profile {
+                alias,
                 credential_digest: digest(&credential),
                 expires: seconds(now + CREDENTIAL_TTL)?,
             },
@@ -179,6 +182,13 @@ impl Pairings {
                 seconds(SystemTime::now()).is_ok_and(|now| now < record.expires)
                     && bool::from(record.credential_digest.ct_eq(&digest(credential)))
             })
+    }
+
+    pub(crate) fn alias(&self, profile: Uuid) -> Option<&str> {
+        self.records
+            .profiles
+            .get(&profile)
+            .map(|profile| profile.alias.as_str())
     }
 
     /// The connection owner must fence the profile's live attachment before
@@ -224,19 +234,31 @@ mod tests {
         let mut store = Pairings::open(&path, "agent-a".into()).unwrap();
         assert!(!store.authenticates("agent-a", profile, &secret()));
         let code = store.approve();
-        assert!(store.redeem("agent-b", profile, &code).unwrap().is_none());
-        let first = store.redeem("agent-a", profile, &code).unwrap().unwrap();
-        assert!(store.redeem("agent-a", other, &code).unwrap().is_none());
+        assert!(store
+            .redeem("agent-b", profile, &code, "Fixture".into())
+            .unwrap()
+            .is_none());
+        let first = store
+            .redeem("agent-a", profile, &code, "Fixture".into())
+            .unwrap()
+            .unwrap();
+        assert!(store
+            .redeem("agent-a", other, &code, "Fixture".into())
+            .unwrap()
+            .is_none());
         assert!(!store.authenticates("agent-a", other, &first));
         assert!(store.authenticates("agent-a", profile, &first));
         let expired = store.approve();
         store.approval.as_mut().unwrap().expires = Instant::now();
         assert!(store
-            .redeem("agent-a", profile, &expired)
+            .redeem("agent-a", profile, &expired, "Fixture".into())
             .unwrap()
             .is_none());
         let rotate = store.approve();
-        let second = store.redeem("agent-a", profile, &rotate).unwrap().unwrap();
+        let second = store
+            .redeem("agent-a", profile, &rotate, "Fixture".into())
+            .unwrap()
+            .unwrap();
         assert!(!store.authenticates("agent-a", profile, &first));
         drop(store);
         let mut restarted = Pairings::open(&path, "agent-a".into()).unwrap();

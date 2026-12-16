@@ -7,6 +7,8 @@ type Pairing = { agent_id: string; alias: string; credential: string };
 const POPUP = chrome.runtime.getURL("popup.html");
 const TAB_LIMIT = 32;
 const grants = new Map<number, LocalTab>();
+const attached = new Set<number>();
+const changingDebugger = new Set<number>();
 let channel: NativeConnection | undefined;
 let agent: Agent | undefined;
 let generation: string | undefined;
@@ -43,7 +45,7 @@ function disconnected(lost: NativeConnection) {
   channel = undefined;
   generation = undefined;
   agent = undefined;
-  grants.clear();
+  withdrawAll();
   dirty = false;
   connection = "offline";
   wake(retryDelay, () => void connect());
@@ -121,7 +123,7 @@ async function reconcile(port: NativeConnection, epoch: string) {
     if (channel !== port) return;
     if (reply.type === "denied") {
       generation = undefined;
-      grants.clear();
+      withdrawAll();
       connection = "permission_denied";
     } else if (reply.type !== "ack") {
       port.close();
@@ -158,6 +160,60 @@ function revoke(id: number) {
     dirty = true;
     publish();
   }
+  if (attached.delete(id)) void detach(id);
+}
+
+function withdrawAll() {
+  tabRevision++;
+  grants.clear();
+  for (const id of attached) {
+    attached.delete(id);
+    void detach(id);
+  }
+}
+
+async function detach(id: number) {
+  changingDebugger.add(id);
+  try {
+    await chrome.debugger.detach({ tabId: id });
+  } catch {
+    // Chrome also detaches closed or manually disconnected targets.
+  } finally {
+    changingDebugger.delete(id);
+  }
+}
+
+async function grant(command: Extract<PopupCommand, { type: "grant" }>) {
+  const epoch = generation;
+  const id = command.tab_id;
+  if (!epoch || changingDebugger.has(id)
+      || (command.access !== "read_only" && command.access !== "interactive")) return false;
+  const revision = tabRevision;
+  const tab = await selectedTab(id);
+  if (!tab || tab.origin !== command.origin || epoch !== generation || revision !== tabRevision
+      || changingDebugger.has(id)) return false;
+  if (!attached.has(id)) {
+    if (grants.size + changingDebugger.size >= TAB_LIMIT) return false;
+    changingDebugger.add(id);
+    try {
+      await chrome.debugger.attach({ tabId: id }, "1.3");
+      const current = await selectedTab(id);
+      if (current?.origin !== command.origin || revision !== tabRevision || epoch !== generation) {
+        await detach(id);
+        return false;
+      }
+      attached.add(id);
+    } catch {
+      return false;
+    } finally {
+      changingDebugger.delete(id);
+    }
+  }
+  if (grants.get(id)?.access === command.access) return true;
+  grants.set(id, { local_id: crypto.randomUUID(), origin: tab.origin, access: command.access });
+  dirty = true;
+  publish();
+  return true;
 }
 
 async function popup(command: PopupCommand): Promise<PopupState | boolean> {
@@ -178,24 +234,12 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
       revoke(command.tab_id);
       return true;
     case "revoke_all":
-      tabRevision++;
-      grants.clear();
+      withdrawAll();
       dirty = true;
       publish();
       return true;
-    case "grant": {
-      const epoch = generation;
-      if (!epoch || (command.access !== "read_only" && command.access !== "interactive")) return false;
-      const revision = tabRevision;
-      const tab = await selectedTab(command.tab_id);
-      if (!tab || tab.origin !== command.origin || epoch !== generation || revision !== tabRevision) return false;
-      if (!grants.has(tab.id) && grants.size >= TAB_LIMIT) return false;
-      if (grants.get(tab.id)?.access === command.access) return true;
-      grants.set(tab.id, { local_id: crypto.randomUUID(), origin: tab.origin, access: command.access });
-      dirty = true;
-      publish();
-      return true;
-    }
+    case "grant":
+      return grant(command);
     case "pair":
     case "unpair":
       return changePairing(command);
@@ -212,7 +256,7 @@ async function changePairing(command: Extract<PopupCommand, { type: "pair" | "un
     if (command.type === "unpair") {
       const epoch = generation;
       if (!epoch) return false;
-      grants.clear();
+      withdrawAll();
       dirty = true;
       const reply = await port.request({ type: "unpair", generation: epoch });
       if (reply.type !== "ack") {
@@ -260,6 +304,11 @@ chrome.runtime.onMessage.addListener((command: PopupCommand, sender, reply) => {
   return true;
 });
 
+chrome.debugger.onDetach.addListener(({ tabId }) => {
+  if (tabId === undefined) return;
+  attached.delete(tabId);
+  revoke(tabId);
+});
 chrome.tabs.onRemoved.addListener(revoke);
 chrome.tabs.onReplaced.addListener((_replacement, removed) => revoke(removed));
 chrome.tabs.onUpdated.addListener((id, change) => {
@@ -268,4 +317,5 @@ chrome.tabs.onUpdated.addListener((id, change) => {
   if (change.status === "loading" || change.url !== undefined) revoke(id);
 });
 
+chrome.runtime.onStartup.addListener(() => void connect());
 void connect();

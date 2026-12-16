@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nession-chrome = { path = "../nession-chrome" }
+nession-common = { path = "../nession-common" }
 nix = { version = "0.27", features = ["user"] }
 serde.workspace = true
 serde_json.workspace = true
