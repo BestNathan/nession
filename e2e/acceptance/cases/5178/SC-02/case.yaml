@@ -3,6 +3,7 @@ issue: 5178
 criterion: SC-02
 stage: post-merge
 platform: both
+host: self-hosted
 runtime: full-stack-local
 verifiers:
   - type: runtime

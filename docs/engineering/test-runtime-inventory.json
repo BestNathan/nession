@@ -20296,7 +20296,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 136,
+      "line": 185,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -20305,7 +20305,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 146,
+      "line": 195,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -20314,7 +20314,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 149,
+      "line": 198,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -20323,7 +20323,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 216,
+      "line": 332,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -20332,7 +20332,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 240,
+      "line": 356,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -20341,7 +20341,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 389,
+      "line": 505,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -20350,7 +20350,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 429,
+      "line": 545,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

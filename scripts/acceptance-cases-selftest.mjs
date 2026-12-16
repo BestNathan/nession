@@ -92,6 +92,55 @@ try {
     /does not match manifest criterion/,
   );
 
+  // The native host lane is an explicit trusted-manifest declaration. Only an
+  // isolated post-merge standard runtime Case on a macOS-capable platform may
+  // prefer the self-hosted ARM64 runner; hosted stays the safe default.
+  const selfHostedYaml = [
+    'schema_version: 1',
+    'issue: 1474',
+    'criterion: SC-03',
+    'stage: post-merge',
+    'platform: both',
+    'host: self-hosted',
+    'runtime: full-stack-local',
+    'verifiers:',
+    '  - type: runtime',
+    '    entry: verify.js',
+    'result_policy: all-pass',
+    '',
+  ].join('\n');
+  ok(() => {
+    const parsed = validateCaseManifest(parseCaseYaml(selfHostedYaml), dir);
+    assert.equal(parsed.host, 'self-hosted');
+    assert.equal(validateCaseManifest(parseCaseYaml(validYaml), dir).host, 'github-hosted');
+  });
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml.replace('host: self-hosted', 'host: windows')), dir),
+    /unsupported case host/,
+  );
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml
+      .replace('platform: both', 'platform: linux')), dir),
+    /requires a macOS-capable platform/,
+  );
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml
+      .replace('stage: post-merge', 'stage: staging')), dir),
+    /requires stage post-merge/,
+  );
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml
+      .replace('runtime: full-stack-local',
+        'runner: live-cli\nruntime: full-stack-local')), dir),
+    /requires runner standard/,
+  );
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml
+      .replace('runtime: full-stack-local',
+        'isolation: shared\nruntime: full-stack-local')), dir),
+    /requires isolated runtime/,
+  );
+
   ok(() => assert.equal(
     aggregateVerifierResults([{ result: 'Pass' }, { result: 'Pass' }]),
     'Pass',
@@ -170,6 +219,73 @@ ok(() => {
     'legacy root acceptance/ must not survive canonical source migration');
   const discovered = discoverCases(canonicalRoot);
   assert.ok(discovered.length >= 12, 'canonical Case discovery must never silently be empty');
+  for (const criterion of ['SC-02', 'SC-04']) {
+    const item = discovered.find(x => x.manifest.issue === 5178 && x.manifest.criterion === criterion);
+    assert.ok(item, 'missing #5178 ' + criterion);
+    assert.equal(item.manifest.host, 'self-hosted', '#5178 ' + criterion + ' prefers the isolated self-hosted macOS lane');
+  }
+  const launchdCase = discovered.find(x => x.manifest.issue === 5178 && x.manifest.criterion === 'SC-05');
+  assert.ok(launchdCase, 'missing #5178 SC-05');
+  assert.equal(launchdCase.manifest.host, 'github-hosted', '#5178 SC-05 must stay on the clean hosted launchd lane');
+
+  // The self-hosted macOS lane keeps its native host isolation contract:
+  // ARM64 runner labels, trusted-main target verification before checkout,
+  // no host package/service-manager mutation, and a separate hosted launchd
+  // lane whose safety guard is intact.
+  const workflowText = fs.readFileSync(path.join(repoRoot, '.github', 'workflows',
+    'acceptance-cases.yml'), 'utf8');
+  const checkSelfHostedLane = text => {
+    const section = text.split('\n  execute-macos-self-hosted:\n')[1]
+      ?.split('\n  execute-macos:\n')[0] ?? '';
+    assert.ok(section.includes('runs-on: [self-hosted, macOS, ARM64, hs-mac]'),
+      'self-hosted lane must require the isolated ARM64 hs-mac runner labels');
+    const guard = section.indexOf('- name: Verify trusted target and isolated self-hosted runner');
+    const checkout = section.indexOf('- name: Checkout exact target SHA');
+    assert.ok(guard > 0 && checkout > guard,
+      'self-hosted trusted target guard must precede target checkout');
+    assert.ok(section.includes('[[ "${RUNNER_ENVIRONMENT}" == "self-hosted" ]]') &&
+      section.includes('uname -s') && section.includes('uname -m') &&
+      section.includes('compare/${TARGET_SHA}...main'),
+    'self-hosted lane must verify runner environment, macOS ARM64 and trusted main ancestry');
+    assert.ok(section.includes('ACCEPTANCE_HOST: self-hosted'),
+      'self-hosted lane must select only declared self-hosted Cases');
+    assert.ok(section.includes('Refuse native service-manager authorization on the self-hosted runner'),
+      'self-hosted lane must refuse native service-manager authorization');
+    assert.ok(!section.includes('brew install tmux'),
+      'self-hosted lane must not install packages onto the shared host');
+    assert.ok(!section.includes('NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER=1'),
+      'self-hosted lane must not grant the disposable service-manager environment');
+    assert.ok(section.includes('name: acceptance-case-results-macos-self-hosted-'),
+      'self-hosted results need a distinct source-bound artifact');
+    const hosted = text.split('\n  execute-macos:\n')[1]
+      ?.split('\n  wake-comment-ingest:\n')[0] ?? '';
+    assert.ok(hosted.includes('runs-on: macos-15-intel') &&
+      hosted.includes('ACCEPTANCE_HOST: github-hosted') &&
+      hosted.includes('- name: Authorize isolated native launchd Case'),
+    'clean hosted macOS launchd/Intel lane must remain intact');
+    assert.ok(text.includes('needs: [execute, execute-macos, execute-macos-self-hosted]'),
+      'comment wake must wait for all platform and host jobs');
+    return true;
+  };
+  assert.equal(checkSelfHostedLane(workflowText), true);
+  for (const [mutated, reason] of [
+    [workflowText.replace('runs-on: [self-hosted, macOS, ARM64, hs-mac]', 'runs-on: macos-15-intel'),
+      /isolated ARM64 hs-mac runner labels/],
+    [workflowText.replace('- name: Verify trusted target and isolated self-hosted runner',
+      '- name: Removed target guard'), /trusted target guard must precede/],
+    [workflowText.replace('compare/${TARGET_SHA}...main', 'compare/main...main'),
+      /verify runner environment/],
+    [workflowText.replace('ACCEPTANCE_HOST: self-hosted', 'ACCEPTANCE_HOST: github-hosted'),
+      /select only declared self-hosted Cases/],
+    [workflowText.replace('Refuse native service-manager authorization on the self-hosted runner',
+      'Authorize native service manager'), /must refuse native service-manager/],
+    [workflowText.replace(/(execute-macos-self-hosted:[\s\S]*?- name: Verify tmux on the isolated self-hosted runner)/,
+      '$1\n          brew install tmux'), /must not install packages/],
+    [workflowText.replace('needs: [execute, execute-macos, execute-macos-self-hosted]',
+      'needs: [execute, execute-macos]'), /comment wake must wait/],
+  ]) {
+    assert.throws(() => checkSelfHostedLane(mutated), reason);
+  }
   const sharedScenario = path.join(repoRoot,'e2e','acceptance','shared','terminal-scenario-evidence.cjs');
   const sharedResult = spawnSync(process.execPath,['--check',sharedScenario],{
     cwd:repoRoot,encoding:'utf8',timeout:5000,

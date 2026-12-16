@@ -8,7 +8,9 @@ import assert from 'node:assert/strict';
  * The trusted Acceptance executor is the owner of stage/SC eligibility;
  * callers pass its already-resolved expected keys to this pure validator.
  */
-export function validateCaseSelection({ stage, issueNumbers, expected, selected, requested = '' }) {
+export function validateCaseSelection({
+  stage, issueNumbers, expected, selected, requested = '', laneExcluded = false,
+}) {
   // Formal Case verdicts are reserved for merged SHA; PR Case Smoke is CI evidence.
   // PR selection may run source-aligned smoke, but Case Ingest never projects
   // either canonical PR or its historical alias as an SC verdict.
@@ -17,6 +19,15 @@ export function validateCaseSelection({ stage, issueNumbers, expected, selected,
   }
   if (!Array.isArray(issueNumbers) || !Array.isArray(expected) || !Array.isArray(selected)) {
     throw new Error('Acceptance Case selection inputs must be arrays');
+  }
+  // A manual macOS dispatch runs both native host lanes; the lane that does
+  // not own the requested manifest must be an explicit empty no-op, never a
+  // failure and never a second execution. Push selection never sets this flag.
+  if (laneExcluded) {
+    if (!requested || issueNumbers.length !== 1 || selected.length !== 0) {
+      throw new Error('lane-excluded manual Case selection must be an empty single-criterion request');
+    }
+    return { stage, expected: [], selected: [], missing: [], status: 'not-applicable' };
   }
   const selectedKeys = selected.map((entry) => entry.issue + '/' + entry.criterion);
   const unexpected = selectedKeys.filter((key) => !expected.includes(key));
@@ -81,7 +92,18 @@ function selfTest() {
   assert.throws(() => validateCaseSelection({
     ...base, stage: 'unknown',
   }), /unsupported Acceptance Case stage/);
-  console.log('acceptance-case-selection self-test: 9 cases passed');
+  assert.deepEqual(validateCaseSelection({
+    ...base, requested: 'SC-07', laneExcluded: true,
+  }), {
+    stage: 'post-merge', expected: [], selected: [], missing: [], status: 'not-applicable',
+  });
+  assert.throws(() => validateCaseSelection({
+    ...base, laneExcluded: true,
+  }), /lane-excluded manual Case selection/);
+  assert.throws(() => validateCaseSelection({
+    ...base, requested: 'SC-07', selected: [covered], laneExcluded: true,
+  }), /lane-excluded manual Case selection/);
+  console.log('acceptance-case-selection self-test: 12 cases passed');
 }
 
 if (import.meta.url === 'file://' + process.argv[1]) {
