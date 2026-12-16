@@ -1539,12 +1539,14 @@ test('Quality governance stays registry-free and admits producer changes only th
   assert.ok(convergence.includes("if: always() && needs.classify_pr.result == 'success' && needs.classify_pr.outputs.quality_source != ''"));
   assert.ok(convergence.includes("PREFLIGHT_RESULT: ${{ needs.quality_preflight.result == 'success' && 'success' || 'failure' }}"));
   assert.equal((convergence.match(/PREFLIGHT_RESULT:/g)??[]).length,1);
-  // The reusable preflight itself fails closed: inspect must succeed, and the
-  // isolated candidate workload must succeed whenever Gates were selected.
+  // The reusable preflight itself fails closed: contract-only inspect must
+  // succeed, and retired duplicate workload / legacy Staging Convergence
+  // controller jobs must not return.
   assert.match(preflight,/automatic_result:\n    if: always\(\)/);
   assert.ok(preflight.includes('test "$INSPECT" = success'));
-  assert.ok(preflight.includes('test "$WORKLOAD" = success'));
-  assert.ok(preflight.includes('test "$HAS_GATES" = false')&&preflight.includes('test "$WORKLOAD" = skipped'));
+  assert.ok(!/^  workload:\s*$/m.test(preflight),'retired duplicate workload job returned');
+  assert.ok(!/^  converge:\s*$/m.test(convergence),'retired legacy Staging Convergence controller returned');
+  assert.ok(convergence.includes('execute_gates: false'),'automatic preflight must stay contract-only');
   // A changed Quality producer is still admitted only through the reusable
   // protected preflight executed from protected Main.
   assert.match(convergence,/uses: \.\/\.github\/workflows\/ci-quality-policy-preflight\.yml/);

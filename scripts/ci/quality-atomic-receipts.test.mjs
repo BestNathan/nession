@@ -103,6 +103,28 @@ test('automatic workflow readback requires the sealed exact-source protected pre
   assert.deepEqual((await readProtectedPreflightReplay(replay,archive(proof))).executedIds,['alpha']);
   replay.binding.observation.attempt=1;
   await assert.rejects(readProtectedPreflightReplay(replay,archive(proof)));
+
+  // #5370: New contract-only preflight receipts (workloadRequested: false)
+  // authenticate without requiring retired duplicate Qualify Gate workload jobs,
+  // while still failing closed on forged digests or stale head SHAs.
+  const contractProof={...proof,workloadRequested:false};
+  const contractJobs=jobs.slice(0,3);
+  const contractReads={
+    ...reads,
+    'actions/runs/100/attempts/2/jobs?per_page=100':{total_count:contractJobs.length,jobs:contractJobs},
+  };
+  const contractRead=route=>{assert.ok(Object.hasOwn(contractReads,route),route);return contractReads[route];};
+  const contractReceipt=await automaticWorkflowReceipt(expected,pr,contractRead,archive(contractProof));
+  assert.equal(contractReceipt.contractOnly,true);
+  assert.deepEqual(contractReceipt.executedIds,[]);
+  await assert.rejects(
+    automaticWorkflowReceipt(expected,pr,contractRead,()=>({...contractProof,qualificationDigest:'0'.repeat(64)})),
+    /unsealed automatic Quality preflight/,
+  );
+  await assert.rejects(
+    automaticWorkflowReceipt(expected,pr,contractRead,archive({...contractProof,source:id('9')})),
+    /ERR_ASSERTION/,
+  );
   replay.binding.observation.attempt=2;
   reads[replayCompare].merge_base_commit.sha=id('6');
   assert.equal(await readProtectedPreflightReplay(replay,archive(proof)),null);
