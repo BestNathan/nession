@@ -67,16 +67,18 @@ export function SessionListHeader({
       className="flex shrink-0 flex-col gap-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-1)]"
     >
       <div id="sidebar-search-field" hidden={!searchOpen} className="px-[var(--nession-shell-space-2)]">
-        <SearchBar
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          statusFilter="all" setStatusFilter={() => {}}
-          onlineCount={0} offlineCount={0} showStatusFilters={false}
-          placeholder="Search sessions..."
-          inputAriaLabel="Search sessions"
-          inputClassName={cn('h-[length:var(--nession-control-lg)] rounded-[var(--nession-radius-control)]', chromeSansRole('secondary'))}
-          inputRef={searchInputRef}
-        />
+        {searchOpen && (
+          <SearchBar
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            statusFilter="all" setStatusFilter={() => {}}
+            onlineCount={0} offlineCount={0} showStatusFilters={false}
+            placeholder="Search sessions..."
+            inputAriaLabel="Search sessions"
+            inputClassName={cn('h-[length:var(--nession-control-lg)] rounded-[var(--nession-radius-control)]', chromeSansRole('secondary'))}
+            inputRef={searchInputRef}
+          />
+        )}
       </div>
       <SidebarSectionHead label="Sessions" action={(
         <div className="flex min-w-0 items-center">

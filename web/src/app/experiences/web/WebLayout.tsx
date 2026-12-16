@@ -207,6 +207,7 @@ export function WebLayout(props: WebLayoutProps) {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const { searchInputRef, searchOpen, setSearchOpen, collapseButtonRef, railExpandRef, expand } =
     useSidebarFocus(sidebarCollapsed, setSidebarCollapsed);
+  const searchDisclosure = { open: searchOpen, onOpenChange: setSearchOpen };
 
   // Terminal → Files navigation (#3187); Files resolves the reference against
   // the Session CWD and source, so this layout owns only the handoff.
@@ -246,7 +247,7 @@ export function WebLayout(props: WebLayoutProps) {
               onCollapsedChange={setSidebarCollapsed}
               onSelect={onSelect}
               searchInputRef={searchInputRef}
-              searchDisclosure={{ open: searchOpen, onOpenChange: setSearchOpen }}
+              searchDisclosure={searchDisclosure}
               collapseButtonRef={collapseButtonRef}
             />
           </div>
@@ -267,7 +268,7 @@ export function WebLayout(props: WebLayoutProps) {
         <CompactSidebar
           showList={showList}
           onCloseDrawer={onCloseDrawer}
-          sidebarProps={sidebarProps}
+          sidebarProps={{ ...sidebarProps, searchInputRef, searchDisclosure }}
           projectShell={projectShell}
           onSelect={onSelect}
           onConfigure={onConfigure}

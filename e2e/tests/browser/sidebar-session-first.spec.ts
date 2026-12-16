@@ -74,7 +74,7 @@ for (const viewport of [
     expect(metrics.topActions?.height).toBe(52);
     expect(metrics.collapse).toMatchObject({ width: 36, height: 36 });
     expect(metrics.create?.height).toBe(36);
-    expect(metrics.search?.height).toBe(0);
+    expect(metrics.search).toBeNull();
     await page.getByTestId('sidebar-search-toggle').click();
     await expect(page.getByRole('textbox', { name: 'Search sessions' })).toBeFocused();
     expect((await sidebarMetrics(page)).search?.height).toBe(36);
@@ -175,7 +175,7 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
   );
 
   // A scrolling list dismisses an open anchored menu.
-  await page.setViewportSize({ width: 1440, height: 480 });
+  await page.setViewportSize({ width: 1440, height: 400 });
   await page.getByTestId('session-item-devbox-01:design-system').hover();
   await page.getByTestId('session-actions-devbox-01:design-system').click();
   await expect(page.getByRole('menu')).toBeVisible();
@@ -204,7 +204,7 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
 });
 
 test('collapse returns 246px to the work surface and preserves state (#2851 SC-03)', async ({ page }) => {
-  await openSidebarFixture(page, { width: 1440, height: 480 });
+  await openSidebarFixture(page, { width: 1440, height: 400 });
   await waitForFixtureTerminal(page);
 
   await page.getByTestId('session-item-devbox-01:design-system').click();

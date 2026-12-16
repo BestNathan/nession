@@ -146,6 +146,11 @@ for (const width of [390, 375]) {
         await expect(dialog.locator(':focus')).toHaveCount(1);
       }
     }
+    await dialog.getByTestId('sidebar-search-toggle').click();
+    const search = dialog.getByRole('textbox', { name: 'Search sessions' });
+    await expect(search).toBeFocused();
+    await search.fill('review');
+    await expect(dialog.getByTestId('sidebar-session-count')).toHaveText('1 of 7');
     await dialog.getByTestId('sidebar-drawer-close').focus();
     await page.keyboard.press('Escape');
     const trigger = page.getByTestId('session-drawer-open');
@@ -153,6 +158,7 @@ for (const width of [390, 375]) {
     await expect(trigger).toBeFocused();
     await trigger.click();
     await expect(page.getByRole('button', { name: 'Session view' })).toHaveAttribute('data-view', 'agent');
+    await expect(search).toHaveValue('review');
     await page.getByTestId('session-item-macbook:review-pr-561').click();
     await expect(dialog).toBeHidden();
     await expect(page.locator('main:focus')).toHaveCount(1);
