@@ -18,6 +18,8 @@ on:
         type: string
   schedule:
     - cron: '13,43 * * * *'
+  repository_dispatch:
+    types: [nession-scheduled-e2e-failure-bug]
   push:
     branches: [main]
 
@@ -35,6 +37,7 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' &&
       (github.event_name != 'workflow_dispatch' || (github.actor == github.repository_owner && github.ref == 'refs/heads/main')) &&
+      (github.event_name != 'repository_dispatch' || (github.event.action == 'nession-scheduled-e2e-failure-bug' && github.actor == github.repository_owner && github.ref == 'refs/heads/main')) &&
       (github.event_name != 'workflow_run' ||
         (github.event.workflow_run.name == 'Agent / E2E Failure Analysis' &&
          github.event.workflow_run.path == '.github/workflows/agent-e2e-failure-analysis.yml' &&

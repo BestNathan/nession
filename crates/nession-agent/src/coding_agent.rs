@@ -14,9 +14,9 @@ use nession_coding_agent::{
         submit::v1::SubmitArguments,
     },
     CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
-    HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider,
-    ProviderDescriptor, Refusal, RuntimeRef, SessionRef, SubmitOutcome,
+    EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScopeResolver,
+    HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider, ProviderDescriptor,
+    Refusal, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_common::extension::AgentExtension;
 use nession_protocol::{
@@ -122,7 +122,9 @@ async fn observed_instance(
     tmux: &SessionManager,
     target: &SessionRef,
 ) -> Result<Option<String>, Refusal> {
-    tmux.list_sessions()
+    tmux.tmux_dep()
+        .ops()
+        .list_sessions_observing()
         .await
         .map_err(|_| Refusal::Unavailable)?
         .into_iter()
@@ -331,8 +333,10 @@ impl Endpoint for CodingAgentEndpoint {
 
 /// The Agent has no persistent Coding Agent storage integration until a
 /// provider's storage authority is composed here.
+#[cfg(not(unix))]
 pub struct NoPersistentHistory;
 
+#[cfg(not(unix))]
 #[async_trait::async_trait]
 impl HistoryScopeResolver for NoPersistentHistory {
     async fn resolve(
@@ -340,7 +344,7 @@ impl HistoryScopeResolver for NoPersistentHistory {
         _: &str,
         _: &str,
         _: HistorySelector<'_>,
-    ) -> Result<HistoryScope, Refusal> {
+    ) -> Result<nession_coding_agent::HistoryScope, Refusal> {
         Err(Refusal::Unsupported)
     }
 }

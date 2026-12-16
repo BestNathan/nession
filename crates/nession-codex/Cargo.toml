@@ -10,6 +10,7 @@ futures-util.workspace = true
 nession-coding-agent = { path = "../nession-coding-agent" }
 serde.workspace = true
 serde_json.workspace = true
+rustix = { workspace = true, features = ["process"] }
 sha2.workspace = true
 tempfile = "3"
 tokio.workspace = true

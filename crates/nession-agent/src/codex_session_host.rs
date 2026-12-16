@@ -1,45 +1,154 @@
 //! Native Session execution boundary for the Codex provider.
 
 use std::{
-    ffi::OsStr,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    ffi::{OsStr, OsString},
+    io::{Read, Write},
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+use aes_siv::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256SivAead, Nonce,
+};
 use async_trait::async_trait;
-use nession_codex::{CodexProvider, Host, LaunchContext, Window};
-use nession_coding_agent::{EnterTarget, Provider, Refusal};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use nession_codex::{runtime_reference, CodexProvider, Host, LaunchContext, Window};
+use nession_coding_agent::{
+    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider,
+    Refusal, RuntimeRef, SessionRef,
+};
 use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
 use nession_tmux::ops::{NewWindow, PaneSummary};
+use rand::{rngs::OsRng, RngCore};
+use sha2::{Digest, Sha256};
 
-use crate::tmux::manager::SessionManager;
+use crate::{
+    session::process_discovery::{process_start, ProcessTable},
+    tmux::manager::SessionManager,
+};
 
 const RUNTIME_OPTION: &str = "@nession_codex_runtime";
 const RUNTIME_WINDOW: &str = "nession-codex-runtime";
 
 fn window_marker(window: &Window) -> String {
-    format!("{}:{}", window.id, window.pid)
+    format!(
+        "{}:{}:{}:{}",
+        window.id, window.pid, window.start.0, window.start.1
+    )
 }
 
-pub(crate) fn provider(tmux: Arc<SessionManager>) -> Arc<dyn Provider> {
-    Arc::new(CodexProvider::new(Arc::new(CodexSessionHost {
-        tmux,
-        binary: None,
-    })))
+fn owns_marker(marker: &str, window: &Window) -> bool {
+    let identity = window_marker(window);
+    marker == identity
+        || marker
+            .strip_prefix(&identity)
+            .is_some_and(|suffix| suffix.starts_with(':'))
+}
+
+fn thread_marker(conversation: &ConversationRef) -> String {
+    let mut digest = Sha256::new();
+    digest.update(conversation.scope.storage_scope_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(conversation.provider_conversation_id.as_bytes());
+    format!("{:x}", digest.finalize())
+}
+
+pub(crate) fn integration(
+    tmux: Arc<SessionManager>,
+) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
+    let key = nession_common::paths::agent_dir()
+        .ok()
+        .and_then(|dir| load_or_create_scope_key(&dir.join("codex-scope-key")).ok());
+    let host = Arc::new(CodexSessionHost::new(tmux, key));
+    (Arc::new(CodexProvider::new(host.clone())), host)
 }
 
 struct CodexSessionHost {
     tmux: Arc<SessionManager>,
-    binary: Option<PathBuf>,
+    scope_key: Option<Aes256SivAead>,
 }
 
-fn resolve_codex(path: &OsStr) -> Option<PathBuf> {
-    std::env::split_paths(path).find_map(|dir| {
-        if !dir.is_absolute() {
-            return None;
+fn uid() -> u32 {
+    // SAFETY: geteuid reads the current process credentials.
+    unsafe { libc::geteuid() }
+}
+
+fn codex_home(home: Option<PathBuf>, configured: Option<PathBuf>) -> Result<PathBuf, Refusal> {
+    let path = configured
+        .or_else(|| home.map(|home| home.join(".codex")))
+        .ok_or(Refusal::Unavailable)?;
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(Refusal::Forbidden);
+    }
+    // Reject symlinked storage instead of accepting a different namespace.
+    // Missing roots are valid for a new CLI invocation.
+    if let Ok(resolved) = path.canonicalize() {
+        if resolved != path {
+            return Err(Refusal::Forbidden);
         }
-        let candidate = dir.join("codex").canonicalize().ok()?;
+    }
+    Ok(path)
+}
+
+fn load_or_create_scope_key(path: &Path) -> std::io::Result<Aes256SivAead> {
+    const KEY_SIZE: usize = 64;
+    let read_key = || {
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file()
+            || metadata.len() != KEY_SIZE as u64
+            || metadata.uid() != uid()
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        }
+        let mut key = [0; KEY_SIZE];
+        file.read_exact(&mut key)?;
+        Ok(Aes256SivAead::new((&key).into()))
+    };
+    match read_key() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        result => return result,
+    }
+    let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    let mut key = [0; KEY_SIZE];
+    OsRng.fill_bytes(&mut key);
+    file.write_all(&key)?;
+    file.as_file().sync_all()?;
+    match file.persist_noclobber(path) {
+        Ok(_) => Ok(Aes256SivAead::new((&key).into())),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => read_key(),
+        Err(error) => Err(error.error),
+    }
+}
+
+// SIV supports deterministic authenticated encryption. Equal authorized
+// roots under one Agent and OS user produce equal opaque scope IDs.
+const SCOPE_NONCE: [u8; 16] = [0; 16];
+const MAX_ROOT_BYTES: usize = 4096;
+
+fn scope_aad(agent: &str) -> Vec<u8> {
+    let mut aad = b"nession codex native storage v1\0".to_vec();
+    aad.extend(uid().to_be_bytes());
+    aad.extend(agent.as_bytes());
+    aad
+}
+
+fn resolve_codex(path: &OsStr, cwd: &Path) -> Option<PathBuf> {
+    std::env::split_paths(path).find_map(|dir| {
+        let candidate = cwd.join(dir).join("codex");
+        let candidate = candidate.canonicalize().ok()?;
         let metadata = candidate.metadata().ok()?;
         (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(candidate)
     })
@@ -49,14 +158,121 @@ fn window_of(pane: &PaneSummary) -> Option<Window> {
     if pane.window_linked {
         return None;
     }
+    observed_window(pane)
+}
+
+fn observed_window(pane: &PaneSummary) -> Option<Window> {
+    let pid = pane.pane_pid?;
     Some(Window {
         id: pane.window_id.clone(),
         pane: pane.pane_id.clone(),
-        pid: pane.pane_pid?,
+        pid,
+        start: process_start(pid)?,
     })
 }
 
 impl CodexSessionHost {
+    fn new(tmux: Arc<SessionManager>, scope_key: Option<Aes256SivAead>) -> Self {
+        Self { tmux, scope_key }
+    }
+
+    fn scope_for(&self, agent: &str, root: &Path) -> Result<HistoryScope, Refusal> {
+        let path = root.as_os_str().as_bytes();
+        if path.len() > MAX_ROOT_BYTES {
+            return Err(Refusal::Unsupported);
+        }
+        let sealed = self
+            .scope_key
+            .as_ref()
+            .ok_or(Refusal::Unavailable)?
+            .encrypt(
+                &Nonce::from(SCOPE_NONCE),
+                Payload {
+                    msg: path,
+                    aad: &scope_aad(agent),
+                },
+            )
+            .map_err(|_| Refusal::BackendError)?;
+        Ok(HistoryScope {
+            agent_id: agent.into(),
+            provider_id: "codex".into(),
+            storage_scope_id: URL_SAFE_NO_PAD.encode(sealed),
+        })
+    }
+
+    fn verify_user(&self) -> Result<(), Refusal> {
+        let socket =
+            std::fs::symlink_metadata(self.tmux.socket_path()).map_err(|_| Refusal::Unavailable)?;
+        if !socket.file_type().is_socket() || socket.uid() != uid() {
+            return Err(Refusal::Forbidden);
+        }
+        Ok(())
+    }
+
+    async fn native_session(
+        &self,
+        session: &SessionRef,
+    ) -> Result<(String, String, Vec<PaneSummary>), Refusal> {
+        let panes = self.panes().await?;
+        let mut panes: Vec<_> = panes
+            .into_iter()
+            .filter(|pane| pane.session_name == session.session)
+            .collect();
+        let native = panes.first().ok_or(Refusal::NotFound)?.session_id.clone();
+        self.verify_user()?;
+        let instance = self
+            .tmux
+            .observed_instance_id(&native)
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+            .ok_or(Refusal::Conflict)?;
+        if panes
+            .iter()
+            .any(|pane| pane.session_id != native || pane.window_linked)
+            || panes.len() > 64
+        {
+            return Err(Refusal::Conflict);
+        }
+        panes.sort_unstable_by(|a, b| a.pane_id.cmp(&b.pane_id));
+        Ok((native, instance, panes))
+    }
+
+    async fn session_home(&self, session: &str) -> Result<PathBuf, Refusal> {
+        let ops = self.tmux.tmux_dep().ops();
+        let home = ops
+            .inherited_environment(session, "HOME")
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let configured = ops
+            .inherited_environment(session, "CODEX_HOME")
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        codex_home(home.map(PathBuf::from), configured.map(PathBuf::from))
+    }
+
+    async fn native_home(&self, session: &SessionRef) -> Result<PathBuf, Refusal> {
+        let (native, instance, _) = self.native_session(session).await?;
+        let sandbox = self
+            .tmux
+            .observed_sandbox_context(&session.session)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        if sandbox.status != SandboxContextStatus::Outside || !sandbox.sandbox_panes.is_empty() {
+            return Err(Refusal::Unsupported);
+        }
+        if sandbox.scope.session_instance_id.as_deref() != Some(&instance) {
+            return Err(Refusal::Conflict);
+        }
+        self.session_home(&native).await
+    }
+
+    fn default_home(&self) -> Result<PathBuf, Refusal> {
+        codex_home(
+            std::env::var_os("HOME").map(PathBuf::from),
+            std::env::var_os("CODEX_HOME").map(PathBuf::from),
+        )
+    }
+
     async fn panes(&self) -> Result<Vec<PaneSummary>, Refusal> {
         self.tmux
             .list_panes()
@@ -97,14 +313,9 @@ impl CodexSessionHost {
 #[async_trait]
 impl Host for CodexSessionHost {
     async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal> {
-        let binary = self
-            .binary
-            .clone()
-            .or_else(|| resolve_codex(&std::env::var_os("PATH")?))
-            .ok_or(Refusal::Unavailable)?;
         let sandbox = self
             .tmux
-            .sandbox_context(&target.session.session)
+            .observed_sandbox_context(&target.session.session)
             .await
             .map_err(|_| Refusal::Unavailable)?;
         if sandbox.status != SandboxContextStatus::Outside || !sandbox.sandbox_panes.is_empty() {
@@ -134,14 +345,16 @@ impl Host for CodexSessionHost {
         if !Path::new(&cwd).is_absolute() {
             return Err(Refusal::Unavailable);
         }
-        // A native managed tmux server and its new windows run as the socket
-        // owner. A foreign user's server cannot be adopted into this provider.
-        let socket =
-            std::fs::symlink_metadata(self.tmux.socket_path()).map_err(|_| Refusal::Unavailable)?;
-        // SAFETY: geteuid reads the current process user and takes no arguments.
-        if !socket.file_type().is_socket() || socket.uid() != unsafe { libc::geteuid() } {
-            return Err(Refusal::Forbidden);
-        }
+        self.verify_user()?;
+        let ops = self.tmux.tmux_dep().ops();
+        let path = ops
+            .inherited_environment(&pane.session_id, "PATH")
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+            .ok_or(Refusal::NotFound)?;
+        let binary = resolve_codex(OsStr::new(&path), Path::new(&cwd)).ok_or(Refusal::NotFound)?;
+        let root = self.session_home(&pane.session_id).await?;
+        let scope = self.scope_for(&target.session.agent_id, &root)?;
         let context = LaunchContext {
             session: target.session.clone(),
             instance: target.expected_session_instance_id.clone(),
@@ -149,11 +362,181 @@ impl Host for CodexSessionHost {
             anchor,
             cwd,
             binary,
+            scope,
         };
         if !self.same_session(&context, &panes).await? {
             return Err(Refusal::Conflict);
         }
         Ok(context)
+    }
+
+    async fn discover(&self, session: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal> {
+        let (native, instance, panes) = self.native_session(session).await?;
+        let marker = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&native, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let result = tokio::task::spawn_blocking({
+            let session = session.clone();
+            let instance = instance.clone();
+            move || {
+                let processes = ProcessTable::observe().ok_or(Refusal::Unavailable)?;
+                let mut found = Vec::new();
+                for pane in panes {
+                    let window = window_of(&pane).ok_or(Refusal::Unavailable)?;
+                    if marker
+                        .as_deref()
+                        .is_some_and(|value| owns_marker(value, &window))
+                    {
+                        continue;
+                    }
+                    let foreground = processes
+                        .pane_executables(window.pid)
+                        .ok_or(Refusal::Unavailable)?;
+                    if process_start(window.pid) != Some(window.start) {
+                        return Err(Refusal::Conflict);
+                    }
+                    for process in foreground {
+                        if matches!(
+                            process.path.file_name().and_then(OsStr::to_str),
+                            Some(
+                                "codex"
+                                    | "codex-real"
+                                    | "codex-x86_64-unknown-linux-musl"
+                                    | "codex-aarch64-unknown-linux-musl"
+                                    | "codex-aarch64-apple-darwin"
+                                    | "codex-x86_64-apple-darwin"
+                            )
+                        ) {
+                            found.push(runtime_reference(
+                                &session,
+                                &instance,
+                                &window.pane,
+                                process.pid,
+                                process.start,
+                            ));
+                        }
+                    }
+                }
+                Ok(found)
+            }
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)??;
+        let (current_native, current_instance, _) = self.native_session(session).await?;
+        if current_native != native || current_instance != instance {
+            return Err(Refusal::Conflict);
+        }
+        Ok(result)
+    }
+
+    async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal> {
+        if scope.provider_id != "codex" || scope.storage_scope_id.len() > 2 * MAX_ROOT_BYTES {
+            return Err(Refusal::Forbidden);
+        }
+        let sealed = URL_SAFE_NO_PAD
+            .decode(&scope.storage_scope_id)
+            .map_err(|_| Refusal::Forbidden)?;
+        let path = self
+            .scope_key
+            .as_ref()
+            .ok_or(Refusal::Unavailable)?
+            .decrypt(
+                &Nonce::from(SCOPE_NONCE),
+                Payload {
+                    msg: &sealed,
+                    aad: &scope_aad(&scope.agent_id),
+                },
+            )
+            .map_err(|_| Refusal::Forbidden)?;
+        let root = codex_home(None, Some(PathBuf::from(OsString::from_vec(path))))?;
+        if self.scope_for(&scope.agent_id, &root)? != *scope {
+            return Err(Refusal::Forbidden);
+        }
+        Ok(root)
+    }
+
+    async fn verify_unowned(&self, conversation: &ConversationRef) -> Result<(), Refusal> {
+        self.verify_user()?;
+        let claim = thread_marker(conversation);
+        let ops = self.tmux.tmux_dep().ops();
+        let claimed = ops
+            .list_session_option(RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let panes = self.panes().await?;
+        for (session, marker) in claimed {
+            let Some((identity, current)) = marker.rsplit_once(':') else {
+                continue;
+            };
+            if current != claim {
+                continue;
+            }
+            let Some((window, _)) = identity.split_once(':') else {
+                continue;
+            };
+            if panes
+                .iter()
+                .filter(|pane| pane.session_id == session && pane.window_id == window)
+                .filter_map(observed_window)
+                .any(|observed| owns_marker(&marker, &observed))
+            {
+                return Err(Refusal::Conflict);
+            }
+        }
+        Ok(())
+    }
+
+    async fn verify_writer(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal> {
+        if conversation.scope != context.scope || !self.exists(context, server).await? {
+            return Err(Refusal::Conflict);
+        }
+        let marker = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&context.native_session_id, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let expected = format!("{}:{}", window_marker(server), thread_marker(conversation));
+        if marker.as_deref() != Some(expected.as_str()) {
+            return Err(Refusal::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn claim_thread(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal> {
+        if conversation.scope != context.scope || !self.exists(context, server).await? {
+            return Err(Refusal::Conflict);
+        }
+        let ops = self.tmux.tmux_dep().ops();
+        let marker = ops
+            .show_option(&context.native_session_id, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let identity = window_marker(server);
+        let claim = format!("{identity}:{}", thread_marker(conversation));
+        match marker.as_deref() {
+            Some(current) if current == claim => Ok(()),
+            Some(current) if current == identity => ops
+                .set_option(&context.native_session_id, RUNTIME_OPTION, &claim)
+                .await
+                .map_err(|_| Refusal::Unavailable),
+            _ => Err(Refusal::Conflict),
+        }
     }
 
     async fn launch(
@@ -170,12 +553,20 @@ impl Host for CodexSessionHost {
         }
         let ops = self.tmux.tmux_dep().ops();
         if name == RUNTIME_WINDOW {
+            let root = self.session_home(&context.native_session_id).await?;
+            if self.scope_for(&context.session.agent_id, &root)? != context.scope {
+                return Err(Refusal::Conflict);
+            }
             let marker = ops
                 .show_option(&context.native_session_id, RUNTIME_OPTION)
                 .await
                 .map_err(|_| Refusal::Unavailable)?;
-            if marker.is_some_and(|value| value != "released") {
-                return Err(Refusal::Conflict);
+            if let Some(marker) = marker.filter(|value| value != "released") {
+                let previous = marker.split_once(':').ok_or(Refusal::Conflict)?.0;
+                if !previous.starts_with('@') || panes.iter().any(|pane| pane.window_id == previous)
+                {
+                    return Err(Refusal::Conflict);
+                }
             }
             // Stay fenced even if launch times out or an Agent restarts.
             ops.set_option(&context.native_session_id, RUNTIME_OPTION, "reserved")
@@ -193,10 +584,12 @@ impl Host for CodexSessionHost {
             })
             .await
             .map_err(|_| Refusal::Unavailable)?;
+        let pid = launched.pane_pid.ok_or(Refusal::Unavailable)?;
         let window = Window {
             id: launched.window_id,
             pane: launched.pane_id,
-            pid: launched.pane_pid.ok_or(Refusal::Unavailable)?,
+            pid,
+            start: process_start(pid).ok_or(Refusal::Unavailable)?,
         };
         if !self.exists(context, &window).await? {
             return Err(Refusal::Conflict);
@@ -245,13 +638,12 @@ impl Host for CodexSessionHost {
             .iter()
             .any(|pane| pane.window_id == window.id && pane.window_active);
         let ops = self.tmux.tmux_dep().ops();
-        let marker = window_marker(window);
         let runtime = ops
             .show_option(&context.native_session_id, RUNTIME_OPTION)
             .await
             .map_err(|_| Refusal::Unavailable)?
             .as_deref()
-            == Some(marker.as_str());
+            .is_some_and(|value| owns_marker(value, window));
         ops.kill_window(&window.id)
             .await
             .map_err(|_| Refusal::Unavailable)?;
@@ -272,6 +664,38 @@ impl Host for CodexSessionHost {
                 .map_err(|_| Refusal::Unavailable)?;
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl HistoryScopeResolver for CodexSessionHost {
+    async fn resolve(
+        &self,
+        agent: &str,
+        provider: &str,
+        selector: HistorySelector<'_>,
+    ) -> Result<HistoryScope, Refusal> {
+        if provider != "codex" {
+            return Err(Refusal::Unsupported);
+        }
+        match selector {
+            HistorySelector::Default => self.scope_for(agent, &self.default_home()?),
+            HistorySelector::Session(session) => {
+                if session.agent_id != agent {
+                    return Err(Refusal::Forbidden);
+                }
+                self.scope_for(agent, &self.native_home(session).await?)
+            }
+            HistorySelector::Explicit(id) => {
+                let scope = HistoryScope {
+                    agent_id: agent.into(),
+                    provider_id: provider.into(),
+                    storage_scope_id: id.into(),
+                };
+                self.history_root(&scope).await?;
+                Ok(scope)
+            }
+        }
     }
 }
 

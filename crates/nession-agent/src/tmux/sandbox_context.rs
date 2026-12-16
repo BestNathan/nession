@@ -103,6 +103,23 @@ impl SessionManager {
     /// Server) turns it into a truthful offline/unavailable answer. `Unknown`
     /// is reserved for a Session whose Pane identity cannot be proven.
     pub async fn sandbox_context(&self, session_name: &str) -> Result<SandboxCurrentContext> {
+        self.sandbox_context_with_identity(session_name, true).await
+    }
+
+    /// Coding Agent reads must never seed or repair Session metadata.
+    pub(crate) async fn observed_sandbox_context(
+        &self,
+        session_name: &str,
+    ) -> Result<SandboxCurrentContext> {
+        self.sandbox_context_with_identity(session_name, false)
+            .await
+    }
+
+    async fn sandbox_context_with_identity(
+        &self,
+        session_name: &str,
+        seed_legacy_identity: bool,
+    ) -> Result<SandboxCurrentContext> {
         let ops = self.tmux_dep().ops();
         let panes = ops
             .list_panes()
@@ -116,14 +133,18 @@ impl SessionManager {
             ));
         };
 
-        let instance_id = match self.session_instance_id(session_name).await {
-            Ok(instance_id) => Some(instance_id),
-            Err(error) => {
-                tracing::warn!(
-                    "could not read the instance identity of session {session_name}: {error:#}"
-                );
-                None
+        let instance_id = if seed_legacy_identity {
+            match self.session_instance_id(session_name).await {
+                Ok(instance_id) => Some(instance_id),
+                Err(error) => {
+                    tracing::warn!(
+                        "could not read the instance identity of session {session_name}: {error:#}"
+                    );
+                    None
+                }
             }
+        } else {
+            self.observed_instance_id(&pane.session_id).await?
         };
 
         let catalog = self.sandbox_catalog();
