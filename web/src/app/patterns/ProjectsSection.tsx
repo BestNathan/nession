@@ -1,4 +1,4 @@
-import { ChevronRight, FolderKanban, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { FolderKanban, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { RefreshButton } from '@/components/ui/RefreshButton';
 import {
@@ -9,6 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SidebarSectionHead } from './SidebarSectionHead';
+import { SidebarResourceHead, sidebarResourceActionClass } from './SidebarResourceHead';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Project, ProjectShellProps } from '@/product/project/types';
@@ -31,6 +32,33 @@ export function ProjectNavSection({
   variant?: 'web' | 'app';
   disclosure?: { open: boolean; onToggle: () => void };
 }) {
+  const actions = (
+    <span className="flex items-center">
+      {shell.onRefresh && (
+        <RefreshButton
+          onClick={() => shell.onRefresh?.()}
+          loading={shell.refreshing ?? false}
+          variant="ghost"
+          ariaLabel="Refresh projects"
+          className={disclosure ? sidebarResourceActionClass : undefined}
+          iconClassName={disclosure ? 'size-[length:var(--nession-icon-sm)]' : undefined}
+        />
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        data-testid="project-create"
+        aria-label="Create Project"
+        title="Create Project"
+        onClick={() => shell.onCreate()}
+        className={disclosure ? sidebarResourceActionClass : 'size-[length:var(--nession-projects-create-button-size)] text-muted-foreground hover:text-foreground'}
+      >
+        <Plus className={disclosure ? 'size-[length:var(--nession-icon-sm)]' : 'size-[length:var(--nession-projects-row-icon-size)]'} aria-hidden />
+      </Button>
+    </span>
+  );
+
   return (
     <section
       data-testid="projects-section"
@@ -39,46 +67,12 @@ export function ProjectNavSection({
       aria-label="Projects"
       className={cn('flex shrink-0 flex-col', disclosure && 'border-t', !disclosure && shell.projects.length === 0 && 'pb-[var(--nession-projects-section-inset-y)]')}
     >
-      <SidebarSectionHead
-        label={disclosure ? (
-          <button
-            type="button"
-            data-testid="sidebar-projects-toggle"
-            aria-expanded={disclosure.open}
-            aria-controls="sidebar-projects-panel"
-            onClick={disclosure.onToggle}
-            className="flex min-h-[length:var(--nession-control-md)] flex-1 items-center gap-[var(--nession-shell-space-2)] text-left"
-          >
-            <ChevronRight aria-hidden className={cn('size-[length:var(--nession-icon-sm)] shrink-0', disclosure.open && 'rotate-90')} />
-            <span className="flex-1">Projects</span>
-            <span className="tabular-nums">{shell.projects.length}</span>
-          </button>
-        ) : 'Projects'}
-        action={
-          <span className="flex items-center">
-            {shell.onRefresh ? (
-              <RefreshButton
-                onClick={() => shell.onRefresh?.()}
-                loading={shell.refreshing ?? false}
-                variant="ghost"
-                ariaLabel="Refresh projects"
-              />
-            ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              data-testid="project-create"
-              aria-label="Create Project"
-              title="Create Project"
-              onClick={() => shell.onCreate()}
-              className="size-[length:var(--nession-projects-create-button-size)] text-muted-foreground hover:text-foreground"
-            >
-              <Plus className="size-[length:var(--nession-projects-row-icon-size)]" aria-hidden />
-            </Button>
-          </span>
-        }
-      />
+      {disclosure ? (
+        <SidebarResourceHead icon={FolderKanban} label="Projects" count={shell.projects.length} actions={actions}
+          toggleId="sidebar-projects-toggle" panelId="sidebar-projects-panel"
+          open={disclosure.open} onToggle={disclosure.onToggle}
+        />
+      ) : <SidebarSectionHead label="Projects" action={actions} />}
       <div id={disclosure ? 'sidebar-projects-panel' : undefined}
         hidden={disclosure ? !disclosure.open : undefined}
         className={cn('flex min-h-0 flex-col overflow-y-auto pb-[var(--nession-projects-section-inset-y)]', disclosure && 'max-h-[var(--nession-shell-agents-panel-max-height)]', disclosure && !disclosure.open && 'hidden')}>
