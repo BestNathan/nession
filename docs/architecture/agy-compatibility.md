@@ -40,9 +40,10 @@ Unrecognized fields and types are preserved verbatim in Raw Inspector (`agy.tran
 - **Completeness**: Neither the filename `transcript_full.jsonl` nor well-formed EOF is treated as proof of `Complete`. Records with `truncated_fields`, compaction markers, or partial tails are marked `Partial`; otherwise `Unknown` unless authoritative proof exists.
 - **No Auto-Concatenation**: `Standard` and `Full` transcripts remain separate raw resources; semantic projection selects one preferred source (`Full` over `Standard`) and exposes its provenance.
 
-## 4. Provider-Owned Protocol Units (P1 Read-Only)
+## 4. Provider-Owned Protocol Units (P1 Read-Only & `#5239` Accounts)
 
 - `agy.status` (v1)
+- `agy.accounts` (v1 — Agent-local bounded non-secret account inventory and lifecycle: `list` / `enroll` / `reconcile` / `remove`)
 - `agy.conversations` (v1)
 - `agy.messages` (v1)
 - `agy.transcripts` (v1)
@@ -84,6 +85,7 @@ Observed via isolated non-mutating `agy acp --stdio` `initialize` probe (`agy 1.
   - Rejects unknown/un-enrolled aliases, revoked accounts, conflicting vendor auth ENV (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0`, `GOOGLE_APPLICATION_CREDENTIALS`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, explicit `ANTIGRAVITY_APP_DATA_DIR`/`ANTIGRAVITY_GEMINI_DIR`), sandboxed unmapped roots, and any `agy` binary that does not empirically prove native directory ENV isolation.
   - When isolation is proven, derives `ANTIGRAVITY_APP_DATA_DIR=<data_dir>/accounts/<alias>/native` as a required pre-start/future-pane key while leaving `HOME`, `PATH`, `cwd`, and unrelated ENV unchanged.
 - **Reconciliation**: `AgyAccountStore` (`crates/nession-agy/src/accounts.rs`) validates owner UID, `O_NOFOLLOW`, canonical root containment, and bounded file size; handles create, atomic replace, and refresh; preserves account alias across refresh; rejects obsolete generations and conflicting identities; distinguishes logout (`LoggedOut`) from explicit removal (`remove_account`).
+- **Workspace Accounts UI (`#5393`)**: The existing AGY Workspace (`web/src/capabilities/agy/`) exposes an **Accounts** tab alongside Conversations/Messages/Raw Transcripts/Artifacts using `agyApi.accounts` (`agy.accounts` v1). Account inventory is Agent-scoped (does not require an active Session or running `agy` process), fenced across Agent/connection changes so stale replies cannot contaminate another Agent's scope, and distinguishes confirmed `0` from `loading` / `offline` / `unsupported` / `unavailable` / `denied` / `error` / `stale` states. Enrollment, reconciliation, and confirmed removal surface backend denials (such as `agy_account_in_use`) without optimistic success or credential/token solicitation, and truthfully report fail-closed compatibility (`agy_account_isolation_unsupported`).
 
 ## 8. Real-User OAuth Readiness Verification Procedure (`#5239` SC-05)
 
