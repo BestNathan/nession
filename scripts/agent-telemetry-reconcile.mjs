@@ -282,6 +282,14 @@ export function validateReconciliationContext(env,event=null){
      Number.isSafeInteger(Number(event?.client_payload?.writer_run_id))&&
      Number(event.client_payload.writer_run_id)>0)
     return 'trusted-bot-recovery';
+  if(env?.GITHUB_EVENT_NAME==='repository_dispatch'&&
+     event?.action==='nession-scheduled-metrics-agent-recovery'&&
+     String(env?.GITHUB_ACTOR??'').toLowerCase()==='bestnathan'&&
+     String(event?.sender?.login??'').toLowerCase()==='bestnathan'&&
+     event?.repository?.full_name===REPO&&
+     event?.client_payload?.version===1&&
+     event?.client_payload?.schedule_id==='metrics-agent-recovery')
+    return 'aws-scheduled-recovery';
   fail('reconciliation denied: schedule or trusted post-Store bot wake required');
 }
 // Repository-dispatch's bot identity is necessary, not sufficient: another
@@ -427,16 +435,19 @@ export function validateRecoveryRouting(workflow){
   const trigger=workflow.split(/^permissions:/m)[0];
   const jobs=workflow.split(/^jobs:/m)[1]??'';
   const [job,inventoryJob]=jobs.split(/^  history-inventory:\s*$/m);
+  const inventorySteps=(inventoryJob??'').split(/^    steps:\s*$/m)[1]??'';
   if(!inventoryJob||!inventoryJob.includes("github.event.schedule == '47 * * * *'")||
      !inventoryJob.includes("github.ref == 'refs/heads/main'")||
      !inventoryJob.includes("github.event_name == 'schedule'")||
+     !inventoryJob.includes("github.event.action == 'nession-scheduled-metrics-agent-hourly'")||
      !inventoryJob.includes("github.repository == 'BestNathan/nession'")||
      !inventoryJob.includes('permissions:\n      actions: read\n      contents: read\n    steps:')||
      !inventoryJob.includes('ref: main\n          path: trusted\n          persist-credentials: false')||
      !inventoryJob.includes('ref: metrics\n          path: metrics-store\n          persist-credentials: false')||
      !inventoryJob.includes('node scripts/agent-telemetry-reconcile.mjs history-inventory')||
      !inventoryJob.includes('retention-days: 30')||
-     /concurrency:|contents: write|secrets\.|git push|repository_dispatch|gh api --method POST/.test(inventoryJob))
+     /concurrency:|contents: write|secrets\.|git push|gh api --method POST/.test(inventoryJob)||
+     /repository_dispatch/.test(inventorySteps))
     fail('inventory must remain isolated read-only main hourly job');
   if(!/^  schedule:\s*\n    - cron: '\*\/5 \* \* \* \*'\n    - cron: '47 \* \* \* \*'\s*$/m.test(trigger) ||
      /^  workflow_dispatch:/m.test(trigger))
@@ -464,8 +475,8 @@ export function validateRecoveryRouting(workflow){
   if(!workflow.includes('node scripts/agent-telemetry-reconcile.mjs select')||
      !workflow.includes('run-store-integrity.mjs"'))
     fail('trusted reconciliation or immutable Store Gate omitted');
-  if(!job.includes("- name: Select missed trusted Agent telemetry source\n        if: github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-metrics-history-recover')")||
-     !job.includes("- name: Checkout metrics history\n        if: github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-metrics-history-recover') || steps.event_artifacts.outputs.count != '0'")||
+  if(!job.includes("- name: Select missed trusted Agent telemetry source\n        if: github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && (github.event.action == 'nession-agent-metrics-history-recover' || github.event.action == 'nession-scheduled-metrics-agent-recovery'))")||
+     !job.includes("- name: Checkout metrics history\n        if: github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && (github.event.action == 'nession-agent-metrics-history-recover' || github.event.action == 'nession-scheduled-metrics-agent-recovery')) || steps.event_artifacts.outputs.count != '0'")||
      !job.includes("if: ((github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-review-completed')) && steps.event_artifacts.outputs.count != '' && steps.event_artifacts.outputs.count != '0') || steps.reconcile.outputs.run_id != ''")||
      job.includes("steps.event_artifacts.outputs.count == '0'")||
      !job.includes('run_id="${RECOVERY_RUN_ID:-${EVENT_RUN_ID:-}}"'))
@@ -499,7 +510,7 @@ export function validateRecoveryRouting(workflow){
     "          github.actor == 'github-actions[bot]' &&",
     "          github.event.sender.login == 'github-actions[bot]')",
   ].join('\n');
-  if(!trigger.includes('    types: [nession-agent-review-completed, nession-agent-metrics-history-recover]') ||
+  if(!trigger.includes('    types: [nession-agent-review-completed, nession-agent-metrics-history-recover, nession-scheduled-metrics-agent-recovery, nession-scheduled-metrics-agent-hourly]') ||
      !job.includes(reviewerGuard) ||
      !job.includes("github.event.action == 'nession-agent-review-completed'") ||
      !job.includes("github.actor == 'github-actions[bot]'") ||
@@ -611,6 +622,16 @@ function selfTest(){
   assert.equal(validateReconciliationContext({...mainEnv,
     GITHUB_EVENT_NAME:'repository_dispatch',GITHUB_ACTOR:'github-actions[bot]'},botEvent),
     'trusted-bot-recovery');
+  assert.equal(validateReconciliationContext({...mainEnv,
+    GITHUB_EVENT_NAME:'repository_dispatch',GITHUB_ACTOR:'BestNathan'},
+    {action:'nession-scheduled-metrics-agent-recovery',sender:{login:'BestNathan'},
+      repository:{full_name:REPO},client_payload:{version:1,schedule_id:'metrics-agent-recovery'}}),
+    'aws-scheduled-recovery');
+  assert.throws(()=>validateReconciliationContext({...mainEnv,
+    GITHUB_EVENT_NAME:'repository_dispatch',GITHUB_ACTOR:'attacker'},
+    {action:'nession-scheduled-metrics-agent-recovery',sender:{login:'attacker'},
+      repository:{full_name:REPO},client_payload:{version:1,schedule_id:'metrics-agent-recovery'}}),
+    /reconciliation denied/);
   assert.equal(attestHistoryWriterWake(writerRun,writerJobs,botEvent,
     Date.parse('2026-11-23T12:05:00Z')),true);
   assert.equal(attestHistoryWriterWake({...writerRun,name:'Dynamic display #4342'},
@@ -654,8 +675,8 @@ function selfTest(){
     "- name: Select missed trusted Agent telemetry source\n        if: github.event_name == 'workflow_run'"
   )),/empty telemetry events/);
   assert.throws(()=>validateRecoveryRouting(workflow.replace(
-    "github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-metrics-history-recover') || steps.event_artifacts.outputs.count != '0'",
-    "github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-agent-metrics-history-recover') || steps.event_artifacts.outputs.count == '0'"
+    "github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && (github.event.action == 'nession-agent-metrics-history-recover' || github.event.action == 'nession-scheduled-metrics-agent-recovery')) || steps.event_artifacts.outputs.count != '0'",
+    "github.event_name == 'schedule' || (github.event_name == 'repository_dispatch' && (github.event.action == 'nession-agent-metrics-history-recover' || github.event.action == 'nession-scheduled-metrics-agent-recovery')) || steps.event_artifacts.outputs.count == '0'"
   )),/empty telemetry events/);
   // Empty telemetry must not proceed through source resolution after preflight.
   assert.throws(()=>validateRecoveryRouting(workflow.replace(
