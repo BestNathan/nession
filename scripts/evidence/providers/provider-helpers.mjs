@@ -61,6 +61,11 @@ export function bindingEvidence(query, reader, binding, result) {
   if (!receiptSha) return null;
   const exact = receiptSha === targetSha;
   const receipt = summarizeReceipt(result.value);
+  const actionsRoot = '/repos/' + repo + '/actions/';
+  const locator = result.value?.source_endpoint;
+  const endpoint = typeof locator === 'string' && locator.startsWith(actionsRoot) &&
+    /^runs\/[1-9]\d*\/attempts\/[1-9]\d*$/.test(locator.slice(actionsRoot.length))
+    ? locator : '/repos/' + repo + '/issues/' + query.issue_number;
   const receiptDigest = crypto.createHash('sha256')
     .update(JSON.stringify(receipt ?? null)).digest('hex');
   // `authenticated: true` is only a summary bit; the proof names the exact
@@ -89,7 +94,7 @@ export function bindingEvidence(query, reader, binding, result) {
       kind: 'github.api',
       locator: {
         repository: repo,
-        endpoint: '/repos/' + repo + '/issues/' + query.issue_number,
+        endpoint,
       },
     },
     relation,
