@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5385,
+  "run_id": 49763869655,
+  "run_attempt": 1,
+  "target_sha": "c5bcdaf2431189750a99dbd2304a7259da82b447",
+  "plan_digest": "cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1",
+  "artifact_digest": "sha256:5e6d1cd0c2d250b0c32596079fe3c6d25e5e23a6b8828bd940c718250f60b861",
+  "ingest_run_id": 49765841621,
+  "ingest_attempt": 1,
+  "declaration_digest": "963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59",
+  "before_body_sha256": "4ed69e3d16df3446d19ec5d45329b3165030f41a9edbe8e08622c0949ab76994",
+  "body_sha256": "ef4ff84cfaaa9553042a48fbf002c992d31f3c5dda1745194876b0a31d8a6981",
+  "readback_body": "## Requirements: Web 侧栏密度与资源标题统一\n\n#5379 上线共享 staging 后，Owner 要求统一 Projects 和 Agents / locations 的标题结构，并减少侧栏控件的视觉体积。保留现有视角、搜索、滚动、折叠记忆和 Session 选择。\n\n### Success Criteria\n\n- [ ] SC-01 Projects 和 Agents / locations 用同一行布局，显示图标、名称与数量、现有操作、尾部展开箭头。操作与折叠可分别聚焦和触发，收起时仍可使用资源操作。支持键盘和触摸。\n- [ ] SC-02 收紧侧栏顶部、搜索与 Session 列表标题的纵向留白，减少辅助控件的视觉权重。在 1180/1024px 桌面与 390/375px 窄屏 Web 中，保持标题、搜索、筛选、Session 切换及抽屉焦点可用，避免横向溢出。\n\n**SC → scenario.** SC-01–02 属于 SCN-02。在精确 PR HEAD 上的 Chromium 侧栏 fixture 检查标题和操作顺序、可见区、独立展开、控件焦点与四个视口。用选定 E2E、相关 Web/设计 Gates 和主布局截图提供执行证据。\n\n### Interactive prototype\n\n- Decision: Not needed\n- Scenario: 在现有侧栏横向扫读两个资源标题，分别使用操作和展开。\n- Status: 以真实 Web 组件和 Chromium fixture 评审轻量样式调整。\n- Artifact: #5379 的交互原型记录原导航方案。\n\n### Knowledge Impact\n\n- Decision: Read\n- Related knowledge: Web Session-first navigation, reserved rail and explicit experience mode（web）\n- Reason: 复用三视角和独立折叠设计。统一控件排版与密度属于同一导航方案。\n- Owner and timing: Web owner 在实现和浏览器验证时对照。\n- Evidence: #5379、#5382 与其导航知识条目。\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n  SC-02:\n    when: pr\n    method: agent\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | - |\n| SC-02 | Pending | - |\n\n## E2E Verification\n\n### New\n\n- none: reuse the existing sidebar interaction spec\n\n### Regression\n\n- sidebar-session-views\n- sidebar-session-first\n- sidebar-navigation-rail\n- fixture-visual\n- fixture-visual-web-compact\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| fixture-visual | Regression | Pass | run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 14/14 (https://github.com/BestNathan/nession/actions/runs/49763869655) |\n| fixture-visual-web-compact | Regression | Pass | run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 2/2 (https://github.com/BestNathan/nession/actions/runs/49763869655) |\n| sidebar-navigation-rail | Regression | Pass | run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/49763869655) |\n| sidebar-session-first | Regression | Pass | run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 10/10 (https://github.com/BestNathan/nession/actions/runs/49763869655) |\n| sidebar-session-views | Regression | Pass | run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/49763869655) |\n\n## Product alignment\n\n- [x] Session 仍然是接续工作的入口，资源操作在列表下方保持次要视觉层级。\n- [x] 对照 Web 交互模型、SessionList 模式和共享设计令牌。\n\n---\n\n**Status:** Approved\n",
+  "patch_updated_at": "2026-12-16T09:37:58Z",
+  "readback_updated_at": "2026-12-16T09:37:58Z",
+  "rows": [
+    {
+      "id": "fixture-visual",
+      "result": "Pass",
+      "evidence": "run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 14/14 (https://github.com/BestNathan/nession/actions/runs/49763869655)"
+    },
+    {
+      "id": "fixture-visual-web-compact",
+      "result": "Pass",
+      "evidence": "run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 2/2 (https://github.com/BestNathan/nession/actions/runs/49763869655)"
+    },
+    {
+      "id": "sidebar-navigation-rail",
+      "result": "Pass",
+      "evidence": "run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/49763869655)"
+    },
+    {
+      "id": "sidebar-session-first",
+      "result": "Pass",
+      "evidence": "run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 10/10 (https://github.com/BestNathan/nession/actions/runs/49763869655)"
+    },
+    {
+      "id": "sidebar-session-views",
+      "result": "Pass",
+      "evidence": "run 49763869655/1, SHA c5bcdaf2431189750a99dbd2304a7259da82b447, contract 963905215f30e60fac18e3e618d6a32207e65568a178d99ddd47483715c36d59, plan cc2107af3d0734210eb3262d0ad12e56c8ea09bfc4ad9efe96a658f6478bdfc1, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/49763869655)"
+    }
+  ]
+}
