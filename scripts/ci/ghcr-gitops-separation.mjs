@@ -34,12 +34,12 @@ export function checkSources(f) {
   assert.doesNotMatch(writer,/TARGET_IMAGE="crpi-|ACR image .*unavailable/);
   assert.match(writer,/for img in server agent ui mcp; do/);
   assert.match(writer,/DEPLOY_SOURCE_SHA/);
-  for(const text of [identity,convergence,get(FILES[5]),get(FILES[6])]){
+  for(const text of [identity,get(FILES[5]),get(FILES[6])]){
     assert.match(text,/deploy-staging-ghcr\.yml/);
     assert.doesNotMatch(text,/deploy-staging-acr\.yml|Deploy \/ Staging ACR/);
   }
+  assert.doesNotMatch(convergence,/deploy-staging-acr\.yml|Deploy \/ Staging ACR|^  converge:\s*$/m);
   assert.match(identity,/sources=\(release-staging\.yml\)/);
-  assert.match(convergence,/Deploy \/ Staging GHCR/);
 }
 function selfTest(){
   const baseline=new Map(FILES.map(p=>[p,fs.readFileSync(path.join(ROOT,p),'utf8')]));
@@ -52,7 +52,7 @@ function selfTest(){
     [FILES[1],s=>s+'\n  deploy-staging-gitops:\n'],
     [FILES[1],s=>s.replace('image: [server, agent, mcp, ui]','image: [server, agent, ui]')],
     [FILES[2],s=>s.replace('deploy-staging-ghcr.yml','deploy-staging-acr.yml')],
-    [FILES[3],s=>s.replace('Deploy / Staging GHCR','Deploy / Staging ACR')],
+    [FILES[3],s=>s+'\n  converge:\n'],
     [FILES[4],s=>s.replace('TARGET_IMAGE="${SOURCE_IMAGE}"','TARGET_IMAGE="crpi-mirror/nession"')],
     [FILES[4],s=>s.replace('for img in server agent ui mcp; do','for img in server agent ui; do')],
     [FILES[5],s=>s.replace('deploy-staging-ghcr.yml','deploy-staging-acr.yml')],

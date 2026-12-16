@@ -72,9 +72,56 @@ function inspect(source,{quiet=false}={}) {
   assert.ok(Array.isArray(jobs.scope.steps),'scope steps missing');
   assert.equal(jobs.scope.steps.filter(step=>step.name===unifiedMarker).length,1,
     'missing unified Quality pipeline marker');
+  // #5370: Prevent self-green candidate workflows and untrusted Main-pin bypass.
+  const pinStep=jobs.scope.steps.find(step=>step.name==='Pin protected Main policy for the Quality run');
+  assert.ok(pinStep && typeof pinStep.run==='string' && pinStep.run.includes('git/ref/heads/main') &&
+    pinStep.run.includes('compare/$policy...main'),
+  'scope must pin protected Main policy revision');
+  const trustedCheckout=jobs.scope.steps.find(step=>step.uses?.startsWith('actions/checkout@') &&
+    step.with?.path==='trusted');
+  assert.equal(trustedCheckout?.with?.ref,'${{ steps.policy.outputs.sha }}',
+    'scope must checkout pinned protected Main policy into trusted/');
+  assert.ok(jobs.scope.steps.some(step=>typeof step.run==='string' &&
+    step.run.includes('node scripts/ci/quality-plan.mjs')),
+  'scope must invoke trusted quality-plan.mjs');
+
   assert.ok(!Object.hasOwn(jobs,'native-macos-check'),'retired standalone native executor present');
   assert.deepEqual([...jobs['atomic-receipts'].needs].sort(),['gate','scope'],
     'atomic receipts must depend only on the planned Gate matrix');
+  const receiptCheckout=jobs['atomic-receipts'].steps.find(step=>step.uses?.startsWith('actions/checkout@'));
+  assert.equal(receiptCheckout?.with?.ref,'${{ needs.scope.outputs.policy }}',
+    'atomic-receipts must checkout pinned protected Main policy');
+  const receiptStep=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate planned Gate jobs');
+  assert.ok(receiptStep && typeof receiptStep.run==='string' &&
+    receiptStep.run.includes('node scripts/ci/quality-atomic-receipts.mjs verify-matrix'),
+  'atomic-receipts must invoke quality-atomic-receipts.mjs verify-matrix');
+  for (const [envKey,expectedExpr] of [
+    ['QUALITY_PLAN_DIGEST','${{ needs.scope.outputs.receipt_digest }}'],
+    ['QUALITY_HEAD','${{ needs.scope.outputs.head }}'],
+    ['QUALITY_BASE','${{ needs.scope.outputs.base }}'],
+    ['QUALITY_POLICY_SHA','${{ needs.scope.outputs.policy }}'],
+  ]) {
+    assert.equal(receiptStep.env?.[envKey],expectedExpr,
+      'atomic-receipts missing exact-SHA binding '+envKey);
+  }
+  // Required status contexts rust-check and web-check must fail closed on
+  // scope/atomic-receipts failure and cannot turn self-green.
+  assert.deepEqual([...jobs['rust-check'].needs].sort(),['atomic-receipts','scope'],
+    'rust-check must depend on scope and atomic-receipts');
+  const rustConfirm=jobs['rust-check'].steps.find(step=>step.name===compatibilitySteps['rust-check']);
+  assert.ok(rustConfirm && typeof rustConfirm.run==='string' &&
+    rustConfirm.run.includes('test "$SCOPE/$RECEIPTS" = success/success') &&
+    rustConfirm.env?.SCOPE==='${{ needs.scope.result }}' &&
+    rustConfirm.env?.RECEIPTS==='${{ needs.atomic-receipts.result }}',
+  'rust-check must fail closed on scope or atomic-receipts failure');
+  assert.deepEqual([...jobs['web-check'].needs].sort(),
+    ['atomic-receipts','instruction-check','rust-check','scope','tooling-check','web-tests','workflow-check'],
+    'web-check must aggregate scope, atomic-receipts, and all family jobs');
+  const webEnforce=jobs['web-check'].steps.find(step=>step.name==='Enforce applicable Quality results at the stable check name');
+  assert.ok(webEnforce && typeof webEnforce.run==='string' &&
+    webEnforce.run.includes('assert.equal(needs.scope.result,"success"') &&
+    webEnforce.run.includes('assert.equal(needs["atomic-receipts"].result,"success"'),
+  'web-check must fail closed on scope or atomic-receipts failure');
   for (const [job,step] of Object.entries(compatibilitySteps)) {
     assert.ok(jobs[job],'missing compatibility projection '+job);
     assert.equal(jobs[job].steps.filter(item=>item.name===step).length,1,job+' confirmation step');
@@ -172,6 +219,21 @@ const mutations=[
   ['missing artifact transport', text=>text.replace(
     '- name: Publish the WS runtime baseline artifact','- name: Publish nothing'),
   /missing artifact transport/],
+  ['self-green rust-check', text=>text.replace(
+    'run: test "$SCOPE/$RECEIPTS" = success/success','run: echo ok'),
+  /rust-check must fail closed on scope or atomic-receipts failure/],
+  ['self-green web-check', text=>text.replace(
+    'assert.equal(needs["atomic-receipts"].result,"success","Gate receipts failed");','// bypassed'),
+  /web-check must fail closed on scope or atomic-receipts failure/],
+  ['untrusted scope checkout', text=>text.replace(
+    'ref: ${{ steps.policy.outputs.sha }}','ref: ${{ github.event.pull_request.head.sha }}'),
+  /scope must checkout pinned protected Main policy into trusted/],
+  ['bypassed atomic-receipts verifier', text=>text.replace(
+    'node scripts/ci/quality-atomic-receipts.mjs verify-matrix','echo bypassed'),
+  /atomic-receipts must invoke quality-atomic-receipts\.mjs verify-matrix/],
+  ['unbound atomic-receipts head SHA', text=>text.replace(
+    'QUALITY_HEAD: ${{ needs.scope.outputs.head }}','QUALITY_HEAD: stale'),
+  /atomic-receipts missing exact-SHA binding QUALITY_HEAD/],
 ];
 for (const [label,mutate,pattern] of mutations) {
   const mutated=mutate(source);

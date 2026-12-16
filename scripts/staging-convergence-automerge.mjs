@@ -247,29 +247,31 @@ export function armNativeAutoMerge({repo,prNumber,base,headSha}) {
 // A workflow-global Convergence lock can cancel ordinary pull_request_target
 // classifiers before they write the required status, stranding green PRs.
 // The controller still needs one global lock, but classification must be
-// independently schedulable.
+// #5370: Legacy `converge` controller is retired from release-staging-convergence.yml.
+// The PR classifier must never sit behind a workflow-global concurrency lock.
 export function qualifierConcurrencyIsolated(workflow) {
   if (typeof workflow !== 'string') return false;
   const jobs=workflow.match(/^jobs:\s*$/m);
   if (!jobs || /^concurrency:\s*$/m.test(workflow.slice(0,jobs.index))) return false;
-  const converge=workflow.split(/^  converge:\s*$/m);
-  if (converge.length !== 2) return false;
-  const job=converge[1].split(/^  [a-z][a-z0-9_-]*:\s*$/m)[0];
-  return /^    concurrency:\s*\n      group: release-staging-convergence\s*\n      cancel-in-progress: false\s*$/m.test(job);
+  if (/^  converge:\s*$/m.test(workflow)) {
+    const converge=workflow.split(/^  converge:\s*$/m);
+    if (converge.length !== 2) return false;
+    const job=converge[1].split(/^  [a-z][a-z0-9_-]*:\s*$/m)[0];
+    return /^    concurrency:\s*\n      group: release-staging-convergence\s*\n      cancel-in-progress: false\s*$/m.test(job);
+  }
+  return /^  classify_pr:\s*$/m.test(workflow);
 }
 
 function selfTest(){
   const workflowPath=new URL('../.github/workflows/release-staging-convergence.yml',import.meta.url);
   const current=fs.readFileSync(workflowPath,'utf8');
   assert.equal(qualifierConcurrencyIsolated(current),true,
-    'required PR classifier must not share controller workflow-global queue');
+    'required PR classifier must not share a workflow-global concurrency lock');
+  assert.equal(/^  converge:\s*$/m.test(current),false,
+    'retired legacy Staging Convergence controller must not return');
   assert.equal(qualifierConcurrencyIsolated(current.replace(/^jobs:\s*$/m,
     'concurrency:\n  group: release-staging-convergence\n  cancel-in-progress: false\n\njobs:')),false,
-    'reintroducing a workflow-global lock must strand qualification tests');
-  assert.equal(qualifierConcurrencyIsolated(current.replace(
-    '      group: release-staging-convergence',
-    '      group: convergence-accidentally-unlocked')),false,
-    'controller must retain its canonical serialized writer lock');
+    'reintroducing a workflow-global lock must fail qualification isolation');
 
   const checks={enforcement_level:'everyone',
     contexts:[QUALIFICATION_CONTEXT]};
