@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "07fa985274bc196a7634e44b3b0903aa141efdfefd09bcda35d389c29933b1cc",
+  "run_id": 49712807660,
+  "run_attempt": 1,
+  "issue": 5312,
+  "criterion": "SC-08",
+  "criterion_text": ": Actual owner replay produces verified metrics branch write/readback and public Pages/SVG evidence with source links; observe a real scheduled run and report scheduling gaps separately. Capture run IDs, commit SHA, receipt and before/after freshness; no claim of success based only on local fixtures.",
+  "stage": "post-merge",
+  "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "contract_sha256": "9b358b863144bea3934d5179fd213b60cd265b6f61faab62a4e758f2c55add7d",
+  "case_revision": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "case_tree_sha": "73bb71839ba22b66c29eb18ce524413914fd5336",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T03:50:20.214Z",
+  "finished_at": "2026-12-16T03:50:26.283Z",
+  "duration_ms": 6069,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Public readback is temporarily unavailable: public read temporarily unavailable (HTTP 403)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target scripts/metrics-replay-source.mjs re-ran owner/exact-SHA/actor/attempt/trigger/fallback authorization fixtures and passed"
+        }
+      ],
+      "duration_ms": 156,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49712807660,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "d8c515a72091bea80b9e8fbf0f06e6ba19a18ce1",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+        "stage": "post-merge",
+        "issue": 5312,
+        "criterion": "SC-08",
+        "job_id": 153137183263,
+        "step_number": 5
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49712807660",
+    "record_path": "runs/2026-12-16/49712807660-1/5312/SC-08.json",
+    "source_result_sha256": "af1631cb1ff29db9e7f233f2b9d74d196e5129d7ccedb63c9d99106e575bf91a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49712807660-1",
+    "sha256": "af1631cb1ff29db9e7f233f2b9d74d196e5129d7ccedb63c9d99106e575bf91a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49712807660",
+    "durability": "time-limited; object archival not configured"
+  }
+}
