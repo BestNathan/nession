@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2147,
+    "entries": 2148,
     "references": 1340,
     "unresolved": 0
   },
@@ -9752,6 +9752,11 @@
     },
     {
       "file": "web/src/capabilities/agy/__tests__/AgyWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/agy/__tests__/integration/AgyWorkspaceAccounts.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

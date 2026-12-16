@@ -11,11 +11,13 @@ import {
 } from '@/app/fixture/fixtureData';
 import { mapDomainState } from '@/product/session/model/domainState';
 import type { CapabilityId } from '@/product/capability';
+import { agyApi } from '@/capabilities/agy';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { imagesApi } from '@/capabilities/images';
+import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
 import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
@@ -76,6 +78,8 @@ export function FixtureWorkspace() {
   const gitScenario = new URLSearchParams(search).get('git');
   const [gitSessionId, setGitSessionId] = useState(FIXTURE_SELECTED_ID);
   const gitSessionIdRef = useRef(FIXTURE_SELECTED_ID);
+  const agyStaleRace = capability === 'agy' && fixtureAgyScenario(search) === 'stale-race';
+  const agySessionId = useFixtureAgySessionControl(agyStaleRace, FIXTURE_SELECTED_ID);
   const fileOps = new URLSearchParams(search).get('files') === 'unavailable' ? null : fixtureOps;
   const capabilitySurfacesReady = useFixtureCapabilitySurfaces(search, capability);
   // #2803: the Agent capability's two-Agent same-name process scenario. The
@@ -114,9 +118,12 @@ export function FixtureWorkspace() {
     };
   }, [gitSessionScenario]);
   const sessions = agentProcessScenario ? FIXTURE_AGENT_PROCESS_SESSIONS : FIXTURE_SESSIONS;
+  const agyOffline = capability === 'agy' && fixtureAgyScenario(search) === 'offline';
   const agents = agentProcessScenario
     ? fixtureAgentProcessesAgents(agentProcessScenario)
-    : FIXTURE_AGENTS;
+    : agyOffline
+      ? FIXTURE_AGENTS.map((a) => (a.agent_id === 'devbox-01' ? { ...a, status: 'offline' as const } : a))
+      : FIXTURE_AGENTS;
   // The controlled metadata routes (#2970, #3319) move between two Sessions on
   // the same Agent through the same in-place selection store; the capability
   // view observes a changed Session without remounting.
@@ -129,11 +136,13 @@ export function FixtureWorkspace() {
   );
   const selectedId = agentProcessScenario
     ? agentProcessSessionId
-    : gitSessionScenario
-      ? gitSessionId
-      : metadataControlled
-        ? ownershipSessionId
-        : FIXTURE_SELECTED_ID;
+    : agyStaleRace
+      ? agySessionId
+      : gitSessionScenario
+        ? gitSessionId
+        : metadataControlled
+          ? ownershipSessionId
+          : FIXTURE_SELECTED_ID;
   const selectedSession = noSession
     ? null
     : (sessions.find((s) => s.session_id === selectedId) ?? null);
@@ -196,6 +205,9 @@ export function FixtureWorkspace() {
  */
 function openedCapability(search: string): CapabilityId {
   const requested = new URLSearchParams(search).get('capability');
+  if (requested === 'agy') {
+    return 'agy';
+  }
   if (requested === 'git') {
     return 'git';
   }
@@ -256,6 +268,10 @@ function installWorkspacesSurface(): () => void {
  * the capability, but Claude Code's *Workspace* is what draws a transcript, and
  * `#/fixture/workspace?capability=claude-code` is how a spec gets there.
  */
+function installAgySurface(search: string): () => void {
+  return agyApi.install(fixtureAgySurface(search));
+}
+
 function installImagesSurface(search: string): () => void {
   return imagesApi.install(fixtureImagesSurface(search));
 }
@@ -332,12 +348,14 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
     search,
     installImagesSurface,
   );
+  const agyReady = useFixtureSurface(capability === 'agy', search, installAgySurface);
   const workspacesReady = useFixtureSurface(
     capability === 'sandbox',
     search,
     installWorkspacesSurface,
   );
   return [
+    agyReady,
     gitReady,
     githubReady,
     conversationReady,
