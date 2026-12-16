@@ -46,11 +46,16 @@ root-owned browser validated here instead of extracting to a mutable
 alternate path. Run the named Rust lifecycle test with
 `NESSION_CHROME_FIXTURE_EXECUTABLE` set to the verified path. Keep the
 fixture's ordinary developer mode separate from runner provisioning.
-The fixture must report exactly one executed test, both renderer
-observations, and bounded teardown. The workflow attests these results
-against its exact source SHA and Run/Attempt through the existing CI
-evidence architecture. An ordinary green check without the fixture
-execution remains insufficient for SC-02 and SC-04.
+The trusted job must attest the exact head, Run/Attempt, job and step,
+runner OS and architecture, browser digest, one executed test, both
+renderer observations, and bounded teardown. Its source/type receipt
+must bind the immutable evidence bytes and the assertion that ran.
+SC-02 requires the independent browser and profile lifecycle assertions.
+SC-04 requires the observed renderer namespace and seccomp assertions.
+The provider must reject a missing, ignored, or skipped fixture, a zero
+test count, and a receipt from another head. Workflow status and fixture
+source cannot qualify those assertions on their own. Use the established
+read-only evidence registry and the existing agent-method updater.
 
 ## Owner decision before activation
 
