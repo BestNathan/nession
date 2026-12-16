@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "998d774d2fa03fd088c0f0e26d2dcfac0ecca482",
+  "run_id": 49777815268,
+  "run_attempt": 1,
+  "plan_digest": "b81ccdb57e5af913206f319156b303b2ff226ba633a7ea0c32dd7df7cd316a08",
+  "artifact_digest": "sha256:7f58403c21df673572a0ec8243c29bfcdd825c2809e2702be0409e09426e9497",
+  "results": [
+    {
+      "id": "agent-process-discovery",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 79
+    }
+  ]
+}
