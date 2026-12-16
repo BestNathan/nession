@@ -1653,3 +1653,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the December 16 separation of protected integration, Issue acceptance and on-demand deployment
 - Source: https://github.com/BestNathan/nession/issues/5383
+
+## 2026-12-16T18:00:34Z | update | Web Session-first navigation, reserved rail and explicit experience mode
+- Path: topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md
+- Topic: web
+- Categories: web, navigation, sidebar, interaction, ownership, responsive
+- Reason: Record on-demand search, icon view and filter controls, compact Session rows and the shared Projects and Agents header
+- Source: https://github.com/BestNathan/nession/issues/5406
