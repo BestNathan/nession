@@ -73,7 +73,8 @@ function buildNextReleaseTarball(workRoot, currentVersion) {
   // copy-on-write clone of the prebuilt runtime target so unchanged external
   // dependencies stay Fresh instead of rebuilding from scratch inside a Case.
   // The clone never shares inodes with the checkout target, and the build
-  // profile (env + CARGO_PROFILE_CONFIGS) matches the workflow setup build.
+  // profile (env + CARGO_PROFILE_CONFIGS, including empty RUSTFLAGS) matches
+  // the workflow setup build so unchanged external dependencies stay Fresh.
   if (process.platform === 'darwin') {
     const sourceDebug = path.join(root, 'target', 'debug');
     const seededDebug = path.join(targetDir, 'debug');
@@ -87,6 +88,9 @@ function buildNextReleaseTarball(workRoot, currentVersion) {
 
   const buildEnv = {
     ...process.env,
+    // The workflow target is built without RUSTFLAGS; Cargo includes it in
+    // fingerprints, so an inherited flag would force a full dependency rebuild.
+    RUSTFLAGS: '',
     RUSTC_WRAPPER: '',
     CARGO_INCREMENTAL: '0',
     CARGO_PROFILE_DEV_DEBUG: '0',
