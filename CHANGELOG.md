@@ -1639,3 +1639,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the native hs-mac benchmark retirement and the independent official ACR replication paths
 - Source: https://github.com/BestNathan/nession/pull/5415
+
+## 2026-12-16T17:10:26Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Align proof timing and independent protected integration with the accepted single-trunk guidance
+- Source: https://github.com/BestNathan/nession/issues/5383
+
+## 2026-12-16T17:10:26Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the December 16 separation of protected integration, Issue acceptance and on-demand deployment
+- Source: https://github.com/BestNathan/nession/issues/5383
