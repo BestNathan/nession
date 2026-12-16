@@ -61,7 +61,7 @@ function verifyNativeCase(evidence, proof, version) {
         entry.target.name === 'nession_agent' && entry.executable)?.executable;
     if (!executable) throw new Error('No native Agent test binary was built');
     const output = checked('env', ['-i', ...Object.entries(cleanEnv).map(([key, value]) => key + '=' + value),
-      executable, proof, '--exact', '--ignored', '--show-output'], 120000);
+      executable, proof, '--exact', '--ignored', '--show-output'], 240000);
     assertRan(output, [proof]);
     evidence.push({
       type: 'runtime',

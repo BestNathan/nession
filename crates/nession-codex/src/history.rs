@@ -66,8 +66,12 @@ struct Rollout {
     header_bytes: usize,
 }
 
+fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key)?.as_str()
+}
+
 fn timestamp(value: &Value) -> Option<DateTime<Utc>> {
-    value.as_str()?.parse().ok()
+    field(value, "timestamp")?.parse().ok()
 }
 
 fn record(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> Result<Option<Value>, Refusal> {
@@ -108,8 +112,8 @@ fn rollout(
     let mut records = BufReader::new(file);
     let mut line = Vec::new();
     let header = record(&mut records, &mut line)?.ok_or(Refusal::BackendError)?;
-    let meta = &header["payload"];
-    if header["type"] != "session_meta" || meta["id"] != id {
+    let meta = header.get("payload").ok_or(Refusal::BackendError)?;
+    if field(&header, "type") != Some("session_meta") || field(meta, "id") != Some(id) {
         return Err(Refusal::BackendError);
     }
     Ok(Rollout {
@@ -119,11 +123,10 @@ fn rollout(
                 provider_conversation_id: id.into(),
             },
             title: None,
-            cwd: meta["cwd"]
-                .as_str()
+            cwd: field(meta, "cwd")
                 .filter(|cwd| cwd.len() <= 4096)
                 .map(str::to_owned),
-            created_at: timestamp(&meta["timestamp"]),
+            created_at: timestamp(meta),
             last_activity_at: metadata.modified().ok().map(DateTime::<Utc>::from),
             last_message_preview: None,
             activity: Activity::Unknown,
@@ -255,22 +258,23 @@ pub(crate) fn conversations(root: &Path, scope: &HistoryScope) -> Result<History
 }
 
 fn response_item(payload: &Value) -> Option<(MessageKind, Vec<MessageBlock>)> {
-    let native_kind = payload["type"].as_str()?;
+    let native_kind = field(payload, "type")?;
     match native_kind {
         "message" => {
-            let kind = match payload["role"].as_str()? {
+            let kind = match field(payload, "role")? {
                 "user" => MessageKind::User,
                 "assistant" => MessageKind::Assistant,
                 "system" | "developer" => return None,
                 _ => MessageKind::Unknown,
             };
-            let blocks = payload["content"]
+            let blocks = payload
+                .get("content")?
                 .as_array()?
                 .iter()
-                .map(|content| match content["text"].as_str() {
+                .map(|content| match field(content, "text") {
                     Some(text) => MessageBlock::Text { text: text.into() },
                     None => MessageBlock::Unknown {
-                        native_kind: content["type"].as_str().unwrap_or("unknown").into(),
+                        native_kind: field(content, "type").unwrap_or("unknown").into(),
                     },
                 })
                 .collect();
@@ -279,15 +283,15 @@ fn response_item(payload: &Value) -> Option<(MessageKind, Vec<MessageBlock>)> {
         "function_call" | "custom_tool_call" => Some((
             MessageKind::Tool,
             vec![MessageBlock::ToolCall {
-                name: payload["name"].as_str()?.into(),
-                native_reference: payload["call_id"].as_str().map(str::to_owned),
+                name: field(payload, "name")?.into(),
+                native_reference: field(payload, "call_id").map(str::to_owned),
             }],
         )),
         "function_call_output" | "custom_tool_call_output" => Some((
             MessageKind::Tool,
             vec![MessageBlock::ToolResult {
-                text: payload["output"].as_str().map(str::to_owned),
-                native_reference: payload["call_id"].as_str().map(str::to_owned),
+                text: field(payload, "output").map(str::to_owned),
+                native_reference: field(payload, "call_id").map(str::to_owned),
             }],
         )),
         _ => Some((
@@ -333,13 +337,17 @@ pub(crate) fn messages(
             completeness = Completeness::Partial;
             break;
         }
-        let payload = &row["payload"];
-        match row["type"].as_str() {
-            Some("event_msg") if payload["type"] == "task_started" => {
-                turn_id = payload["turn_id"].as_str().map(str::to_owned);
+        let Some(payload) = row.get("payload") else {
+            completeness = Completeness::Partial;
+            continue;
+        };
+        match field(&row, "type") {
+            Some("event_msg") if field(payload, "type") == Some("task_started") => {
+                turn_id = field(payload, "turn_id").map(str::to_owned);
             }
             Some("event_msg")
-                if payload["type"] == "task_complete" || payload["type"] == "turn_aborted" =>
+                if field(payload, "type") == Some("task_complete")
+                    || field(payload, "type") == Some("turn_aborted") =>
             {
                 turn_id = None;
             }
@@ -348,10 +356,10 @@ pub(crate) fn messages(
                     items.push(MessageRecord {
                         message_id: format!("{id}:{position}"),
                         kind,
-                        created_at: timestamp(&row["timestamp"]),
+                        created_at: timestamp(&row),
                         blocks,
                         native_turn_ref: turn_id.clone(),
-                        native_item_ref: payload["id"].as_str().map(str::to_owned),
+                        native_item_ref: field(payload, "id").map(str::to_owned),
                     });
                 }
             }
