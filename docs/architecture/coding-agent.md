@@ -60,8 +60,11 @@ exact conversation to the adapter, which checks launch-context compatibility.
 
 Codex launches through the managed native tmux Session. At enter, the Agent
 uses the environment inherited by a new window to resolve PATH, HOME and
-CODEX_HOME. Both the Remote TUI and its private App Server inherit that
-environment and share native Threads and Turns. Managed Sandbox launch
+CODEX_HOME. Codex registers independently of the installed CLI. Enter invokes
+the resolved executable directly without a product version pin, a version or
+capability probe, or a cached startup availability decision. Both the Remote
+TUI and its private App Server inherit the launch environment and share native
+Threads and Turns. Managed Sandbox launch
 requires a proven equivalent execution and storage boundary. The Agent
 refuses it with the current integration.
 
@@ -92,7 +95,13 @@ Session exits. Transcript contents remain in Codex storage. Inventory uses rollo
 as observed activity time and reports unknown runtime activity. Message reads
 preserve the rollout order and native identifiers where recorded. Incomplete
 or unsupported records may reduce completeness. The common service binds
-bounded page cursors to the query and the adapter snapshot generation.
+bounded page cursors to the query and the adapter snapshot generation. The
+[adapter's capacity guards](../../crates/nession-codex/src/provider.rs) bound
+concurrent managed runtimes and history reads. The
+[rollout reader](../../crates/nession-codex/src/history.rs) bounds directory
+walking, record size, and total message work. Exhausting capacity refuses the
+affected operation. A read that reaches its transcript budget reports partial
+completeness.
 
 [#5094](https://github.com/BestNathan/nession/issues/5094) owns native
 acceptance and evidence for this integration.

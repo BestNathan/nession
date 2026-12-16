@@ -29,6 +29,11 @@ terminal and `nession_agent_session_input` provides explicit raw input.
 
 ## Codex
 
+Enter resolves the CLI from the addressed Session at the time of the call.
+The provider has no supported-version list or startup version check. A
+missing executable fails enter while existing authorized history remains
+readable.
+
 Discovery can report a manually started TUI as running with unknown activity
 and unbound conversation. Use the terminal to control that TUI when native
 control is unavailable. A managed TUI and its private App Server share the
