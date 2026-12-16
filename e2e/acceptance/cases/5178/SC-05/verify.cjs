@@ -245,7 +245,7 @@ async function verify() {
       assert.equal(proc.status, 0, proc.stderr);
       return proc.stdout.trim();
     };
-    tmux('new-session', '-d', '-s', 'sc05-fixture', "printf 'sc05-sentinel\\n'; exec sleep 300");
+    tmux('new-session', '-d', '-s', 'sc05-fixture', "printf 'sc05-sentinel\\n'; exec sleep 1800");
     const panePid = tmux('display-message', '-p', '-t', 'sc05-fixture', '#{pane_pid}');
 
     // Phase 1: Published 1.4.2 managed Agent must fail closed (lacks manager maintenance capability).
