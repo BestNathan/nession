@@ -59,12 +59,13 @@ fn make_executable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// A fake old Current CLI: supports `install`, reports v1.0.1, does NOT
-/// advertise the upgrade contract. Any unexpected mutation fails the fixture.
-fn write_fake_old_cli(dir: &Path) -> Result<()> {
+/// A fake V2-capable Current CLI: reports v1.0.1 and advertises the V2 handoff
+/// contract floor. Any unexpected mutation fails the fixture.
+fn write_fake_v2_cli(dir: &Path) -> Result<()> {
     let script = "#!/bin/sh\n\
         case \"$1\" in\n\
-        \x20 --upgrade-contract) exit 2 ;;\n\
+        \x20 --install-handoff-contract) echo \"nession-install-handoff-v2 1.0.1 journal=1,2,3,4,5 result=1\" ;;\n\
+        \x20 --upgrade-contract) echo \"nession-upgrade-v1 1.0.1\" ;;\n\
         \x20 --version) echo \"nession 1.0.1\" ;;\n\
         \x20 install|update) echo \"legacy mutation was called\" >&2; exit 77 ;;\n\
         \x20 *) exit 2 ;;\n\
@@ -72,6 +73,32 @@ fn write_fake_old_cli(dir: &Path) -> Result<()> {
     for name in ["nession", "nession-agent", "nession-server"] {
         let path = dir.join(name);
         fs::write(&path, script).with_context(|| format!("write {}", path.display()))?;
+        make_executable(&path)?;
+    }
+    Ok(())
+}
+
+/// A fake pre-v2 Current CLI (either v1-token-only or no-token): lacks
+/// `nession-install-handoff-v2`. Any unexpected mutation fails the fixture.
+fn write_fake_pre_v2_cli(dir: &Path, v1_token: bool) -> Result<()> {
+    let upgrade_branch = if v1_token {
+        "echo \"nession-upgrade-v1 1.0.1\""
+    } else {
+        "exit 2"
+    };
+    let script = format!(
+        "#!/bin/sh\n\
+        case \"$1\" in\n\
+        \x20 --upgrade-contract) {upgrade_branch} ;;\n\
+        \x20 --install-handoff-contract) exit 2 ;;\n\
+        \x20 --version) echo \"nession 1.0.1\" ;;\n\
+        \x20 install|update) echo \"legacy mutation was called\" >&2; exit 77 ;;\n\
+        \x20 *) exit 2 ;;\n\
+        esac\n"
+    );
+    for name in ["nession", "nession-agent", "nession-server"] {
+        let path = dir.join(name);
+        fs::write(&path, &script).with_context(|| format!("write {}", path.display()))?;
         make_executable(&path)?;
     }
     Ok(())
@@ -147,7 +174,7 @@ fn bridge_fixture() -> Result<Bridge> {
     for dir in [&home, &install_dir, &runtime] {
         fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
-    write_fake_old_cli(&install_dir)?;
+    write_fake_v2_cli(&install_dir)?;
     write_agent_only_home(&home)?;
     Ok(Bridge {
         _root: root,
@@ -458,6 +485,63 @@ fn explicit_same_version_is_a_no_op_with_an_unresolved_record() -> Result<()> {
     );
     assert_eq!(fs::read_to_string(&record)?, "unresolved record");
     assert!(!bridge.home.join("versions").exists());
+    Ok(())
+}
+
+#[test]
+fn pre_v2_no_token_current_is_refused_without_mutation() -> Result<()> {
+    assert_pre_v2_refused_without_mutation(false)
+}
+
+#[test]
+fn pre_v2_v1_token_only_current_is_refused_without_mutation() -> Result<()> {
+    assert_pre_v2_refused_without_mutation(true)
+}
+
+fn assert_pre_v2_refused_without_mutation(v1_token: bool) -> Result<()> {
+    let bridge = bridge_fixture()?;
+    write_fake_pre_v2_cli(&bridge.install_dir, v1_token)?;
+    let old_cli_digest = sha256_file(&bridge.install_dir.join("nession"))?;
+    let old_config_digest = sha256_file(&bridge.home.join("agent-config.toml"))?;
+    let old_identity_digest = sha256_file(&bridge.home.join("agent/identity"))?;
+    let old_token_digest = sha256_file(&bridge.home.join("agent-config.token"))?;
+    let (server, release_base) = serve_target(&bridge)?;
+    let output = run_installer(&bridge, &release_base, &[])?;
+    let text = joined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("predates the supported nession-install-handoff-v2 upgrade floor"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("legacy mutation was called"),
+        "legacy CLI must never be invoked for mutation: {text}"
+    );
+    assert_eq!(
+        text.matches("nession-install-result-v1 outcome=unchanged result=failed")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(
+        sha256_file(&bridge.install_dir.join("nession"))?,
+        old_cli_digest
+    );
+    assert_eq!(
+        sha256_file(&bridge.home.join("agent-config.toml"))?,
+        old_config_digest
+    );
+    assert_eq!(
+        sha256_file(&bridge.home.join("agent/identity"))?,
+        old_identity_digest
+    );
+    assert_eq!(
+        sha256_file(&bridge.home.join("agent-config.token"))?,
+        old_token_digest
+    );
+    assert!(!bridge.home.join("versions").exists());
+    assert!(!bridge.home.join(".install-transaction.json").exists());
+    drop(server);
     Ok(())
 }
 

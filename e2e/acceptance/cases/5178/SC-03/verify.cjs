@@ -3,15 +3,13 @@
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const {
-  assert, fs, path, root, targetSha, mkdirPrivate, freePort, waitFor,
-  readIdentity, sha256File, downloadOfficialRelease, realBinaryPath,
-  makeRealReleaseTarball, startInstallerFixture, runBinary, spawnBinary, BINARIES,
+  assert, fs, path, root, targetSha, mkdirPrivate, sha256File,
+  realBinaryPath, makeRealReleaseTarball, startInstallerFixture,
+  runBinary, BINARIES,
 } = require('../../../shared/release-hardening-cases.cjs');
-const { reap } = require('../../../shared/persistent-daemon-cases.cjs');
 const {
   createRunRoot, removeRunRoot, sanitizedEnv,
 } = require('../../../../runner/runtime/test-runtime.js');
-const { waitForTcp } = require('../../../../runner/runtime/full-stack.js');
 
 const exec = promisify(execFile);
 const binaries = dir => BINARIES.map(name => sha256File(path.join(dir, name)));
@@ -41,16 +39,36 @@ async function bootstrap(env, dir, version, mirror) {
   }
 }
 
-async function checkPublished(oldVersion, majorContract, candidate, good, corrupt) {
+function writePreV2Fixture(dir, oldVersion, majorContract) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const upgradeBranch = majorContract === 'v1'
+    ? `echo "nession-upgrade-v1 ${oldVersion}"`
+    : 'exit 2';
+  const script = [
+    '#!/bin/sh',
+    'case "$1" in',
+    `  --upgrade-contract) ${upgradeBranch} ;;`,
+    '  --install-handoff-contract) exit 2 ;;',
+    `  --version) echo "nession ${oldVersion}" ;;`,
+    '  install|update) echo "legacy mutation was called" >&2; exit 77 ;;',
+    '  *) exit 2 ;;',
+    'esac',
+  ].join('\n') + '\n';
+  for (const name of BINARIES) {
+    const target = path.join(dir, name);
+    fs.writeFileSync(target, script, { mode: 0o700 });
+  }
+}
+
+async function checkPreV2Refusal(oldVersion, majorContract, candidate, good, corrupt) {
   const fixture = createRunRoot('n5178');
-  const children = [];
   try {
     const dir = path.join(fixture.root, 'bin');
     const home = mkdirPrivate(path.join(fixture.home, '.nession'));
     const env = sanitizedEnv(fixture.root, fixture.tmuxSocket, {
       NESSION_INSTALL_DIR: dir, NESSION_NO_UPDATE_CHECK: '1',
     });
-    downloadOfficialRelease(oldVersion, dir, { env, timeout: 120_000 });
+    writePreV2Fixture(dir, oldVersion, majorContract);
     const old = path.join(dir, 'nession');
     assert.equal(runBinary(old, ['--version'], env).stdout.trim(), 'nession ' + oldVersion);
     const oldContract = runBinary(old, ['--upgrade-contract'], env);
@@ -63,7 +81,6 @@ async function checkPublished(oldVersion, majorContract, candidate, good, corrup
     }
     assert.notEqual(runBinary(old, ['--install-handoff-contract'], env).status, 0);
 
-    const port = await freePort();
     const config = path.join(home, 'agent-config.toml');
     const identity = path.join(mkdirPrivate(path.join(home, 'agent')), 'identity');
     const credential = path.join(home, 'agent-config.token');
@@ -73,7 +90,6 @@ async function checkPublished(oldVersion, majorContract, candidate, good, corrup
       'agent_id = "acceptance-5178-agent"',
       'server_url = "ws://127.0.0.1:1"',
       'auth_token = "acceptance-5178-fixture-only"',
-      `listen_address = "127.0.0.1:${port}"`,
       `tmux_socket_path = ${JSON.stringify(fixture.tmuxSocket)}`,
       'disable_address_autodetect = true',
     ].join('\n') + '\n', { mode: 0o600 });
@@ -88,59 +104,62 @@ async function checkPublished(oldVersion, majorContract, candidate, good, corrup
       assert.ok(!fs.existsSync(archives), 'refusal created an archive');
     };
 
+    // 1. Tampered target checksum fails closed before handoff.
     const badAsset = await bootstrap(env, dir, candidate.version, corrupt);
     assert.notEqual(badAsset.status, 0);
     assert.match(badAsset.output, /checksum mismatch/);
+    assert.doesNotMatch(badAsset.output, /legacy mutation was called/);
     assertUnchanged();
 
+    // 2. Unknown/unresolved journal fails closed with recovery-blocked and journal intact.
     const unresolved = JSON.stringify({ schema: 999, install_dir: dir }) + '\n';
     fs.writeFileSync(journal, unresolved, { mode: 0o600 });
     const blocked = await bootstrap(env, dir, candidate.version, good);
     assert.notEqual(blocked.status, 0);
     assert.match(result(blocked.output), /outcome=recovery-blocked result=failed/);
+    assert.doesNotMatch(blocked.output, /legacy mutation was called/);
     assert.equal(fs.readFileSync(journal, 'utf8'), unresolved);
     assertUnchanged();
     fs.unlinkSync(journal);
 
-    if (majorContract === 'v1') {
-      const record = path.join(env.NESSION_RUNTIME_DIR, 'agent.pid');
-      const child = spawnBinary(old, ['agent', 'start', '--foreground', '--config', config,
-        '--pid-file', record], env);
-      children.push(child);
-      await waitForTcp(port, 12_000, child, 'published Agent');
-      await waitFor(() => fs.existsSync(record) && readIdentity(record).pid === child.pid,
-        12_000, 'published Agent owns its isolated listener and PID record');
-      const original = readIdentity(record);
-      assert.equal(original.kind, 'agent');
-      assert.equal(original.release_version, oldVersion);
-      const active = await bootstrap(env, dir, candidate.version, good);
-      assert.notEqual(active.status, 0, 'historical active launch had no replayable recipe');
-      assert.match(result(active.output), /outcome=unchanged result=failed/);
-      assertUnchanged();
-      assert.ok(!fs.existsSync(journal), 'active preflight refusal left a journal');
-      assert.equal(child.exitCode, null);
-      assert.equal(child.signalCode, null);
-      assert.deepEqual(readIdentity(record), original);
-      await waitForTcp(port, 12_000, child, 'published Agent after refusal');
-      await reap(children);
-    }
+    // 3. Valid V2 candidate refuses pre-v2 Current fail-closed with zero destructive mutation.
+    const refused = await bootstrap(env, dir, candidate.version, good);
+    assert.notEqual(refused.status, 0, `pre-v2 ${oldVersion} (${majorContract}) must fail closed`);
+    assert.match(result(refused.output), /outcome=unchanged result=failed/);
+    assert.match(refused.output, /predates the supported nession-install-handoff-v2 upgrade floor/);
+    assert.doesNotMatch(refused.output, /legacy mutation was called/);
+    assertUnchanged();
+    assert.ok(!fs.existsSync(journal), 'pre-v2 floor refusal left a journal');
 
-    const applied = await bootstrap(env, dir, candidate.version, good);
-    assert.equal(applied.status, 0, 'stopped published migration failed');
-    const receipt = result(applied.output);
-    assert.match(receipt, /outcome=committed result=ok/);
-    assert.ok(receipt.includes(`from=${oldVersion} to=${candidate.version}`), 'wrong Current/target result');
-    assert.deepEqual(binaries(dir), candidate.digests);
-    assert.deepEqual(binaries(path.join(archives, oldVersion, 'bin')), before);
-    assert.deepEqual(retained.map(sha256File), retainedDigests);
-    assert.ok(!fs.existsSync(journal), 'committed migration left a journal');
     return {
       type: 'runtime',
-      value: `published ${oldVersion} (${majorContract}, CLI sha256 ${before[0]}) stopped bridge committed with one GET; archive and Current digests match; config, identity and credential retained; bad checksum and unknown journal refused` +
-        (majorContract === 'v1' ? '; active legacy Agent refused with its original PID and listener intact' : ''),
+      value: `pre-v2 ${oldVersion} (${majorContract}, CLI sha256 ${before[0]}) refused fail-closed at V2 floor with one GET; legacy mutator never invoked; binaries, config, identity and credential unchanged; bad checksum and unknown journal refused`,
     };
   } finally {
-    await reap(children);
+    removeRunRoot(fixture.root);
+  }
+}
+
+async function checkFreshV2Bootstrap(candidate, good) {
+  const fixture = createRunRoot('n5178-fresh');
+  try {
+    const dir = path.join(fixture.root, 'bin');
+    const home = path.join(fixture.home, '.nession');
+    const env = sanitizedEnv(fixture.root, fixture.tmuxSocket, {
+      NESSION_INSTALL_DIR: dir, NESSION_NO_UPDATE_CHECK: '1',
+    });
+    const installed = await bootstrap(env, dir, candidate.version, good);
+    assert.equal(installed.status, 0, `fresh V2 bootstrap failed: ${installed.output}`);
+    const receipt = result(installed.output);
+    assert.match(receipt, /outcome=committed result=ok/);
+    assert.ok(receipt.includes(`to=${candidate.version}`), `unexpected fresh receipt: ${receipt}`);
+    assert.deepEqual(binaries(dir), candidate.digests);
+    assert.ok(!fs.existsSync(path.join(home, '.install-transaction.json')), 'fresh install left a journal');
+    return {
+      type: 'runtime',
+      value: `fresh V2 bootstrap committed ${candidate.version} with one GET; all three binary digests match`,
+    };
+  } finally {
     removeRunRoot(fixture.root);
   }
 }
@@ -166,10 +185,18 @@ async function verify() {
     };
     good = await startInstallerFixture(candidate);
     corrupt = await startInstallerFixture({ ...candidate, checksum: '0'.repeat(64) });
-    const evidence = [{ type: 'runtime', value: `${process.platform}/${process.arch} checkout ${sha}; candidate CLI sha256 ${candidate.digests[0]}; asset sha256 ${candidate.checksum}` }];
-    evidence.push(await checkPublished('1.4.2', 'v1', candidate, good, corrupt));
-    evidence.push(await checkPublished('1.0.1', 'no-token', candidate, good, corrupt));
-    return { status: 'pending', summary: 'Published stopped bridges and active safety verified; a live historical startup with proven replay inputs is still required', evidence };
+    const evidence = [{
+      type: 'runtime',
+      value: `${process.platform}/${process.arch} checkout ${sha}; candidate CLI sha256 ${candidate.digests[0]}; asset sha256 ${candidate.checksum}`,
+    }];
+    evidence.push(await checkPreV2Refusal('1.4.2', 'v1', candidate, good, corrupt));
+    evidence.push(await checkPreV2Refusal('1.0.1', 'no-token', candidate, good, corrupt));
+    evidence.push(await checkFreshV2Bootstrap(candidate, good));
+    return {
+      status: 'pass',
+      summary: 'V2 compatibility floor enforced: pre-v2 v1-only and no-token fixtures refused fail-closed without mutation, tampered target and unknown journal refused, and fresh V2 bootstrap committed',
+      evidence,
+    };
   } finally {
     try {
       await Promise.all([good?.close(), corrupt?.close()]);
@@ -182,7 +209,7 @@ async function verify() {
 verify().then(value => process.stdout.write(JSON.stringify(value) + '\n')).catch(error => {
   process.stdout.write(JSON.stringify({
     status: 'fail', summary: String(error.stack || error).slice(-3500),
-    evidence: [{ type: 'runtime', value: 'The published release bridge observations did not complete' }],
+    evidence: [{ type: 'runtime', value: 'The V2 compatibility-floor observations did not complete' }],
   }) + '\n');
   process.exitCode = 1;
 });

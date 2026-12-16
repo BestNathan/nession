@@ -1157,7 +1157,7 @@
       "file": "crates/nession-cli/src/update/install.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1113
+      "line": 1115
     },
     {
       "file": "crates/nession-cli/src/update/mod.rs",
@@ -13734,7 +13734,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/install.rs",
-      "line": 1228,
+      "line": 1230,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -13743,7 +13743,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/install.rs",
-      "line": 1271,
+      "line": 1273,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -13752,7 +13752,7 @@
     },
     {
       "file": "crates/nession-cli/src/update/install.rs",
-      "line": 1323,
+      "line": 1325,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14139,7 +14139,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 95,
+      "line": 122,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14148,7 +14148,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 113,
+      "line": 140,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -14157,7 +14157,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 161,
+      "line": 188,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14166,7 +14166,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 214,
+      "line": 241,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14175,7 +14175,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 220,
+      "line": 247,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14184,7 +14184,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 353,
+      "line": 380,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14193,7 +14193,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 398,
+      "line": 425,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14202,7 +14202,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 445,
+      "line": 472,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14211,7 +14211,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/install_bridge.rs",
-      "line": 467,
+      "line": 551,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

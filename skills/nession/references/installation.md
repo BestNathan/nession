@@ -117,9 +117,12 @@ Two constraints worth knowing before you run it:
   launchd Agent LaunchAgent. The official installer runs noninteractively and
   may briefly interrupt those services. Use `--no-restart` to refuse an
   upgrade that needs a restart, or `--dry-run` to preview it. See `upgrade.md`.
-- The script requires a target advertising the verified handoff capability.
-  Use the updated script for the first hop from a published v1 Current such
-  as 1.4.2. See [the handoff architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#verified-target-owned-handoff).
+- The script requires a target advertising `nession-install-handoff-v2`.
+  In-place upgrades start at V2-capable Current installations; pre-v2
+  installations (such as `1.0.1`, `1.3.0`, or `1.4.2`) are refused fail-closed
+  without modifying binaries or state (stop any running services and perform a
+  clean reinstall). Fresh installations remain supported. See
+  [the handoff architecture](https://github.com/BestNathan/nession/blob/main/docs/architecture/cli-release-versioning.md#verified-target-owned-handoff).
 
 The script verifies the asset with `checksums.txt` before running its CLI. That
 CLI owns publication, recovery and the final result. Use a directory your

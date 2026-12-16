@@ -525,6 +525,8 @@ async fn run_inner(
         home,
         install_dir,
     };
+    super::handoff::require_current_floor(&layout.install_dir.join("nession"), &layout.current)
+        .context(Phase::Preflight)?;
 
     if let Some(raw) = request.version.as_deref() {
         let hinted = versions::normalize_version(raw)?;

@@ -193,11 +193,17 @@ schema-3 journal for no-clobber publication and recovery of the selected
 binaries. Automatic privilege escalation has been removed. Run under the
 account that owns the chosen installation and durable home.
 
-A published v1 Current, including 1.3.0 and 1.4.2, cannot gain target-owned
-behavior through its existing `nession update`. Use the updated shell script
-with a compatible target release for the first hop. A target without the
-handoff capability yields a compatibility diagnostic. Same-version operations
-keep Current unchanged. The Current installer owns archive-only operations.
+The supported in-place upgrade floor starts at V2-capable installations
+advertising `nession-install-handoff-v2`. Pre-v2 historical installations
+(including `1.0.1`, `1.3.0`, `1.4.2`, or any CLI lacking
+`nession-install-handoff-v2`) are out of scope for in-place migration: the
+installer refuses them fail-closed (`outcome=unchanged result=failed`) without
+invoking any legacy mutator or modifying binaries, config, identity,
+credentials, archives, or running processes. Operators on pre-v2 releases stop
+any running services and perform a clean reinstall. Fresh installation into an
+empty directory remains supported. A target without the handoff capability
+yields a compatibility diagnostic. Same-version operations keep Current
+unchanged. The Current installer owns archive-only operations.
 
 The installer streams progress and prints one `nession-install-result-v1` line.
 `outcome` describes Current's binary state, `result` describes the operation,
@@ -249,12 +255,12 @@ environment or CLI configuration override, or an unproven scope. For
 a running Server, the default installation database must have an independently
 verified archive preimage before candidate activation.
 
-Published 1.3.0 and 1.4.2 can supply process and installation provenance for
-lifecycle reconciliation. Their start paths allow flag or environment overrides
-and do not record the loaded config digest, launch PATH, or effective tmux
-socket. The shell bridge can replace a stopped installation of these releases.
-For an active historical daemon, the operator stops and starts it explicitly
-using its original launch context.
+Pre-v2 historical releases (such as `1.0.1`, `1.3.0`, and `1.4.2`) do not
+advertise `nession-install-handoff-v2` and do not record `#5086` instance
+identity, loaded-config digests, launch `PATH`, or effective tmux sockets.
+In-place migration of pre-v2 installations (stopped or active) is out of scope:
+the V2 installer refuses them fail-closed with zero mutation so the operator
+can stop any running services and perform a clean reinstall.
 
 Managed maintenance covers systemd user Agent and Server roles with the
 matching stock unit, explicitly pinned installation home and runtime, and a
