@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2c926f64124910945711bb00fb515e3f420ed9140f862d655d7e488938ca9544",
+  "run_id": 49825378753,
+  "run_attempt": 1,
+  "issue": 5094,
+  "criterion": "SC-04",
+  "criterion_text": "Approved isolated native integration Case uses the common standard to enter new, observe shared TUI/endpoint, submit and verify prompt acceptance and both-direction readback, reject busy/wrong-identity submit, cancel verified turn, exit preserving Session, list/read inactive history with no live runtime/App Server, and resume the exact stored native conversation under a new valid runtime. Include at least two actual authorized conversations to demonstrate inventory rather than single-thread lookup. A plain manual runtime lacking safe native attachment returns a specific refusal for unsupported mutation, not global Provider unavailable; do not claim untested control.",
+  "stage": "post-merge",
+  "target_sha": "b092f6934b611244c99c3546292e4adba7670c83",
+  "contract_sha256": "276f3b48fe284164f6e6f3c196727a645a493177a186059453398e4a5c29f08c",
+  "case_revision": "b092f6934b611244c99c3546292e4adba7670c83",
+  "case_tree_sha": "d320318f67580ab8543ea30b6fe2c0109a5642b2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T15:00:20.396Z",
+  "finished_at": "2026-12-16T15:00:43.118Z",
+  "duration_ms": 22722,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Shared native TUI and App Server roundtrip, inactive history inventory and exact resume verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "b092f6934b611244c99c3546292e4adba7670c83, linux, 7.0.0-1020-azure, x86_64, codex-cli 0.173.0, binary SHA256 fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63, archive SHA256 9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619, codex_session_host::tests::native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes"
+        },
+        {
+          "type": "runtime",
+          "value": "b092f6934b611244c99c3546292e4adba7670c83, linux, 7.0.0-1020-azure, x86_64, codex-cli 0.174.0, binary SHA256 3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f, archive SHA256 f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1, codex_session_host::tests::native_codex_manual_discovery_survives_service_recreation, native-process os=linux session_instance=c36eb603-883b-4ed7-aefe-57e70db47609 old_pane=%1 old_pid=10652 old_ref=7c3b68e7dc87148d823d2bc97a0735e58d5df9acb6fdc5e0c94d263bcfd7e01c replacement_pane=%2 replacement_pid=10715 replacement_ref=87bef939f413594b54996a6e73d954de2ab29ac3600dfbdfcc940bd877aca87c"
+        }
+      ],
+      "duration_ms": 22653,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49825378753,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b092f6934b611244c99c3546292e4adba7670c83",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49825378753",
+    "record_path": "runs/2026-12-16/49825378753-1/5094/SC-04.json",
+    "source_result_sha256": "e5ddcda9bc12b01df22f682e74fb284cc1e3892e9680d8bb86699f6e2c18f409"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49825378753-1",
+    "sha256": "e5ddcda9bc12b01df22f682e74fb284cc1e3892e9680d8bb86699f6e2c18f409",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49825378753",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a9fc2d69bb1221cfc2f516a9accd45c1e07dc25070bdd007ed41c5582134962b",
+  "run_id": 49825378753,
+  "run_attempt": 1,
+  "issue": 5094,
+  "criterion": "SC-03",
+  "criterion_text": "Approved isolated native integration Case runs an actual supported Codex binary with credential-free loopback model endpoint and disposable HOME/tmux. A plain manually launched CLI/TUI (not entered via Nession) is observed by the common status API as a real running process, even when binding/activity cannot be established; Agent service recreation while the process survives re-discovers it, process replacement invalidates old refs, and a new runtime cannot be mutated via an old reference. No hidden duplicate writer or runtime launch on read. Native evidence names actual OS, executable version/digest and process/Session identities.",
+  "stage": "post-merge",
+  "target_sha": "b092f6934b611244c99c3546292e4adba7670c83",
+  "contract_sha256": "276f3b48fe284164f6e6f3c196727a645a493177a186059453398e4a5c29f08c",
+  "case_revision": "b092f6934b611244c99c3546292e4adba7670c83",
+  "case_tree_sha": "27f16bd5fa1dbffea4050970bfc1ff07571d5434",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T14:57:55.283Z",
+  "finished_at": "2026-12-16T15:00:20.396Z",
+  "duration_ms": 145113,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Manual native TUI observation survived service recreation and fenced a replacement.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "b092f6934b611244c99c3546292e4adba7670c83, linux, 7.0.0-1020-azure, x86_64, codex-cli 0.174.0, binary SHA256 3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f, archive SHA256 f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1, codex_session_host::tests::native_codex_manual_discovery_survives_service_recreation, native-process os=linux session_instance=834535ab-409c-4064-a3de-a45adf70118a old_pane=%1 old_pid=8979 old_ref=018d152cd57c421f064a8abf788ad46637fc776e3c1701f2f6b65fdd87b50ca6 replacement_pane=%2 replacement_pid=9043 replacement_ref=59ee439389a68412c1242b23e247904867db869f0e5a5d7ae5e43dcb02ee4cfe"
+        }
+      ],
+      "duration_ms": 145006,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49825378753,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b092f6934b611244c99c3546292e4adba7670c83",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49825378753",
+    "record_path": "runs/2026-12-16/49825378753-1/5094/SC-03.json",
+    "source_result_sha256": "6bb02bd6e9f609bc4475a996f5697fa01f64c3f9c2f2a97f2444751f43847322"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49825378753-1",
+    "sha256": "6bb02bd6e9f609bc4475a996f5697fa01f64c3f9c2f2a97f2444751f43847322",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49825378753",
+    "durability": "time-limited; object archival not configured"
+  }
+}
