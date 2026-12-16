@@ -1,5 +1,6 @@
 'use strict';
 
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -50,9 +51,14 @@ function verifyNativeCase(evidence, proof, version) {
     if (actual !== digest) throw new Error('Codex release archive digest mismatch');
     checked('tar', ['-xzf', archive, '-C', directory, name], 30000);
     const binaryDigest = checked('sha256sum', [cleanEnv.NESSION_TEST_CODEX_BIN], 20000).split(/\s+/)[0];
-    const cli = checked('env', ['-i', ...Object.entries(cleanEnv).map(([key, value]) => key + '=' + value),
-      cleanEnv.NESSION_TEST_CODEX_BIN, '--version'], 10000).trim();
-    if (cli !== 'codex-cli ' + version) throw new Error('Unexpected Codex binary version');
+    fs.mkdirSync(cleanEnv.CODEX_HOME);
+    const cli = execFileSync(cleanEnv.NESSION_TEST_CODEX_BIN, ['--version'], {
+      env: cleanEnv,
+      encoding: 'utf8',
+      timeout: 10000,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+    if (cli !== 'codex-cli ' + version) throw new Error('Unexpected Codex binary version on stdout');
     const built = checked('cargo', ['test', '-p', 'nession-agent', '--lib', '--no-run',
       '--message-format=json'], 900000);
     const executable = built.split('\n').filter(line => line.startsWith('{'))
