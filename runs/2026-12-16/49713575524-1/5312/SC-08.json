@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "9110394eded5a39074c92e590a182eb79b2f5977b16325c145487208bfbd52ee",
+  "run_id": 49713575524,
+  "run_attempt": 1,
+  "issue": 5312,
+  "criterion": "SC-08",
+  "criterion_text": ": Actual owner replay produces verified metrics branch write/readback and public Pages/SVG evidence with source links; observe a real scheduled run and report scheduling gaps separately. Capture run IDs, commit SHA, receipt and before/after freshness; no claim of success based only on local fixtures.",
+  "stage": "post-merge",
+  "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "contract_sha256": "9b358b863144bea3934d5179fd213b60cd265b6f61faab62a4e758f2c55add7d",
+  "case_revision": "716db3c64de1161d870f3258c8f97878373f3c1b",
+  "case_tree_sha": "73bb71839ba22b66c29eb18ce524413914fd5336",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T03:56:14.829Z",
+  "finished_at": "2026-12-16T03:56:28.870Z",
+  "duration_ms": 14041,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Owner replay 49524015717 (request 49523986898), real scheduled run 49712150391 and public Pages/SVG source links prove metrics branch write/readback, receipts and before/after freshness at target 716db3c64de1.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target scripts/metrics-replay-source.mjs re-ran owner/exact-SHA/actor/attempt/trigger/fallback authorization fixtures and passed"
+        },
+        {
+          "type": "runtime",
+          "value": "owner replay: request Run 49523986898/1 (workflow_dispatch .github/workflows/metrics-replay-request.yml, actor BestNathan, triggering_actor BestNathan, head 716db3c64de1161d870f3258c8f97878373f3c1b) triggered Metrics Run 49524015717/1 at 2026-12-15T10:57:07Z head 716db3c64de1161d870f3258c8f97878373f3c1b; received receipt artifact 16869089632 run-store-receipt-49524015717-1-repository digest sha256:7633a388370224a3e91ac4b940913db34ac42fbb46e70ce5c260016071708714 expires 2026-12-29T11:03:07Z"
+        },
+        {
+          "type": "runtime",
+          "value": "replay projection 899a86eb9dea99d0db34782ad7468df7f6e350d9 (parent 1421ef9a1b8b663803f9cb5b6ed861d0c2b9cb2e) changed exactly metrics.json, repo-metrics-dark.svg and repo-metrics-light.svg; before freshness: main ee91955f9cd424471edcef8f1c0e03bc90e800b6 generated 2026-12-15T05:03:04.100Z {\"rust-test-unit\":\"stale@9726e28103d8#run49461866894\",\"rust-test-integration\":\"unavailable#latestsuccess\",\"rust-coverage\":\"stale@9726e28103d8#run49461866894\",\"web-test-unit\":\"stale@9726e28103d8#run49461866894\",\"web-test-integration\":\"stale@9726e28103d8#run49461866894\",\"web-coverage\":\"stale@3d55ab903897#run48803520106\",\"e2e-playwright\":\"unavailable#latestsuccess\"}; after freshness: main 716db3c64de1161d870f3258c8f97878373f3c1b generated 2026-12-15T10:59:00.875Z {\"rust-test-unit\":\"stale@36bf67ef0d12#run49512207312\",\"rust-test-integration\":\"unavailable#latestsuccess\",\"rust-coverage\":\"stale@36bf67ef0d12#run49512207312\",\"web-test-unit\":\"stale@741073d48df2#run49485912698\",\"web-test-integration\":\"stale@741073d48df2#run49485912698\",\"web-coverage\":\"stale@3d55ab903897#run48803520106\",\"e2e-playwright\":\"stale@f70d9bf44d97#run49220283130\"}"
+        },
+        {
+          "type": "runtime",
+          "value": "public SVGs at replay commit 899a86eb9dea99d0db34782ad7468df7f6e350d9 contain main 716db3c64de1161d870f3258c8f97878373f3c1b / updated 2026-12-15T10:59:00.875Z and source links [{\"theme\":\"dark\",\"links\":4},{\"theme\":\"light\",\"links\":4}]"
+        },
+        {
+          "type": "runtime",
+          "value": "scheduled wake: Metrics Run 49712150391/1 at 2026-12-16T03:41:52Z head d8c515a72091bea80b9e8fbf0f06e6ba19a18ce1; received receipt artifact 16958983974 run-store-receipt-49712150391-1-repository digest sha256:7c44ed9ddad0fb05e0bcff01f0db27b262407bea0bd6cf8e0878de128e61dddc expires 2026-12-30T03:45:55Z"
+        },
+        {
+          "type": "runtime",
+          "value": "scheduled projection 740a2488bcccd98e538f25f8e27fe6caac9b7d2e (parent b8668c782fbad0e5915bab299234387e2dc64b28) changed exactly metrics.json, repo-metrics-dark.svg and repo-metrics-light.svg; before freshness: main 716db3c64de1161d870f3258c8f97878373f3c1b generated 2026-12-15T10:59:00.875Z {\"rust-test-unit\":\"stale@36bf67ef0d12#run49512207312\",\"rust-test-integration\":\"unavailable#latestsuccess\",\"rust-coverage\":\"stale@36bf67ef0d12#run49512207312\",\"web-test-unit\":\"stale@741073d48df2#run49485912698\",\"web-test-integration\":\"stale@741073d48df2#run49485912698\",\"web-coverage\":\"stale@3d55ab903897#run48803520106\",\"e2e-playwright\":\"stale@f70d9bf44d97#run49220283130\"}; after freshness: main d8c515a72091bea80b9e8fbf0f06e6ba19a18ce1 generated 2026-12-16T03:43:44.742Z {\"rust-test-unit\":\"fresh@d8c515a72091#run49705743426\",\"rust-test-integration\":\"fresh@d8c515a72091#run49705743426\",\"rust-coverage\":\"fresh@d8c515a72091#run49705743426\",\"web-test-unit\":\"stale@741073d48df2#run49485912698\",\"web-test-integration\":\"stale@741073d48df2#run49485912698\",\"web-coverage\":\"stale@3d55ab903897#run48803520106\",\"e2e-playwright\":\"stale@9a6d58806274#run49596221910\"}"
+        },
+        {
+          "type": "runtime",
+          "value": "public SVGs at scheduled projection 740a2488bcccd98e538f25f8e27fe6caac9b7d2e contain main d8c515a72091bea80b9e8fbf0f06e6ba19a18ce1 / updated 2026-12-16T03:43:44.742Z and source links [{\"theme\":\"dark\",\"links\":4},{\"theme\":\"light\",\"links\":4}]"
+        },
+        {
+          "type": "runtime",
+          "value": "observed scheduling gaps (separate from proof; cron 17 */4 * * *, interval > 5h in the bounded window ending 2026-12-16T03:56:21.087Z): [{\"from\":\"49114563484@2026-12-13T13:19:24Z\",\"to\":\"49226671911@2026-12-14T06:23:58Z\",\"hours\":17.1},{\"from\":\"49226671911@2026-12-14T06:23:58Z\",\"to\":\"49467417462@2026-12-15T04:59:55Z\",\"hours\":22.6},{\"from\":\"49467417462@2026-12-15T04:59:55Z\",\"to\":\"49712150391@2026-12-16T03:41:52Z\",\"hours\":22.7}]"
+        },
+        {
+          "type": "runtime",
+          "value": "public Pages site generated 2026-12-15T19:50:46.893Z sources main e42774d808a73e68de5cf8cb28f8debf5ad0dd63 and metrics 215f2d60e49dfa4689db0c7d8f2252195a2ea374 (descending from replay projection 899a86eb9dea99d0db34782ad7468df7f6e350d9); repository.health exactly matches raw metrics.json; served JS assets assets/App-sLdkXUq-.js contain latest_run_id and assets/App-sLdkXUq-.js contain actions/runs source links"
+        }
+      ],
+      "duration_ms": 8130,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49713575524,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "23096a9300f2c1a2e116918ef98dbfa5a7413db2",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "716db3c64de1161d870f3258c8f97878373f3c1b",
+        "stage": "post-merge",
+        "issue": 5312,
+        "criterion": "SC-08",
+        "job_id": 153139765586,
+        "step_number": 5
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49713575524",
+    "record_path": "runs/2026-12-16/49713575524-1/5312/SC-08.json",
+    "source_result_sha256": "5505cd6e4aaf9b8d6296589ee994b6b3fba9b0332bed8918ea8610d9291e0a20"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49713575524-1",
+    "sha256": "5505cd6e4aaf9b8d6296589ee994b6b3fba9b0332bed8918ea8610d9291e0a20",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49713575524",
+    "durability": "time-limited; object archival not configured"
+  }
+}
