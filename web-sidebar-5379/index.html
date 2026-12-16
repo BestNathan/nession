@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Web Sidebar · Nession Prototype</title>
+  <link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="../prototype-frame-2758/frame.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body data-nession-prototype-frame="v1">
+  <main class="np-page" data-np-root>
+    <header class="np-overview">
+      <p class="np-eyebrow">Nession · Web</p>
+      <h1 class="np-title">Find and resume a Session</h1>
+      <p class="np-subtitle">One Session list with views by activity, Project or Agent. Projects and Agents open when needed.</p>
+      <nav class="np-links" aria-label="Prototype references">
+        <a data-nession-gallery-link href="../../#/prototypes">Prototype gallery</a>
+        <a href="https://github.com/BestNathan/nession/issues/5379">Issue #5379</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype">View source</a>
+      </nav>
+    </header>
+    <section class="np-preview" aria-label="Interactive preview">
+      <div class="np-preview-toolbar">
+        <div><button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+        <button type="button" data-np-size="1024">Web 1024</button>
+        <button type="button" data-np-size="390">Compact Web 390</button>
+        <button type="button" data-np-size="375">Compact Web 375</button></div>
+        <div><span data-np-current-size>1180 CSS px · 1:1</span> <button type="button" data-np-reset>Reset</button></div>
+      </div>
+      <div class="np-stage">
+        <div class="np-device" data-np-device>
+          <div class="product" id="product">
+            <div id="nav-home">
+              <aside id="sidebar" aria-label="Session navigation">
+                <div class="sidebar-top">
+                  <button id="close-nav" class="icon" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">◫</button>
+                  <button class="outline" type="button" data-create="Session">＋ New Session</button>
+                </div>
+                <div class="search">
+                  <span aria-hidden="true">⌕</span>
+                  <input type="search" id="query" placeholder="Search sessions…" aria-label="Search sessions">
+                  <button class="icon" id="filter-toggle" type="button" aria-expanded="false" aria-controls="filters" title="Filters and sort" aria-label="Filters and sort">☷</button>
+                </div>
+                <section id="filters" aria-label="Session filters" hidden>
+                  <label>Project <select id="project-filter"><option value="">All projects</option></select></label>
+                  <label>Agent <select id="agent-filter"><option value="">All agents</option></select></label>
+                  <label>Agent status <select id="status-filter"><option value="">All statuses</option><option value="online">Online</option><option value="offline">Offline</option><option value="unknown">Unknown</option></select></label>
+                  <label>Sort by <select id="sort"><option value="recent">Last active ↓</option><option value="oldest">Last active ↑</option><option value="name">Name A–Z</option><option value="reverse">Name Z–A</option></select></label>
+                  <button type="button" id="refresh">Refresh sessions</button>
+                  <p id="refresh-note" role="status" hidden>Sessions refreshed</p>
+                </section>
+                <div id="chips" class="chips" hidden></div>
+                <div class="list-head">
+                  <span><strong>Sessions</strong> <output id="count" aria-live="polite"></output></span>
+                  <select id="view" aria-label="Session view"><option value="flat">Sessions</option><option value="project">By Project</option><option value="agent">By Agent</option></select>
+                </div>
+                <label id="relations-label" class="relationship" hidden><input id="relations" type="checkbox"> Show session relationships</label>
+                <button type="button" id="current" class="current" hidden><span>Current session</span><strong></strong></button>
+                <section id="results" aria-label="Session results"></section>
+                <div class="resources">
+                  <section class="resource">
+                    <div class="resource-head"><button id="projects-toggle" type="button" data-section="projects" aria-expanded="false" aria-controls="projects"><span class="chevron"></span> Projects <output id="projects-count"></output></button><button class="icon" type="button" data-create="Project" title="Create Project" aria-label="Create Project">＋</button></div>
+                    <div id="projects" class="resource-body" hidden></div>
+                  </section>
+                  <section class="resource">
+                    <div class="resource-head"><button type="button" data-section="agents" aria-expanded="false" aria-controls="agents"><span class="chevron"></span> Agents / locations <output id="agents-count"></output></button></div>
+                    <div id="agents" class="resource-body" hidden></div>
+                  </section>
+                </div>
+                <div class="server"><span></span>Server connected</div>
+              </aside>
+            </div>
+            <nav id="rail" aria-label="Quick navigation" hidden>
+              <button id="expand-nav" class="icon" type="button">◫</button>
+              <button type="button" class="icon" data-create="Session" aria-label="New Session" title="New Session">＋</button>
+              <button id="rail-search" class="icon" type="button" aria-label="Search sessions" title="Search sessions">⌕</button>
+              <button id="rail-projects" class="icon" type="button" aria-label="Projects" title="Projects">▣</button>
+              <div class="server" aria-label="Server connected" title="Server connected"><span></span></div>
+            </nav>
+            <main id="work" aria-label="Session work area">
+              <button class="outline icon" id="open-drawer" type="button" aria-label="Open sessions" hidden>◫</button>
+              <section id="terminal" aria-label="Terminal" tabindex="-1">
+                <pre id="output"></pre>
+                <form id="composer"><input id="command" placeholder="Send input…" aria-label="Send input"><button class="icon" type="submit" aria-label="Send">↑</button></form>
+              </section>
+              <section id="project-detail" tabindex="-1" hidden>
+                <button class="outline" id="return-terminal" type="button">← Back to Terminal</button>
+                <h2 id="project-name"></h2>
+                <p id="project-info"></p>
+                <button class="outline" id="project-sessions" type="button">Find project sessions</button>
+              </section>
+            </main>
+            <div id="drawer-layer" hidden>
+              <button id="drawer-scrim" type="button" tabindex="-1" aria-hidden="true"></button>
+              <div id="drawer" role="dialog" aria-modal="true" aria-label="Sessions"></div>
+            </div>
+            <dialog id="create" aria-labelledby="create-title">
+              <form id="create-form">
+                <h2 id="create-title"></h2>
+                <label>Name <input required id="new-name" maxlength="65"></label>
+                <label id="new-agent-label">Agent <select id="new-agent"></select></label>
+                <div class="actions"><button type="button" id="cancel-create">Cancel</button><button type="submit" class="primary">Create</button></div>
+              </form>
+            </dialog>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="np-details" aria-label="Design and verification">
+      <h2>Try the three Session views</h2>
+      <ol class="np-steps">
+        <li>Search <code>nession devbox</code>, then switch views. Add an Agent status filter and clear all conditions.</li>
+        <li>Collapse the group containing the active Session. Use Current session to find it again.</li>
+        <li>Open Projects and Agents independently. Open a Project, then return to the same Terminal.</li>
+        <li>Switch to Compact Web, then use Tab and Escape in the Sessions drawer.</li>
+      </ol>
+      <p><a href="./README.md">Scenario and fidelity notes</a>. Synthetic Sessions, Project details and Terminal output. Production verification is tracked separately in Issue #5379.</p>
+    </section>
+  </main>
+</body>
+</html>
