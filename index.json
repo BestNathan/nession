@@ -159,6 +159,20 @@
         "updated_at": "2026-12-02T09:10:00Z"
       },
       {
+        "title": "Nession Agent-owned Chrome runtime and attachment generations",
+        "description": "Managed Chrome profile ownership, opaque Agent-scoped generations and the authorized external attachment boundary",
+        "path": "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
+        "status": "candidate",
+        "categories": [
+          "architecture",
+          "browser",
+          "agent",
+          "lifecycle",
+          "ownership"
+        ],
+        "updated_at": "2026-12-16T12:56:12Z"
+      },
+      {
         "title": "Nession canonical hostname migration and cert-manager TLS consumption",
         "description": "Canonical single-label bestnathan.top hostnames, single nitops-owned cert-manager wildcard TLS consumed at the SLB, fail-closed advertised-endpoint and browser-origin config, and receipt-gated legacy Origin CA retirement",
         "path": "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
@@ -269,7 +283,7 @@
           "security",
           "storage"
         ],
-        "updated_at": "2026-12-15T14:45:00Z"
+        "updated_at": "2026-12-16T12:56:12Z"
       },
       {
         "title": "Nession Sandbox policy and execution isolation architecture",
@@ -750,6 +764,7 @@
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
@@ -782,6 +797,7 @@
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
@@ -810,6 +826,9 @@
     ],
     "backpressure": [
       "topics/engineering/websocket-execution-budgets-and-backpressure.md"
+    ],
+    "browser": [
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md"
     ],
     "bugs": [
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
@@ -919,6 +938,7 @@
       "topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md"
     ],
     "lifecycle": [
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
@@ -960,6 +980,7 @@
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",

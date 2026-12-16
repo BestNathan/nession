@@ -1611,3 +1611,17 @@
 - Categories: architecture, protocol, agent, session, ownership, integration
 - Reason: Replace product-version admission with operation outcomes and independent authorized history scopes
 - Source: https://github.com/BestNathan/nession/issues/5093
+
+## 2026-12-16T12:56:12Z | create | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record the Chrome registry, process ownership and attachment generations from the exact revision under review
+- Source: https://github.com/BestNathan/nession/issues/5307
+
+## 2026-12-16T12:56:12Z | update | Nession runtime directories and daemon process state ownership
+- Path: topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, security, storage
+- Reason: Link the related Chrome capability runtime and generation ownership
+- Source: https://github.com/BestNathan/nession/issues/5307
