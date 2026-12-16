@@ -56,12 +56,45 @@ and preserve completeness. A continuation is bound to the resolved scope,
 query and snapshot generation. Resume checks authorization and delegates the
 exact conversation to the adapter, which checks launch-context compatibility.
 
-The Agent currently reports Unsupported for persistent storage resolution.
-The existing managed Codex App Server integration observes and fences its own
-runtime and Thread. Its idle read and native RPC write can race a separate
-native TUI writer. Its runtime-bound references cannot be used as persistent
-history scopes. Codex discovery and persistent storage authorization are
-tracked in [#5094](https://github.com/BestNathan/nession/issues/5094).
+## Codex native integration
+
+Codex launches through the managed native tmux Session. At enter, the Agent
+uses the environment inherited by a new window to resolve PATH, HOME and
+CODEX_HOME. Both the Remote TUI and its private App Server inherit that
+environment and share native Threads and Turns. Managed Sandbox launch
+requires a proven equivalent execution and storage boundary. The Agent
+refuses it with the current integration.
+
+Status asks the Session process owner for foreground executable evidence
+in its Panes. The Session incarnation, Pane, PID and native start identity
+produce a stable observation reference while that process survives. A manual
+TUI, or a surviving managed TUI whose control ownership cannot be recovered,
+can be observed as running with unknown activity and unbound conversation.
+The Agent refuses mutations that require an endpoint it cannot verify.
+Multiple candidates are ambiguous. Process evidence does not read argv or
+environment or derive structured history from terminal content.
+
+The managed adapter verifies the current native Thread before applying a
+mutation. The native idle check can race terminal input from the Remote TUI.
+Cancel acknowledges a request and clients use status to observe termination.
+Exit requires idle, closes the owned TUI and App Server, and preserves the
+original Session and Codex storage. Resume checks storage authorization and
+the exact native ID before launch, then checks the restored Thread. Runtime
+references change when the TUI process changes, including on resume.
+
+Codex inventory and messages read native JSONL rollouts in the authorized
+CODEX_HOME, including archived rollouts. The default is the Agent user's
+configured Codex home. A live Session can resolve its own native storage.
+The Agent seals authorized roots into opaque scope IDs using a private
+persistent key. The same Agent and OS user can resolve the scope after the
+Session exits. Transcript contents remain in Codex storage. Inventory uses rollout modification time
+as observed activity time and reports unknown runtime activity. Message reads
+preserve the rollout order and native identifiers where recorded. Incomplete
+or unsupported records may reduce completeness. The common service binds
+bounded page cursors to the query and the adapter snapshot generation.
+
+[#5094](https://github.com/BestNathan/nession/issues/5094) owns native
+acceptance and evidence for this integration.
 
 ## Transport succession
 

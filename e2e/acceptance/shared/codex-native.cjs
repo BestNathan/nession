@@ -4,26 +4,44 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  targetSha, checked, assertRan, isolatedTmuxEnv,
+  targetSha, checked, assertRan,
 } = require('./mcp-cases.cjs');
 
-const version = '0.173.0';
-const digests = {
-  'x86_64-unknown-linux-musl': '9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619',
-  'aarch64-unknown-linux-musl': 'a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc',
+// Official artifact digests are fixture inputs only.
+const artifacts = {
+  '0.173.0': {
+    'x86_64-unknown-linux-musl': '9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619',
+    'aarch64-unknown-linux-musl': 'a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc',
+  },
+  '0.174.0': {
+    'x86_64-unknown-linux-musl': 'f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1',
+    'aarch64-unknown-linux-musl': '0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f',
+  },
 };
 
-function verifyNativeRoundtrip(evidence, prefix) {
+const roundtrip = 'codex_session_host::tests::native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes';
+const manual = 'codex_session_host::tests::native_codex_manual_discovery_survives_service_recreation';
+
+function verifyNativeCase(evidence, proof, version) {
   const sha = targetSha();
-  const env = isolatedTmuxEnv(prefix);
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
   const target = arch + '-unknown-linux-musl';
-  const digest = digests[target];
+  const digest = artifacts[version][target];
   if (process.platform !== 'linux' || !digest) throw new Error('approved Linux binary unavailable');
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-codex-asset-'));
+  const directory = fs.mkdtempSync(path.join('/tmp', 'ns-codex-case-'));
   const name = 'codex-' + target;
   const archive = path.join(directory, name + '.tar.gz');
   const source = 'https://github.com/openai/codex/releases/download/rust-v' + version + '/' + name + '.tar.gz';
+  const cleanEnv = {
+    HOME: directory,
+    CODEX_HOME: path.join(directory, 'codex-home'),
+    NESSION_HOME: directory,
+    NESSION_TMUX_SOCKET: path.join(directory, 't.sock'),
+    NESSION_TEST_CODEX_BIN: path.join(directory, name),
+    PATH: process.env.PATH,
+    LANG: 'C.UTF-8',
+    TERM: 'xterm-256color',
+  };
 
   try {
     checked('curl', ['--fail', '--silent', '--show-error', '--location',
@@ -31,22 +49,38 @@ function verifyNativeRoundtrip(evidence, prefix) {
     const actual = checked('sha256sum', [archive], 20000).split(/\s+/)[0];
     if (actual !== digest) throw new Error('Codex release archive digest mismatch');
     checked('tar', ['-xzf', archive, '-C', directory, name], 30000);
-    env.NESSION_TEST_CODEX_BIN = path.join(directory, name);
-    const cli = checked(env.NESSION_TEST_CODEX_BIN, ['--version'], 10000, env);
-    if (!cli.includes('codex-cli ' + version)) throw new Error('Unexpected Codex binary version');
-
-    const proof = 'codex_session_host::tests::native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes';
-    const output = checked('cargo', ['test', '-p', 'nession-agent', '--lib', proof,
-      '--', '--ignored', '--nocapture'], 900000, env);
+    const binaryDigest = checked('sha256sum', [cleanEnv.NESSION_TEST_CODEX_BIN], 20000).split(/\s+/)[0];
+    const cli = checked('env', ['-i', ...Object.entries(cleanEnv).map(([key, value]) => key + '=' + value),
+      cleanEnv.NESSION_TEST_CODEX_BIN, '--version'], 10000).trim();
+    if (cli !== 'codex-cli ' + version) throw new Error('Unexpected Codex binary version');
+    const built = checked('cargo', ['test', '-p', 'nession-agent', '--lib', '--no-run',
+      '--message-format=json'], 900000);
+    const executable = built.split('\n').filter(line => line.startsWith('{'))
+      .map(line => JSON.parse(line))
+      .find(entry => entry.reason === 'compiler-artifact' && entry.profile.test &&
+        entry.target.name === 'nession_agent' && entry.executable)?.executable;
+    if (!executable) throw new Error('No native Agent test binary was built');
+    const output = checked('env', ['-i', ...Object.entries(cleanEnv).map(([key, value]) => key + '=' + value),
+      executable, proof, '--exact', '--ignored', '--show-output'], 120000);
     assertRan(output, [proof]);
     evidence.push({
       type: 'runtime',
-      value: 'exact SHA ' + sha + ', Codex ' + version + ', archive SHA256 ' + digest +
-        ': real native Remote TUI and RPC used one private App Server and one Thread. The common Agent endpoint proved discovery, both prompt directions, observed busy refusal, stale Session and Thread refusal, explicit turn cancellation, and bounded inactive history readback. Exit retained the Session and exact resume restored the same runtime and Thread. Model responses came from a credential-free loopback fixture. Native Sandbox and atomic TUI/RPC arbitration are outside this proof.',
+      value: [sha, os.platform(), os.release(), arch, cli, 'binary SHA256 ' + binaryDigest,
+        'archive SHA256 ' + digest, proof,
+        ...output.split('\n').filter(line => line.startsWith('native-process ')),
+      ].join(', '),
     });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
-module.exports = { verifyNativeRoundtrip };
+function verifyNativeRoundtrip(evidence) {
+  verifyNativeCase(evidence, roundtrip, '0.173.0');
+}
+
+function verifyManualDiscovery(evidence) {
+  verifyNativeCase(evidence, manual, '0.174.0');
+}
+
+module.exports = { verifyNativeRoundtrip, verifyManualDiscovery };

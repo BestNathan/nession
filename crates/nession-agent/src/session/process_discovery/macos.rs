@@ -146,6 +146,11 @@ fn struct_size<T>() -> libc::c_int {
     libc::c_int::try_from(std::mem::size_of::<T>()).unwrap_or(libc::c_int::MAX)
 }
 
+pub(super) fn process_start(pid: u32) -> Option<(u64, u64)> {
+    let info = bsd_info(pid)?;
+    Some((info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
 fn bsd_info(pid: u32) -> Option<libc::proc_bsdinfo> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = struct_size::<libc::proc_bsdinfo>();
@@ -201,7 +206,7 @@ fn tty_name(dev: u32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn executable_path(pid: u32) -> Option<String> {
+pub(super) fn executable_path(pid: u32) -> Option<String> {
     let mut buffer = [0u8; PATH_MAX];
     let buffer_size = u32::try_from(PATH_MAX).unwrap_or(u32::MAX);
     // SAFETY: the buffer is PATH_MAX bytes, which is the documented maximum.

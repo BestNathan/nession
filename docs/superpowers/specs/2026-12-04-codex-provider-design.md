@@ -2,6 +2,8 @@
 
 This design records the original delivery and acceptance. The current provider
 contract and history ownership are in the [Coding Agent architecture](../../architecture/coding-agent.md).
+[#5094](https://github.com/BestNathan/nession/issues/5094) supersedes this
+record’s launch version pin and runtime-scoped history.
 
 [#4950](https://github.com/BestNathan/nession/issues/4950) delivers Codex through the existing [#4949](https://github.com/BestNathan/nession/issues/4949) Provider contract.
 

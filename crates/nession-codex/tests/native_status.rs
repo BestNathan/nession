@@ -22,3 +22,27 @@ fn refuses_active_waiting_and_unknown_before_sending() {
     );
     assert_eq!(require_idle(&json!({"type":"idle"})), Ok(()));
 }
+
+#[test]
+fn runtime_reference_fences_pid_reuse_and_session_recreation() {
+    use nession_codex::runtime_reference;
+    use nession_coding_agent::SessionRef;
+
+    let target = SessionRef {
+        agent_id: "agent".into(),
+        session: "session".into(),
+    };
+    let observed = runtime_reference(&target, "session-instance", "%0", 42, (10, 50));
+    assert_eq!(
+        observed,
+        runtime_reference(&target, "session-instance", "%0", 42, (10, 50))
+    );
+    assert_ne!(
+        observed,
+        runtime_reference(&target, "session-instance", "%0", 42, (10, 51))
+    );
+    assert_ne!(
+        observed,
+        runtime_reference(&target, "next-instance", "%0", 42, (10, 50))
+    );
+}

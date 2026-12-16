@@ -1,12 +1,13 @@
 use std::{
+    os::unix::fs::symlink,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
 use axum::{body::Bytes, extract::State, http::header, routing::post, Router};
 use nession_coding_agent::{
-    Binding, CancelOutcome, Discovery, Endpoint, EnterMode, EnterOutcome, ExitOutcome,
-    GuardedRuntime, MessageBlock, RuntimeActivity, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, Discovery, Endpoint, EnterOutcome, ExitOutcome, GuardedRuntime,
+    MessageBlock, RuntimeActivity, SessionRef, SubmitOutcome,
 };
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::Notify};
@@ -14,9 +15,14 @@ use tokio::{net::TcpListener, sync::Notify};
 use super::*;
 use crate::{coding_agent::CodingAgentEndpoint, execution::mutation_scheduler, tmux::cmd::TmuxCmd};
 use nession_coding_agent::protocol::{
-    cancel::v1::CancelArguments, conversations::v2::ConversationsArguments,
-    messages::v2::MessagesArguments, providers::v2::ProvidersArguments,
-    status::v1::StatusArguments, submit::v1::SubmitArguments,
+    cancel::v1::CancelArguments,
+    conversations::v2::ConversationsArguments,
+    enter::v1::{EnterAction, EnterArguments},
+    exit::v1::ExitArguments,
+    messages::v2::MessagesArguments,
+    providers::v2::ProvidersArguments,
+    status::v1::StatusArguments,
+    submit::v1::SubmitArguments,
 };
 
 #[derive(Default)]
@@ -129,15 +135,19 @@ async fn wait_for_idle(provider: &dyn Provider, target: &SessionRef) -> bool {
     .is_ok()
 }
 
-#[tokio::test]
-#[ignore = "requires a digest-verified Codex 0.173.0 binary in NESSION_TEST_CODEX_BIN"]
-async fn native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes() {
+async fn native_fixture() -> NativeFixture {
     let binary = PathBuf::from(std::env::var_os("NESSION_TEST_CODEX_BIN").expect("pinned binary"));
     let root = tempfile::Builder::new()
         .prefix("nession-test-tmux.codex-")
         .tempdir_in("/tmp")
         .unwrap();
-    let codex_home = root.path().join("codex");
+    let home = root.path().canonicalize().unwrap();
+    let bin_dir = home.join("bin");
+    std::fs::create_dir(&bin_dir).unwrap();
+    symlink(&binary, bin_dir.join("codex")).unwrap();
+    let path =
+        std::env::join_paths([bin_dir, PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+    let codex_home = home.join("codex");
     std::fs::create_dir(&codex_home).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -178,25 +188,217 @@ wire_api = "responses"
         root.path().to_str().unwrap(),
         &[
             ("CODEX_HOME".into(), codex_home.display().to_string()),
-            ("HOME".into(), root.path().display().to_string()),
+            ("HOME".into(), home.display().to_string()),
+            ("PATH".into(), path.into_string().unwrap()),
         ],
     )
     .await
     .unwrap();
     let instance = tmux.session_instance_id(&target.session).await.unwrap();
-    let host = Arc::new(CodexSessionHost {
-        tmux: tmux.clone(),
-        binary: Some(binary),
-    });
-    let provider = Arc::new(CodexProvider::new(host));
-    let endpoint = CodingAgentEndpoint::new(
-        &target.agent_id,
-        tmux.clone(),
-        mutation_scheduler(),
-        [provider.clone() as Arc<dyn Provider>],
-        Arc::new(crate::coding_agent::NoPersistentHistory),
-    )
-    .unwrap();
+    let scope_key = home.join("scope-key");
+    NativeFixture {
+        tmux,
+        target,
+        instance,
+        model,
+        home,
+        scope_key,
+        _cleanup,
+        _root: root,
+        server,
+    }
+}
+
+struct NativeFixture {
+    tmux: Arc<SessionManager>,
+    target: SessionRef,
+    instance: String,
+    model: Arc<Model>,
+    home: PathBuf,
+    scope_key: PathBuf,
+    _cleanup: KillServer,
+    _root: tempfile::TempDir,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for NativeFixture {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl NativeFixture {
+    fn service(&self) -> (Arc<CodexProvider>, CodingAgentEndpoint) {
+        let host = Arc::new(CodexSessionHost::new(
+            self.tmux.clone(),
+            Some(load_or_create_scope_key(&self.scope_key).unwrap()),
+        ));
+        let provider = Arc::new(CodexProvider::new(host.clone()));
+        let endpoint = CodingAgentEndpoint::new(
+            &self.target.agent_id,
+            self.tmux.clone(),
+            mutation_scheduler(),
+            [provider.clone() as Arc<dyn Provider>],
+            host,
+        )
+        .unwrap();
+        (provider, endpoint)
+    }
+
+    async fn manual_window(&self) -> nession_tmux::ops::NewWindowOutcome {
+        let ops = self.tmux.tmux_dep().ops();
+        let window = ops
+            .new_window(&NewWindow {
+                session_name: self.target.session.clone(),
+                name: "manual-codex".into(),
+                working_dir: self.home.display().to_string(),
+                env: vec![],
+                command: vec![],
+            })
+            .await
+            .unwrap();
+        ops.select_window(&window.window_id).await.unwrap();
+        // The official standalone archive lacks the separate daemon package.
+        ops.send_literal_line(
+            &self.target.session,
+            "./bin/codex --no-daemon --no-alt-screen",
+        )
+        .await
+        .unwrap();
+        window
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a digest-verified official Codex binary in NESSION_TEST_CODEX_BIN"]
+async fn native_codex_manual_discovery_survives_service_recreation() {
+    let fixture = native_fixture().await;
+    let ops = fixture.tmux.tmux_dep().ops();
+    let status = |endpoint: CodingAgentEndpoint| {
+        let ops = fixture.tmux.tmux_dep().ops();
+        let session = fixture.target.session.clone();
+        let args = StatusArguments {
+            agent_id: fixture.target.agent_id.clone(),
+            session: fixture.target.session.clone(),
+            provider_id: Some("codex".into()),
+        };
+        async move {
+            let observed = tokio::time::timeout(Duration::from_secs(12), async {
+                loop {
+                    let result = endpoint.status(args.clone()).await.unwrap();
+                    if let Discovery::Present { observation } = &result[0].discovery {
+                        return (**observation).clone();
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await;
+            if observed.is_err() {
+                // The screen belongs only to the credential-free fixture.
+                let screen = ops
+                    .capture_pane(&session, 15)
+                    .await
+                    .unwrap()
+                    .unwrap_or_default();
+                let text = String::from_utf8_lossy(&screen);
+                let bounded: String = text.chars().take(1000).collect();
+                panic!("manual Codex process evidence missing: {bounded}");
+            }
+            observed.unwrap()
+        }
+    };
+    let first = fixture.manual_window().await;
+    let before = status(fixture.service().1).await;
+    let after = status(fixture.service().1).await;
+    assert_eq!(before.runtime_ref, after.runtime_ref);
+    assert_eq!(
+        after.process,
+        nession_coding_agent::ProcessPresence::Running
+    );
+    assert_eq!(
+        after.source,
+        nession_coding_agent::ObservationSource::ProcessProbe
+    );
+    assert_eq!(after.activity, RuntimeActivity::Unknown);
+    assert_eq!(after.binding, Binding::Unbound);
+    let (_, endpoint) = fixture.service();
+    let submit = |runtime: &RuntimeRef, request: &str| SubmitArguments {
+        agent_id: fixture.target.agent_id.clone(),
+        session: fixture.target.session.clone(),
+        expected_session_instance_id: fixture.instance.clone(),
+        provider_id: "codex".into(),
+        runtime_instance_id: runtime.runtime_instance_id.clone(),
+        expected_conversation_ref: None,
+        operation_request_id: request.into(),
+        prompt: "MUST-REFUSE".into(),
+    };
+    // Exit through the common endpoint reaches the adapter's specific
+    // refusal. Submit is also fenced by the common unknown-activity guard.
+    assert_eq!(
+        endpoint
+            .exit(ExitArguments {
+                agent_id: fixture.target.agent_id.clone(),
+                session: fixture.target.session.clone(),
+                expected_session_instance_id: fixture.instance.clone(),
+                provider_id: "codex".into(),
+                runtime_instance_id: after.runtime_ref.runtime_instance_id.clone(),
+                expected_conversation_ref: None,
+                operation_request_id: "manual-exit".into(),
+            })
+            .await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(fixture.tmux.list_panes().await.unwrap().len(), 2);
+    let native_pid = |root, pane: &str, runtime: &RuntimeRef| {
+        ProcessTable::observe()
+            .unwrap()
+            .foreground_executables(root)
+            .unwrap()
+            .into_iter()
+            .find(|process| {
+                runtime_reference(
+                    &fixture.target,
+                    &fixture.instance,
+                    pane,
+                    process.pid,
+                    process.start,
+                ) == *runtime
+            })
+            .unwrap()
+            .pid
+    };
+    let old_pid = native_pid(first.pane_pid.unwrap(), &first.pane_id, &before.runtime_ref);
+    ops.kill_window(&first.window_id).await.unwrap();
+    let replacement = fixture.manual_window().await;
+    let current = status(fixture.service().1).await;
+    assert_ne!(current.runtime_ref, before.runtime_ref);
+    assert_eq!(
+        endpoint.submit(submit(&before.runtime_ref, "stale")).await,
+        Err(Refusal::Conflict)
+    );
+    assert_eq!(fixture.tmux.list_panes().await.unwrap().len(), 2);
+    let replacement_pid = native_pid(
+        replacement.pane_pid.unwrap(),
+        &replacement.pane_id,
+        &current.runtime_ref,
+    );
+    println!("native-process os={} session_instance={} old_pane={} old_pid={} old_ref={} replacement_pane={} replacement_pid={} replacement_ref={}",
+        std::env::consts::OS, fixture.instance, first.pane_id, old_pid, before.runtime_ref.runtime_instance_id,
+        replacement.pane_id, replacement_pid, current.runtime_ref.runtime_instance_id);
+}
+
+#[tokio::test]
+#[ignore = "requires a digest-verified official Codex binary in NESSION_TEST_CODEX_BIN"]
+async fn native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes() {
+    let fixture = native_fixture().await;
+    let NativeFixture {
+        tmux,
+        target,
+        instance,
+        model,
+        ..
+    } = &fixture;
+    let (provider, endpoint) = fixture.service();
     let providers = endpoint
         .providers(ProvidersArguments {
             agent_id: target.agent_id.clone(),
@@ -211,18 +413,40 @@ wire_api = "responses"
         provider_id: Some(provider_id.into()),
     };
     let discovered = endpoint.status(status_args("codex")).await.unwrap();
-    assert!(matches!(discovered.as_slice(), [status] if status.discovery == Discovery::Unknown));
+    assert!(matches!(discovered.as_slice(), [status] if status.discovery == Discovery::Absent));
     assert!(matches!(
         endpoint.status(status_args("unknown-provider")).await,
         Err(Refusal::NotFound)
     ));
-    let mut enter = EnterTarget {
-        session: target.clone(),
+    let enter_arguments =
+        |request: &str, conversation_ref: Option<nession_coding_agent::ConversationRef>| {
+            EnterArguments {
+                agent_id: target.agent_id.clone(),
+                session: target.session.clone(),
+                expected_session_instance_id: instance.clone(),
+                provider_id: "codex".into(),
+                operation_request_id: request.into(),
+                mode: if conversation_ref.is_some() {
+                    EnterAction::Resume
+                } else {
+                    EnterAction::New
+                },
+                conversation_ref,
+            }
+        };
+    let exit_arguments = |request: &str, guard: &GuardedRuntime| ExitArguments {
+        agent_id: target.agent_id.clone(),
+        session: target.session.clone(),
         expected_session_instance_id: instance.clone(),
         provider_id: "codex".into(),
-        mode: EnterMode::New,
+        runtime_instance_id: guard.runtime_ref.runtime_instance_id.clone(),
+        expected_conversation_ref: guard.expected_conversation_ref.clone(),
+        operation_request_id: request.into(),
     };
-    let started = provider.enter(&enter).await.unwrap();
+    let started = endpoint
+        .enter(enter_arguments("first", None))
+        .await
+        .unwrap();
     let (runtime, conversation) = match started {
         EnterOutcome::Entered {
             runtime_ref,
@@ -256,7 +480,7 @@ wire_api = "responses"
     tokio::time::timeout(Duration::from_secs(8), model.received_tui.notified())
         .await
         .expect("TUI prompt reached the loopback model");
-    let active = observation(provider.as_ref(), &target).await;
+    let active = observation(provider.as_ref(), target).await;
     assert_eq!(active.activity, RuntimeActivity::Busy, "{active:?}");
     assert_eq!(
         provider.submit(&guard, "MUST-REFUSE").await,
@@ -280,10 +504,14 @@ wire_api = "responses"
             .await,
         Err(Refusal::Conflict)
     );
+    assert_eq!(
+        endpoint.exit(exit_arguments("busy-exit", &guard)).await,
+        Err(Refusal::Conflict)
+    );
     model.release_tui.notify_one();
 
-    if !wait_for_idle(provider.as_ref(), &target).await {
-        let snapshot = observation(provider.as_ref(), &target).await;
+    if !wait_for_idle(provider.as_ref(), target).await {
+        let snapshot = observation(provider.as_ref(), target).await;
         let screen = ops
             .capture_pane(&target.session, 40)
             .await
@@ -331,9 +559,6 @@ wire_api = "responses"
     .await
     .expect("RPC reply visible in the same native TUI");
 
-    let inventory = provider.conversations(&conversation.scope).await.unwrap();
-    assert_eq!(inventory.items.len(), 1);
-    assert_eq!(inventory.items[0].conversation_ref, conversation);
     let messages = provider.messages(&conversation).await.unwrap();
     let text: Vec<_> = messages
         .items
@@ -348,7 +573,7 @@ wire_api = "responses"
     assert!(text.contains(&"RPC-4950-REPLY"), "{text:?}");
     assert!(!text.contains(&"MUST-REFUSE"), "{text:?}");
 
-    assert!(wait_for_idle(provider.as_ref(), &target).await);
+    assert!(wait_for_idle(provider.as_ref(), target).await);
     let cancel_id = match endpoint
         .submit(submit_args("cancel-start", "CANCEL-4950"))
         .await
@@ -383,61 +608,186 @@ wire_api = "responses"
         endpoint.cancel(cancel_args("cancel-turn", cancel_id)).await,
         Ok(CancelOutcome::Requested)
     );
+    assert!(wait_for_idle(provider.as_ref(), target).await);
     model.release_cancel.notify_one();
-    assert!(wait_for_idle(provider.as_ref(), &target).await);
-    assert_eq!(provider.exit(&guard).await.unwrap(), ExitOutcome::Exited);
+    assert_eq!(
+        endpoint
+            .exit(exit_arguments("exit-first", &guard))
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
     assert_eq!(
         tmux.session_instance_id(&target.session).await.unwrap(),
-        instance
+        *instance
     );
     let panes = tmux.list_panes().await.unwrap();
     assert!(panes.iter().any(|pane| pane.session_name == target.session
         && pane.window_active
         && pane.pane_active
         && !pane.window_name.starts_with("nession-codex")));
-    // The older runtime-bound Thread is still readable by the adapter.
-    // It cannot pass as an Agent-authorized persistent namespace.
-    let inactive = provider.conversations(&conversation.scope).await.unwrap();
-    assert!(matches!(inactive.items.as_slice(), [item] if item.conversation_ref == conversation));
-    assert_eq!(
-        endpoint
-            .conversations(ConversationsArguments {
-                agent_id: target.agent_id.clone(),
-                provider_id: "codex".into(),
-                session: None,
-                storage_scope_id: Some(conversation.scope.storage_scope_id.clone()),
-                cwd: None,
-                cursor: None,
-                limit: Some(1),
-            })
-            .await,
-        Err(Refusal::Unsupported),
-    );
-    assert_eq!(
-        endpoint
-            .messages(MessagesArguments {
-                agent_id: target.agent_id.clone(),
-                conversation_ref: conversation.clone(),
-                cursor: None,
-                limit: Some(1),
-            })
-            .await,
-        Err(Refusal::Unsupported),
-    );
-    enter.mode = EnterMode::Resume {
-        conversation_ref: conversation.clone(),
+    assert!(panes
+        .iter()
+        .all(|pane| !pane.window_name.starts_with("nession-codex")));
+    let (recreated, endpoint) = fixture.service();
+    let inventory_args = |cursor| ConversationsArguments {
+        agent_id: target.agent_id.clone(),
+        provider_id: "codex".into(),
+        session: None,
+        storage_scope_id: Some(conversation.scope.storage_scope_id.clone()),
+        cwd: None,
+        cursor,
+        limit: Some(1),
     };
+    assert_eq!(
+        endpoint
+            .conversations(inventory_args(None))
+            .await
+            .unwrap()
+            .items[0]
+            .conversation_ref,
+        conversation
+    );
+    let historical = endpoint
+        .messages(MessagesArguments {
+            agent_id: target.agent_id.clone(),
+            conversation_ref: conversation.clone(),
+            cursor: None,
+            limit: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(historical.conversation.conversation_ref, conversation);
+    assert!(historical.next_cursor.is_some());
+    let saved_cli = fixture.home.join("bin/disabled-codex");
+    let cli = fixture.home.join("bin/codex");
+    std::fs::rename(&cli, &saved_cli).unwrap();
+    let original_path = ops
+        .inherited_environment(&target.session, "PATH")
+        .await
+        .unwrap()
+        .unwrap();
+    ops.set_environment(
+        &target.session,
+        "PATH",
+        fixture.home.join("bin").to_str().unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(matches!(
-        provider.enter(&enter).await.unwrap(),
+        endpoint
+            .enter(enter_arguments("binary-missing", None))
+            .await,
+        Err(Refusal::NotFound)
+    ));
+    assert!(endpoint
+        .messages(MessagesArguments {
+            agent_id: target.agent_id.clone(),
+            conversation_ref: conversation.clone(),
+            cursor: None,
+            limit: Some(1),
+        })
+        .await
+        .is_ok());
+    std::fs::rename(saved_cli, cli).unwrap();
+    ops.set_environment(&target.session, "PATH", &original_path)
+        .await
+        .unwrap();
+
+    let second = match endpoint
+        .enter(enter_arguments("second", None))
+        .await
+        .unwrap()
+    {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(reference),
+        } => GuardedRuntime {
+            runtime_ref: *runtime_ref,
+            expected_conversation_ref: Some(reference),
+        },
+        result => panic!("second native conversation missing: {result:?}"),
+    };
+    assert_ne!(
+        second.expected_conversation_ref.as_ref(),
+        Some(&conversation)
+    );
+    assert!(wait_for_idle(recreated.as_ref(), target).await);
+    assert!(matches!(
+        recreated.submit(&second, "SECOND-CONVERSATION").await,
+        SubmitOutcome::Accepted { .. }
+    ));
+    assert!(wait_for_idle(recreated.as_ref(), target).await);
+    assert_eq!(
+        endpoint
+            .exit(exit_arguments("exit-second", &second))
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+    let first_page = endpoint.conversations(inventory_args(None)).await.unwrap();
+    let second_page = endpoint
+        .conversations(inventory_args(first_page.next_cursor))
+        .await
+        .unwrap();
+    assert_eq!(first_page.items.len(), 1);
+    assert_eq!(second_page.items.len(), 1);
+    assert_ne!(
+        first_page.items[0].conversation_ref,
+        second_page.items[0].conversation_ref
+    );
+    assert!(second_page.next_cursor.is_none());
+
+    assert!(matches!(
+        endpoint
+            .enter(enter_arguments("resume-first", Some(conversation.clone())))
+            .await
+            .unwrap(),
         EnterOutcome::Entered { .. }
     ));
-    let resumed = observation(provider.as_ref(), &target).await;
-    assert_eq!(resumed.runtime_ref, guard.runtime_ref);
+    let resumed = observation(recreated.as_ref(), target).await;
+    assert_ne!(resumed.runtime_ref, guard.runtime_ref);
     assert_eq!(
         resumed.binding,
         Binding::Verified {
             conversation_ref: conversation
         }
     );
-    server.abort();
+}
+
+#[tokio::test]
+async fn codex_scope_is_stable_after_recreation_and_rejects_cross_agent_replay() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let key_path = root.join("scope-key");
+    let host = || {
+        CodexSessionHost::new(
+            Arc::new(SessionManager::new()),
+            Some(load_or_create_scope_key(&key_path).unwrap()),
+        )
+    };
+    let scope = host().scope_for("agent-one", &root).unwrap();
+    assert_eq!(scope, host().scope_for("agent-one", &root).unwrap());
+    assert_eq!(host().history_root(&scope).await, Ok(root));
+    let mut foreign = scope.clone();
+    foreign.agent_id = "agent-two".into();
+    assert_eq!(host().history_root(&foreign).await, Err(Refusal::Forbidden));
+    let mut tampered = scope;
+    tampered.storage_scope_id.push('a');
+    assert_eq!(
+        host().history_root(&tampered).await,
+        Err(Refusal::Forbidden)
+    );
+}
+
+#[test]
+fn codex_lookup_uses_supplied_path_without_running_version_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    let binary = root.join("codex");
+    assert!(resolve_codex(OsStr::new("."), &root).is_none());
+    std::fs::write(&binary, "#!/bin/sh\nprintf 'codex-cli 99.9.9\\n'\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(resolve_codex(OsStr::new("."), &root), Some(binary));
 }

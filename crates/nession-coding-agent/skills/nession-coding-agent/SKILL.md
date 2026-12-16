@@ -26,3 +26,19 @@ context or an opaque `storage_scope_id` to select another authorized scope.
 Read a page with the exact `conversation_ref` returned by the list. When the provider reports
 structured history unsupported, `nession_agent_session_capture` can show the
 terminal and `nession_agent_session_input` provides explicit raw input.
+
+## Codex
+
+Discovery can report a manually started TUI as running with unknown activity
+and unbound conversation. Use the terminal to control that TUI when native
+control is unavailable. A managed TUI and its private App Server share the
+same Codex conversation. Use a fresh runtime reference after an exit and
+resume, or after any observed process replacement. Submit and exit require
+verified readiness, and a cancel acknowledgment requires status readback to
+confirm the turn stopped.
+
+Codex history can be read after the TUI and App Server stop, even if the
+executable is unavailable. Use the default authorized scope or a Session
+context to find conversations, and keep the returned exact reference for
+resume. When manual and managed sessions use different Codex homes, select
+the corresponding storage scope.

@@ -78,6 +78,8 @@ system-configuration = "0.6"
 # The PTY transport (#2307) needs `dup`/`fcntl`/termios on the master fd;
 # portable-pty owns the pty pair but exposes no raw-mode setter.
 [target.'cfg(unix)'.dependencies]
+aes-siv = "0.7"
+tempfile = "3"
 nession-codex = { path = "../nession-codex" }
 libc = "0.2"
 
@@ -94,7 +96,6 @@ sea-orm.workspace = true
 schemars.workspace = true
 base64.workspace = true
 rand.workspace = true
-tempfile = "3"
 httptest = "0.16"
 # #4090: drive the mounted read-only `/v2/` Registry router in adapter tests.
 tower = { version = "0.5", features = ["util"] }
