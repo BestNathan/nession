@@ -1141,6 +1141,28 @@ export async function collectTargetPushE2eRuns(repo,sha,request=githubGet) {
 // acceptance failures or implicit Passes. Retry transport and temporary gateway errors
 // with a hard bound; expose a safe API path and cause code, never credentials.
 // The same owner handles Job-log redirects and ordinary JSON API reads.
+async function readBoundedGithubText(response, maxBytes) {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let text = '';
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) return text + decoder.decode();
+      total += value.byteLength;
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw Error('historical Case log too large');
+      }
+      text += decoder.decode(value, {stream:true});
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function authenticatedGithubRead(apiPath,{
   format='json',maxBytes=1048576,
   token=process.env.GITHUB_TOKEN??process.env.GH_TOKEN,
@@ -1171,9 +1193,7 @@ export async function authenticatedGithubRead(apiPath,{
         throw Error('GitHub API '+response.status+' for '+apiPath);
       }
       if(format==='json')return await response.json();
-      const body=await response.text();
-      if(body.length>=maxBytes)throw Error('historical Case log too large');
-      return body;
+      return await readBoundedGithubText(response, maxBytes);
     }catch(error){
       const transient=error instanceof TypeError ||
         ['TimeoutError','AbortError'].includes(error?.name);
@@ -1196,8 +1216,7 @@ export async function githubGet(path) {
 export async function selfTestAuthenticatedGithubRead(){
   const apiPath='/repos/BestNathan/nession/issues/4253';
   let calls=0;
-  const response={ok:true,json:async()=>({verified:true}),
-    text:async()=> 'verified log'};
+  const response={ok:true,json:async()=>({verified:true})};
   const read=async()=>{calls++;
     if(calls<3)throw new TypeError('fetch failed',{
       cause:{code:'ECONNRESET'}});
@@ -1208,10 +1227,19 @@ export async function selfTestAuthenticatedGithubRead(){
     {verified:true});
   assert.equal(calls,3);
   assert.equal(await authenticatedGithubRead(apiPath,{
-    ...options,fetcher:async()=>response,format:'text'}),'verified log');
+    ...options,fetcher:async()=>new Response('verified log'),format:'text'}),'verified log');
   await assert.rejects(authenticatedGithubRead(apiPath,{
-    ...options,format:'text',maxBytes:4,fetcher:async()=>response}),
+    ...options,format:'text',maxBytes:4,fetcher:async()=>new Response('中文')}),
     /historical Case log too large/);
+  let cancelled=false;
+  const tooLarge=new ReadableStream({
+    start(controller){controller.enqueue(new Uint8Array(8));},
+    cancel(){cancelled=true;},
+  });
+  await assert.rejects(authenticatedGithubRead(apiPath,{
+    ...options,format:'text',maxBytes:8,fetcher:async()=>new Response(tooLarge)}),
+    /historical Case log too large/);
+  assert.equal(cancelled,true);
   calls=0;
   await assert.rejects(authenticatedGithubRead(apiPath,{
     ...options,fetcher:async()=>{calls++;

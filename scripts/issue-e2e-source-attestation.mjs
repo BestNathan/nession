@@ -100,9 +100,9 @@ export function resolveSourcePull(run,read,{replay=false}={}) {
     const pr=read('pulls/'+number);
     assert.equal(pr.number,number);
     verifySourcePullIdentity(pr,run);
-    return pr;
+    if (pr.state==='open') return pr;
   }
-  // GitHub clears Run associations after merge. Only recover the exact same-repo
+  // GitHub can clear Run associations after merge. Only recover the exact same-repo
   // merged PR from GitHub's commit association and the protected merge graph.
   const associated=read('commits/'+run.head_sha+'/pulls?per_page=100');
   assert.ok(Array.isArray(associated)&&associated.length<100,'incomplete source commit PR mappings');
@@ -128,8 +128,18 @@ export function resolveSourcePull(run,read,{replay=false}={}) {
   for(const revision of [pr.base.sha,pr.merge_commit_sha]) assert.match(revision,SHA);
   const merge=read('git/commits/'+pr.merge_commit_sha);
   assert.equal(merge.sha,pr.merge_commit_sha);
-  assert.deepEqual(merge.parents.map(parent=>parent.sha),[pr.base.sha,run.head_sha],
-    'historical source PR merge parents differ');
+  const parents=merge.parents.map(parent=>parent.sha);
+  const merged=parents.length===2 && parents[0]===pr.base.sha && parents[1]===run.head_sha;
+  const squashed=parents.length===1 && parents[0]===pr.base.sha;
+  assert.ok(merged||squashed,'historical source PR merge parents differ');
+  if (squashed) {
+    const source=read('git/commits/'+run.head_sha);
+    assert.equal(source.sha,run.head_sha);
+    assert.match(source.tree.sha,SHA);
+    assert.equal(merge.tree.sha,source.tree.sha,'historical source PR merge tree differs');
+    assert.ok(hasExactMergeBase(read,pr.base.sha,run.head_sha),
+      'historical source PR head is outside the original target base');
+  }
   const branch=read('branches/'+pr.base.ref);
   assert.equal(branch.name,pr.base.ref);
   assert.equal(branch.protected,true,'historical source PR target is unprotected');
@@ -309,6 +319,28 @@ function selfTest(){
     {name:'staging',protected:false,commit:{sha:tip}})),/unprotected/);
   assert.throws(()=>resolveSourcePull(completed,overrides('compare/'+merge+'...'+tip+'?per_page=1&page=2',
     {merge_base_commit:{sha:base}})),/outside the protected target/);
+  const mainPr={...merged,base:{...merged.base,ref:'main'}};
+  const tree='f'.repeat(40);
+  const squashCommit={sha:merge,parents:[{sha:base}],tree:{sha:tree}};
+  const squashInputs=new Map(observations);
+  squashInputs.set('commits/'+sha+'/pulls?per_page=100',[mainPr]);
+  squashInputs.set('pulls/3',mainPr);
+  squashInputs.set('branches/main',{name:'main',protected:true,commit:{sha:tip}});
+  squashInputs.set('git/commits/'+merge,squashCommit);
+  squashInputs.set('git/commits/'+sha,{sha,tree:{sha:tree}});
+  squashInputs.set('compare/'+base+'...'+sha+'?per_page=1&page=2',{merge_base_commit:{sha:base}});
+  const readSquash=resource=>squashInputs.get(resource);
+  assert.equal(resolveSourcePull(completed,readSquash,{replay:true}),mainPr);
+  assert.equal(resolveSourcePull({...completed,pull_requests:[{number:3}]},readSquash),mainPr);
+  const squashOverride=(resource,value)=>name=>name===resource?value:readSquash(name);
+  assert.throws(()=>resolveSourcePull(completed,squashOverride('git/commits/'+merge,
+    {...squashCommit,tree:{sha:tip}})),/merge tree differs/);
+  assert.throws(()=>resolveSourcePull(completed,squashOverride('git/commits/'+merge,
+    {...squashCommit,parents:[{sha:tip}]})),/merge parents/);
+  assert.throws(()=>resolveSourcePull(completed,squashOverride('compare/'+base+'...'+sha+'?per_page=1&page=2',
+    {merge_base_commit:{sha:tip}})),/head is outside the original target base/);
+  assert.throws(()=>resolveSourcePull({...completed,pull_requests:[{number:3}]},
+    squashOverride('git/commits/'+merge,{...squashCommit,tree:{sha:tip}})),/merge tree differs/);
   const requiredBody=['## E2E Verification','### New','- none: none',
     '### Regression','- login','## E2E Report',
     '| ID | Type | Result | Evidence |','|---|---|---|---|',

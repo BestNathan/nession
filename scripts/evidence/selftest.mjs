@@ -115,6 +115,89 @@ assert.deepEqual((await collectJob({...workflowRun, head_repository: { full_name
 assert.deepEqual((await collectJob(workflowRun, {...workflowJob, run_attempt: 1})).fields, {});
 assert.deepEqual((await collectJob(workflowRun, {...workflowJob, steps: workflowJob.steps.slice(0, 1)})).fields, {});
 
+{
+  const headSha = workflowQuery.target_sha;
+  const ancestor = 'a'.repeat(40);
+  const main = 'd'.repeat(40);
+  const repository = workflowQuery.repository;
+  const stepName = 'Build sample';
+  const spec = {
+    label: 'warm', runId: 11, attempt: 2, jobId: 22, headSha, jobName: 'inventory',
+    markers: {
+      started: {step: stepName, text: 'Build started'},
+      completed: {step: stepName, text: 'Build complete: artifact-2 ', prefix: true, value: 'artifact-2'},
+      downloaded: {step: stepName, text: 'Registry download', optional: true},
+    },
+    interval: {start: 'started', finish: 'completed'},
+  };
+  const cold = {...spec, label:'cold', runId: 12, attempt: 1, jobId: 23, headSha: ancestor};
+  const binding = {
+    id: 'fixture-job-logs', codec: 'workflow-job-log', field: 'verified_historical_workflow_jobs',
+    observation: {workflowPath: workflowRun.path, event: 'push', jobs: [spec,cold]},
+  };
+  const root = '/repos/' + repository + '/';
+  const responses = new Map([
+    ['branches/main', {name: 'main', protected: true, commit: {sha: main}}],
+    ['compare/'+headSha+'...'+main+'?per_page=1&page=2', {merge_base_commit: {sha: headSha}}],
+    ['compare/'+ancestor+'...'+headSha+'?per_page=1&page=2', {merge_base_commit: {sha: ancestor}}],
+  ]);
+  for (const item of [spec, cold]) {
+    responses.set('actions/runs/'+item.runId+'/attempts/'+item.attempt, {
+      ...workflowRun, id: item.runId, run_attempt: item.attempt, head_sha: item.headSha,
+      event: 'push', conclusion: 'success', repository: {full_name: repository},
+      head_repository: {full_name: repository},
+    });
+    responses.set('actions/jobs/'+item.jobId, {
+      ...workflowJob, id: item.jobId, run_id: item.runId, run_attempt: item.attempt,
+      head_sha: item.headSha, started_at: '2026-11-19T06:04:00Z',
+      completed_at: '2026-11-19T06:04:10Z',
+      steps: [{name: stepName, status: 'completed', conclusion: 'success',
+        started_at: '2026-11-19T06:04:05Z', completed_at: '2026-11-19T06:04:08Z'}],
+    });
+  }
+  const log = [
+    '\ufeff2026-11-19T06:04:05.1050000Z \u001b[36mBuild started\u001b[0m',
+    '2026-11-19T06:04:08.4980000Z Build complete: artifact-2 never-send-log-suffix',
+    '2026-11-19T06:04:10.0000000Z Registry download',
+  ].join('\n');
+  const read = async ({overrides={}, text=log, jobs=binding.observation.jobs}={}) =>
+    (await executeBindings('ci.actions', workflowQuery, {
+      get: async url => {
+        assert.ok(url.startsWith(root));
+        const endpoint = url.slice(root.length);
+        assert.ok(responses.has(endpoint), endpoint);
+        return overrides[endpoint] ?? responses.get(endpoint);
+      },
+      getText: async (url, max) => {
+        assert.ok([22,23].some(id=>url===root+'actions/jobs/'+id+'/logs'));
+        assert.equal(max, 512*1024);
+        return text;
+      },
+    }, [{...binding, observation: {...binding.observation,jobs}}])).fields.verified_historical_workflow_jobs;
+  const receipt = await read();
+  assert.deepEqual(receipt.jobs.map(job=>[job.status, job.source_relation]),
+    [['verified','exact_target'],['verified','protected_ancestor']]);
+  assert.equal(receipt.jobs[0].log_interval.elapsed_ms, 3393);
+  assert.equal(receipt.jobs[0].pinned_values.completed,'artifact-2');
+  assert.equal(receipt.jobs[0].observations.downloaded,false);
+  assert.ok(!JSON.stringify(receipt).includes('never-send-log-suffix'));
+  assert.deepEqual(buildLegacyCiEvidence(workflowQuery, {verified_historical_workflow_jobs:receipt})
+    .verified_historical_workflow_jobs,receipt);
+  assert.equal(receipt.source_endpoint,root+'actions/runs/11/attempts/2');
+  assert.equal((await read({overrides:{'actions/jobs/23':{...responses.get('actions/jobs/23'),run_attempt:2}}}))
+    .jobs[1].reason,'run_attempt_or_job_not_verified');
+  assert.equal(await read({overrides:{'actions/jobs/22':{...responses.get('actions/jobs/22'),head_sha:ancestor}}}),
+    undefined);
+  assert.equal((await read({overrides:{['compare/'+ancestor+'...'+headSha+'?per_page=1&page=2']:
+    {merge_base_commit:{sha:main}}}})).jobs[1].reason,'source_not_in_target_lineage');
+  assert.equal(await read({overrides:{'branches/main':{name:'main',protected:false,commit:{sha:main}}}}),
+    undefined);
+  assert.equal(await read({text:log.replace('06:04:08.498','06:04:09.498')}),undefined);
+  assert.equal(await read({text:log+'\n'+log}),undefined);
+  assert.equal(await read({text:log+'x'.repeat(512*1024)}),undefined);
+  assert.equal(await read({jobs:[spec,{...cold,jobId:spec.jobId}]}),undefined);
+}
+
 // Historical closure readback (#5269/#5273): a workflow_run ingest run is
 // event-pinned to the triggering head, while its trusted checkout is the
 // then-current default-branch tip. The codec accepts the checkout only from
