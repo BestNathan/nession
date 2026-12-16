@@ -54,11 +54,20 @@ if [ "${1:-}" = "--route" ]; then
         mkdir -p "$(dirname "$NSESSION_RUST_TEST_INVENTORY")"
         printf '%s\n' "$inventory" >"$NSESSION_RUST_TEST_INVENTORY"
     fi
-    cargo test --workspace --color=always "$@" "${route_args[@]}" >"$tmp" 2>&1
+    cargo_runner_args=()
+    if [ -n "${NSESSION_RUST_TEST_REPORT_DIR:-}" ]; then
+        mkdir -p "${NSESSION_RUST_TEST_REPORT_DIR}/targets"
+        cargo_runner_args=(--config "target.'cfg(all())'.runner=\"${SCRIPT_DIR}/rust-test-target-runner.sh\"")
+    fi
+    cargo test --workspace --color=always "${cargo_runner_args[@]}" "$@" "${route_args[@]}" >"$tmp" 2>&1
+    rc=$?
+    if [ -n "${NSESSION_RUST_TEST_REPORT_DIR:-}" ]; then
+        grep -E 'Running.*\(.*\)' "$tmp" >"${NSESSION_RUST_TEST_REPORT_DIR}/cargo-running.txt" || : >"${NSESSION_RUST_TEST_REPORT_DIR}/cargo-running.txt"
+    fi
 else
     cargo test --workspace --color=always "$@" >"$tmp" 2>&1
+    rc=$?
 fi
-rc=$?
 
 # Show test output lines: test results, panics, errors.
 # Drop compilation/checking/downloading noise.

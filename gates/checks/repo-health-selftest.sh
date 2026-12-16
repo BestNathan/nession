@@ -12,7 +12,7 @@ GATE_FAILURE='repository health collection no longer satisfies its self-test con
 GATE_REPAIR='fix the collector or fixture before using its metrics'
 GATE_OWNER='scripts/collect-repo-health.mjs'
 GATE_MATCH_MODE='loose'
-GATE_INPUTS=('scripts/collect-repo-health.mjs' 'scripts/repository-health-latest.mjs' 'scripts/repository-health-gate.sh' 'scripts/repository-health-e2e.mjs' 'e2e/runner/selected-report.mjs' 'e2e/runner/test-catalog.cjs' 'e2e/runner/verify-playwright-list.cjs')
+GATE_INPUTS=('scripts/collect-repo-health.mjs' 'scripts/repository-health-applicability.mjs' 'scripts/repository-health-latest.mjs' 'scripts/repository-health-gate.sh' 'scripts/rust-test-target-runner.sh' 'scripts/repository-health-e2e.mjs' 'e2e/runner/selected-report.mjs' 'e2e/runner/test-catalog.cjs' 'e2e/runner/verify-playwright-list.cjs')
 GATE_REQUIRES=('node')
 
 gate_check() {
