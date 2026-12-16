@@ -56,7 +56,7 @@ async function runTopologyParity(topology, entry, currentVersion, candidate, mir
     }
     if (runAgent) {
       runTmux(fixture.tmuxSocket, env, 'new-session', '-d', '-s', 'sc02-sentinel',
-        "printf 'sc02-sentinel-ok\\n'; exec sleep 300");
+        "printf 'sc02-sentinel-ok\\n'; exec sleep 1800");
       panePid = runTmux(fixture.tmuxSocket, env, 'display-message', '-p', '-t', 'sc02-sentinel', '#{pane_pid}');
       oldAgent = await startDirectRole(cli, 'agent', state.agentConfig, env.NESSION_RUNTIME_DIR, agentPort, env);
       assert.equal(oldAgent.identity.release_version, currentVersion);

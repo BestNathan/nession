@@ -45,7 +45,7 @@ async function exerciseFaultBoundary(phase, mode, currentVersion, candidate, mir
     const state = writeFixtureHome(home, fixture.tmuxSocket, { serverPort, agentPort });
 
     runTmux(fixture.tmuxSocket, env, 'new-session', '-d', '-s', 'sc04-sentinel',
-      "printf 'sc04-sentinel-ok\\n'; exec sleep 300");
+      "printf 'sc04-sentinel-ok\\n'; exec sleep 1800");
     const panePid = runTmux(fixture.tmuxSocket, env, 'display-message', '-p', '-t', 'sc04-sentinel', '#{pane_pid}');
     const started = await startDirectRole(cli, 'agent', state.agentConfig, env.NESSION_RUNTIME_DIR, agentPort, env);
     assert.equal(started.identity.release_version, currentVersion);
@@ -131,7 +131,7 @@ async function exercisePostActivationAbort(currentVersion, candidate, mirror) {
     const agentPort = await freePort();
     const state = writeFixtureHome(home, fixture.tmuxSocket, { serverPort, agentPort });
     runTmux(fixture.tmuxSocket, env, 'new-session', '-d', '-s', 'sc04-ready',
-      "printf 'sc04-ready-ok\\n'; exec sleep 300");
+      "printf 'sc04-ready-ok\\n'; exec sleep 1800");
     const panePid = runTmux(fixture.tmuxSocket, env, 'display-message', '-p', '-t', 'sc04-ready', '#{pane_pid}');
     const started = await startDirectRole(cli, 'agent', state.agentConfig, env.NESSION_RUNTIME_DIR, agentPort, env);
     assert.equal(started.identity.release_version, currentVersion);
@@ -183,7 +183,7 @@ async function exerciseRecoveryBlockedAndContention(currentVersion, candidate, m
     const agentPort = await freePort();
     const state = writeFixtureHome(home, fixture.tmuxSocket, { serverPort, agentPort });
     runTmux(fixture.tmuxSocket, env, 'new-session', '-d', '-s', 'sc04-contend',
-      "printf 'sc04-contend-ok\\n'; exec sleep 300");
+      "printf 'sc04-contend-ok\\n'; exec sleep 1800");
     const panePid = runTmux(fixture.tmuxSocket, env, 'display-message', '-p', '-t', 'sc04-contend', '#{pane_pid}');
     const started = await startDirectRole(cli, 'agent', state.agentConfig, env.NESSION_RUNTIME_DIR, agentPort, env);
 
