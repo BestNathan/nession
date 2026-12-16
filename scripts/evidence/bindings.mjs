@@ -1139,6 +1139,191 @@ export const SOURCE_BINDINGS = Object.freeze([
       },
     },
   }),
+  // Original protected Main Actions receipts for Pages attempt isolation and
+  // cache reuse. The reader verifies these locators and markers against GitHub.
+  binding({
+    id: 'pages-attempt-and-cache-history',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs',
+    stages: POST,
+    codec: 'workflow-job-log',
+    field: 'verified_historical_workflow_jobs',
+    anchor_sha: '5fe11fab5d95fc072148f99d1d6f668161c6e161',
+    observation: {
+      workflowPath: '.github/workflows/deploy-pages.yml',
+      event: 'push',
+      jobs: [
+        {
+          label: 'warm_build_1', runId: 44472619444, attempt: 1, jobId: 135385510008,
+          headSha: '5fe11fab5d95fc072148f99d1d6f668161c6e161', jobName: 'Build independent Pages',
+          markers: {
+            build_started: {
+              step: 'Build sanitized static Pages artifact',
+              text: 'node pages/scripts/build.mjs',
+            },
+            artifact_generated: {
+              step: 'Build sanitized static Pages artifact', prefix: true,
+              text: 'Public Pages artifact: ',
+            },
+            registry_index_update: {
+              step: 'Build sanitized static Pages artifact', optional: true,
+              text: '    Updating crates.io index',
+            },
+            registry_download: {
+              step: 'Build sanitized static Pages artifact', prefix: true, optional: true,
+              text: ' Downloading crates',
+            },
+            exact_cache_hit: {
+              step: 'Restore trusted main Pages Cargo cache',
+              text: 'Cache hit for: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+            cache_restored: {
+              step: 'Restore trusted main Pages Cargo cache',
+              text: 'Cache restored from key: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+              value: 'pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+            attempt_artifact_uploaded: {
+              step: 'Upload standalone Pages',
+              text: 'Artifact github-pages-1.zip successfully finalized. Artifact ID 14505500172',
+              value: 'github-pages-1',
+            },
+            uploaded_artifact_id: {
+              step: 'Upload standalone Pages',
+              text: 'Artifact github-pages-1.zip successfully finalized. Artifact ID 14505500172',
+              value: '14505500172',
+            },
+          },
+          interval: {start: 'build_started', finish: 'artifact_generated'},
+        },
+        {
+          label: 'publish_1', runId: 44472619444, attempt: 1, jobId: 135386090727,
+          headSha: '5fe11fab5d95fc072148f99d1d6f668161c6e161', jobName: 'Publish independent Pages',
+          markers: {
+            deployed_artifact: {
+              step: 'Deploy GitHub Pages',
+              text: '  artifact_name: github-pages-1',
+              value: 'github-pages-1',
+            },
+            deploy_succeeded: {
+              step: 'Deploy GitHub Pages',
+              text: 'Reported success!',
+            },
+            public_protocol_digest_verified: {
+              step: 'Verify public site URL and exact deployed main SHA',
+              text: 'Public Protocol Documents verified: main_sha=5fe11fab5d95fc072148f99d1d6f668161c6e161 protocols=132 json_sha256=54b18f6c903084ea1d4737a0e38c74ad97ed277db53729f4a3082f58974e1303',
+              value: '54b18f6c903084ea1d4737a0e38c74ad97ed277db53729f4a3082f58974e1303',
+            },
+            public_topology_digest_verified: {
+              step: 'Verify public site URL and exact deployed main SHA', prefix: true,
+              text: 'Public Workflow topology verified: main_sha=5fe11fab5d95fc072148f99d1d6f668161c6e161, nodes=27, json_sha256=05a959c39cdbbe5bb6f98d227bb92fad15c2b17ee97b15a7afab98249db36481, html_sha256=',
+              value: '05a959c39cdbbe5bb6f98d227bb92fad15c2b17ee97b15a7afab98249db36481',
+            },
+          },
+        },
+        {
+          label: 'warm_build_2', runId: 44472619444, attempt: 2, jobId: 135388184418,
+          headSha: '5fe11fab5d95fc072148f99d1d6f668161c6e161', jobName: 'Build independent Pages',
+          markers: {
+            build_started: {
+              step: 'Build sanitized static Pages artifact',
+              text: 'node pages/scripts/build.mjs',
+            },
+            artifact_generated: {
+              step: 'Build sanitized static Pages artifact', prefix: true,
+              text: 'Public Pages artifact: ',
+            },
+            registry_index_update: {
+              step: 'Build sanitized static Pages artifact', optional: true,
+              text: '    Updating crates.io index',
+            },
+            registry_download: {
+              step: 'Build sanitized static Pages artifact', prefix: true, optional: true,
+              text: ' Downloading crates',
+            },
+            exact_cache_hit: {
+              step: 'Restore trusted main Pages Cargo cache',
+              text: 'Cache hit for: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+            cache_restored: {
+              step: 'Restore trusted main Pages Cargo cache',
+              text: 'Cache restored from key: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+              value: 'pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+            attempt_artifact_uploaded: {
+              step: 'Upload standalone Pages',
+              text: 'Artifact github-pages-2.zip successfully finalized. Artifact ID 14505865725',
+              value: 'github-pages-2',
+            },
+            uploaded_artifact_id: {
+              step: 'Upload standalone Pages',
+              text: 'Artifact github-pages-2.zip successfully finalized. Artifact ID 14505865725',
+              value: '14505865725',
+            },
+          },
+          interval: {start: 'build_started', finish: 'artifact_generated'},
+        },
+        {
+          label: 'publish_2', runId: 44472619444, attempt: 2, jobId: 135388827353,
+          headSha: '5fe11fab5d95fc072148f99d1d6f668161c6e161', jobName: 'Publish independent Pages',
+          markers: {
+            deployed_artifact: {
+              step: 'Deploy GitHub Pages',
+              text: '  artifact_name: github-pages-2',
+              value: 'github-pages-2',
+            },
+            deploy_succeeded: {
+              step: 'Deploy GitHub Pages',
+              text: 'Reported success!',
+            },
+            public_protocol_digest_verified: {
+              step: 'Verify public site URL and exact deployed main SHA',
+              text: 'Public Protocol Documents verified: main_sha=5fe11fab5d95fc072148f99d1d6f668161c6e161 protocols=132 json_sha256=78598c5444ba3e84f29b1d12624662cc7a581b04f4850994085bb484e9c3d0ce',
+              value: '78598c5444ba3e84f29b1d12624662cc7a581b04f4850994085bb484e9c3d0ce',
+            },
+            public_topology_digest_verified: {
+              step: 'Verify public site URL and exact deployed main SHA', prefix: true,
+              text: 'Public Workflow topology verified: main_sha=5fe11fab5d95fc072148f99d1d6f668161c6e161, nodes=27, json_sha256=366e2ce02cc654ebc58e0dc5e29ae721d4ff9dfe0fba5e1491bc729c384aa9f1, html_sha256=',
+              value: '366e2ce02cc654ebc58e0dc5e29ae721d4ff9dfe0fba5e1491bc729c384aa9f1',
+            },
+          },
+        },
+        {
+          label: 'cold_build', runId: 44469360725, attempt: 1, jobId: 135374780611,
+          headSha: 'd496889575c10891d251f2a642eeddde6309b922', jobName: 'Build independent Pages',
+          markers: {
+            build_started: {
+              step: 'Build sanitized static Pages artifact',
+              text: 'node pages/scripts/build.mjs',
+            },
+            artifact_generated: {
+              step: 'Build sanitized static Pages artifact', prefix: true,
+              text: 'Public Pages artifact: ',
+            },
+            registry_index_update: {
+              step: 'Build sanitized static Pages artifact', optional: true,
+              text: '    Updating crates.io index',
+            },
+            registry_download: {
+              step: 'Build sanitized static Pages artifact', prefix: true, optional: true,
+              text: ' Downloading crates',
+            },
+            cache_miss: {
+              step: 'Restore trusted main Pages Cargo cache', prefix: true,
+              text: 'Cache not found for input keys: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9,',
+              value: 'pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+            cache_saved: {
+              step: 'Post Restore trusted main Pages Cargo cache',
+              text: 'Cache saved with key: pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+              value: 'pages-main-cargo-v2-Linux-X64-01df421a0f97d6a98714928900a692dd0c7db3a60f7d6d3bf17dee0072ae61b9',
+            },
+          },
+          interval: {start: 'build_started', finish: 'artifact_generated'},
+        },
+      ],
+    },
+  }),
   // ------------------------------------------ Closure / lifecycle readback
   // #4984 SC-01: trusted-main closure replay of #4949 after GitHub removed the
   // live PR association. Acceptance / Orchestrator run 47328794004/2 job
