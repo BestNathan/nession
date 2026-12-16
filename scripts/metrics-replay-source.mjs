@@ -15,7 +15,16 @@ import {verifyRepositoryMetricsTrustedSource,assertWriterGroupIsJobScoped}
 export const REPO='BestNathan/nession';
 export const REQUEST_PATH='.github/workflows/metrics-replay-request.yml';
 export const REQUEST_NAME='Metrics / Replay Request';
+export const SCHEDULED_METRICS_EVENTS=Object.freeze({
+  'nession-scheduled-metrics-repository':'metrics-repository',
+  'nession-scheduled-metrics-repository-analytics':'metrics-repository-analytics',
+});
 const HEX40=/^[a-f0-9]{40}$/;
+const HEX64=/^[a-f0-9]{64}$/;
+const ISO_UTC=/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+const ALLOWED_SCHEDULE_PAYLOAD_KEYS=new Set([
+  'version','schedule_id','scheduled_time','slot_id','config_digest','execution_id','attempt_number',
+]);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const no=m=>{throw Error('Metrics Replay refused: '+m);};
 const pathOf=s=>String(s??'').replace(/@refs\/heads\/main$/,'');
@@ -74,6 +83,35 @@ function requireSchedule(ctx){
     no('schedule must be exact trusted main');
   return {status:'authorized',mode:'scheduled',repository:REPO,source_sha:ctx.sha};
 }
+export function attestScheduledDispatch({ctx,event}){
+  if(ctx?.repository!==REPO||ctx?.event!=='repository_dispatch'||
+     ctx?.ref!=='refs/heads/main'||!HEX40.test(ctx.sha??''))
+    no('scheduled repository_dispatch must be exact trusted main');
+  const action=event?.action;
+  const expectedScheduleId=Object.prototype.hasOwnProperty.call(SCHEDULED_METRICS_EVENTS,action)
+    ?SCHEDULED_METRICS_EVENTS[action]:null;
+  if(!expectedScheduleId)no('disallowed scheduled repository_dispatch event_type');
+  if(event?.repository?.full_name!==REPO)no('unexpected repository in scheduled dispatch');
+  if(event?.sender?.login?.toLowerCase()!=='bestnathan')
+    no('untrusted actor for scheduled Metrics dispatch');
+  const payload=event?.client_payload;
+  if(!payload||typeof payload!=='object'||Array.isArray(payload))
+    no('missing scheduled dispatch client_payload');
+  for(const key of Object.keys(payload)){
+    if(!ALLOWED_SCHEDULE_PAYLOAD_KEYS.has(key))
+      no('unexpected scheduled dispatch payload field: '+key);
+  }
+  if(payload.version!==1||payload.schedule_id!==expectedScheduleId||
+     typeof payload.scheduled_time!=='string'||!ISO_UTC.test(payload.scheduled_time)||
+     payload.slot_id!==`${expectedScheduleId}:${payload.scheduled_time}`||
+     typeof payload.config_digest!=='string'||!HEX64.test(payload.config_digest)||
+     typeof payload.execution_id!=='string'||!payload.execution_id.trim()||
+     typeof payload.attempt_number!=='string'||!payload.attempt_number.trim())
+    no('invalid scheduled dispatch client_payload contract');
+  return Object.freeze({status:'authorized',mode:'aws_scheduled_dispatch',
+    repository:REPO,source_sha:ctx.sha,schedule_id:expectedScheduleId,
+    slot_id:payload.slot_id});
+}
 async function getJson(endpoint,token){
   const res=await fetch('https://api.github.com/repos/'+REPO+endpoint,{
     headers:{Authorization:'Bearer '+token,Accept:'application/vnd.github+json',
@@ -86,7 +124,12 @@ async function authorize(){
   const ctx=ctxFrom(process.env);
   let statement;
   if(ctx.event==='schedule')statement=requireSchedule(ctx);
-  else if(ctx.event==='workflow_run'){
+  else if(ctx.event==='repository_dispatch'){
+    const file=process.env.GITHUB_EVENT_PATH;
+    if(!file||fs.lstatSync(file).size>512*1024)no('missing/oversized GitHub event');
+    const event=JSON.parse(fs.readFileSync(file,'utf8'));
+    statement=attestScheduledDispatch({ctx,event});
+  }else if(ctx.event==='workflow_run'){
     const token=process.env.GH_TOKEN||process.env.GITHUB_TOKEN;
     if(typeof token!=='string'||token.length<10)no('missing read-only Actions token');
     const file=process.env.GITHUB_EVENT_PATH;
@@ -137,6 +180,17 @@ function selfTest(){
       /invalid source run\/attempt identity/);
   assert.equal(attestReplay(valid).status,'authorized');
   assert.equal(requireSchedule({...ctx,event:'schedule'}).status,'authorized');
+  const schedCtx={...ctx,event:'repository_dispatch'};
+  const schedEvent={action:'nession-scheduled-metrics-repository',repository:repo,sender:actor,
+    client_payload:{version:1,schedule_id:'metrics-repository',scheduled_time:'2026-12-16T08:17:00Z',
+      slot_id:'metrics-repository:2026-12-16T08:17:00Z',config_digest:'c'.repeat(64),
+      execution_id:'exec-1',attempt_number:'1'}};
+  assert.equal(attestScheduledDispatch({ctx:schedCtx,event:schedEvent}).mode,'aws_scheduled_dispatch');
+  assert.throws(()=>attestScheduledDispatch({ctx:{...schedCtx,ref:'refs/heads/feature'},event:schedEvent}),/Metrics Replay refused/);
+  assert.throws(()=>attestScheduledDispatch({ctx:schedCtx,event:{...schedEvent,action:'nession-evil'}}),/Metrics Replay refused/);
+  assert.throws(()=>attestScheduledDispatch({ctx:schedCtx,event:{...schedEvent,sender:{login:'attacker'}}}),/Metrics Replay refused/);
+  assert.throws(()=>attestScheduledDispatch({ctx:schedCtx,event:{...schedEvent,client_payload:{...schedEvent.client_payload,extra:'bad'}}}),/Metrics Replay refused/);
+  assert.throws(()=>attestScheduledDispatch({ctx:schedCtx,event:{...schedEvent,client_payload:{...schedEvent.client_payload,schedule_id:'wrong'}}}),/Metrics Replay refused/);
   const bad=patch=>assert.throws(()=>attestReplay({...valid,...patch}),/Metrics Replay refused/);
   bad({ctx:{...ctx,ref:'refs/heads/untrusted'}});
   bad({ctx:{...ctx,event:'workflow_dispatch'}});

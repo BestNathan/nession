@@ -12,7 +12,7 @@
 // drift apart.
 import assert from 'node:assert/strict';
 
-export const REPOSITORY_METRICS_ALLOWED_TRIGGERS=Object.freeze(['schedule','workflow_run']);
+export const REPOSITORY_METRICS_ALLOWED_TRIGGERS=Object.freeze(['schedule','repository_dispatch','workflow_run']);
 export const REPOSITORY_METRICS_ALLOWED_JOBS=Object.freeze(['authorize-replay','collect','publish']);
 export const REPOSITORY_METRICS_WRITER_JOB='publish';
 // The most the publisher may ever hold. Every declared entry must equal this
@@ -73,8 +73,9 @@ export function verifyRepositoryMetricsTrustedSource(workflow) {
   if(unexpectedTrigger||triggers.length!==REPOSITORY_METRICS_ALLOWED_TRIGGERS.length)
     throw new Error('repository Metrics source must be scheduled or default-main attested-only: unexpected trigger '+
       (unexpectedTrigger??('count '+triggers.length)));
-  // The trigger bodies themselves must still name the Replay Request workflow.
+  // The trigger bodies themselves must still name the narrow scheduled dispatch and Replay Request workflow.
   if(!/^  schedule:\s*$/m.test(triggerText) ||
+      !/^  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository\]\s*$/m.test(triggerText) ||
       !/^  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]/m.test(triggerText)) {
     throw new Error('repository Metrics source must be scheduled or default-main attested-only: trigger body drift');
   }
@@ -109,7 +110,7 @@ export function verifyRepositoryMetricsTrustedSource(workflow) {
     throw new Error('Metrics writer contents:write must be scoped to publish only: '+
       (outsideCeiling?('unexpected permission '+outsideCeiling[0]):'contents must be write'));
   const auth=bodies.get('authorize-replay')??'';
-  if(!auth.includes("github.event_name == 'schedule' || github.event_name == 'workflow_run'") ||
+  if(!auth.includes("github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-scheduled-metrics-repository')") ||
       !auth.includes('node scripts/metrics-replay-source.mjs authorize')||
       !/^\s+permissions:\s*\n\s+contents: read\s*\n\s+actions: read\s*$/m.test(auth)||
       !auth.includes('persist-credentials: false')){
