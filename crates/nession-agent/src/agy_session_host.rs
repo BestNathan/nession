@@ -921,3 +921,330 @@ impl AgyHost for AgySessionHost {
             .ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nession_agy::session_context::AgySessionContext;
+    use nession_common::extension::ExtensionContext;
+
+    struct NullAgyContext;
+
+    #[async_trait]
+    impl AgySessionContext for NullAgyContext {
+        async fn session_snapshot(
+            &self,
+            _session_id: &str,
+        ) -> Option<nession_agy::session_context::AgySessionSnapshot> {
+            None
+        }
+    }
+
+    fn make_host(dir: &Path) -> (AgySessionHost, PathBuf) {
+        let key_path = dir.join("agy-scope-key");
+        let key = load_or_create_scope_key(&key_path).expect("create scope key");
+        let data_dir = dir.join("agy-ext-data");
+        std::fs::create_dir_all(&data_dir).expect("create ext data dir");
+        let ext_ctx = ExtensionContext::new("agy", data_dir);
+        let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+            Arc::new(NullAgyContext),
+            ext_ctx,
+        ));
+        let tmux = Arc::new(SessionManager::new());
+        (AgySessionHost::new(tmux, agy_ext, Some(key)), key_path)
+    }
+
+    #[test]
+    fn scope_key_creation_reload_and_permission_enforcement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let key_path = dir.path().join("agy-scope-key");
+        let _k1 = load_or_create_scope_key(&key_path).expect("create key");
+        let _k2 = load_or_create_scope_key(&key_path).expect("reload key");
+
+        // World-readable key must fail closed.
+        let mut perms = std::fs::metadata(&key_path).expect("meta").permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&key_path, perms).expect("chmod");
+        assert!(load_or_create_scope_key(&key_path).is_err());
+
+        // Symlinked key must fail closed.
+        let sym_path = dir.path().join("sym-key");
+        std::os::unix::fs::symlink(&key_path, &sym_path).expect("symlink");
+        assert!(load_or_create_scope_key(&sym_path).is_err());
+    }
+
+    #[test]
+    fn scope_sealing_survives_restart_and_enforces_account_revocation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root_a = dir.path().join("root-a");
+        std::fs::create_dir_all(&root_a).expect("mkdir root_a");
+        let (host1, key_path) = make_host(dir.path());
+
+        // 1. Plain scope seals deterministically and unseals across host recreation.
+        let scope_a = host1
+            .seal_scope("agent-1", &root_a, None, None)
+            .expect("seal scope_a");
+        let scope_a_again = host1
+            .seal_scope("agent-1", &root_a, None, None)
+            .expect("seal scope_a again");
+        assert_eq!(scope_a, scope_a_again);
+
+        let key_reloaded = load_or_create_scope_key(&key_path).expect("reload key");
+        let host2 = AgySessionHost::new(
+            Arc::clone(&host1.tmux),
+            Arc::clone(&host1.agy_extension),
+            Some(key_reloaded),
+        );
+        let unsealed = host2
+            .unseal_and_revalidate_scope(&scope_a)
+            .expect("unseal after restart");
+        assert_eq!(
+            unsealed,
+            std::fs::canonicalize(&root_a).expect("canonical root_a")
+        );
+
+        // Wrong agent or wrong provider or tampered token fails closed.
+        let mut wrong_agent = scope_a.clone();
+        wrong_agent.agent_id = "agent-2".to_string();
+        assert_eq!(
+            host2.unseal_and_revalidate_scope(&wrong_agent),
+            Err(Refusal::Forbidden)
+        );
+        let mut wrong_provider = scope_a.clone();
+        wrong_provider.provider_id = "codex".to_string();
+        assert_eq!(
+            host2.unseal_and_revalidate_scope(&wrong_provider),
+            Err(Refusal::Forbidden)
+        );
+        let mut tampered = scope_a;
+        tampered.storage_scope_id = "not-valid-ciphertext".to_string();
+        assert_eq!(
+            host2.unseal_and_revalidate_scope(&tampered),
+            Err(Refusal::Forbidden)
+        );
+
+        // 2. Account-bound scope validates while enrolled and fails closed after removal.
+        let store = host1.agy_extension.account_store().expect("account store");
+        let enrolled = store
+            .enroll_account("work", Some("w@example.com"), None)
+            .expect("enroll work");
+        let acct_scope = host1
+            .seal_scope(
+                "agent-1",
+                &root_a,
+                Some("work".to_string()),
+                Some(enrolled.updated_at),
+            )
+            .expect("seal account scope");
+        assert!(host2.unseal_and_revalidate_scope(&acct_scope).is_ok());
+
+        // Remove account -> old explicit scope is immediately rejected.
+        let active = std::collections::BTreeSet::new();
+        store.remove_account("work", &active).expect("remove work");
+        assert_eq!(
+            host2.unseal_and_revalidate_scope(&acct_scope),
+            Err(Refusal::Forbidden)
+        );
+    }
+
+    #[test]
+    fn resolves_effective_roots_binary_and_hook_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let custom_app = dir.path().join("custom-app");
+        let custom_gem = dir.path().join("custom-gem");
+        std::fs::create_dir_all(&home).expect("mkdir home");
+        std::fs::create_dir_all(&custom_app).expect("mkdir custom_app");
+        std::fs::create_dir_all(&custom_gem).expect("mkdir custom_gem");
+
+        // Precedence: app_data_dir > gemini_dir/antigravity-cli > home/.gemini/antigravity-cli.
+        assert_eq!(
+            resolve_effective_root_from_env(
+                Some(home.clone()),
+                Some(custom_app.clone()),
+                Some(custom_gem.clone()),
+            )
+            .expect("app_data_dir wins"),
+            std::fs::canonicalize(&custom_app).expect("canon app")
+        );
+        assert_eq!(
+            resolve_effective_root_from_env(Some(home.clone()), None, Some(custom_gem.clone()))
+                .expect("gemini_dir wins"),
+            custom_gem.join("antigravity-cli")
+        );
+        assert_eq!(
+            resolve_effective_root_from_env(Some(home.clone()), None, None).expect("home default"),
+            agy_app_data_root(&home)
+        );
+        assert_eq!(
+            resolve_effective_root_from_env(None, None, None),
+            Err(Refusal::Unavailable)
+        );
+
+        // Executable lookup resolves executable `agy` and ignores non-executable files.
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        let fake_agy = bin_dir.join("agy");
+        std::fs::write(&fake_agy, "#!/bin/sh\n").expect("write fake agy");
+        assert!(resolve_agy_binary(bin_dir.as_os_str(), dir.path()).is_none());
+        let mut perms = std::fs::metadata(&fake_agy).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_agy, perms).expect("chmod");
+        assert_eq!(
+            resolve_agy_binary(bin_dir.as_os_str(), dir.path()),
+            Some(std::fs::canonicalize(&fake_agy).expect("canon agy"))
+        );
+
+        // Hook event reader parses valid lines and skips malformed lines.
+        let hook_file = dir.path().join("hooks.jsonl");
+        std::fs::write(
+            &hook_file,
+            "not-json\n{\"event\":\"SessionStart\",\"conversationId\":\"11111111-2222-3333-4444-555555555555\",\"pid\":42}\n",
+        )
+        .expect("write hooks");
+        let events = read_hook_events(&hook_file, "inst-1");
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].conversation_id.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        assert!(read_hook_events(&dir.path().join("missing.jsonl"), "inst-1").is_empty());
+    }
+
+    #[tokio::test]
+    async fn history_scope_resolver_handles_default_explicit_and_foreign_selectors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (host, _) = make_host(dir.path());
+
+        // Foreign provider rejected.
+        assert_eq!(
+            host.resolve("agent-1", "codex", HistorySelector::Default)
+                .await,
+            Err(Refusal::Unsupported)
+        );
+
+        // Default selector seals cleanly and round-trips through Explicit.
+        let default_scope = host
+            .resolve("agent-1", AGY_PROVIDER_ID, HistorySelector::Default)
+            .await
+            .expect("default scope");
+        let explicit = host
+            .resolve(
+                "agent-1",
+                AGY_PROVIDER_ID,
+                HistorySelector::Explicit(&default_scope.storage_scope_id),
+            )
+            .await
+            .expect("explicit scope");
+        assert_eq!(default_scope, explicit);
+
+        // Foreign agent on Session selector rejected.
+        let foreign_session = SessionRef {
+            agent_id: "other-agent".to_string(),
+            session: "s1".to_string(),
+        };
+        assert_eq!(
+            host.resolve(
+                "agent-1",
+                AGY_PROVIDER_ID,
+                HistorySelector::Session(&foreign_session),
+            )
+            .await,
+            Err(Refusal::Forbidden)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_tmux_session_discovery_window_lifecycle_and_competing_tui_check() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_dir = dir.path().join("work");
+        let bin_dir = dir.path().join("bin");
+        let home_dir = dir.path().join("home");
+        std::fs::create_dir_all(&work_dir).expect("mkdir work");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::create_dir_all(&home_dir).expect("mkdir home");
+        let fake_agy = bin_dir.join("agy");
+        std::fs::write(&fake_agy, "#!/bin/sh\nsleep 30\n").expect("write fake agy");
+        let mut perms = std::fs::metadata(&fake_agy).expect("meta").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_agy, perms).expect("chmod");
+
+        let (host, _) = make_host(dir.path());
+        let sess_name = format!(
+            "agy-host-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        let path_val = format!(
+            "{}:{}",
+            bin_dir.to_string_lossy(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
+        );
+        host.tmux
+            .create_session(
+                &sess_name,
+                80,
+                24,
+                &work_dir.to_string_lossy(),
+                &[
+                    ("HOME".to_string(), home_dir.to_string_lossy().to_string()),
+                    ("PATH".to_string(), path_val),
+                ],
+            )
+            .await
+            .expect("create tmux session");
+
+        let session_ref = SessionRef {
+            agent_id: "agent-1".to_string(),
+            session: sess_name.clone(),
+        };
+
+        // 1. Discover on idle shell -> inventory_complete = true, 0 agy processes.
+        let obs = host.discover(&session_ref).await.expect("discover");
+        assert!(obs.inventory_complete);
+        assert!(obs.processes.is_empty());
+        let instance_id = obs.session_instance_id.clone();
+
+        // 2. Session HistoryScope resolves and has no competing TUI yet.
+        let scope = host
+            .resolve(
+                "agent-1",
+                AGY_PROVIDER_ID,
+                HistorySelector::Session(&session_ref),
+            )
+            .await
+            .expect("resolve session scope");
+        assert!(!host
+            .has_competing_tui_in_scope(&scope)
+            .await
+            .expect("competing check"));
+
+        // 3. launch_context resolves default TUI mode and fake agy binary.
+        let ctx = host
+            .launch_context(&EnterTarget {
+                session: session_ref.clone(),
+                expected_session_instance_id: instance_id,
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: nession_coding_agent::EnterMode::New,
+            })
+            .await
+            .expect("launch_context");
+        assert_eq!(ctx.control_mode, AgyControlMode::Tui);
+
+        // 4. Launch TUI window, verify exists, focus, and close cleanly.
+        let win = host
+            .launch_tui_window(&ctx, Vec::new())
+            .await
+            .expect("launch_tui_window");
+        assert!(host.window_exists(&ctx, &win).await.expect("window_exists"));
+        host.focus_window(&ctx, &win).await.expect("focus_window");
+        host.close_window(&ctx, &win).await.expect("close_window");
+        assert!(!host
+            .window_exists(&ctx, &win)
+            .await
+            .expect("window_exists after close"));
+
+        let _ = host.tmux.kill_session(&sess_name).await;
+    }
+}

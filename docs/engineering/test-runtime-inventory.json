@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2154,
+    "entries": 2155,
     "references": 1340,
     "unresolved": 0
   },
@@ -31,6 +31,12 @@
     "crates/nession-tmux"
   ],
   "entries": [
+    {
+      "file": "crates/nession-agent/src/agy_session_host.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 925
+    },
     {
       "file": "crates/nession-agent/src/claude_binding.rs",
       "owner": "scripts/test-runtime.sh",
