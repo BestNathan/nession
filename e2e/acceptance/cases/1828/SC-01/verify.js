@@ -36,8 +36,8 @@ function validateTrustedPipeline(ingest, readback, cases) {
     'ingester must reconstruct source event from GitHub before using credentials');
   assert.match(cases, /^  wake-comment-ingest:\s*$/m,
     'a comment Case must explicitly wake its trusted ingester');
-  assert.match(cases, /needs: \[execute, execute-macos\]/,
-    'Case Ingest must be woken only after both platform artifact jobs settle');
+  assert.match(cases, /needs: \[execute, execute-macos, execute-macos-self-hosted\]/,
+    'Case Ingest must be woken only after all platform/host artifact jobs settle');
   assert.match(cases, /-f "client_payload\[source_run_id\]=\$GITHUB_RUN_ID"/,
     'comment wake may pass only its GitHub source Run locator');
   assert.match(ingest, /ref:\s*main\s*\n\s*path:\s*trusted/,

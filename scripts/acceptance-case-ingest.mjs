@@ -24,6 +24,9 @@ const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
 // target-controlled Case code cannot mutate the GitHub Jobs/Steps API metadata.
 const MANUAL_STAGING_STEP = /^Authenticate manual Staging Case ([1-9][0-9]*) (SC-[0-9]{2,}) ([0-9a-f]{40})$/;
 const MANUAL_POST_MERGE_STEP = /^Authenticate manual Post-Merge Case ([1-9][0-9]*) (SC-[0-9]{2,}) ([0-9a-f]{40})$/;
+const NATIVE_EXECUTE_JOBS = new Set(['execute', 'execute-macos', 'execute-macos-self-hosted']);
+const EXECUTE_BATCH_STEP = 'Execute selected Cases in one job-scoped batch';
+const SELF_HOSTED_LABELS = ['self-hosted', 'macOS', 'ARM64', 'hs-mac'];
 
 function positiveInt(value, label) {
   const n = Number(value);
@@ -275,45 +278,97 @@ async function attestCaseRun(event, { repository, token, request }) {
   }
 
   const { jobs, total_count: total } = await request(attempt + '/jobs?per_page=100', { token });
-  if (total !== 3 || !Array.isArray(jobs) || jobs.length !== total || jobs.some(job =>
+  const expectedNames = total === 3
+    ? ['execute', 'execute-macos', 'wake-comment-ingest']
+    : total === 4
+      ? ['execute', 'execute-macos', 'execute-macos-self-hosted', 'wake-comment-ingest']
+      : null;
+  if (!expectedNames || !Array.isArray(jobs) || jobs.length !== total || jobs.some(job =>
+    !expectedNames.includes(job.name) ||
     job.run_id !== source.run_id || job.run_attempt !== source.run_attempt ||
     job.head_sha !== source.head_sha || job.status !== 'completed' ||
     !Number.isSafeInteger(job.id) || job.id < 1 || !Array.isArray(job.steps)
-  ) || new Set(jobs.map(job => job.id)).size !== total) {
+  ) || new Set(jobs.map(job => job.id)).size !== total ||
+      new Set(jobs.map(job => job.name)).size !== total) {
     throw new Error('cancelled Case source lacks an exact completed native pair');
   }
 
   const linux = jobs.find(job => job.name === 'execute');
   const mac = jobs.find(job => job.name === 'execute-macos');
+  const selfHostedMac = jobs.find(job => job.name === 'execute-macos-self-hosted');
   const wake = jobs.find(job => job.name === 'wake-comment-ingest');
   if (!wake || !['skipped', 'cancelled'].includes(wake.conclusion) ||
       wake.runner_id != null || wake.runner_name != null || wake.steps.length !== 0) {
     throw new Error('cancelled Case source has no unexecuted auxiliary job');
   }
   const checkout = 'Checkout exact target SHA';
-  const execute = 'Execute selected Cases in one job-scoped batch';
+  const execute = EXECUTE_BATCH_STEP;
   const upload = 'Upload compact Case results';
-  for (const [job, label, steps] of [
-    [linux, 'ubuntu-24.04', [checkout, execute, upload]],
-    [mac, 'macos-15-intel', [checkout, 'Authorize isolated native launchd Case', execute, 'Download same-run Linux native proof',
-      'Combine exact-SHA native Linux and macOS proofs', upload]],
-  ]) {
-    if (job?.conclusion !== 'success' || job.runner_group_name !== 'GitHub Actions' ||
-        !job.runner_name || job.labels?.length !== 1 || job.labels[0] !== label) {
-      throw new Error('cancelled Case source lacks a successful GitHub-hosted native job: ' + label);
-    }
+  const requireSteps = (job, steps, label) => {
     let previous = 0;
     for (const name of steps) {
       const matches = job.steps.filter(step => step.name === name);
       const [step] = matches;
       if (matches.length !== 1 || step.status !== 'completed' || step.conclusion !== 'success' ||
           !Number.isSafeInteger(step.number) || step.number <= previous) {
-        throw new Error('cancelled Case source lacks an ordered successful native step: ' + name);
+        throw new Error(label + ' lacks an ordered successful native step: ' + name);
       }
       previous = step.number;
     }
+  };
+  const unexecuted = (job, label) => {
+    if (!['skipped', 'cancelled'].includes(job.conclusion) ||
+        job.runner_id != null || job.runner_name != null || job.steps.length !== 0) {
+      throw new Error('cancelled Case source has an invalid unexecuted native lane: ' + label);
+    }
+  };
+  if (linux?.conclusion !== 'success' || linux.runner_group_name !== 'GitHub Actions' ||
+      !linux.runner_name || linux.labels?.length !== 1 || linux.labels[0] !== 'ubuntu-24.04') {
+    throw new Error('cancelled Case source lacks a successful GitHub-hosted native job: ubuntu-24.04');
   }
-  return { ...source, completed_native_pair: { linux_job_id: linux.id, macos_job_id: mac.id } };
+  requireSteps(linux, [checkout, execute, upload], 'cancelled Case source');
+  if (mac?.conclusion !== 'success' && !(total === 4 && mac?.conclusion === 'skipped')) {
+    throw new Error('cancelled Case source lacks a successful GitHub-hosted native job: macos-15-intel');
+  }
+  if (mac.conclusion === 'skipped') {
+    unexecuted(mac, 'execute-macos');
+  } else {
+    if (mac.runner_group_name !== 'GitHub Actions' ||
+        !mac.runner_name || mac.labels?.length !== 1 || mac.labels[0] !== 'macos-15-intel') {
+      throw new Error('cancelled Case source lacks a successful GitHub-hosted native job: macos-15-intel');
+    }
+    requireSteps(mac, [checkout, 'Authorize isolated native launchd Case', execute,
+      'Download same-run Linux native proof',
+      'Combine exact-SHA native Linux and macOS proofs', upload], 'cancelled Case source');
+  }
+  if (selfHostedMac) {
+    if (selfHostedMac.conclusion === 'skipped') {
+      unexecuted(selfHostedMac, 'execute-macos-self-hosted');
+    } else {
+      const labels = Array.isArray(selfHostedMac.labels) ? [...selfHostedMac.labels].sort() : [];
+      if (selfHostedMac.conclusion !== 'success' ||
+          selfHostedMac.runner_group_name === 'GitHub Actions' ||
+          !selfHostedMac.runner_group_name || !selfHostedMac.runner_name ||
+          labels.join('\u0000') !== [...SELF_HOSTED_LABELS].sort().join('\u0000')) {
+        throw new Error('cancelled Case source lacks a successful isolated self-hosted native job: execute-macos-self-hosted');
+      }
+      requireSteps(selfHostedMac, [checkout, execute,
+        'Download same-run Linux native proof',
+        'Combine exact-SHA native Linux and macOS proofs', upload],
+      'cancelled Case source self-hosted lane');
+    }
+  }
+  if (mac.conclusion !== 'success' && selfHostedMac?.conclusion !== 'success') {
+    throw new Error('cancelled Case source lacks a successful GitHub-hosted or isolated self-hosted native job');
+  }
+  const completedNativePair = {
+    linux_job_id: linux.id,
+    macos_job_id: mac.conclusion === 'success' ? mac.id : selfHostedMac.id,
+  };
+  if (selfHostedMac?.conclusion === 'success') {
+    completedNativePair.macos_self_hosted_job_id = selfHostedMac.id;
+  }
+  return { ...source, completed_native_pair: completedNativePair };
 }
 
 /**
@@ -664,7 +719,7 @@ export async function attestManualStagingSource(record, source, {
   const matches = [];
   let authenticatedCommentJobs = 0;
   for (const job of jobs.jobs) {
-    if (!['execute', 'execute-macos'].includes(job.name) || job.conclusion === 'skipped') continue;
+    if (!NATIVE_EXECUTE_JOBS.has(job.name) || job.conclusion === 'skipped') continue;
     if (job.run_id !== source.run_id || job.run_attempt !== source.run_attempt ||
         job.head_sha !== source.head_sha || job.status !== 'completed' ||
         !['success', 'failure'].includes(job.conclusion) ||
@@ -684,6 +739,14 @@ export async function attestManualStagingSource(record, source, {
       authenticatedCommentJobs += 1;
     }
     if (!dualSha) continue;
+    // A manual macOS dispatch schedules both host lanes. Only the lane that
+    // actually executed its Case batch owns the requested Case; the other
+    // lane authenticates the same dispatch but skips its batch as an empty
+    // no-op. GitHub step metadata distinguishes them.
+    const batchExecuted = job.steps.some(step =>
+      step.name === EXECUTE_BATCH_STEP && step.status === 'completed' &&
+      ['success', 'failure'].includes(String(step.conclusion)));
+    if (!batchExecuted) continue;
     for (const [index, step] of job.steps.entries()) {
       if (!String(step.name ?? '').startsWith(manualPrefix)) continue;
       const fields = manualPattern.exec(step.name);
@@ -1305,6 +1368,25 @@ async function selfTest() {
     { ...completedNativeJob, id: 903, name: 'wake-comment-ingest', conclusion: 'cancelled',
       runner_group_name: null, runner_name: null, runner_id: null, steps: [] },
   ];
+  const selfHostedNativeJob = {
+    ...completedNativeJob, id: 904, name: 'execute-macos-self-hosted',
+    runner_group_name: 'Default', runner_name: 'nathan-hs-mac', runner_id: 21,
+    labels: ['self-hosted', 'macOS', 'ARM64', 'hs-mac'],
+    steps: successfulSteps(['Checkout exact target SHA',
+      'Execute selected Cases in one job-scoped batch', 'Download same-run Linux native proof',
+      'Combine exact-SHA native Linux and macOS proofs', 'Upload compact Case results']),
+  };
+  const skippedHostedNativeJob = {
+    ...pairedJobs[1], conclusion: 'skipped', runner_group_name: null,
+    runner_name: null, runner_id: null, steps: [],
+  };
+  const skippedSelfHostedNativeJob = {
+    ...selfHostedNativeJob, conclusion: 'skipped', runner_group_name: null,
+    runner_name: null, runner_id: null, steps: [],
+  };
+  const pairedJobsWithSelfHosted = [
+    pairedJobs[0], pairedJobs[1], selfHostedNativeJob, pairedJobs[2],
+  ];
   const recoverCancelledPair = ({
     original = cancelledRun, readback = cancelledRun, jobs = pairedJobs, total = jobs.length,
   } = {}) => resolveCaseIngestSourceEvent({ workflow_run: original }, {
@@ -1319,6 +1401,19 @@ async function selfTest() {
   assert.throws(() => sourceRunIdentity({ workflow_run: cancelledRun }, 'BestNathan/nession'), /terminal/);
   assert.deepEqual((await recoverCancelledPair()).source.completed_native_pair,
     { linux_job_id: 901, macos_job_id: 902 });
+  assert.deepEqual((await recoverCancelledPair({
+    jobs: pairedJobsWithSelfHosted, total: 4,
+  })).source.completed_native_pair, {
+    linux_job_id: 901, macos_job_id: 902, macos_self_hosted_job_id: 904,
+  });
+  assert.deepEqual((await recoverCancelledPair({
+    jobs: [pairedJobs[0], skippedHostedNativeJob, selfHostedNativeJob, pairedJobs[2]], total: 4,
+  })).source.completed_native_pair, {
+    linux_job_id: 901, macos_job_id: 904, macos_self_hosted_job_id: 904,
+  });
+  assert.deepEqual((await recoverCancelledPair({
+    jobs: [pairedJobs[0], pairedJobs[1], skippedSelfHostedNativeJob, pairedJobs[2]], total: 4,
+  })).source.completed_native_pair, { linux_job_id: 901, macos_job_id: 902 });
   for (const [overrides, error] of [
     [{ original: { ...cancelledRun, event: 'workflow_dispatch' } }, /terminal/],
     [{ original: { ...cancelledRun, head_branch: 'staging' } }, /terminal/],
@@ -1335,6 +1430,16 @@ async function selfTest() {
       'Download same-run Linux native proof', 'Combine exact-SHA native Linux and macOS proofs']) },
       pairedJobs[2]] }, /ordered successful native step/],
     [{ jobs: [...pairedJobs.slice(0, 2), { ...pairedJobs[2], runner_id: 213 }] }, /unexecuted auxiliary/],
+    [{ jobs: [pairedJobs[0], skippedHostedNativeJob, skippedSelfHostedNativeJob,
+      pairedJobs[2]], total: 4 }, /GitHub-hosted or isolated self-hosted/],
+    [{ jobs: pairedJobsWithSelfHosted.map(job => job.name === 'execute-macos-self-hosted'
+      ? { ...job, runner_group_name: 'GitHub Actions' } : job), total: 4 }, /isolated self-hosted/],
+    [{ jobs: pairedJobsWithSelfHosted.map(job => job.name === 'execute-macos-self-hosted'
+      ? { ...job, labels: ['self-hosted', 'macOS', 'hs-mac'] } : job), total: 4 }, /isolated self-hosted/],
+    [{ jobs: pairedJobsWithSelfHosted.map(job => job.name === 'execute-macos-self-hosted'
+      ? { ...job, steps: job.steps.filter(step =>
+        step.name !== 'Combine exact-SHA native Linux and macOS proofs') } : job), total: 4 },
+    /self-hosted lane lacks an ordered successful native step/],
   ]) {
     await assert.rejects(() => recoverCancelledPair(overrides), error);
   }
@@ -1446,6 +1551,8 @@ async function selfTest() {
       manualStep,
       { number: 4, name: 'Resolve target identity' },
       { number: 5, name: 'Checkout exact target SHA' },
+      { number: 6, name: 'Execute selected Cases in one job-scoped batch',
+        status: 'completed', conclusion: 'success' },
     ],
   };
   const manualJobPath = '/repos/BestNathan/nession/actions/runs/100/attempts/1/jobs?per_page=100';
@@ -1472,6 +1579,42 @@ async function selfTest() {
     ] }),
   });
   assert.equal(macOSBound.dispatch_binding.job_id, 702);
+  // A manual macOS dispatch schedules both host lanes. Both authenticate the
+  // dispatch before checkout, but only the lane that executed its Case batch
+  // owns the requested Case; the other lane's skipped batch is a no-op.
+  const skippedBatchSteps = steps => steps.map(step =>
+    step.name === 'Execute selected Cases in one job-scoped batch'
+      ? { ...step, status: 'completed', conclusion: 'skipped' } : step);
+  const skippedLinuxJob = {
+    ...manualJob, status: 'completed', conclusion: 'skipped', steps: [],
+  };
+  const skippedHostedBatch = {
+    ...manualJob, id: 703, name: 'execute-macos',
+    steps: skippedBatchSteps(manualJob.steps),
+  };
+  const selfHostedBatchJob = { ...manualJob, id: 704, name: 'execute-macos-self-hosted' };
+  const selfHostedLaneBound = await attestManualStagingSource(valid, manualSource, {
+    repository: 'BestNathan/nession', token: 'self-test',
+    request: async () => ({ jobs: [skippedLinuxJob, skippedHostedBatch, selfHostedBatchJob] }),
+  });
+  assert.equal(selfHostedLaneBound.dispatch_binding.job_id, 704);
+  const hostedLaneWithSelfHostedNoop = await attestManualStagingSource(valid, manualSource, {
+    repository: 'BestNathan/nession', token: 'self-test',
+    request: async () => ({ jobs: [skippedLinuxJob, {
+      ...manualJob, name: 'execute-macos',
+    }, {
+      ...selfHostedBatchJob, steps: skippedBatchSteps(manualJob.steps),
+    }] }),
+  });
+  assert.equal(hostedLaneWithSelfHostedNoop.dispatch_binding.job_id, 700);
+  await assert.rejects(() => attestManualStagingSource(valid, manualSource, {
+    repository: 'BestNathan/nession', token: 'self-test',
+    request: async () => ({ jobs: [
+      skippedLinuxJob,
+      { ...manualJob, steps: skippedBatchSteps(manualJob.steps) },
+      { ...selfHostedBatchJob, steps: skippedBatchSteps(manualJob.steps) },
+    ] }),
+  }), /missing or ambiguous/);
   assert.equal(assertSourceBoundRecord(valid, manuallyBound).criterion, valid.criterion);
   assert.throws(() => assertSourceBoundRecord(valid, manualSource), /not bound/);
   const manualEvent = { workflow_run: {
@@ -1499,6 +1642,8 @@ async function selfTest() {
     mainStep,
     { number: 4, name: 'Resolve target identity' },
     { number: 5, name: 'Checkout exact target SHA' },
+    { number: 6, name: 'Execute selected Cases in one job-scoped batch',
+      status: 'completed', conclusion: 'success' },
   ] };
   const mainJobs = { jobs: [mainJob] };
   const currentMainComment = await attestManualStagingSource(historicalMain, commentSource, {
@@ -1574,12 +1719,18 @@ async function selfTest() {
     { jobs: [{ ...manualJob, steps: [
       { ...manualStep, name: 'Authenticate manual Staging Case 1474 SC-14 ' + 'c'.repeat(40) },
       { number: 5, name: 'Checkout exact target SHA' },
+      { number: 6, name: 'Execute selected Cases in one job-scoped batch',
+        status: 'completed', conclusion: 'success' },
     ] }] },
-    { jobs: [{ ...manualJob, steps: [manualStep, manualStep,
-      { number: 5, name: 'Checkout exact target SHA' }] }] },
+    { jobs: [{ ...manualJob, steps: [
+      { number: 2, name: 'Checkout trusted discovery tooling' },
+      manualStep, manualStep,
+      { number: 5, name: 'Checkout exact target SHA' },
+      { number: 6, name: 'Execute selected Cases in one job-scoped batch',
+        status: 'completed', conclusion: 'success' },
+    ] }] },
   ]) {
-    if (bad.jobs[0].steps?.length === 2 &&
-        bad.jobs[0].steps[0]?.name?.endsWith('c'.repeat(40))) {
+    if (bad.jobs[0].steps?.[0]?.name?.endsWith('c'.repeat(40))) {
       const forged = await attestManualStagingSource(valid, manualSource, {
         repository: 'BestNathan/nession', token: 'self-test',
         request: async () => bad,

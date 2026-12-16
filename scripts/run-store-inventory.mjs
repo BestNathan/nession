@@ -477,7 +477,7 @@ export function checkInventory(manifest,workflows){
         body.includes('run-store-cas-push.mjs acceptance-results')&&
         typeof workflows.get('.github/workflows/acceptance-cases.yml')==='string'&&
         workflows.get('.github/workflows/acceptance-cases.yml').includes('  wake-comment-ingest:')&&
-        workflows.get('.github/workflows/acceptance-cases.yml').includes('needs: [execute, execute-macos]')&&
+        workflows.get('.github/workflows/acceptance-cases.yml').includes('needs: [execute, execute-macos, execute-macos-self-hosted]')&&
         /^    permissions:\s*\n      contents: write\s*$/m.test(
           workflows.get('.github/workflows/acceptance-cases.yml').split(
             /^  wake-comment-ingest:\s*$/m)[1]??'')&&
@@ -805,7 +805,7 @@ function selfTest(){
   const spoofProducer=new Map(sources);
   spoofProducer.set('.github/workflows/acceptance-cases.yml',
     spoofProducer.get('.github/workflows/acceptance-cases.yml')
-      .replace('needs: [execute, execute-macos]', 'needs: []'));
+      .replace('needs: [execute, execute-macos, execute-macos-self-hosted]', 'needs: []'));
   assert.throws(()=>checkInventory(manifest,spoofProducer),/untrusted manual dispatch\/trigger/);
   const e2eReplayRequest='.github/workflows/e2e-test-replay-request.yml';
   const e2eIngest='.github/workflows/e2e-test-ingest.yml';

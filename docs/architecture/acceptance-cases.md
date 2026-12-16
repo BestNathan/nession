@@ -61,6 +61,31 @@ Target-SHA Case code still executes in the credentialed step, so a live Case is
 only as trustworthy as the reviewed merge that carries it. Use a disposable
 test gateway credential, never a production secret.
 
+An optional sibling `host.json` metadata file (`{"host": "github-hosted" |
+"self-hosted"}`) declares a Case's native macOS host lane; absence means
+`github-hosted`, and the manifest `case.yaml` itself rejects a duplicate `host`
+field. Keeping the declaration beside the manifest preserves compatibility with
+the trusted-main PR Case Smoke reader during rollout. The native macOS
+capability has separate host lanes: `github-hosted` retains the clean, isolated
+Intel runner required by launchd, clean-identity and other hosted-only proofs,
+while `host: self-hosted` in `host.json` lets an eligible native macOS runtime
+Case prefer the repository's self-hosted ARM64 runner (`nathan-hs-mac`, labels
+`self-hosted`, `macOS`, `ARM64`, `hs-mac`).
+The declaration is only valid for an isolated, standard-runner, `post-merge`
+Case on a macOS-capable platform. The trusted selector routes each host lane
+independently and treats the other lane's manual selection as an explicit empty
+no-op; a launched self-hosted job verifies from trusted `main` workflow code,
+before target checkout, that it is on macOS ARM64 and that a push target is the
+exact `main` SHA or a manual target is a commit in `main`'s ancestry. Untrusted
+PR code is never checked out on the self-hosted runner. Its Case harness still
+owns child `HOME`, config, install, tmux, ports and process state, the runner
+must use its preinstalled toolchain without mutating host services, and native
+service-manager authorization is refused there. The launchd authorizer and
+`nativeManagerEnvironment` guard remain hosted-only; `#5178` SC-05 stays on the
+hosted lane. The trusted ingester accepts either native host job only with
+exact GitHub job/label/step attestation and still binds paired native evidence
+from the same source run.
+
 ## Runtime contract
 
 `e2e/runner/runtime/full-stack.js` owns the real local full stack and `e2e/runner/drivers/` owns Browser/Protocol/Runtime verifier execution (including Playwright assertion reporting). Workflow callers dispatch via `./e2e/run acceptance` and the source Case evaluator is `e2e/acceptance/evaluator/run-case.mjs`; neither `acceptance/runtime` nor `acceptance/run-case.mjs` remains a public entrypoint:
@@ -127,7 +152,7 @@ independently verifies the original comment, Issue and immutable target
 record and trusted ingester receipt as other manual Cases, with no alternate
 Acceptance authority. Since GitHub suppresses recursive `workflow_run`
 from `GITHUB_TOKEN`-origin dispatches, a separate Cases job waits until
-both platform jobs have finished uploading artifacts and emits a
+all platform/host jobs have finished uploading artifacts and emits a
 default-branch-only `repository_dispatch` of type `nession-comment-case-ingest`
 carrying only the source Run ID; the privileged ingester does not offer an
 arbitrary-ref `workflow_dispatch`. The ingester re-fetches the
