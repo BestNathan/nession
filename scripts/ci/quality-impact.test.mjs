@@ -19,6 +19,65 @@ const gate = (id, changes={}) => ({...fixture,id,...changes});
 const policy = (gates,suites) => ({gates,suites,consumers:[{job:'tooling-check',suites:['tools'],ids:[]}]});
 const old = policy([gate('alpha'),gate('beta')],{tools:['alpha','beta']});
 
+const maxJobTimeoutMinutes = 60;
+
+function assertQualityJobTimeouts(source) {
+  const lines = source.split(/\r?\n/);
+  const jobSection = lines.indexOf('jobs:');
+  assert.ok(jobSection >= 0, 'CI Quality jobs section is missing');
+
+  const jobs = [];
+  for (const line of lines.slice(jobSection + 1)) {
+    if (!line.trim() || line.trimStart().startsWith('#')) continue;
+    if (!line.startsWith(' ')) break;
+
+    if (/^ {2}\S/.test(line)) {
+      const header = /^ {2}([a-zA-Z_][\w-]*):\s*(?:#.*)?$/.exec(line);
+      assert.ok(header, `Unrecognized CI Quality job declaration: ${line.trim()}`);
+      jobs.push({id: header[1], timeouts: []});
+      continue;
+    }
+    const declaration = /^ {4}timeout-minutes:\s*([^#]*)(?:#.*)?$/.exec(line);
+    if (declaration) jobs.at(-1)?.timeouts.push(declaration[1].trim());
+  }
+
+  assert.ok(jobs.length, 'CI Quality declares no jobs');
+  for (const {id, timeouts} of jobs) {
+    const [minutes] = timeouts;
+    assert.ok(timeouts.length === 1 && /^[1-9]\d*$/.test(minutes) && Number(minutes) <= maxJobTimeoutMinutes,
+      `${id} must declare one integer job timeout between 1 and ${maxJobTimeoutMinutes} minutes`);
+  }
+}
+
+test('all CI Quality jobs have an explicit bounded job timeout', () => {
+  assertQualityJobTimeouts(yaml);
+});
+
+test('the job timeout check rejects missing, excessive and dynamic matrix budgets', () => {
+  const matrixWorkflow = declaration => `jobs:
+  scope:
+    timeout-minutes: 10
+  gate:
+${declaration}
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    steps:
+      - run: echo bounded step
+        timeout-minutes: 1
+`;
+  assert.doesNotThrow(() => assertQualityJobTimeouts(matrixWorkflow('    timeout-minutes: 45')));
+  for (const invalid of [
+    '',
+    '    timeout-minutes: 0',
+    '    timeout-minutes: 360',
+    '    timeout-minutes: ${{ matrix.budget }}',
+    '    timeout-minutes: 10\n    timeout-minutes: 20',
+  ]) {
+    assert.throws(() => assertQualityJobTimeouts(matrixWorkflow(invalid)), /gate must declare one integer job timeout/);
+  }
+});
+
 test('the hosted Quality planning shell parses with YAML block indentation removed',() => {
   const step = yaml.split('      - name: Plan exact-source Quality Gates and producers\n')[1].split('      - name:')[0];
   const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
