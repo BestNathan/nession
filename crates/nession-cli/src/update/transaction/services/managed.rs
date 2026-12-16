@@ -137,6 +137,13 @@ pub(super) async fn stop(role: &Role, manager: &Registration, running: &Running)
     Ok(())
 }
 
+fn rendezvous_path(directory: &Path, attempt: uuid::Uuid) -> PathBuf {
+    // Unix domain sockets are limited to 103 bytes on macOS (104 including the
+    // terminating NUL). Keep the per-attempt name short so a private runtime
+    // directory such as the disposable native Case fixture still fits.
+    directory.join(format!(".i-{attempt}"))
+}
+
 fn rendezvous(attempt: uuid::Uuid) -> Result<PathBuf> {
     let directory = paths::runtime_dir()?.canonicalize()?;
     use std::os::unix::fs::MetadataExt;
@@ -147,7 +154,7 @@ fn rendezvous(attempt: uuid::Uuid) -> Result<PathBuf> {
         metadata.uid() == uid && metadata.mode() & 0o077 == 0,
         "managed activation requires a private installation runtime"
     );
-    let path = directory.join(format!(".install-{attempt}.sock"));
+    let path = rendezvous_path(&directory, attempt);
     std::os::unix::net::SocketAddr::from_pathname(&path)
         .context("invalid managed activation runtime socket path")?;
     Ok(path)
@@ -380,4 +387,22 @@ fn verify_effective_context(component: pid_file::Component, recipe: &super::Reci
         "managed service has unverified environment overrides"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rendezvous_socket_path_fits_the_native_unix_limit() {
+        let directory = Path::new("/private/tmp/nession-test-runtime.abcdef-n5178-sc05/runtime");
+        let path = rendezvous_path(directory, uuid::Uuid::nil());
+        assert!(
+            path.as_os_str().len() <= 103,
+            "rendezvous path exceeds the 103-byte macOS Unix socket limit: {} bytes",
+            path.as_os_str().len()
+        );
+        std::os::unix::net::SocketAddr::from_pathname(&path)
+            .expect("rendezvous path must fit the native Unix socket limit");
+    }
 }
