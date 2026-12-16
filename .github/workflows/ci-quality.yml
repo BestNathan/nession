@@ -35,6 +35,7 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       base: ${{ steps.changed.outputs.base }}
       head: ${{ steps.changed.outputs.head }}
@@ -195,6 +196,8 @@ jobs:
     if: needs.scope.outputs.has_gates == 'true'
     name: ${{ matrix.kind == 'group' && format('Gate group {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || matrix.id && format('Gate {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || 'No Gates planned' }}
     runs-on: ${{ matrix.runsOn }}
+    # One budget per matrix job, with room for cold builds and native Gates.
+    timeout-minutes: 45
     env:
       REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
       EXACT_HEAD: ${{ needs.scope.outputs.head }}
@@ -721,6 +724,7 @@ jobs:
     needs: [scope, gate]
     if: ${{ !cancelled() && needs.scope.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       actions: read
       contents: read
@@ -759,6 +763,7 @@ jobs:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       # Receipt-only compatibility projection for the stable required status.
       - name: Confirm selected instruction Gate outcomes
@@ -780,6 +785,7 @@ jobs:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Confirm selected workflow Gate outcomes
         run: test "$RECEIPTS" = success
@@ -797,6 +803,7 @@ jobs:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.atomic-receipts.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Confirm selected Rust Gate outcomes
         run: test "$SCOPE/$RECEIPTS" = success/success
@@ -815,6 +822,7 @@ jobs:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.tooling == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Confirm selected tooling Gate outcomes
         run: test "$RECEIPTS" = success
@@ -872,6 +880,7 @@ jobs:
     needs: [scope, atomic-receipts]
     if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Confirm selected Web Gate outcomes
         run: test "$RECEIPTS" = success
@@ -903,6 +912,7 @@ jobs:
     needs: [scope, atomic-receipts, tooling-check, web-tests, rust-check, workflow-check, instruction-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Enforce applicable Quality results at the stable check name
         env:
@@ -927,6 +937,7 @@ jobs:
     needs: [scope, web-check]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.web == 'true' && needs.web-check.result == 'success' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
