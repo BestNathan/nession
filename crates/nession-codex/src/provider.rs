@@ -8,32 +8,31 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 use nession_coding_agent::{
-    Binding, CancelOutcome, CancelTarget, Completeness, ConversationRef, Discovery, EnterMode,
-    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
-    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, Refusal, RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef,
-    SubmitOutcome,
+    Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
+    EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
+    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor, Refusal,
+    RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
-use uuid::Uuid;
 
 use crate::{
-    native::{message, native_activity, require_idle, Thread, TurnPage},
+    history,
+    native::{native_activity, require_idle, Thread, TurnPage},
     rpc::{Client, RpcError},
 };
 
 const PROVIDER: &str = "codex";
 const MAX_RUNTIMES: usize = 64;
-const MAX_HISTORY_PAGES: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     pub id: String,
     pub pane: String,
     pub pid: u32,
+    pub start: (u64, u64),
 }
 
 #[derive(Clone, Debug)]
@@ -44,11 +43,28 @@ pub struct LaunchContext {
     pub anchor: Window,
     pub cwd: String,
     pub binary: PathBuf,
+    pub scope: HistoryScope,
 }
 
 #[async_trait]
 pub trait Host: Send + Sync {
     async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal>;
+    async fn discover(&self, session: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal>;
+    async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
+
+    async fn verify_unowned(&self, conversation: &ConversationRef) -> Result<(), Refusal>;
+    async fn verify_writer(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal>;
+    async fn claim_thread(
+        &self,
+        context: &LaunchContext,
+        server: &Window,
+        conversation: &ConversationRef,
+    ) -> Result<(), Refusal>;
 
     async fn launch(
         &self,
@@ -68,11 +84,12 @@ pub struct CodexProvider {
     host: Arc<dyn Host>,
     runtimes: Mutex<HashMap<String, Arc<Runtime>>>,
     capacity: Arc<Semaphore>,
+    history_capacity: Arc<Semaphore>,
+    resume_admission: Mutex<()>,
 }
 
 struct Runtime {
     context: LaunchContext,
-    reference: RuntimeRef,
     socket: PathBuf,
     _directory: TempDir,
     _permit: OwnedSemaphorePermit,
@@ -82,17 +99,9 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn scope(&self) -> HistoryScope {
-        HistoryScope {
-            agent_id: self.reference.target.agent_id.clone(),
-            provider_id: PROVIDER.into(),
-            storage_scope_id: self.reference.runtime_instance_id.clone(),
-        }
-    }
-
     fn conversation(&self, id: String) -> ConversationRef {
         ConversationRef {
-            scope: self.scope(),
+            scope: self.context.scope.clone(),
             provider_conversation_id: id,
         }
     }
@@ -116,6 +125,8 @@ impl CodexProvider {
             host,
             runtimes: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(MAX_RUNTIMES)),
+            history_capacity: Arc::new(Semaphore::new(8)),
+            resume_admission: Mutex::new(()),
         }
     }
 
@@ -124,7 +135,7 @@ impl CodexProvider {
             .lock()
             .await
             .get(&session.session)
-            .filter(|runtime| &runtime.reference.target == session)
+            .filter(|runtime| &runtime.context.session == session)
             .cloned()
     }
 
@@ -162,7 +173,7 @@ impl CodexProvider {
         let mut selected = None;
         for id in ids {
             let thread = read_thread(client, id.as_str().ok_or(Refusal::BackendError)?).await?;
-            // The pinned TUI creates an ephemeral auxiliary thread to generate
+            // The native TUI can create an ephemeral auxiliary thread to generate
             // a title for the first turn. Never confuse it with the user's thread.
             if thread.ephemeral && thread.source_kind.as_deref() == Some("thread_title") {
                 continue;
@@ -188,13 +199,27 @@ impl CodexProvider {
         &self,
         target: &GuardedRuntime,
     ) -> Result<(Arc<Runtime>, Client, Thread), Refusal> {
+        let session = &target.runtime_ref.target;
+        let observed = self.host.discover(session).await?;
+        if observed.as_slice() != std::slice::from_ref(&target.runtime_ref) {
+            return Err(Refusal::Conflict);
+        }
         let runtime = self
-            .current_runtime(&target.runtime_ref.target)
+            .current_runtime(session)
             .await
-            .ok_or(Refusal::NotFound)?;
-        if runtime.reference != target.runtime_ref
+            .ok_or(Refusal::Unsupported)?;
+        let window = self
+            .tui_window(&runtime)
+            .await?
+            .ok_or(Refusal::Unsupported)?;
+        if runtime_reference(
+            session,
+            &runtime.context.instance,
+            &window.pane,
+            window.pid,
+            window.start,
+        ) != target.runtime_ref
             || !self.server_exists(&runtime).await?
-            || self.tui_window(&runtime).await?.is_none()
         {
             return Err(Refusal::Conflict);
         }
@@ -203,37 +228,21 @@ impl CodexProvider {
             .native_thread(&runtime, &mut client)
             .await?
             .ok_or(Refusal::Unavailable)?;
-        if Some(runtime.conversation(thread.id.clone())) != target.expected_conversation_ref {
+        let conversation = runtime.conversation(thread.id.clone());
+        if target.expected_conversation_ref.as_ref() != Some(&conversation) {
             return Err(Refusal::Conflict);
         }
+        self.host
+            .verify_writer(&runtime.context, &runtime.server, &conversation)
+            .await?;
         Ok((runtime, client, thread))
     }
 
-    async fn history_runtime(
+    async fn launch_server(
         &self,
-        scope: &HistoryScope,
-    ) -> Result<(Arc<Runtime>, String), Refusal> {
-        let runtime = self
-            .runtimes
-            .lock()
-            .await
-            .values()
-            .find(|runtime| runtime.scope() == *scope)
-            .cloned()
-            .ok_or(Refusal::Forbidden)?;
-        if !self.server_exists(&runtime).await? {
-            return Err(Refusal::Unavailable);
-        }
-        let id = runtime
-            .thread
-            .lock()
-            .await
-            .clone()
-            .ok_or(Refusal::Unavailable)?;
-        Ok((runtime, id))
-    }
-
-    async fn launch_server(&self, target: &EnterTarget) -> Result<Arc<Runtime>, Refusal> {
+        context: LaunchContext,
+        resume: Option<String>,
+    ) -> Result<Arc<Runtime>, Refusal> {
         let permit = match Arc::clone(&self.capacity).try_acquire_owned() {
             Ok(permit) => permit,
             Err(_) => {
@@ -243,12 +252,6 @@ impl CodexProvider {
                     .map_err(|_| Refusal::Unavailable)?
             }
         };
-        let context = self.host.context(target).await?;
-        if context.session != target.session
-            || context.instance != target.expected_session_instance_id
-        {
-            return Err(Refusal::Conflict);
-        }
         let directory = tempfile::Builder::new()
             .prefix("nession-codex-")
             .tempdir_in(Path::new("/tmp"))
@@ -267,24 +270,18 @@ impl CodexProvider {
             )
             .await?;
         let runtime = Arc::new(Runtime {
-            reference: RuntimeRef {
-                target: target.session.clone(),
-                session_instance_id: context.instance.clone(),
-                runtime_instance_id: Uuid::new_v4().to_string(),
-                provider_id: PROVIDER.into(),
-            },
             context,
             socket,
             _directory: directory,
             _permit: permit,
             server,
             tui: Mutex::new(None),
-            thread: Mutex::new(None),
+            thread: Mutex::new(resume),
         });
-        self.runtimes
-            .lock()
-            .await
-            .insert(target.session.session.clone(), Arc::clone(&runtime));
+        self.runtimes.lock().await.insert(
+            runtime.context.session.session.clone(),
+            Arc::clone(&runtime),
+        );
         Ok(runtime)
     }
 
@@ -310,7 +307,7 @@ impl CodexProvider {
 
     async fn forget(&self, runtime: &Arc<Runtime>) {
         let mut runtimes = self.runtimes.lock().await;
-        let session = &runtime.reference.target.session;
+        let session = &runtime.context.session.session;
         if runtimes
             .get(session)
             .is_some_and(|current| Arc::ptr_eq(current, runtime))
@@ -378,9 +375,34 @@ async fn turn_page(
     serde_json::from_value(value).map_err(|_| RpcError::InvalidReply)
 }
 
-fn generation(value: &impl serde::Serialize) -> Result<String, Refusal> {
-    let bytes = serde_json::to_vec(value).map_err(|_| Refusal::BackendError)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+pub fn runtime_reference(
+    target: &SessionRef,
+    instance: &str,
+    pane: &str,
+    pid: u32,
+    start: (u64, u64),
+) -> RuntimeRef {
+    let evidence = format!("{instance}:{pane}:{pid}:{}:{}", start.0, start.1);
+    RuntimeRef {
+        target: target.clone(),
+        session_instance_id: instance.into(),
+        runtime_instance_id: format!("{:x}", Sha256::digest(evidence.as_bytes())),
+        provider_id: PROVIDER.into(),
+    }
+}
+
+fn process_observation(runtime_ref: RuntimeRef) -> RuntimeObservation {
+    RuntimeObservation {
+        runtime_ref,
+        process: ProcessPresence::Running,
+        activity: RuntimeActivity::Unknown,
+        waiting_reason: None,
+        native_turn_ref: None,
+        binding: Binding::Unbound,
+        observed_at: Utc::now(),
+        source: ObservationSource::ProcessProbe,
+        freshness: Freshness::Current,
+    }
 }
 
 #[async_trait]
@@ -393,14 +415,44 @@ impl Provider for CodexProvider {
     }
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
-        let Some(runtime) = self.current_runtime(session).await else {
-            return Ok(Discovery::Unknown);
+        let mut observations = match self.host.discover(session).await {
+            Ok(references) => references
+                .into_iter()
+                .map(process_observation)
+                .collect::<Vec<_>>(),
+            Err(Refusal::NotFound) => return Ok(Discovery::Absent),
+            Err(_) => return Ok(Discovery::Unknown),
         };
-        if !self.server_exists(&runtime).await? {
-            return Ok(Discovery::Absent);
+        if observations.len() > 1 {
+            return Ok(Discovery::Ambiguous { observations });
         }
-        let alive = self.tui_window(&runtime).await?.is_some();
-        let mut client = runtime.client().await?;
+        let Some(mut observation) = observations.pop() else {
+            return Ok(Discovery::Absent);
+        };
+        let Some(runtime) = self.current_runtime(session).await else {
+            return Ok(Discovery::Present {
+                observation: Box::new(observation),
+            });
+        };
+        let managed = self.tui_window(&runtime).await?.is_some_and(|window| {
+            runtime_reference(
+                session,
+                &runtime.context.instance,
+                &window.pane,
+                window.pid,
+                window.start,
+            ) == observation.runtime_ref
+        });
+        if !managed || !self.server_exists(&runtime).await? {
+            return Ok(Discovery::Present {
+                observation: Box::new(observation),
+            });
+        }
+        let Ok(mut client) = runtime.client().await else {
+            return Ok(Discovery::Present {
+                observation: Box::new(observation),
+            });
+        };
         let (activity, binding, native_turn_ref) =
             match self.native_thread(&runtime, &mut client).await {
                 Ok(Some(thread)) => {
@@ -429,60 +481,99 @@ impl Provider for CodexProvider {
                 }
                 Ok(None) => (RuntimeActivity::Unknown, Binding::Unbound, None),
                 Err(Refusal::Conflict) => (RuntimeActivity::Unknown, Binding::Ambiguous, None),
-                Err(error) => return Err(error),
+                Err(_) => (RuntimeActivity::Unknown, Binding::Stale, None),
             };
+        observation.activity = activity;
+        observation.binding = binding;
+        observation.native_turn_ref = native_turn_ref;
+        observation.source = ObservationSource::Provider;
         Ok(Discovery::Present {
-            observation: Box::new(RuntimeObservation {
-                runtime_ref: runtime.reference.clone(),
-                process: if alive {
-                    ProcessPresence::Running
-                } else {
-                    ProcessPresence::NotRunning
-                },
-                activity,
-                waiting_reason: None,
-                native_turn_ref,
-                binding,
-                observed_at: Utc::now(),
-                source: ObservationSource::Provider,
-                freshness: Freshness::Current,
-            }),
+            observation: Box::new(observation),
         })
     }
 
     async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
-        let (runtime, resume) = match &target.mode {
-            EnterMode::New => {
-                if let Some(existing) = self.current_runtime(&target.session).await {
-                    if self.server_exists(&existing).await? {
+        if !self.host.discover(&target.session).await?.is_empty() {
+            return Err(Refusal::Conflict);
+        }
+        if let Some(existing) = self.current_runtime(&target.session).await {
+            if self.server_exists(&existing).await? {
+                return Err(Refusal::Conflict);
+            }
+            self.forget(&existing).await;
+        }
+        let context = self.host.context(target).await?;
+        if context.session != target.session
+            || context.instance != target.expected_session_instance_id
+        {
+            return Err(Refusal::Conflict);
+        }
+        // Serialize exact restores while they acquire native writer ownership.
+        // A new thread receives its identity from Codex and cannot claim an
+        // existing ID through this path.
+        let _restore = if matches!(target.mode, EnterMode::Resume { .. }) {
+            Some(
+                self.resume_admission
+                    .try_lock()
+                    .map_err(|_| Refusal::Conflict)?,
+            )
+        } else {
+            None
+        };
+        let resume = match &target.mode {
+            EnterMode::New => None,
+            EnterMode::Resume { conversation_ref } => {
+                if conversation_ref.scope != context.scope {
+                    return Err(Refusal::Forbidden);
+                }
+                self.messages(conversation_ref).await?;
+                self.host.verify_unowned(conversation_ref).await?;
+                let runtimes: Vec<_> = self
+                    .runtimes
+                    .lock()
+                    .await
+                    .values()
+                    .filter(|runtime| runtime.context.scope == conversation_ref.scope)
+                    .cloned()
+                    .collect();
+                for runtime in runtimes {
+                    let owns_thread = runtime.thread.lock().await.as_ref()
+                        == Some(&conversation_ref.provider_conversation_id);
+                    if owns_thread && self.server_exists(&runtime).await? {
                         return Err(Refusal::Conflict);
                     }
-                    self.forget(&existing).await;
                 }
-                (self.launch_server(target).await?, None)
-            }
-            EnterMode::Resume { conversation_ref } => {
-                let (runtime, thread) = self.history_runtime(&conversation_ref.scope).await?;
-                if runtime.reference.target != target.session
-                    || runtime.reference.session_instance_id != target.expected_session_instance_id
-                    || thread != conversation_ref.provider_conversation_id
-                    || self.tui_window(&runtime).await?.is_some()
-                {
-                    return Err(Refusal::Conflict);
-                }
-                (runtime, Some(thread))
+                Some(conversation_ref.provider_conversation_id.clone())
             }
         };
+        let runtime = self.launch_server(context, resume.clone()).await?;
+        if let EnterMode::Resume { conversation_ref } = &target.mode {
+            if let Err(error) = self
+                .host
+                .claim_thread(&runtime.context, &runtime.server, conversation_ref)
+                .await
+            {
+                if self
+                    .host
+                    .close(&runtime.context, &runtime.server)
+                    .await
+                    .is_ok()
+                {
+                    self.forget(&runtime).await;
+                    return Err(error);
+                }
+                return Ok(EnterOutcome::Indeterminate);
+            }
+        }
         let mut client = match self.wait_client(&runtime).await {
             Ok(client) => client,
             Err(error) => {
                 // Before a new TUI is launched, the owned server is the only side effect.
-                if resume.is_none()
-                    && self
-                        .host
-                        .close(&runtime.context, &runtime.server)
-                        .await
-                        .is_ok()
+                if self
+                    .host
+                    .close(&runtime.context, &runtime.server)
+                    .await
+                    .is_ok()
                 {
                     self.forget(&runtime).await;
                 }
@@ -499,21 +590,46 @@ impl Provider for CodexProvider {
         }
         let thread = tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if self.tui_window(&runtime).await?.is_none() {
-                    return Err(Refusal::Unavailable);
-                }
+                let window = self
+                    .tui_window(&runtime)
+                    .await?
+                    .ok_or(Refusal::Unavailable)?;
                 if let Some(thread) = self.native_thread(&runtime, &mut client).await? {
-                    return Ok(thread);
+                    if resume
+                        .as_deref()
+                        .is_some_and(|expected| expected != thread.id)
+                    {
+                        return Err(Refusal::Conflict);
+                    }
+                    let reference = runtime_reference(
+                        &target.session,
+                        &runtime.context.instance,
+                        &window.pane,
+                        window.pid,
+                        window.start,
+                    );
+                    return Ok((thread, reference));
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
         .await;
         match thread {
-            Ok(Ok(thread)) => Ok(EnterOutcome::Entered {
-                runtime_ref: Box::new(runtime.reference.clone()),
-                conversation_ref: Some(runtime.conversation(thread.id)),
-            }),
+            Ok(Ok((thread, reference))) => {
+                let conversation = runtime.conversation(thread.id);
+                if self
+                    .host
+                    .claim_thread(&runtime.context, &runtime.server, &conversation)
+                    .await
+                    .is_err()
+                {
+                    return Ok(EnterOutcome::Indeterminate);
+                }
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(reference),
+                    conversation_ref: Some(conversation),
+                })
+            }
             Ok(Err(_)) => Ok(EnterOutcome::Indeterminate),
             Err(_) => Ok(EnterOutcome::Pending),
         }
@@ -579,79 +695,54 @@ impl Provider for CodexProvider {
     }
 
     async fn exit(&self, target: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
-        let (runtime, _, _) = self.guarded(target).await?;
+        let (runtime, _, thread) = self.guarded(target).await?;
+        require_idle(&thread.status)?;
         let window = self.tui_window(&runtime).await?.ok_or(Refusal::Conflict)?;
         if self.host.close(&runtime.context, &window).await.is_err() {
             return Ok(ExitOutcome::Indeterminate);
         }
         *runtime.tui.lock().await = None;
+        if self
+            .host
+            .close(&runtime.context, &runtime.server)
+            .await
+            .is_err()
+        {
+            return Ok(ExitOutcome::Indeterminate);
+        }
+        self.forget(&runtime).await;
         Ok(ExitOutcome::Exited)
     }
 
     async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
-        let (runtime, id) = self.history_runtime(scope).await?;
-        let thread = read_thread(&mut runtime.client().await?, &id).await?;
-        let items = vec![thread.summary(runtime.conversation(id))];
-        Ok(HistorySnapshot {
-            generation: generation(&items)?,
-            items,
-            completeness: Completeness::Complete,
+        let permit = self
+            .history_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(scope).await?;
+        let scope = scope.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            history::conversations(&root, &scope)
         })
+        .await
+        .map_err(|_| Refusal::Unavailable)?
     }
 
     async fn messages(&self, conversation: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
-        let (runtime, id) = self.history_runtime(&conversation.scope).await?;
-        if id != conversation.provider_conversation_id {
-            return Err(Refusal::Forbidden);
-        }
-        let mut client = runtime.client().await?;
-        let thread = read_thread(&mut client, &id).await?;
-        let updated_at = thread.updated_at;
-        let mut items = Vec::new();
-        let mut completeness = Completeness::Partial;
-        let mut cursor = None;
-        let mut omitted = false;
-        for _ in 0..MAX_HISTORY_PAGES {
-            let page = match turn_page(&mut client, &id, cursor.as_deref(), "asc").await {
-                Ok(page) => page,
-                Err(RpcError::Rejected(-32600)) if items.is_empty() => {
-                    completeness = Completeness::Pending;
-                    break;
-                }
-                Err(error) => return Err(read_error(error)),
-            };
-            for turn in page.data {
-                for item in &turn.items {
-                    if let Some(record) = message(&turn, item) {
-                        items.push(record);
-                    } else {
-                        omitted = true;
-                    }
-                }
-                if items.len() > 10_000 {
-                    return Err(Refusal::BackendError);
-                }
-            }
-            let Some(next) = page.next_cursor else {
-                if !omitted {
-                    completeness = Completeness::Complete;
-                }
-                break;
-            };
-            if cursor.as_ref() == Some(&next) {
-                return Err(Refusal::BackendError);
-            }
-            cursor = Some(next);
-        }
-        if read_thread(&mut client, &id).await?.updated_at != updated_at {
-            return Err(Refusal::StaleCursor);
-        }
-        let generation = generation(&(updated_at, completeness, &items))?;
-        Ok(MessageSnapshot {
-            generation,
-            conversation: thread.summary(conversation.clone()),
-            items,
-            completeness,
+        let permit = self
+            .history_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(&conversation.scope).await?;
+        let conversation = conversation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            history::messages(&root, &conversation)
         })
+        .await
+        .map_err(|_| Refusal::Unavailable)?
     }
 }

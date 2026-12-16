@@ -503,17 +503,22 @@ pub async fn run(
     };
 
     #[cfg(unix)]
-    let coding_agent_providers = vec![crate::codex_session_host::provider(Arc::clone(
-        &tmux_for_client,
-    ))];
+    let (coding_agent_providers, history_scopes) = {
+        let (provider, scopes) =
+            crate::codex_session_host::integration(Arc::clone(&tmux_for_client));
+        (vec![provider], scopes)
+    };
     #[cfg(not(unix))]
-    let coding_agent_providers = Vec::new();
+    let (coding_agent_providers, history_scopes) = (
+        Vec::new(),
+        Arc::new(crate::coding_agent::NoPersistentHistory),
+    );
     let coding_agent = Arc::new(crate::coding_agent::CodingAgentEndpoint::new(
         &agent_id,
         Arc::clone(&tmux_for_client),
         Arc::clone(&mutation_lane),
         coding_agent_providers,
-        Arc::new(crate::coding_agent::NoPersistentHistory),
+        history_scopes,
     )?);
     let mut agent_server = AgentServer::new(
         &config.listen_address,
