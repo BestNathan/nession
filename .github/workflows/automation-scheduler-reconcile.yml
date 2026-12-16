@@ -57,7 +57,7 @@ jobs:
           echo "sha=$(git -C main-ref rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@42375524e23c412d93a67b42151822fe55642d37 # v5.4.0
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: '3.12'
 
@@ -115,7 +115,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Python 3.12
-        uses: actions/setup-python@42375524e23c412d93a67b42151822fe55642d37 # v5.4.0
+        uses: actions/setup-python@42375524e23c412d93fb67b49958b491fce71c38 # v5.4.0
         with:
           python-version: '3.12'
 
