@@ -1,0 +1,127 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "78e16ef830686e3872f38895b6e7d650602b7fbc436308706524b614068609d3",
+  "run_id": 49780229072,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-02",
+  "criterion_text": "Real native isolated upgrade parity: for identical initial fixtures execute CLI v2→newer v2 and curl shell→same candidate with Agent only, Server only, both running and both stopped; actual binaries, preserved configuration/identity/credential fixture hashes, independent archive coverage, original running topology, serving release and no duplicate listener match. Original tmux session/pane process and sentinel output survive Agent restart and can be reattached. Services continue running during delayed download; no restart for same/lower target or --no-restart rejection. Native macOS and Linux where approved; report separately by platform.",
+  "stage": "post-merge",
+  "target_sha": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+  "contract_sha256": "72c97f474898c6a850dc8beec10d4862cd6d6f68d66b4cda99240a5aba0d78ea",
+  "case_revision": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+  "case_tree_sha": "00026215971ae1cb79400c33b8c28fe870c31abf",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T11:18:27.644Z",
+  "finished_at": "2026-12-16T11:22:16.326Z",
+  "duration_ms": 228679,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: SC-02 native CLI/shell upgrade parity passed across all 4 topologies, tmux continuity, delayed download, and --no-restart on linux/x64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 4a1cd4dfc0bebbc124ba468a85d941effb4c5878: current=1.4.6, candidate=1.4.7 (CLI sha256 77894e2d844e9f0dc461eda6217ae9561aa7e0da05419a2684f7f46a11dec622, asset sha256 4a9e418d5c728e92d68855bb2b4c8e1f7bff3e677980cfbf3fb8af1cb55b1094)"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=stopped: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=agent-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=server-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=both: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "same-version no-op, CLI+shell --no-restart refusal, and live serving during delayed download verified"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 255100,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "macOS: SC-02 native CLI/shell upgrade parity passed across all 4 topologies, tmux continuity, delayed download, and --no-restart on darwin/arm64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "darwin/arm64 checkout 4a1cd4dfc0bebbc124ba468a85d941effb4c5878: current=1.4.6, candidate=1.4.7 (CLI sha256 852c20af953d5efc003c76c6e4dade4a00d1e72b8236cda8d19261e24c10adb2, asset sha256 840e4e8687386c435abe55c1669ffacd4bf023aa700d9b560715334e5ae5f0fc)"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=stopped: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=agent-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=server-only: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "topology=both: CLI and shell upgrade parity committed with matching Current/archive/config/identity/credential hashes and preserved topology"
+        },
+        {
+          "type": "runtime",
+          "value": "same-version no-op, CLI+shell --no-restart refusal, and live serving during delayed download verified"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 220583,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49780229072,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49780229072",
+    "record_path": "runs/2026-12-16/49780229072-1/5178/SC-02.json",
+    "source_result_sha256": "dbeda8fab4c244beecf7dd95feaca4a76a10e4c3cf0b52b344161391e4e41171"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49780229072-1",
+    "sha256": "dbeda8fab4c244beecf7dd95feaca4a76a10e4c3cf0b52b344161391e4e41171",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49780229072",
+    "durability": "time-limited; object archival not configured"
+  }
+}

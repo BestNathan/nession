@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2f91e4e30e54e24f17e491070944024ddce85e6b14b70fe23f4e134835bd55ef",
+  "run_id": 49780229072,
+  "run_attempt": 1,
+  "issue": 5178,
+  "criterion": "SC-04",
+  "criterion_text": "Real recovery and contention: inject download/verify/stop/snapshot/publish/start/readiness failures, cancellation and hard-kill at persisted transition boundaries, including partially stopped or started roles, then invoke recovery repeatedly. Assert old healthy topology and data when safe to roll back, candidate healthy commit when safely reconciled, or explicit recovery-blocked with retained preimages when rollback not proven. No mixed release reported healthy, duplicate listener, lost tmux or foreign signal; concurrent start/stop/update cannot bypass barrier or deadlock; rollback failure stays visible. Use native isolated process fixtures and deterministic injection, never production state.",
+  "stage": "post-merge",
+  "target_sha": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+  "contract_sha256": "72c97f474898c6a850dc8beec10d4862cd6d6f68d66b4cda99240a5aba0d78ea",
+  "case_revision": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+  "case_tree_sha": "1d40c0964aaf3ce95247afcb31b7af595d52186d",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-16T11:22:16.328Z",
+  "finished_at": "2026-12-16T11:27:16.188Z",
+  "duration_ms": 299860,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Linux: SC-04 native recovery, fault/abort rollback, recovery-blocked retention, and contention passed on linux/x64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "linux/x64 checkout 4a1cd4dfc0bebbc124ba468a85d941effb4c5878: current=1.4.6, candidate=1.4.7 (CLI sha256 77894e2d844e9f0dc461eda6217ae9561aa7e0da05419a2684f7f46a11dec622)"
+        },
+        {
+          "type": "runtime",
+          "value": "fault + hard-kill rollback verified across staging, snapshot-config, service-stopped, binary-swap, commit with restored old release, hashes, and tmux pane"
+        },
+        {
+          "type": "runtime",
+          "value": "post-activation service-ready abort reconciled cleanly without mixed release or tmux loss"
+        },
+        {
+          "type": "runtime",
+          "value": "unknown-journal recovery-blocked retention and concurrent upgrade contention verified without deadlock"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=Linux"
+        }
+      ],
+      "duration_ms": 309621,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "macOS: SC-04 native recovery, fault/abort rollback, recovery-blocked retention, and contention passed on darwin/arm64",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "darwin/arm64 checkout 4a1cd4dfc0bebbc124ba468a85d941effb4c5878: current=1.4.6, candidate=1.4.7 (CLI sha256 852c20af953d5efc003c76c6e4dade4a00d1e72b8236cda8d19261e24c10adb2)"
+        },
+        {
+          "type": "runtime",
+          "value": "fault + hard-kill rollback verified across staging, snapshot-config, service-stopped, binary-swap, commit with restored old release, hashes, and tmux pane"
+        },
+        {
+          "type": "runtime",
+          "value": "post-activation service-ready abort reconciled cleanly without mixed release or tmux loss"
+        },
+        {
+          "type": "runtime",
+          "value": "unknown-journal recovery-blocked retention and concurrent upgrade contention verified without deadlock"
+        },
+        {
+          "type": "runtime",
+          "value": "platform=macOS"
+        }
+      ],
+      "duration_ms": 293802,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 49780229072,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4a1cd4dfc0bebbc124ba468a85d941effb4c5878",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/49780229072",
+    "record_path": "runs/2026-12-16/49780229072-1/5178/SC-04.json",
+    "source_result_sha256": "f94e3656bf65a84d58abcebb201379a5450b1cdfeb900b733888323c7b4ebb0c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-49780229072-1",
+    "sha256": "f94e3656bf65a84d58abcebb201379a5450b1cdfeb900b733888323c7b4ebb0c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/49780229072",
+    "durability": "time-limited; object archival not configured"
+  }
+}
