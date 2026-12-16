@@ -647,7 +647,7 @@
       },
       {
         "title": "Web Session-first navigation, reserved rail and explicit experience mode",
-        "description": "The Web sidebar leads with flat Session history and explicit creation, reveals Agent context below it, collapses to a reserved 56px in-flow navigation rail instead of tucking away to 0px, and keeps the App's narrow spatial shell independent through an explicit experience route",
+        "description": "The Web Sidebar offers three Session views over shared search, independent Projects and Agents sections, and a reserved 56px rail. Explicit compact Web uses a modal drawer.",
         "path": "topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md",
         "status": "verified",
         "categories": [
@@ -658,7 +658,7 @@
           "ownership",
           "responsive"
         ],
-        "updated_at": "2026-11-30T16:55:06Z"
+        "updated_at": "2026-12-16T07:51:40Z"
       }
     ],
     "workflows": [

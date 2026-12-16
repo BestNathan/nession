@@ -1597,3 +1597,10 @@
 - Categories: architecture, cli, lifecycle, process, security, storage
 - Reason: Record #5178 bounded manager-mediated systemd/launchd maintenance and private rendezvous lock lending while preserving direct CLI deference and fail-closed ownership checks
 - Source: https://github.com/BestNathan/nession/issues/5178
+
+## 2026-12-16T07:51:40Z | update | Web Session-first navigation, reserved rail and explicit experience mode
+- Path: topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md
+- Topic: web
+- Categories: interaction, navigation, ownership, responsive, sidebar, web
+- Reason: Record shared Session results across the three Web views, independent resource sections and compact Web focus after implementation
+- Source: https://github.com/BestNathan/nession/issues/5379

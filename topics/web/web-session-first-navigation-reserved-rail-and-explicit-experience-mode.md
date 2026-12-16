@@ -1,42 +1,44 @@
 ---
 title: "Web Session-first navigation, reserved rail and explicit experience mode"
-description: "The Web sidebar leads with flat Session history and explicit creation, reveals Agent context below it, collapses to a reserved 56px in-flow navigation rail instead of tucking away to 0px, and keeps the App's narrow spatial shell independent through an explicit experience route"
+description: "The Web Sidebar offers three Session views over shared search, independent Projects and Agents sections, and a reserved 56px rail. Explicit compact Web uses a modal drawer."
 topic: web
 categories: ["web", "navigation", "sidebar", "interaction", "ownership", "responsive"]
 status: verified
 created_at: 2026-11-06T14:33:00Z
-updated_at: 2026-11-30T16:55:06Z
-sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/design/design-system/patterns/session-list.md"]
+updated_at: 2026-12-16T07:51:40Z
+sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/issues/5379", "https://github.com/BestNathan/nession/pull/5382", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/e2e/tests/browser/sidebar-session-views.spec.ts"]
 ---
 
 # Web Session-first navigation, reserved rail and explicit experience mode
 
 ## Decision
 
-The Web sidebar is a **return-to-work navigator**, not an Agent administration
-column. Its expanded shape is:
+Web navigation starts with the toggle, New Session and one Session search
+field. The default Sessions view orders by last activity and can show date
+buckets. By Project groups by an explicit Project binding and distinguishes
+unbound Sessions from unavailable Projects. By Agent groups by Agent ID,
+distinguishes duplicate display names and keeps Sessions on offline or unknown
+Agents available to find.
 
-1. one stable sidebar toggle and one explicit New Session action;
-2. one Session-scoped search field, with status filter, sort and refresh behind
-   the field's secondary Filter disclosure;
-3. flat Session history, optionally grouped by Today / Previous 7 days / Older;
-4. one compact Agents / locations entry that reveals Agent detail only on
-   request;
-5. one Server-only footer.
+Every view renders the same query result. Search matches Session name,
+Project name and Agent identity across terms. Project, Agent and reachability
+facets intersect with the query, and the count and sort apply before grouping.
+Search reveals matching groups and preserves the user's normal expansion
+state. Switching views or filtering keeps the selected Session and its work
+surface. The Current session entry locates the active row when it is filtered,
+collapsed or outside the scroll viewport.
 
-The flat list may additionally offer an optional **relationship mode** in its
-existing header (#4729). A Session that declared a parent at creation shows one
-quiet “Started from …” line in the ordinary view. Relationship mode groups the
-same rows by the exact parent incarnation (`session_id` + `instance_id`), with
-local expand/collapse, search that never hides a matching descendant, preserved
-selection and an unavailable reference when the parent is missing, filtered,
-offline or replaced. It is not a second navigation destination and does not
-turn Agent identity into a hierarchy.
+Projects and Agents / locations are independent resource sections below
+Session history. Both open on request and remember their choices per Server
+in the current browser. Project rows open the standalone Project detail.
+Server status has its own footer and remains independent of Agent reachability.
 
-Agent and location context remains **secondary infrastructure**, never a parent
-of the Session list. A Session on an unreachable Agent stays in the list with a
-local reachability notice. The Server connection mark is its own dimension; an
-offline Agent does not recolor it.
+The Sessions view also offers **Show session relationships** (#4729). A
+declared parent appears in a “Started from …” line on the ordinary row.
+Relationship mode uses the exact parent incarnation (`session_id` and
+`instance_id`). Search reveals matching descendants. If the parent is missing,
+filtered out, offline or replaced, the child remains visible with an unavailable
+reference.
 
 ## Reserved navigation rail
 
@@ -51,7 +53,7 @@ to its existing owner:
 
 | Control | Outcome |
 |---|---|
-| Expand | restores the 246px column; focus returns to the column's collapse toggle |
+| Expand | exposes the current Session name and restores the 246px column, with focus on its toggle |
 | New Session | opens the existing create flow; it never creates implicitly |
 | Search | expands the column and focuses the one existing Session search field |
 | Projects | opens only when Projects are navigable; lists them and opens the standalone ProjectDetail in Main |
@@ -129,8 +131,9 @@ App spatial shell. The Web shell can also be selected explicitly with
 overlay SessionDrawer instead of a squeezed column. The drawer closes on
 selection, its Close action, Escape or the scrim, and leaves a visible floating
 control to reopen it. `experience=app` is the symmetric override for a wide
-viewport. The App keeps its independent `Sessions ← Terminal → Workspace`
-model and never inherits Web collapse state or a rail.
+viewport. The modal keeps Tab focus inside while open. Dismissal returns focus
+to its entry, and selecting a Session moves focus to the work area. The App
+keeps its independent `Sessions ← Terminal → Workspace` model.
 
 The same Experience decision also selects the operation-surface composition for
 Attach and Session/Project creation — Web's content-capable dialogs versus the
@@ -138,6 +141,12 @@ App quick sheet and full-height operation depths. That contract is owned by
 [Session and Project operation surface presentation by Experience](session-and-project-operation-surface-presentation-by-experience.md).
 
 ## Evidence
+
+- [#5379](https://github.com/BestNathan/nession/issues/5379) and
+  [PR #5382](https://github.com/BestNathan/nession/pull/5382) cover the three
+  views, shared query, management sections and compact Web focus.
+  `sidebar-session-views.spec.ts` covers the same fixtures across the views,
+  persistent independent sections, current Session recovery and drawer focus.
 
 - Requirement: [#3075](https://github.com/BestNathan/nession/issues/3075);
   implementation PR [#3123](https://github.com/BestNathan/nession/pull/3123),
@@ -171,6 +180,8 @@ outgrows the 56px one-action-per-destination contract.
 
 ### Related knowledge
 
+- [Session parent association and incarnation-exact relationship ownership](../engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md) records the identity used by the relationship view.
+- [Project declaration and Workspace location ownership](../engineering/project-declaration-and-workspace-location-ownership.md) records the explicit Project binding used by By Project.
 - [App mobile spatial navigation and Terminal touch ownership](../app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md) — the independent narrow App shell and its touch-owned navigation.
 - [Session metadata and display identity ownership](../engineering/session-metadata-and-display-identity-ownership.md) — the display title rendered by each Session row without renaming tmux.
 - [Nession public Pages source publication and orphan-branch signals](../workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md) — how the linked rail prototype is published from the orphan branch.
