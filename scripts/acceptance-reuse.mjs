@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseSuccessCriteria, extractSection } from './requirement-acceptance.mjs';
+import { needsChromeRuntimeReceipt } from './acceptance-chrome-runtime.mjs';
 import {
   requiresWebIntegrationExecution, requiresExactHeadRustQuality,
   validWebQualityReceipt, validRustQualityReceipt,
@@ -22,6 +23,7 @@ const SOURCE = /^agent-(cursor|deepseek)$/;
 const MAX_CANDIDATE_RUNS = 8;
 
 export function candidateFor(context, criterion, checked) {
+  if (context.stage === 'pr' && needsChromeRuntimeReceipt(context.issue.number, criterion.criterion)) return null;
   if (criterion.current_result !== 'Pass' || !checked || !SHA.test(context.target_ref)) return null;
   const text = String(criterion.current_evidence ?? '');
   // The display row is used only to locate an independently authenticated artifact.
