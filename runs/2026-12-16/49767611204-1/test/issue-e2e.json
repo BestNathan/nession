@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "a7f6604a288a1b0c4c5aa4bde54d0601ffd84892",
+  "run_id": 49767611204,
+  "run_attempt": 1,
+  "plan_digest": "fb5d68f6ac5c7dafda67efd966a9714d2ae7464cac541a9a2c040e2f90cf6382",
+  "artifact_digest": "sha256:d721e1e782eb898d8b1fab9159ce1d05dd9c64a6fda7ff69681117ca2a85c0ea",
+  "results": [
+    {
+      "id": "fixture-app",
+      "result": "Pass",
+      "discovered": 25,
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 296
+    }
+  ]
+}
