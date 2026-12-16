@@ -183,7 +183,7 @@ export class SessionsPlugin implements TransportPlugin {
   }
 
   /**
-   * Replace the user-owned fields, guarded by the revision the caller read.
+   * Replace the user-owned fields for the incarnation and revision the caller read.
    *
    * `expectedRevision` 0 is the first save on a legacy Session; a stale value
    * comes back with `error_kind: 'conflict'` and leaves the stored metadata
@@ -201,6 +201,7 @@ export class SessionsPlugin implements TransportPlugin {
         description: input.description,
         tags: input.tags,
         expected_revision: input.expectedRevision,
+        ...(input.expectedInstanceId ? { expected_instance_id: input.expectedInstanceId } : {}),
       },
     );
   }

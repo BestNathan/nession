@@ -1,7 +1,7 @@
 // web/src/product/session/hooks/useSessionMetadataEditor.ts
 //
-// The details editor's state machine (#2789): view/edit, a draft pinned to the
-// revision it was read from, tag entry, saving, and the truthful outcome of a
+// The details editor's state machine (#2789): view/edit, a draft pinned to its
+// Session instance and revision, tag entry, saving, and the outcome of a
 // failed save. Kept out of the component so the JSX stays presentational and
 // the conflict rules are testable without a DOM.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -10,6 +10,7 @@ import {
   saveSessionMetadata,
   type SessionMetadataEntry,
 } from '@/product/session/state/metadata';
+import type { SessionMetadataInput } from '@/product/session/types';
 import {
   addSessionMetadataTag,
   codepointLength,
@@ -62,7 +63,7 @@ async function performSave(
   sessionId: string,
   draft: SessionMetadataDraft,
   tagInput: string,
-  baseRevision: number,
+  expected: Pick<SessionMetadataInput, 'expectedRevision' | 'expectedInstanceId'>,
 ): Promise<SaveOutcome> {
   if (tagInput.trim() !== '') {
     return {
@@ -82,7 +83,7 @@ async function performSave(
     title: normalized.title,
     description: normalized.description,
     tags: normalized.tags,
-    expectedRevision: baseRevision,
+    ...expected,
   });
   if (response.success && response.metadata) {
     return {
@@ -103,7 +104,7 @@ async function performSave(
       notice: {
         kind: 'conflict',
         message:
-          'Another client saved a newer revision of this Session. Your draft is still here.',
+          'The Session was replaced or another client saved a newer revision. Your draft is still here.',
       },
     };
   }
@@ -120,6 +121,7 @@ interface EditorState {
   editing: boolean;
   draft: SessionMetadataDraft;
   baseRevision: number;
+  baseInstanceId?: string;
   tagInput: string;
   tagError: string | null;
   saving: boolean;
@@ -155,6 +157,7 @@ function useEditorState(sessionId: string, entry: SessionMetadataEntry): EditorS
     draftFromMetadata(entry.metadata),
   );
   const [baseRevision, setBaseRevision] = useState(entry.metadata?.revision ?? 0);
+  const [baseInstanceId, setBaseInstanceId] = useState(entry.instanceId);
   const [tagInput, setTagInput] = useState('');
   const [tagError, setTagError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -170,6 +173,7 @@ function useEditorState(sessionId: string, entry: SessionMetadataEntry): EditorS
     setEditing(false);
     setDraft(draftFromMetadata(null));
     setBaseRevision(0);
+    setBaseInstanceId(undefined);
     setTagInput('');
     setTagError(null);
     setNotice(null);
@@ -194,6 +198,7 @@ function useEditorState(sessionId: string, entry: SessionMetadataEntry): EditorS
   const startEditing = () => {
     setDraft(draftFromMetadata(entry.metadata));
     setBaseRevision(entry.metadata?.revision ?? 0);
+    setBaseInstanceId(entry.instanceId);
     setTagInput('');
     setTagError(null);
     setNotice(null);
@@ -226,6 +231,7 @@ function useEditorState(sessionId: string, entry: SessionMetadataEntry): EditorS
     editing,
     draft,
     baseRevision,
+    baseInstanceId,
     tagInput,
     tagError,
     saving,
@@ -258,7 +264,10 @@ export function useSessionMetadataEditor(
     const generation = state.generationRef.current + 1;
     state.generationRef.current = generation;
     state.setSaving(true);
-    const outcome = await performSave(sessionId, state.draft, state.tagInput, state.baseRevision);
+    const outcome = await performSave(sessionId, state.draft, state.tagInput, {
+      expectedRevision: state.baseRevision,
+      ...(state.baseInstanceId ? { expectedInstanceId: state.baseInstanceId } : {}),
+    });
     // The Session may have changed (or a newer save may own this editor)
     // while the Agent answered. The cache owner already decided whether the
     // answer still belongs to the requested Session's incarnation; only the

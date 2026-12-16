@@ -63,7 +63,8 @@ export type FixtureSessionMetadataScenario =
   | 'ownership-save'
   | 'ownership-reload'
   | 'late-read'
-  | 'incarnation';
+  | 'incarnation'
+  | 'stale-draft';
 
 export function isFixtureControlledScenario(
   scenario: FixtureSessionMetadataScenario,
@@ -72,7 +73,8 @@ export function isFixtureControlledScenario(
     scenario === 'ownership-save' ||
     scenario === 'ownership-reload' ||
     scenario === 'late-read' ||
-    scenario === 'incarnation'
+    scenario === 'incarnation' ||
+    scenario === 'stale-draft'
   );
 }
 
@@ -85,7 +87,8 @@ export function fixtureSessionMetadataScenario(search: string): FixtureSessionMe
     requested === 'ownership-save' ||
     requested === 'ownership-reload' ||
     requested === 'late-read' ||
-    requested === 'incarnation'
+    requested === 'incarnation' ||
+    requested === 'stale-draft'
   ) {
     return requested;
   }
@@ -266,6 +269,7 @@ export interface FixtureSessionMetadataControls {
   read(sessionId: string): void;
   /** How many `metadata.update` requests this surface was asked for. */
   saves(): number;
+  saveRequests(): readonly FixtureMetadataSaveRequest[];
   heldRead(): boolean;
   /** Report the current incarnation again: an ordinary list refresh (#3424). */
   refresh(sessionId: string): void;
@@ -274,7 +278,12 @@ export interface FixtureSessionMetadataControls {
    * previous instance's metadata, as a kill + recreate under the same name
    * does (#3424).
    */
-  replaceIncarnation(sessionId: string): void;
+  replaceIncarnation(sessionId: string, options?: { report?: boolean; revision?: number }): void;
+}
+
+interface FixtureMetadataSaveRequest {
+  expected_revision: unknown;
+  expected_instance_id: unknown;
 }
 
 export interface FixtureSessionMetadataWindow {
@@ -312,7 +321,7 @@ interface FixtureSessionMetadataTransport {
   controlled: boolean;
   store: Map<string, SessionMetadata>;
   conflictEscalated: boolean;
-  saveCount: number;
+  saveRequests: FixtureMetadataSaveRequest[];
   releaseHeldSave: (() => void) | null;
   holdRead: boolean;
   releaseHeldRead: (() => void) | null;
@@ -348,6 +357,7 @@ function readMetadata(
   const answer: SessionMetadataResponse = {
     success: true,
     metadata: currentMetadata(state, String(sessionId)),
+    instance_id: state.incarnation,
   };
   if (!state.controlled || !state.holdRead) {
     return answer;
@@ -411,7 +421,7 @@ function normalUpdate(
     updated_at: UPDATED_AT,
   };
   state.store.set(sessionId, next);
-  return { success: true, metadata: next };
+  return { success: true, metadata: next, instance_id: state.incarnation };
 }
 
 function updateMetadata(
@@ -421,12 +431,15 @@ function updateMetadata(
   if (state.scenario === 'offline') {
     return failure('unavailable', 'Agent is offline');
   }
+  const expectedInstance = payload.expected_instance_id;
+  if (typeof expectedInstance === 'string' && expectedInstance !== state.incarnation) {
+    return failure('conflict', `expected instance ${expectedInstance}, current instance ${state.incarnation}`);
+  }
   if (state.scenario === 'ownership-reload') {
     // The forced-read Case needs a conflict before its held reload. The
     // remote keeps winning on later writes too, so the same-Session
     // negative control can be exercised on the `conflict` route without
     // depending on this route's store state.
-    state.saveCount += 1;
     const sessionId = String(payload.session_id);
     const expectedRevision = Number(payload.expected_revision ?? 0);
     if (!state.conflictEscalated) {
@@ -444,7 +457,6 @@ function updateMetadata(
   }
   // The save is applied now and its answer delivered after the Case moves
   // to B. This is the in-flight save SC-01 fences.
-  state.saveCount += 1;
   return new Promise((resolve) => {
     state.releaseHeldSave = () => resolve(answer);
   });
@@ -488,6 +500,10 @@ function createMetadataSurface(state: FixtureSessionMetadataTransport): PluginSu
         return Promise.resolve(readMetadata(state, payload.session_id)) as Promise<T>;
       }
       if (type === 'server.session.metadata.update') {
+        state.saveRequests.push({
+          expected_revision: payload.expected_revision,
+          expected_instance_id: payload.expected_instance_id,
+        });
         return Promise.resolve(updateMetadata(state, payload)) as Promise<T>;
       }
       if (type === 'server.session.project.set') {
@@ -586,25 +602,28 @@ function createMetadataControls(
       state.releaseHeldSave?.();
       state.releaseHeldSave = null;
     },
-    saves: () => state.saveCount,
+    saves: () => state.saveRequests.length,
+    saveRequests: () => state.saveRequests.map((request) => ({ ...request })),
     heldRead: () => state.readHeld,
     refresh: (sessionId) => {
       observeSessionIncarnations([
         { session_id: sessionId, instance_id: state.incarnation },
       ]);
     },
-    replaceIncarnation: (sessionId) => {
+    replaceIncarnation: (sessionId, { report = true, revision = 0 } = {}) => {
       // Establish the instance the browser has been reading, then report the
       // same public id under a new one with no inherited metadata.
       observeSessionIncarnations([
         { session_id: sessionId, instance_id: state.incarnation },
       ]);
-      state.store.delete(sessionId);
+      state.store.set(sessionId, { ...emptyMetadata(), revision });
       state.incarnationSeq += 1;
       state.incarnation = `fixture-instance-${state.incarnationSeq}`;
-      observeSessionIncarnations([
-        { session_id: sessionId, instance_id: state.incarnation },
-      ]);
+      if (report) {
+        observeSessionIncarnations([
+          { session_id: sessionId, instance_id: state.incarnation },
+        ]);
+      }
     },
   };
 }
@@ -625,12 +644,12 @@ export function createFixtureSessionMetadataHarness(
     scenario,
     attachScenario: fixtureAttachScenario(search),
     controlled: isFixtureControlledScenario(scenario),
-    store: new Map(scenario === 'legacy' ? [] : Object.entries(SEED)),
+    store: new Map(scenario === 'legacy' || scenario === 'stale-draft' ? [] : Object.entries(SEED)),
     // The conflict route changes the store once, standing in for the other
     // client's save that happens between this client's read and its write.
     conflictEscalated: false,
     // A controlled route holds exactly the answer a Case asks it to hold.
-    saveCount: 0,
+    saveRequests: [],
     releaseHeldSave: null,
     holdRead: false,
     releaseHeldRead: null,
