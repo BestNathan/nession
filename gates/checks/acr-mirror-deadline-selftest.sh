@@ -14,6 +14,9 @@ GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'scripts/acr-registry-login.test.mjs'
   'scripts/ci/acr-registry-login.sh'
+  # Keep protected input coverage for the retired paths if they reappear.
+  'scripts/ci/mirror-acr-macos.mjs'
+  'scripts/ci/mirror-acr-macos.test.mjs'
   'scripts/ci/verify-staging-ghcr-source.mjs'
   'scripts/mirror-container-images.sh'
   'scripts/mirror-container-images.test.mjs'
