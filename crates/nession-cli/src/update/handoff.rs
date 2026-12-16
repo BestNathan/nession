@@ -247,7 +247,7 @@ pub(super) fn require_manager_maintenance(
     Ok(())
 }
 
-pub(super) fn require_capability(cli: &Path, target: &semver::Version) -> Result<()> {
+fn has_handoff_capability(cli: &Path, version: &semver::Version) -> Result<bool> {
     let output = transaction::run_probe(
         cli,
         &["--install-handoff-contract"],
@@ -255,7 +255,7 @@ pub(super) fn require_capability(cli: &Path, target: &semver::Version) -> Result
     )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut fields = stdout.split_whitespace();
-    let version = target.to_string();
+    let version = version.to_string();
     let matches_identity = fields.next() == Some(super::HANDOFF_CONTRACT_TOKEN)
         && fields.next() == Some(version.as_str());
     let mut journals = None;
@@ -268,16 +268,29 @@ pub(super) fn require_capability(cli: &Path, target: &semver::Version) -> Result
             results = Some(schemas);
         }
     }
-    if !output.status.success()
-        || !matches_identity
-        || !journals.is_some_and(|schemas| {
+    Ok(output.status.success()
+        && matches_identity
+        && journals.is_some_and(|schemas| {
             ["1", "2", "3"]
                 .iter()
                 .all(|schema| schemas.split(',').any(|entry| entry == *schema))
         })
-        || !results.is_some_and(|schemas| schemas.split(',').any(|entry| entry == "1"))
-    {
+        && results.is_some_and(|schemas| schemas.split(',').any(|entry| entry == "1")))
+}
+
+pub(super) fn require_capability(cli: &Path, target: &semver::Version) -> Result<()> {
+    if !has_handoff_capability(cli, target)? {
         bail!("release {target} does not support verified target-owned apply; install a compatible target");
+    }
+    Ok(())
+}
+
+pub(super) fn require_current_floor(cli: &Path, current: &semver::Version) -> Result<()> {
+    if !has_handoff_capability(cli, current)? {
+        bail!(
+            "installed release {current} predates the supported {} upgrade floor; stop any running services and perform a clean reinstall instead of in-place migration",
+            super::HANDOFF_CONTRACT_TOKEN
+        );
     }
     Ok(())
 }
