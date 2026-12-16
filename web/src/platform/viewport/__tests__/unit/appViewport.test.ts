@@ -71,12 +71,15 @@ describe('computeAppViewportSnapshot', () => {
     expect(state.occludedEdges.bottom).toBe(300);
   });
 
-  it('converts visual pixels to layout pixels at pinch scale', () => {
+  it('uses CSS-pixel bounds and occlusion for a panned, zoomed viewport', () => {
     const state = snapshot({
-      visualViewport: { offsetLeft: 0, offsetTop: 0, width: 195, height: 272, scale: 2 },
+      layoutBounds: { left: 20, top: 60, width: 390, height: 780 },
+      visualViewport: { offsetLeft: 70, offsetTop: 40, width: 195, height: 422, scale: 2 },
+      editableFocus: false,
     });
-    expect(state.visibleBounds.height).toBe(544);
-    expect(state.occludedEdges.bottom).toBe(300);
+    expect(state.visibleBounds).toEqual({ left: 50, top: 0, width: 195, height: 402 });
+    expect(state.occludedEdges).toEqual({ top: 0, right: 145, bottom: 378, left: 50 });
+    expect(state.keyboard).toBe('closed');
   });
 });
 
