@@ -1464,9 +1464,9 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  // Quality history + exact workflow jobs + one row per derived binding.
+  // Quality history, exact workflow jobs, Chrome canary, and derived bindings.
   assert.equal(stats.ledger_rows,
-    19 - 1 + stats.expanded_historical_issue_rows + 5 + stats.derived_binding_rows);
+    19 - 1 + stats.expanded_historical_issue_rows + 6 + stats.derived_binding_rows);
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
