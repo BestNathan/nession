@@ -10,6 +10,8 @@ name: Metrics / Repository Analytics
 on:
   schedule:
     - cron: '31 */4 * * *'
+  repository_dispatch:
+    types: [nession-scheduled-metrics-repository-analytics]
   workflow_run:
     workflows: ["Metrics / Replay Request"]
     types: [completed]
@@ -19,7 +21,7 @@ permissions:
 
 jobs:
   collect:
-    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run')
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-scheduled-metrics-repository-analytics'))
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -79,7 +81,7 @@ jobs:
 
   publish:
     needs: collect
-    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'repository_dispatch' && github.event.action == 'nession-scheduled-metrics-repository-analytics')) && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'
     concurrency:
       group: metrics-writer
       cancel-in-progress: false
