@@ -205,10 +205,14 @@ A PR that changes the ordinary Quality workflow producer
 (`.github/workflows/ci-quality.yml`) on protected Main is admitted by the
 trusted Convergence classifier. The classifier binds the exact PR base, head
 and producer blobs, then publishes `nession/convergence-qualification` as
-pending. `CI / Quality Policy Preflight` runs from the protected control
-revision: it validates the candidate workflow contract against protected
-fixtures, exercises the isolated candidate planner against Git objects, and
-executes the independently recomputed Gate workload in isolated containers.
+pending. `CI / Quality Policy Preflight` runs from the protected control revision: it
+validates policy bundle/obligation invariants (`quality-plan-bundle.mjs`),
+validates the candidate `ci-quality.yml` against hardened protected contract
+fixtures (`quality-policy-fixtures/check.mjs`, rejecting self-green
+`rust-check`/`web-check` or bypassed protected-Main pins), and seals a
+contract-only qualification record without executing a second heavy Gate
+workload environment (#5370). `.github/workflows/ci-quality.yml` is the sole
+canonical executor of business, integration, coverage, and native Gates.
 `finish_quality_preflight` publishes success only when that preflight
 succeeded. No registry stage, owner-review dispatch or PR-description field
 can defer or override the verdict, and the candidate's own Quality run cannot
