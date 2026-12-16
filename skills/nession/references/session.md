@@ -257,3 +257,11 @@ release tag `v1.2.0`. The fields listed as absent (`status`, `activity`,
 `attention`) are absent from the MCP Session projection in this build; the Web
 contracts carry more, and `docs/design/product-model.md:130-164` describes the
 broader target model.
+
+
+## Coding Agent control and history
+
+Use the installed `nession-coding-agent` skill for the shared Coding Agent MCP
+tools. The provider list returns registered IDs and display names. Status
+observes a Session, and each operation reports its own outcome. Conversation
+history uses an Agent-authorized storage scope and can outlive the runtime.

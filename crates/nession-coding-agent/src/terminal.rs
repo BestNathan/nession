@@ -6,9 +6,9 @@ use nession_protocol::contracts::session::v1::{
 };
 
 use crate::{
-    Availability, CancelOutcome, CancelTarget, CapabilityMode, Discovery, ExitOutcome,
-    GuardedRuntime, Operation, Provider, ProviderCapability, ProviderDescriptor, Refusal,
-    SessionRef, SubmitOutcome,
+    CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterOutcome, EnterTarget,
+    ExitOutcome, GuardedRuntime, HistoryScope, HistorySnapshot, MessageSnapshot, Provider,
+    ProviderDescriptor, Refusal, SessionRef, SubmitOutcome,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,28 +85,22 @@ impl TerminalAdapter {
 #[async_trait]
 impl Provider for TerminalAdapter {
     fn descriptor(&self) -> ProviderDescriptor {
-        let mut operations = vec![Operation::Status, Operation::Submit];
-        if self.cancel_keys.is_some() {
-            operations.push(Operation::Cancel);
-        }
-        if self.exit_keys.is_some() {
-            operations.push(Operation::Exit);
-        }
         ProviderDescriptor {
             provider_id: "generic-terminal".into(),
             display_name: "Generic terminal".into(),
-            detected_version: None,
-            availability: Availability::Available,
-            capabilities: operations
-                .into_iter()
-                .map(|operation| ProviderCapability {
-                    operation,
-                    mode: CapabilityMode::TerminalEmulated,
-                    availability: Availability::Available,
-                    reason: None,
-                })
-                .collect(),
         }
+    }
+
+    async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+        Err(Refusal::Unsupported)
+    }
+
+    async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+        Err(Refusal::Unsupported)
     }
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
@@ -114,6 +108,9 @@ impl Provider for TerminalAdapter {
     }
 
     async fn cancel(&self, target: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+        if target.expected_native_turn_ref.is_some() {
+            return Err(Refusal::Unsupported);
+        }
         let actions = self.cancel_keys.clone().ok_or(Refusal::Unsupported)?;
         match self
             .input
@@ -144,11 +141,6 @@ impl Provider for TerminalAdapter {
                 Ok(ExitOutcome::Indeterminate)
             }
         }
-    }
-
-    async fn validate_submission(&self, _target: &GuardedRuntime) -> Result<(), Refusal> {
-        // The input port checks readiness atomically with writer admission.
-        Ok(())
     }
 
     async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {

@@ -5,18 +5,18 @@ use std::{future::Future, sync::Arc};
 use nession_coding_agent::{
     protocol::{
         cancel::v1::CancelArguments,
-        conversations::v1::ConversationsArguments,
+        conversations::v2::ConversationsArguments,
         enter::v1::{EnterAction, EnterArguments},
         exit::v1::ExitArguments,
-        messages::v1::MessagesArguments,
-        providers::v1::ProvidersArguments,
+        messages::v2::MessagesArguments,
+        providers::v2::ProvidersArguments,
         status::v1::{ProviderStatus, StatusArguments},
         submit::v1::SubmitArguments,
     },
     CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope, MessagePage,
-    MessageQuery, MessageTarget, MutationAuthority, Provider, ProviderDescriptor, Refusal,
-    RuntimeRef, SessionRef, SubmitOutcome,
+    EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
+    HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider,
+    ProviderDescriptor, Refusal, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_common::extension::AgentExtension;
 use nession_protocol::{
@@ -43,12 +43,17 @@ impl CodingAgentEndpoint {
         tmux: Arc<SessionManager>,
         lane: MutationLane,
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
+        history_scopes: Arc<dyn HistoryScopeResolver>,
     ) -> Result<Self, Refusal> {
         Ok(Self {
             agent_id: agent_id.into(),
             tmux,
             lane,
-            service: Arc::new(CodingAgentService::new(agent_id, providers)?),
+            service: Arc::new(CodingAgentService::new(
+                agent_id,
+                providers,
+                history_scopes,
+            )?),
         })
     }
 
@@ -176,9 +181,7 @@ impl Endpoint for CodingAgentEndpoint {
         &self,
         args: ProvidersArguments,
     ) -> Result<Vec<ProviderDescriptor>, Refusal> {
-        let target = self.session_target(args.agent_id, args.session)?;
-        observed_instance(&self.tmux, &target).await?;
-        self.service.providers(&target)
+        self.service.providers(&args.agent_id)
     }
 
     async fn status(&self, args: StatusArguments) -> Result<Vec<ProviderStatus>, Refusal> {
@@ -288,13 +291,25 @@ impl Endpoint for CodingAgentEndpoint {
 
     async fn conversations(&self, args: ConversationsArguments) -> Result<HistoryPage, Refusal> {
         self.verify_owner(&args.agent_id)?;
+        if args.session.is_some() && args.storage_scope_id.is_some() {
+            return Err(Refusal::InvalidArgument);
+        }
+        let session = args
+            .session
+            .map(|session| self.session_target(args.agent_id.clone(), session))
+            .transpose()?;
+        let selector = match (&session, args.storage_scope_id.as_deref()) {
+            (Some(session), _) => HistorySelector::Session(session),
+            (_, Some(scope_id)) => HistorySelector::Explicit(scope_id),
+            _ => HistorySelector::Default,
+        };
+        let scope = self
+            .service
+            .resolve_history_scope(&args.agent_id, &args.provider_id, selector)
+            .await?;
         self.service
             .conversations(&HistoryQuery {
-                scope: HistoryScope {
-                    agent_id: args.agent_id,
-                    provider_id: args.provider_id,
-                    storage_scope_id: args.storage_scope_id,
-                },
+                scope,
                 cwd: args.cwd,
                 cursor: args.cursor,
                 limit: args.limit,
@@ -304,28 +319,28 @@ impl Endpoint for CodingAgentEndpoint {
 
     async fn messages(&self, args: MessagesArguments) -> Result<MessagePage, Refusal> {
         self.verify_owner(&args.agent_id)?;
-        match &args.target {
-            MessageTarget::Conversation { conversation_ref } => {
-                self.verify_owner(&conversation_ref.scope.agent_id)?;
-            }
-            MessageTarget::Runtime { runtime_ref } => {
-                let target = self.session_target(
-                    runtime_ref.target.agent_id.clone(),
-                    runtime_ref.target.session.clone(),
-                )?;
-                if observed_instance(&self.tmux, &target).await?.as_ref()
-                    != Some(&runtime_ref.session_instance_id)
-                {
-                    return Err(Refusal::Conflict);
-                }
-            }
-        }
         self.service
             .messages(&MessageQuery {
-                target: args.target,
+                conversation_ref: args.conversation_ref,
                 cursor: args.cursor,
                 limit: args.limit,
             })
             .await
+    }
+}
+
+/// The Agent has no persistent Coding Agent storage integration until a
+/// provider's storage authority is composed here.
+pub struct NoPersistentHistory;
+
+#[async_trait::async_trait]
+impl HistoryScopeResolver for NoPersistentHistory {
+    async fn resolve(
+        &self,
+        _: &str,
+        _: &str,
+        _: HistorySelector<'_>,
+    ) -> Result<HistoryScope, Refusal> {
+        Err(Refusal::Unsupported)
     }
 }

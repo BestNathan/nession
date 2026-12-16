@@ -7,8 +7,8 @@ use nession_protocol::{
 use serde::Deserialize;
 
 use crate::protocol::{
-    cancel::v1 as cancel, conversations::v1 as conversations, enter::v1 as enter, exit::v1 as exit,
-    messages::v1 as messages, providers::v1 as providers, status::v1 as status,
+    cancel::v1 as cancel, conversations::v2 as conversations, enter::v1 as enter, exit::v1 as exit,
+    messages::v2 as messages, providers::v2 as providers, status::v1 as status,
     submit::v1 as submit,
 };
 
@@ -49,7 +49,7 @@ impl<'a> Client<'a> {
 }
 
 macro_rules! operation {
-    ($operation:ident, $arguments:ty, $request:ty, $response:ty, $wire:expr) => {
+    ($operation:ident, $arguments:ty, $request:ty, $response:ty, $wire:expr, $version:literal) => {
         impl UnitRequest for $request {
             type Reply = Reply<$response>;
         }
@@ -60,12 +60,14 @@ macro_rules! operation {
                     return Err(Error::WrongOwner);
                 }
                 let id = ProtocolId::new($wire)?;
-                resolve(&id, &[ContractVersion::V1], self.manifest)?;
+                resolve(&id, &[ContractVersion::new($version)?], self.manifest)?;
                 let payload = <$request>::from(arguments);
                 // not-protocol: this typed method is emitted with the owning Unit's WIRE.
                 let envelope = nession_client::proto_msg($wire, payload);
                 match self.connection.request(envelope).await? {
-                    Reply::Success(response) if response.contract_version == 1 => Ok(response),
+                    Reply::Success(response) if response.contract_version == $version => {
+                        Ok(response)
+                    }
                     Reply::Success(_) => Err(Error::Refused("unexpected_contract_version".into())),
                     Reply::Refused { error } => Err(Error::Refused(error)),
                 }
@@ -77,56 +79,64 @@ macro_rules! operation {
 operation!(
     providers,
     providers::ProvidersArguments,
-    providers::ProvidersRequestV1,
-    providers::ProvidersResponseV1,
-    providers::WIRE
+    providers::ProvidersRequestV2,
+    providers::ProvidersResponseV2,
+    providers::WIRE,
+    2
 );
 operation!(
     status,
     status::StatusArguments,
     status::StatusRequestV1,
     status::StatusResponseV1,
-    status::WIRE
+    status::WIRE,
+    1
 );
 operation!(
     enter,
     enter::EnterArguments,
     enter::EnterRequestV1,
     enter::EnterResponseV1,
-    enter::WIRE
+    enter::WIRE,
+    1
 );
 operation!(
     submit,
     submit::SubmitArguments,
     submit::SubmitRequestV1,
     submit::SubmitResponseV1,
-    submit::WIRE
+    submit::WIRE,
+    1
 );
 operation!(
     cancel,
     cancel::CancelArguments,
     cancel::CancelRequestV1,
     cancel::CancelResponseV1,
-    cancel::WIRE
+    cancel::WIRE,
+    1
 );
 operation!(
     exit,
     exit::ExitArguments,
     exit::ExitRequestV1,
     exit::ExitResponseV1,
-    exit::WIRE
+    exit::WIRE,
+    1
 );
 operation!(
     conversations,
     conversations::ConversationsArguments,
-    conversations::ConversationsRequestV1,
-    conversations::ConversationsResponseV1,
-    conversations::WIRE
+    conversations::ConversationsRequestV2,
+    conversations::ConversationsResponseV2,
+    conversations::WIRE,
+    2
 );
 operation!(
     messages,
     messages::MessagesArguments,
-    messages::MessagesRequestV1,
-    messages::MessagesResponseV1,
-    messages::WIRE
+    messages::MessagesRequestV2,
+    messages::MessagesResponseV2,
+    messages::WIRE,
+    2
 );

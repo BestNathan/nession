@@ -10,6 +10,9 @@ The Claude Code **Transcripts** surface is a separate raw-record browser; its
 ownership and transport are recorded in
 [claude-transcript.md](claude-transcript.md).
 
+The Agent-side [Coding Agent service](coding-agent.md) owns provider runtime
+control and storage authorization. This document owns conversation presentation.
+
 ## The one rule
 
 > Extensions provide capability; Nession owns the experience. (`PRINCIPLE.md` §5)

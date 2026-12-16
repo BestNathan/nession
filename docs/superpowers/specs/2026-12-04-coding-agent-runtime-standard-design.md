@@ -1,5 +1,8 @@
 # Coding Agent Runtime integration standard
 
+This design records the original delivery and acceptance. The current provider
+contract and history ownership are in the [Coding Agent architecture](../../architecture/coding-agent.md).
+
 Design for review under [Requirement #4949](https://github.com/BestNathan/nession/issues/4949). The first native provider is tracked in [#4950](https://github.com/BestNathan/nession/issues/4950).
 
 ## Ownership and dependency direction
