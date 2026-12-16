@@ -1,0 +1,777 @@
+//! Common Coding Agent [`Provider`] implementation for Antigravity CLI (`agy`)
+//! (#5416).
+//!
+//! ## Ownership & control policy
+//!
+//! - Registers statically as `provider_id = "agy"`, `display_name = "Antigravity CLI"`
+//!   with no version gate, `--help`/`--version` probe, or startup availability check.
+//! - Preserves ordinary manual `agy` CLI/TUI launch as the default experience
+//!   (`NESSION_AGY_CONTROL_MODE` unset or `"tui"`). Because `agy` interactive TUI
+//!   exposes no documented shared local RPC endpoint, manual TUI runtimes are
+//!   observation-only for unsupported structured mutations (never PTY `send-keys`).
+//! - Supports explicitly selected Nession-managed ACP (`NESSION_AGY_CONTROL_MODE=acp`)
+//!   for structured `submit`, `cancel`, and `exit` over bounded stdio JSON-RPC,
+//!   enforcing a single-writer fence across all live TUI and ACP candidates
+//!   sharing the same authorized storage scope.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use nession_coding_agent::{
+    Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
+    EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
+    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor, Refusal,
+    RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+
+use crate::acp_client::{AcpClient, AcpLaunchSpec};
+use crate::binding::{resolve_binding_and_activity, AgyBindingState, AgyHookEvidence};
+use crate::conversations::ParsedConversationList;
+use crate::history;
+use crate::process::{AgyActivityState, ObservedAgyProcess};
+use crate::security::is_full_conversation_id;
+
+/// Canonical static provider ID.
+pub const AGY_PROVIDER_ID: &str = "agy";
+
+/// Canonical static provider display name.
+pub const AGY_PROVIDER_DISPLAY_NAME: &str = "Antigravity CLI";
+
+/// Explicit Session ENV selector for AGY launch mode (`tui` default, `acp` managed).
+pub const AGY_CONTROL_MODE_ENV_KEY: &str = "NESSION_AGY_CONTROL_MODE";
+
+const MAX_MANAGED_RUNTIMES: usize = 64;
+const MAX_CONCURRENT_HISTORY_READS: usize = 8;
+
+/// Explicit launch mode resolved from the Session's authorized execution context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgyControlMode {
+    /// Default ordinary `agy` CLI/TUI launched in a dedicated Session tmux window.
+    Tui,
+    /// Explicitly selected Nession-managed `agy acp --stdio` child process.
+    ManagedAcp,
+}
+
+impl AgyControlMode {
+    /// Parse `NESSION_AGY_CONTROL_MODE` strictly; unset/empty defaults to `Tui`.
+    pub fn parse_env(raw: Option<&str>) -> Result<Self, Refusal> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("tui") | Some("TUI") => Ok(Self::Tui),
+            Some("acp") | Some("ACP") => Ok(Self::ManagedAcp),
+            Some(_) => Err(Refusal::InvalidArgument),
+        }
+    }
+}
+
+/// Verified tmux window hosting an owned AGY TUI process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgyWindow {
+    pub id: String,
+    pub pane: String,
+    pub pid: u32,
+    pub start: (u64, u64),
+}
+
+/// One live `agy` process observed in a Session Pane with real OS identity.
+#[derive(Debug, Clone)]
+pub struct AgyObservedProcess {
+    pub process: ObservedAgyProcess,
+    pub pane_id: String,
+    pub window_id: String,
+    pub start: (u64, u64),
+    pub runtime_ref: RuntimeRef,
+}
+
+/// Point-in-time host observation of one Session for `AgyProvider::status`.
+#[derive(Debug, Clone)]
+pub struct AgyObservedSession {
+    pub session_instance_id: String,
+    /// False when OS process inventory is partial/unavailable -> `Discovery::Unknown`.
+    pub inventory_complete: bool,
+    pub processes: Vec<AgyObservedProcess>,
+    pub hook_events: Vec<AgyHookEvidence>,
+    pub authorized_app_data_root: Option<PathBuf>,
+    pub scope: Option<HistoryScope>,
+}
+
+/// Verified execution context prepared by the Agent host for `enter`.
+#[derive(Debug, Clone)]
+pub struct AgyLaunchContext {
+    pub session: SessionRef,
+    pub instance_id: String,
+    pub native_session_id: String,
+    pub cwd: PathBuf,
+    pub binary: PathBuf,
+    pub app_data_root: PathBuf,
+    pub scope: HistoryScope,
+    pub control_mode: AgyControlMode,
+    /// Exact sanitized environment variables inherited by the launched process.
+    pub env: Vec<(String, String)>,
+    /// Optional explicit ACP flags (e.g. `--gemini-dir` / `--app-data-dir`) when
+    /// running against an isolated storage root.
+    pub acp_extra_args: Vec<String>,
+}
+
+/// Build an opaque, non-reusable `RuntimeRef` fenced by Session incarnation,
+/// pane/transport identity, PID, and native OS start identity.
+pub fn agy_runtime_reference(
+    session: &SessionRef,
+    session_instance_id: &str,
+    slot: &str,
+    pid: u32,
+    start: (u64, u64),
+) -> RuntimeRef {
+    let mut digest = Sha256::new();
+    digest.update(b"nession-agy-runtime-v1\0");
+    digest.update(session.agent_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(session.session.as_bytes());
+    digest.update(b"\0");
+    digest.update(session_instance_id.as_bytes());
+    digest.update(b"\0");
+    digest.update(slot.as_bytes());
+    digest.update(b"\0");
+    digest.update(pid.to_le_bytes());
+    digest.update(start.0.to_le_bytes());
+    digest.update(start.1.to_le_bytes());
+    RuntimeRef {
+        target: session.clone(),
+        session_instance_id: session_instance_id.to_string(),
+        runtime_instance_id: format!("{:x}", digest.finalize()),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+    }
+}
+
+/// Agent-host boundary injected into [`AgyProvider`].
+///
+/// `nession-agy` owns AGY native protocol, Hook interpretation, and history
+/// parsing; `nession-agent` owns Session/Pane/OS process inventory, tmux window
+/// lifecycle, Sandbox fail-closed checks, and storage scope sealing.
+#[async_trait]
+pub trait AgyHost: Send + Sync {
+    async fn discover(&self, session: &SessionRef) -> Result<AgyObservedSession, Refusal>;
+    async fn launch_context(&self, target: &EnterTarget) -> Result<AgyLaunchContext, Refusal>;
+    async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
+
+    async fn launch_tui_window(
+        &self,
+        context: &AgyLaunchContext,
+        args: Vec<String>,
+    ) -> Result<AgyWindow, Refusal>;
+    async fn window_exists(
+        &self,
+        context: &AgyLaunchContext,
+        window: &AgyWindow,
+    ) -> Result<bool, Refusal>;
+    async fn focus_window(
+        &self,
+        context: &AgyLaunchContext,
+        window: &AgyWindow,
+    ) -> Result<(), Refusal>;
+    async fn close_window(
+        &self,
+        context: &AgyLaunchContext,
+        window: &AgyWindow,
+    ) -> Result<(), Refusal>;
+
+    /// Returns `Ok(true)` if any live `agy` TUI process is observed across any
+    /// Session sharing `scope`, OR if process inventory cannot be verified
+    /// (fail closed).
+    async fn has_competing_tui_in_scope(&self, scope: &HistoryScope) -> Result<bool, Refusal>;
+
+    /// Optional bounded `agy conversations list` in the authorized scope
+    /// context (returns `None` when offline or binary absent).
+    async fn cli_list_conversations(&self, scope: &HistoryScope) -> Option<ParsedConversationList>;
+}
+
+struct ManagedAcpRuntime {
+    context: AgyLaunchContext,
+    runtime_ref: RuntimeRef,
+    conversation_ref: ConversationRef,
+    client: Arc<AcpClient>,
+    _permit: OwnedSemaphorePermit,
+}
+
+struct ManagedTuiRuntime {
+    context: AgyLaunchContext,
+    window: AgyWindow,
+    runtime_ref: RuntimeRef,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Common Coding Agent [`Provider`] for Antigravity CLI (`agy`).
+pub struct AgyProvider {
+    host: Arc<dyn AgyHost>,
+    acp_runtimes: Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>,
+    tui_runtimes: Mutex<HashMap<String, Arc<ManagedTuiRuntime>>>,
+    capacity: Arc<Semaphore>,
+    history_capacity: Arc<Semaphore>,
+    admission_lock: Mutex<()>,
+}
+
+impl AgyProvider {
+    pub fn new(host: Arc<dyn AgyHost>) -> Self {
+        Self {
+            host,
+            acp_runtimes: Mutex::new(HashMap::new()),
+            tui_runtimes: Mutex::new(HashMap::new()),
+            capacity: Arc::new(Semaphore::new(MAX_MANAGED_RUNTIMES)),
+            history_capacity: Arc::new(Semaphore::new(MAX_CONCURRENT_HISTORY_READS)),
+            admission_lock: Mutex::new(()),
+        }
+    }
+
+    async fn live_acp_for_session(
+        &self,
+        session: &SessionRef,
+        expected_instance: &str,
+    ) -> Option<Arc<ManagedAcpRuntime>> {
+        let mut guard = self.acp_runtimes.lock().await;
+        let runtime = guard.get(&session.session).cloned()?;
+        if runtime.context.session == *session
+            && runtime.context.instance_id == expected_instance
+            && runtime.client.is_alive()
+        {
+            Some(runtime)
+        } else {
+            if !runtime.client.is_alive() || runtime.context.instance_id != expected_instance {
+                guard.remove(&session.session);
+            }
+            None
+        }
+    }
+
+    async fn reap_dead_runtimes(&self) {
+        {
+            let mut guard = self.acp_runtimes.lock().await;
+            guard.retain(|_, rt| rt.client.is_alive());
+        }
+        let tui_entries: Vec<(String, Arc<ManagedTuiRuntime>)> = {
+            let guard = self.tui_runtimes.lock().await;
+            guard
+                .iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
+        };
+        for (key, rt) in tui_entries {
+            let alive = self
+                .host
+                .window_exists(&rt.context, &rt.window)
+                .await
+                .unwrap_or(false);
+            if !alive {
+                self.tui_runtimes.lock().await.remove(&key);
+            }
+        }
+    }
+
+    async fn acquire_runtime_permit(&self) -> Result<OwnedSemaphorePermit, Refusal> {
+        match Arc::clone(&self.capacity).try_acquire_owned() {
+            Ok(permit) => Ok(permit),
+            Err(_) => {
+                self.reap_dead_runtimes().await;
+                Arc::clone(&self.capacity)
+                    .try_acquire_owned()
+                    .map_err(|_| Refusal::Unavailable)
+            }
+        }
+    }
+
+    async fn has_other_acp_claiming_conversation(
+        &self,
+        conversation: &ConversationRef,
+        exclude_session: Option<&str>,
+    ) -> bool {
+        let guard = self.acp_runtimes.lock().await;
+        guard.iter().any(|(sess, rt)| {
+            exclude_session != Some(sess.as_str())
+                && rt.client.is_alive()
+                && rt.conversation_ref == *conversation
+        })
+    }
+
+    fn map_hook_activity(activity: AgyActivityState) -> RuntimeActivity {
+        match activity {
+            AgyActivityState::Busy => RuntimeActivity::Busy,
+            AgyActivityState::Idle => RuntimeActivity::Idle,
+            AgyActivityState::Waiting => RuntimeActivity::Waiting,
+            AgyActivityState::Unknown => RuntimeActivity::Unknown,
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for AgyProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        ProviderDescriptor {
+            provider_id: AGY_PROVIDER_ID.to_string(),
+            display_name: AGY_PROVIDER_DISPLAY_NAME.to_string(),
+        }
+    }
+
+    async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
+        let observed = self.host.discover(session).await?;
+        let acp_runtime = self
+            .live_acp_for_session(session, &observed.session_instance_id)
+            .await;
+
+        let mut observations: Vec<RuntimeObservation> = Vec::new();
+        let now = Utc::now();
+
+        // 1. Live managed ACP runtime (if present for this exact Session incarnation).
+        if let Some(rt) = acp_runtime {
+            let live = rt.client.live_state().await;
+            if live.alive {
+                observations.push(RuntimeObservation {
+                    runtime_ref: rt.runtime_ref.clone(),
+                    process: ProcessPresence::Running,
+                    activity: live.activity,
+                    waiting_reason: live.waiting_reason,
+                    native_turn_ref: live.native_turn_ref,
+                    binding: Binding::Verified {
+                        conversation_ref: rt.conversation_ref.clone(),
+                    },
+                    observed_at: now,
+                    source: ObservationSource::Provider,
+                    freshness: Freshness::Current,
+                });
+            }
+        }
+
+        // 2. Live native `agy` TUI processes discovered in Session Panes.
+        if !observed.processes.is_empty() {
+            let raw_procs: Vec<ObservedAgyProcess> = observed
+                .processes
+                .iter()
+                .map(|p| p.process.clone())
+                .collect();
+            let (binding_state, hook_activity) = resolve_binding_and_activity(
+                &observed.session_instance_id,
+                &raw_procs,
+                &observed.hook_events,
+                observed.authorized_app_data_root.as_deref(),
+            );
+
+            for proc_entry in &observed.processes {
+                let (binding, activity) = if observed.processes.len() == 1 {
+                    let b = match &binding_state {
+                        AgyBindingState::Bound { binding } => match &observed.scope {
+                            Some(scope) => Binding::Verified {
+                                conversation_ref: ConversationRef {
+                                    scope: scope.clone(),
+                                    provider_conversation_id: binding.conversation_id.clone(),
+                                },
+                            },
+                            None => Binding::Unbound,
+                        },
+                        AgyBindingState::Unbound { .. } => Binding::Unbound,
+                        AgyBindingState::Stale { .. } => Binding::Stale,
+                        AgyBindingState::Ambiguous { .. } => Binding::Ambiguous,
+                        AgyBindingState::Unsupported { .. } => Binding::Unsupported,
+                    };
+                    let act = match &binding_state {
+                        AgyBindingState::Bound { .. } => Self::map_hook_activity(hook_activity),
+                        _ => RuntimeActivity::Unknown,
+                    };
+                    (b, act)
+                } else {
+                    (Binding::Ambiguous, RuntimeActivity::Unknown)
+                };
+
+                observations.push(RuntimeObservation {
+                    runtime_ref: proc_entry.runtime_ref.clone(),
+                    process: ProcessPresence::Running,
+                    activity,
+                    waiting_reason: None,
+                    native_turn_ref: None,
+                    binding,
+                    observed_at: now,
+                    source: ObservationSource::ProcessProbe,
+                    freshness: Freshness::Current,
+                });
+            }
+        }
+
+        match observations.len() {
+            0 => {
+                if observed.inventory_complete {
+                    Ok(Discovery::Absent)
+                } else {
+                    Ok(Discovery::Unknown)
+                }
+            }
+            1 => {
+                let Some(obs) = observations.into_iter().next() else {
+                    return Ok(Discovery::Absent);
+                };
+                Ok(Discovery::Present {
+                    observation: Box::new(obs),
+                })
+            }
+            _ => Ok(Discovery::Ambiguous { observations }),
+        }
+    }
+
+    async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+        if target.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+
+        let _admission = self.admission_lock.lock().await;
+        let ctx = self.host.launch_context(target).await?;
+
+        // Validate Resume target strictly before launching anything.
+        let resume_conv = match &target.mode {
+            EnterMode::New => None,
+            EnterMode::Resume { conversation_ref } => {
+                if conversation_ref.scope != ctx.scope {
+                    return Err(Refusal::Forbidden);
+                }
+                if !is_full_conversation_id(&conversation_ref.provider_conversation_id) {
+                    return Err(Refusal::InvalidArgument);
+                }
+                let exists = history::conversation_exists_in_root(
+                    &ctx.app_data_root,
+                    &conversation_ref.provider_conversation_id,
+                )?;
+                if !exists {
+                    return Err(Refusal::NotFound);
+                }
+                Some(conversation_ref.clone())
+            }
+        };
+
+        // Prevent launching a second runtime into a Session that already has
+        // an observed live AGY process or managed ACP runtime.
+        let observed = self.host.discover(&ctx.session).await?;
+        if !observed.inventory_complete {
+            return Err(Refusal::Unavailable);
+        }
+        if !observed.processes.is_empty()
+            || self
+                .live_acp_for_session(&ctx.session, &ctx.instance_id)
+                .await
+                .is_some()
+        {
+            return Err(Refusal::Conflict);
+        }
+
+        let permit = self.acquire_runtime_permit().await?;
+
+        match ctx.control_mode {
+            AgyControlMode::Tui => {
+                let mut args = Vec::new();
+                if let Some(conv) = &resume_conv {
+                    args.push("--conversation".to_string());
+                    args.push(conv.provider_conversation_id.clone());
+                }
+                let window = self.host.launch_tui_window(&ctx, args).await?;
+                let _ = self.host.focus_window(&ctx, &window).await;
+                let runtime_ref = agy_runtime_reference(
+                    &ctx.session,
+                    &ctx.instance_id,
+                    &window.pane,
+                    window.pid,
+                    window.start,
+                );
+                let rt = Arc::new(ManagedTuiRuntime {
+                    context: ctx,
+                    window,
+                    runtime_ref: runtime_ref.clone(),
+                    _permit: permit,
+                });
+                self.tui_runtimes
+                    .lock()
+                    .await
+                    .insert(target.session.session.clone(), rt);
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(runtime_ref),
+                    conversation_ref: resume_conv,
+                })
+            }
+            AgyControlMode::ManagedAcp => {
+                // Fail closed if any live TUI exists in the same authorized scope.
+                if self.host.has_competing_tui_in_scope(&ctx.scope).await? {
+                    return Err(Refusal::Conflict);
+                }
+                if let Some(conv) = &resume_conv {
+                    if self.has_other_acp_claiming_conversation(conv, None).await {
+                        return Err(Refusal::Conflict);
+                    }
+                }
+
+                let spec = AcpLaunchSpec {
+                    binary: ctx.binary.clone(),
+                    cwd: ctx.cwd.clone(),
+                    env: ctx.env.clone(),
+                    extra_args: ctx.acp_extra_args.clone(),
+                };
+                let client = Arc::new(AcpClient::spawn_and_initialize(&spec).await?);
+
+                let conv_id = match &resume_conv {
+                    Some(conv) => {
+                        match client
+                            .session_restore(&conv.provider_conversation_id, &ctx.cwd)
+                            .await
+                        {
+                            Ok(id) => id,
+                            Err(err) => {
+                                let _ = client.close_and_shutdown(None).await;
+                                return Err(err);
+                            }
+                        }
+                    }
+                    None => match client.session_new(&ctx.cwd).await {
+                        Ok(id) => id,
+                        Err(err) => {
+                            let _ = client.close_and_shutdown(None).await;
+                            return Err(err);
+                        }
+                    },
+                };
+
+                let conversation_ref = ConversationRef {
+                    scope: ctx.scope.clone(),
+                    provider_conversation_id: conv_id,
+                };
+
+                if self
+                    .has_other_acp_claiming_conversation(&conversation_ref, None)
+                    .await
+                {
+                    let _ = client
+                        .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
+                        .await;
+                    return Err(Refusal::Conflict);
+                }
+
+                let now_ms = history::now_epoch_ms();
+                let runtime_ref = agy_runtime_reference(
+                    &ctx.session,
+                    &ctx.instance_id,
+                    "managed-acp",
+                    client.pid(),
+                    (now_ms, u64::from(client.pid())),
+                );
+
+                let rt = Arc::new(ManagedAcpRuntime {
+                    context: ctx,
+                    runtime_ref: runtime_ref.clone(),
+                    conversation_ref: conversation_ref.clone(),
+                    client,
+                    _permit: permit,
+                });
+                self.acp_runtimes
+                    .lock()
+                    .await
+                    .insert(target.session.session.clone(), rt);
+
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(runtime_ref),
+                    conversation_ref: Some(conversation_ref),
+                })
+            }
+        }
+    }
+
+    async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {
+        if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::InvalidArgument,
+            };
+        }
+
+        let session = &target.runtime_ref.target;
+        let runtime = {
+            let guard = self.acp_runtimes.lock().await;
+            guard.get(&session.session).cloned()
+        };
+
+        let Some(runtime) = runtime else {
+            // Manual TUI or unowned runtime has no verified shared RPC endpoint.
+            // Never fall back to PTY send-keys!
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            };
+        };
+
+        if runtime.runtime_ref != target.runtime_ref {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Conflict,
+            };
+        }
+        if !runtime.client.is_alive() {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unavailable,
+            };
+        }
+        if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Conflict,
+            };
+        }
+
+        // Recheck single-writer fence at actual send boundary: no competing
+        // live TUI or other ACP runtime may share this scope/conversation.
+        match self
+            .host
+            .has_competing_tui_in_scope(&runtime.context.scope)
+            .await
+        {
+            Ok(false) => {}
+            Ok(true) => {
+                return SubmitOutcome::RefusedBeforeSend {
+                    reason: Refusal::Conflict,
+                };
+            }
+            Err(reason) => {
+                return SubmitOutcome::RefusedBeforeSend { reason };
+            }
+        }
+        if self
+            .has_other_acp_claiming_conversation(&runtime.conversation_ref, Some(&session.session))
+            .await
+        {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Conflict,
+            };
+        }
+
+        runtime
+            .client
+            .submit_prompt(&runtime.conversation_ref, prompt)
+            .await
+    }
+
+    async fn cancel(&self, target: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+        if target.target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let session = &target.target.runtime_ref.target;
+        let runtime = {
+            let guard = self.acp_runtimes.lock().await;
+            guard.get(&session.session).cloned()
+        }
+        .ok_or(Refusal::Unsupported)?;
+
+        if runtime.runtime_ref != target.target.runtime_ref {
+            return Err(Refusal::Conflict);
+        }
+        if !runtime.client.is_alive() {
+            return Err(Refusal::Unavailable);
+        }
+        if target.target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+            return Err(Refusal::Conflict);
+        }
+
+        runtime
+            .client
+            .cancel_turn(
+                &runtime.conversation_ref.provider_conversation_id,
+                target.expected_native_turn_ref.as_deref(),
+            )
+            .await
+    }
+
+    async fn exit(&self, target: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+        if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let session = &target.runtime_ref.target;
+
+        // 1. Check owned managed ACP runtime.
+        let acp_runtime = {
+            let guard = self.acp_runtimes.lock().await;
+            guard.get(&session.session).cloned()
+        };
+        if let Some(rt) = acp_runtime {
+            if rt.runtime_ref != target.runtime_ref {
+                return Err(Refusal::Conflict);
+            }
+            if target.expected_conversation_ref.as_ref() != Some(&rt.conversation_ref) {
+                return Err(Refusal::Conflict);
+            }
+            rt.client
+                .close_and_shutdown(Some(&rt.conversation_ref.provider_conversation_id))
+                .await?;
+            self.acp_runtimes.lock().await.remove(&session.session);
+            return Ok(ExitOutcome::Exited);
+        }
+
+        // 2. Check owned launched TUI window (never kills user-launched shell
+        //    or unrelated manual processes).
+        let tui_runtime = {
+            let guard = self.tui_runtimes.lock().await;
+            guard.get(&session.session).cloned()
+        };
+        if let Some(rt) = tui_runtime {
+            if rt.runtime_ref != target.runtime_ref {
+                return Err(Refusal::Conflict);
+            }
+            if !self.host.window_exists(&rt.context, &rt.window).await? {
+                self.tui_runtimes.lock().await.remove(&session.session);
+                return Err(Refusal::NotFound);
+            }
+            // Refuse exit if Hook evidence indicates active Busy/Waiting state.
+            let observed = self.host.discover(session).await?;
+            let raw_procs: Vec<ObservedAgyProcess> = observed
+                .processes
+                .iter()
+                .map(|p| p.process.clone())
+                .collect();
+            let (_, activity) = resolve_binding_and_activity(
+                &observed.session_instance_id,
+                &raw_procs,
+                &observed.hook_events,
+                observed.authorized_app_data_root.as_deref(),
+            );
+            if matches!(activity, AgyActivityState::Busy | AgyActivityState::Waiting) {
+                return Err(Refusal::Conflict);
+            }
+            self.host.close_window(&rt.context, &rt.window).await?;
+            self.tui_runtimes.lock().await.remove(&session.session);
+            return Ok(ExitOutcome::Exited);
+        }
+
+        // Unowned manual TUI cannot be safely terminated by Nession.
+        Err(Refusal::Unsupported)
+    }
+
+    async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+        if scope.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let _permit = self
+            .history_capacity
+            .try_acquire()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(scope).await?;
+        let cli_list = self.host.cli_list_conversations(scope).await;
+        let scope_owned = scope.clone();
+        tokio::task::spawn_blocking(move || {
+            history::list_conversations_in_root(&scope_owned, &root, cli_list.as_ref())
+        })
+        .await
+        .map_err(|_| Refusal::BackendError)?
+    }
+
+    async fn messages(&self, conversation: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+        if conversation.scope.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let _permit = self
+            .history_capacity
+            .try_acquire()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(&conversation.scope).await?;
+        let conv_owned = conversation.clone();
+        tokio::task::spawn_blocking(move || history::read_messages_in_root(&conv_owned, &root))
+            .await
+            .map_err(|_| Refusal::BackendError)?
+    }
+}
