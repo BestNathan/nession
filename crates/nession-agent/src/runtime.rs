@@ -570,6 +570,28 @@ pub async fn run(
         agy_ext_context,
     ));
 
+    #[cfg(unix)]
+    let chrome_manager = {
+        let chrome_context = ext_data_allocator
+            .allocate("chrome")
+            .context("allocate durable data root for Chrome extension")?;
+        nession_chrome::manager::ChromeManager::open(
+            agent_id.clone(),
+            chrome_context,
+            config.chrome.executable.as_deref(),
+        )
+        .await
+        .context("open durable Chrome registry")?
+    };
+    #[cfg(unix)]
+    let chrome_reaper = chrome_manager.start_reaper();
+    #[cfg(unix)]
+    let chrome_extension = Some(Box::new(nession_chrome::agent::ChromeExtension(Arc::clone(
+        &chrome_manager,
+    ))) as Box<dyn AgentExtension>);
+    #[cfg(not(unix))]
+    let chrome_extension = None;
+
     // One Claude Activity adapter instance (#4664 D6): shared by MCP tools,
     // the coordinator, and the Claude session context.
     let claude_activity = Arc::new(ClaudeActivityProvider::new(
@@ -693,6 +715,7 @@ pub async fn run(
         Some(coding_agent),
         Arc::clone(&agy_extension),
         Some(agent_telemetry.handle()),
+        chrome_extension,
     )?;
     tmux_for_client.attach_extension_registry(Arc::clone(&ext_registry));
 
@@ -962,6 +985,12 @@ pub async fn run(
     wait_for_shutdown().await?;
     info!("Shutdown signal received, stopping components...");
 
+    #[cfg(unix)]
+    {
+        chrome_reaper.abort();
+        chrome_manager.shutdown().await;
+    }
+
     // 10. Graceful shutdown of all components
     if let Err(e) = server_handle.shutdown().await {
         error!("Error shutting down agent server: {:#}", e);
@@ -1021,6 +1050,7 @@ fn compose_providers(
         coding_agent,
         agy_extension,
         None,
+        None,
     )
 }
 
@@ -1034,6 +1064,7 @@ fn compose_providers_with_agy(
     coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
     agy_extension: Arc<AgyAgentExtension>,
     sdk_telemetry: Option<&Telemetry>,
+    chrome: Option<Box<dyn AgentExtension>>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -1112,6 +1143,7 @@ fn compose_providers_with_agy(
             .with_telemetry(git_for_github, github_telemetry),
         ),
     ];
+    extensions.extend(chrome);
     if let Some(endpoint) = coding_agent {
         extensions.push(Box::new(crate::coding_agent::CodingAgentExtension(
             endpoint,

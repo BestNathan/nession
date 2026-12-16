@@ -52,6 +52,11 @@ fn declared() -> BTreeMap<(String, u32), BTreeSet<String>> {
         .expect("nession-git can name its contracts")
         .iter()
         .chain(
+            nession_chrome::protocol::descriptors()
+                .expect("nession-chrome can name its contracts")
+                .iter(),
+        )
+        .chain(
             nession_claude_code::protocol::descriptors()
                 .expect("nession-claude-code can name its contracts")
                 .iter(),
