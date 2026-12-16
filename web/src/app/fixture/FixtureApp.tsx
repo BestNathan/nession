@@ -20,11 +20,13 @@ import type { SidebarProps } from '@/app/Sidebar';
 import { FIXTURE_CLIENT_SESSION_ID } from '@/app/fixture/fixtureData';
 import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
+import { agyApi } from '@/capabilities/agy';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
+import { fixtureAgySurface } from './fixtureAgy';
 import { fixtureAgents } from './fixtureAgents';
 import { fixtureCommandsSurface } from './fixtureCommands';
 import { useFixtureAgentDirectory } from './fixtureAgentDirectory';
@@ -554,14 +556,16 @@ export function FixtureApp() {
 }
 
 
-/** Glue the Git and GitHub transport stubs to the route's lifetime. */
+/** Glue the Git, GitHub, and AGY transport stubs to the route's lifetime. */
 function useFixtureGitSurfaces(search: string): void {
   useEffect(() => {
     const releaseGit = gitApi.install(fixtureGitSurface(search));
     const releaseGithub = githubApi.install(fixtureGithubSurface(search));
+    const releaseAgy = agyApi.install(fixtureAgySurface(search));
     return () => {
       releaseGit();
       releaseGithub();
+      releaseAgy();
     };
   }, [search]);
 }
