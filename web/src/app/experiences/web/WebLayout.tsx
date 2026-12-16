@@ -86,6 +86,7 @@ function useSidebarFocus(
   sidebarCollapsed: boolean,
   setSidebarCollapsed: (collapsed: boolean) => void,
 ) {
+  const [searchOpen, setSearchOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
   const railExpandRef = useRef<HTMLButtonElement>(null);
@@ -108,11 +109,12 @@ function useSidebarFocus(
   }, [sidebarCollapsed]);
 
   return {
-    searchInputRef,
+    searchInputRef, searchOpen, setSearchOpen,
     collapseButtonRef,
     railExpandRef,
     expand: (focus: 'collapse' | 'search') => {
       pendingFocus.current = focus;
+      if (focus === 'search') {setSearchOpen(true);}
       setSidebarCollapsed(false);
     },
   };
@@ -203,7 +205,7 @@ export function WebLayout(props: WebLayoutProps) {
   const selectedMetadata = useSessionMetadata(selected?.session_id ?? null);
   const selectedName = selected ? metadataDisplayTitle(selectedMetadata.metadata, selected.session_name) : undefined;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const { searchInputRef, collapseButtonRef, railExpandRef, expand } =
+  const { searchInputRef, searchOpen, setSearchOpen, collapseButtonRef, railExpandRef, expand } =
     useSidebarFocus(sidebarCollapsed, setSidebarCollapsed);
 
   // Terminal → Files navigation (#3187); Files resolves the reference against
@@ -244,6 +246,7 @@ export function WebLayout(props: WebLayoutProps) {
               onCollapsedChange={setSidebarCollapsed}
               onSelect={onSelect}
               searchInputRef={searchInputRef}
+              searchDisclosure={{ open: searchOpen, onOpenChange: setSearchOpen }}
               collapseButtonRef={collapseButtonRef}
             />
           </div>

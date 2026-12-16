@@ -6,6 +6,13 @@ const fixture = '/#/fixture?projects=canonical&agents=sidebar&sessions=sidebar&s
 const current = '[data-session-row][data-selected="true"]';
 
 async function choose(page: Page, field: string, value: string) {
+  if (field === 'Session view') {
+    await page.getByRole('button', { name: field, exact: true }).click();
+    const item = page.getByRole('menuitemradio', { name: value, exact: true });
+    await item.click();
+    await expect(item).toBeHidden();
+    return;
+  }
   await page.getByRole('combobox', { name: field, exact: true }).click();
   await page.getByRole('option', { name: value, exact: true }).click();
 }
@@ -39,7 +46,11 @@ for (const width of [1180, 1024]) {
     await nession.click();
     await expect(page.getByTestId('sidebar-current-session')).toContainText('fix-terminal-reconnect');
 
-    await page.getByRole('textbox', { name: 'Search sessions' }).fill('  Nession development  ');
+    const search = page.getByRole('textbox', { name: 'Search sessions' });
+    await expect(search).toBeHidden();
+    await page.getByRole('button', { name: 'Search sessions' }).click();
+    await expect(search).toBeFocused();
+    await search.fill('  Nession development  ');
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('2 of 7');
     const filtered = await rowIds(page);
     for (const view of ['By Agent', 'List', 'By Project']) {
@@ -57,7 +68,13 @@ for (const width of [1180, 1024]) {
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('1 of 7');
     await expect(page.getByTestId('sidebar-current-session')).toContainText('fix-terminal-reconnect');
     expect(await rowIds(page)).toEqual(['sg-prod:prod-shell']);
-    await page.getByRole('textbox', { name: 'Search sessions' }).fill('no match');
+    await search.fill('no match');
+    await page.getByRole('button', { name: 'Close search' }).click();
+    await expect(search).toBeHidden();
+    await expect(page.getByTestId('sidebar-session-count')).toHaveText('1 of 7');
+    await page.getByRole('button', { name: 'Search sessions' }).click();
+    await expect(search).toHaveValue('');
+    await search.fill('no match');
     await page.getByRole('button', { name: 'Clear search and filters' }).click();
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('7');
     await choose(page, 'Session view', 'List');
@@ -73,8 +90,8 @@ test('Projects and Agents remember independent collapse preferences', async ({ p
   const agents = page.getByTestId('sidebar-agents-entry');
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
   await expect(agents).toHaveAttribute('aria-expanded', 'false');
-  const create = page.getByRole('button', { name: 'Create Project', exact: true });
-  const refresh = page.getByRole('button', { name: 'Refresh agents', exact: true });
+  const create = page.getByRole('button', { name: 'Projects actions', exact: true });
+  const refresh = page.getByRole('button', { name: 'Agents actions', exact: true });
   for (const [toggle, action] of [[projects, create], [agents, refresh]]) {
     const [icon, name, chevron, operation] = await Promise.all([
       toggle.locator('svg').first().boundingBox(),
@@ -90,6 +107,7 @@ test('Projects and Agents remember independent collapse preferences', async ({ p
     await expect(action).toBeFocused();
   }
   await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: 'Refresh agents' }).click();
   await expect(agents).toHaveAttribute('aria-expanded', 'false');
   await projects.click();
   await page.reload();
@@ -116,7 +134,7 @@ for (const width of [390, 375]) {
     const dialog = page.getByRole('dialog', { name: 'Sessions' });
     await expect(dialog).toBeVisible();
     await waitForSettledBox(dialog);
-    for (const action of ['Create Project', 'Refresh agents']) {
+    for (const action of ['Projects actions', 'Agents actions', 'Session view', 'Filters', 'Search sessions', 'New Session']) {
       const target = await dialog.getByRole('button', { name: action, exact: true }).boundingBox();
       expect(target!.width).toBeGreaterThanOrEqual(44);
       expect(target!.height).toBeGreaterThanOrEqual(44);
@@ -134,7 +152,7 @@ for (const width of [390, 375]) {
     await expect(dialog).toBeHidden();
     await expect(trigger).toBeFocused();
     await trigger.click();
-    await expect(page.getByRole('combobox', { name: 'Session view' }).locator('[data-slot="select-value"]')).toHaveText('By Agent');
+    await expect(page.getByRole('button', { name: 'Session view' })).toHaveAttribute('data-view', 'agent');
     await page.getByTestId('session-item-macbook:review-pr-561').click();
     await expect(dialog).toBeHidden();
     await expect(page.locator('main:focus')).toHaveCount(1);

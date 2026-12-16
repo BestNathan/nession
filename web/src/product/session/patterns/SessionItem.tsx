@@ -69,6 +69,7 @@ const menuReveal = cn(
 function SessionRowActionsMenu({
   session,
   selected,
+  compact,
   onViewDetails,
   onEditDetails,
   onConfigure,
@@ -77,6 +78,7 @@ function SessionRowActionsMenu({
 }: {
   session: Session;
   selected: boolean;
+  compact: boolean;
   onViewDetails?: (session: Session) => void;
   onEditDetails?: (session: Session) => void;
   /** Explicit Session→Project membership action (#3082). */
@@ -113,7 +115,8 @@ function SessionRowActionsMenu({
             data-testid={`session-actions-${session.session_id}`}
             aria-label={`Session actions for ${session.session_name}`}
             className={cn(
-              'mt-[var(--nession-shell-space-1)] shrink-0 max-lg:size-[length:var(--nession-projects-actions-touch-size)]',
+              'shrink-0 max-lg:size-[length:var(--nession-projects-actions-touch-size)]',
+              compact ? 'size-[length:var(--nession-control-sm)]' : 'mt-[var(--nession-shell-space-1)]',
               menuReveal,
               selected && 'lg:opacity-100 lg:pointer-events-auto',
             )}
@@ -257,12 +260,16 @@ function spokenActivity(activity: EffectiveActivity): string {
  * Monochrome by design: this is not a second colored status dot, and it never
  * encodes connectivity, lifecycle or attachment.
  */
-function SessionActivityGlyph({ activity }: { activity: EffectiveActivity }) {
+function SessionActivityGlyph({ activity, compact, selected }: { activity: EffectiveActivity; compact: boolean; selected: boolean }) {
   const spoken = spokenActivity(activity);
   const glyph = activity.attention === 'input_required' ? (
     <CircleAlert className="size-[length:var(--nession-icon-sm)] text-warning" />
   ) : activity.state === 'working' ? (
     <LoaderCircle className="size-[length:var(--nession-icon-sm)] text-foreground motion-safe:animate-spin" />
+  ) : compact && activity.stale ? (
+    <CircleHelp className="size-[length:var(--nession-icon-sm)] text-warning" />
+  ) : compact && selected ? (
+    <Circle className="size-[length:var(--nession-shell-space-1)] fill-current text-foreground" />
   ) : activity.state === 'idle' ? (
     <Circle className="size-[length:var(--nession-icon-sm)] opacity-60" />
   ) : (
@@ -287,6 +294,7 @@ export interface SessionItemProps {
   domain: DomainState;
   agentLabel: string;
   selected: boolean;
+  compact?: boolean;
   onSelect: (session: Session) => void;
   /** Open the attach-settings (configure) dialog for this session. */
   onConfigure?: (session: Session) => void;
@@ -362,16 +370,18 @@ function SessionMetaLine({
   session,
   agentLabel,
   showRecency,
+  compact,
 }: {
   session: Session;
   agentLabel: string;
   showRecency: boolean;
+  compact: boolean;
 }) {
   return (
     <span
       data-testid="session-item-meta"
       /* Aligns under the title, past the fixed Activity glyph slot. */
-      className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-muted-foreground', chromeSansRole('metadata'))}
+      className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-muted-foreground', chromeSansRole('metadata'), compact && 'sr-only')}
     >
       <span data-testid="session-item-workload" className={chromeMonoRole('metadata')}>
         {workloadHint(session)}
@@ -487,6 +497,53 @@ function SessionParentAssociation({
   );
 }
 
+function SessionRowDetails({
+  session, agentLabel, showRecency, compact, association, activity, agent,
+}: Pick<SessionItemProps, 'session' | 'agentLabel' | 'association'> & {
+  showRecency: boolean; compact: boolean; activity: EffectiveActivity; agent: DomainState['agent'];
+}) {
+  return (
+    <>
+      <SessionMetaLine
+        session={session}
+        agentLabel={agentLabel}
+        showRecency={showRecency}
+        compact={compact}
+      />
+      {association ? <SessionParentAssociation association={association} /> : null}
+      {activity.attention === 'input_required' && (
+        /* Orthogonal to the activity state: the row still says Working, and
+           this line is the one place the user's attention is requested. */
+        <span
+          data-testid="session-item-attention"
+          className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-warning', chromeSansRole('metadata'), compact && 'sr-only')}
+        >
+          Needs input
+        </span>
+      )}
+      {agent.copy !== null && (
+        /* Product text too: continuity state about infrastructure, and the
+           degraded reading of the agent slot two lines up. */
+        <span
+          className={cn(
+            'truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))]',
+            chromeSansRole('metadata'),
+            agentCopyClass(agent.channel),
+            compact && 'sr-only',
+          )}
+        >
+          {agent.copy}
+        </span>
+      )}
+    </>
+  );
+}
+
+function sessionRowDescription(lastActivity: Session['last_activity'] | null, agentCopy: string | null) {
+  const recency = lastActivity === null ? null : formatRelativeTime(lastActivity);
+  return [recency, agentCopy].filter(Boolean).join(' · ');
+}
+
 export function SessionItem({
   session,
   domain,
@@ -499,6 +556,7 @@ export function SessionItem({
   onEditDetails,
   onAssociateProject,
   showRecency = true,
+  compact = false,
   displayTitle,
   association = null,
   tree = null,
@@ -506,6 +564,9 @@ export function SessionItem({
   const title = displayTitle ?? session.session_name;
   const activity = effectiveActivity(session, domain);
   const activityLabel = spokenActivity(activity);
+  const meta = `${workloadHint(session)}, ${agentLabel}`;
+  const description = sessionRowDescription(showRecency ? session.last_activity : null, domain.agent.copy);
+  const detail = [title, activityLabel, meta, description].filter(Boolean).join(' · ');
   return (
     <div
       data-testid="session-item-row"
@@ -522,6 +583,7 @@ export function SessionItem({
          selection — the accent bar that used to sit here was the second cue. */
       className={cn(
         'group relative flex items-start gap-[var(--nession-shell-space-2)] rounded-[var(--nession-shell-session-row-radius)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-session-row-pad-y)] transition-colors',
+        compact && 'items-center py-0',
         selected ? 'bg-muted' : 'hover:bg-muted/60',
       )}
     >
@@ -532,9 +594,10 @@ export function SessionItem({
         type="button"
         data-testid={`session-item-${session.session_id}`}
         aria-current={selected ? 'true' : undefined}
-        title={title}
+        title={compact ? detail : title}
         /* Activity joins the row's spoken summary; it is not only a glyph. */
-        aria-label={`${title}. Activity: ${activityLabel}. ${workloadHint(session)}, ${agentLabel}`}
+        aria-label={`${title}. Activity: ${activityLabel}. ${meta}`}
+        aria-description={compact ? description : undefined}
         /* The row's primary control is this button, not the row: the row's box
            is 60px because of the `…` trigger beside it, and the 7px padding
            around either is dead space. So the row measuring 374×60 said nothing
@@ -545,7 +608,9 @@ export function SessionItem({
            controls is what found this (`expectTouchTargetsWithin`); the drawn
            pixels are unchanged, because the row's height was never this
            button's. */
-        className="group/session-button flex min-h-[length:var(--nession-control-sm)] min-w-0 flex-1 flex-col text-left"
+        className={cn('group/session-button flex min-h-[length:var(--nession-control-sm)] min-w-0 flex-1 flex-col text-left',
+          compact && 'justify-center max-lg:min-h-[length:var(--nession-projects-actions-touch-size)]',
+        )}
         onClick={() => onSelect(session)}
       >
         {/* Both lines truncate rather than wrap. At the mockup's 246px the meta
@@ -553,7 +618,7 @@ export function SessionItem({
             bug rather than a second line of information; the mockup sets
             `white-space: nowrap` on both for the same reason. */}
         <span className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]">
-          <SessionActivityGlyph activity={activity} />
+          <SessionActivityGlyph activity={activity} compact={compact} selected={selected} />
           <span
             data-testid="session-item-title"
             className={cn(
@@ -566,40 +631,15 @@ export function SessionItem({
             {title}
           </span>
         </span>
-        <SessionMetaLine
-          session={session}
-          agentLabel={agentLabel}
-          showRecency={showRecency}
+        <SessionRowDetails session={session} agentLabel={agentLabel} showRecency={showRecency}
+          compact={compact} association={association} activity={activity} agent={domain.agent}
         />
-        {association ? <SessionParentAssociation association={association} /> : null}
-        {activity.attention === 'input_required' && (
-          /* Orthogonal to the activity state: the row still says Working, and
-             this line is the one place the user's attention is requested. */
-          <span
-            data-testid="session-item-attention"
-            className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-warning', chromeSansRole('metadata'))}
-          >
-            Needs input
-          </span>
-        )}
-        {domain.agent.copy !== null && (
-          /* Product text too: continuity state about infrastructure, and the
-             degraded reading of the agent slot two lines up. */
-          <span
-            className={cn(
-              'truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))]',
-              chromeSansRole('metadata'),
-              agentCopyClass(domain.agent.channel),
-            )}
-          >
-            {domain.agent.copy}
-          </span>
-        )}
       </button>
       {onViewDetails || onEditDetails || onConfigure || onKill || onAssociateProject ? (
         <SessionRowActionsMenu
           session={session}
           selected={selected}
+          compact={compact}
           onViewDetails={onViewDetails}
           onEditDetails={onEditDetails}
           onConfigure={onConfigure}

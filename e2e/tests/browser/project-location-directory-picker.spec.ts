@@ -22,6 +22,7 @@ async function chooseAgent(page: Page, scope: Locator, agent: string) {
 
 async function openWebCreate(page: Page, query = '') {
   await page.goto(`/#/fixture?projects=canonical${query}`);
+  await page.getByTestId('sidebar-projects-actions').click();
   await page.getByTestId('project-create').click();
   const dialog = page.getByRole('dialog').filter({ hasText: 'Create Project' });
   await expect(dialog).toBeVisible();

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, FolderKanban, List, Server } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { Button } from '@/components/ui/button';
@@ -9,11 +9,13 @@ import { useSessionListViewState } from '@/product/session/hooks/useSessionListV
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import { bucketSessions } from '@/product/session/model/sessionHistory';
-import { SidebarSectionHead } from '@/app/patterns/SidebarSectionHead';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SidebarAgentsEntry } from '@/app/patterns/SidebarAgentsEntry';
 import { SidebarServerStatus } from '@/app/patterns/SidebarServerStatus';
 import { SidebarTopActions } from '@/app/patterns/SidebarTopActions';
-import { SessionListHeader, SessionNavigationSelect } from '@/app/patterns/SessionListHeader';
+import { SessionListHeader } from '@/app/patterns/SessionListHeader';
 import { ProjectNavSection } from '@/app/patterns/ProjectsSection';
 import { useSidebarSections } from '@/app/useSidebarSections';
 import { emptyProjectShell, type ProjectShellProps } from '@/product/project/types';
@@ -77,6 +79,7 @@ export interface SidebarProps {
   projectShell?: ProjectShellProps;
   /** The canonical search input, focused when the rail's Search shortcut expands. */
   searchInputRef?: RefObject<HTMLInputElement | null>;
+  searchDisclosure?: { open: boolean; onOpenChange: (open: boolean) => void };
   /** Focus target after the rail expands the column (#3075). */
   collapseButtonRef?: RefObject<HTMLButtonElement | null>;
 }
@@ -190,26 +193,44 @@ function sidebarFilterFields(navigation: ReturnType<typeof webSessionNavigation>
 
 }
 
-function SessionViewHeader({
+const viewIcons = { flat: List, project: FolderKanban, agent: Server };
+
+function SidebarViewActions({
   count, total, filtering, view, setView,
 }: {
   count: number; total: number; filtering: boolean; view: WebSessionView; setView: (view: WebSessionView) => void;
 }) {
+  const Icon = viewIcons[view];
+  const label = webSessionViews.find((option) => option.value === view)?.label;
   return (
-    <SidebarSectionHead label="Sessions" action={
-      <span className="flex items-center gap-[var(--nession-shell-space-2)]">
-        <output data-testid="sidebar-session-count" className={cn('tabular-nums text-muted-foreground', chromeSansRole('caption'))}>
-          {filtering ? `${count} of ${total}` : count}
-        </output>
-        <SessionNavigationSelect label="Session view" value={view} options={webSessionViews}
-          className={cn('border-transparent py-0 pl-[var(--nession-shell-space-1)] pr-[var(--nession-shell-space-1)] text-muted-foreground hover:bg-accent hover:text-accent-foreground dark:bg-transparent dark:hover:bg-accent', chromeSansRole('secondary'))}
-          onChange={(value) => {
+    <>
+      <output data-testid="sidebar-session-count" className={filtering
+        ? cn('tabular-nums text-muted-foreground', chromeSansRole('caption'))
+        : 'sr-only'}>
+        {filtering ? `${count} of ${total}` : count}
+      </output>
+      <DropdownMenu>
+        <DropdownMenuTrigger render={(
+          <Button type="button" size="icon-sm" variant="ghost" aria-label="Session view"
+            aria-description={label} title={`Session view · ${label}`} data-view={view}
+            className="text-muted-foreground hover:text-foreground max-lg:size-[length:var(--nession-projects-actions-touch-size)]"
+          />
+        )}>
+          <Icon className="size-[length:var(--nession-icon-sm)]" aria-hidden />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuRadioGroup value={view} onValueChange={(value) => {
             const next = webSessionViews.find((option) => option.value === value);
             if (next) {setView(next.value);}
-          }}
-        />
-      </span>
-    } />
+          }}>
+            {webSessionViews.map(({ value, label }) => {
+              const ViewIcon = viewIcons[value];
+              return <DropdownMenuRadioItem key={value} value={value} closeOnClick><ViewIcon aria-hidden />{label}</DropdownMenuRadioItem>;
+            })}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 
@@ -224,6 +245,32 @@ function CurrentSessionHint({ title, onLocate }: { title: string; onLocate: () =
   );
 }
 
+function useSidebarSearch(
+  searchInputRef: SidebarProps['searchInputRef'],
+  searchDisclosure: SidebarProps['searchDisclosure'],
+  setSearchQuery: SidebarProps['setSearchQuery'],
+) {
+  const fallbackSearchRef = useRef<HTMLInputElement>(null);
+  const searchRef = searchInputRef ?? fallbackSearchRef;
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
+  const searchOpen = searchDisclosure?.open ?? localSearchOpen;
+  const setSearchOpen = searchDisclosure?.onOpenChange ?? setLocalSearchOpen;
+  const focusSearchOnOpen = useRef(false);
+  useEffect(() => {
+    if (searchOpen && focusSearchOnOpen.current) {
+      focusSearchOnOpen.current = false;
+      searchRef.current?.focus();
+    }
+  }, [searchOpen, searchRef]);
+
+  function toggleSearch() {
+    if (searchOpen) {setSearchQuery('');}
+    else {focusSearchOnOpen.current = true;}
+    setSearchOpen(!searchOpen);
+  }
+  return { searchRef, searchOpen, toggleSearch };
+}
+
 export function Sidebar(props: SidebarProps) {
   const {
     className, agents, filteredSessions, sessions = filteredSessions, serverScope = 'fixture',
@@ -231,7 +278,7 @@ export function Sidebar(props: SidebarProps) {
     searchQuery, setSearchQuery, connectionStatus, collapsible = true, collapsed,
     onCollapsedChange, onCloseDrawer, onCreate, onRefresh, onRefreshAgents,
     refreshingSessions, refreshingAgents, onSelect, onConfigure, onKill, onViewDetails,
-    onEditDetails, onAssociateProject, projectShell = emptyProjectShell(), searchInputRef, collapseButtonRef,
+    onEditDetails, onAssociateProject, projectShell = emptyProjectShell(), searchInputRef, searchDisclosure, collapseButtonRef,
   } = props;
   const sections = useSidebarSections(serverScope);
   const [view, setView] = useState<WebSessionView>('flat');
@@ -256,8 +303,7 @@ export function Sidebar(props: SidebarProps) {
   const metadata = useSessionMetadata(selectedId);
   const activeTitle = active ? metadataDisplayTitle(metadata.metadata, active.session_name) : null;
   const listRef = useRef<HTMLDivElement>(null);
-  const fallbackSearchRef = useRef<HTMLInputElement>(null);
-  const searchRef = searchInputRef ?? fallbackSearchRef;
+  const { searchRef, searchOpen, toggleSearch } = useSidebarSearch(searchInputRef, searchDisclosure, setSearchQuery);
   const onlineCount = agents.filter((agent) => agent.status === 'online').length;
   const groupedRows = useMemo(() => view === 'flat' ? [] : navigation.groups(results, view), [view, navigation, results]);
   const selectedGroup = groupedRows.find((group) => group.sessions.some((session) => session.session_id === selectedId));
@@ -312,8 +358,11 @@ export function Sidebar(props: SidebarProps) {
       <SidebarTopActions
         collapsible={collapsible} onCollapse={() => onCollapsedChange?.(true)} onCloseDrawer={onCloseDrawer}
         onCreate={onCreate} createDisabled={onlineCount === 0} collapseButtonRef={collapseButtonRef}
+        searchOpen={searchOpen} onToggleSearch={toggleSearch}
       />
       <SessionListHeader
+        searchOpen={searchOpen}
+        viewActions={<SidebarViewActions count={results.length} total={totalSessionCount} filtering={filtering} view={view} setView={setView} />}
         searchQuery={searchQuery} setSearchQuery={setSearchQuery} searchInputRef={searchRef}
         onRefresh={onRefresh} loadingSessions={refreshingSessions ?? loadingSessions}
         filters={sidebarFilterFields(navigation).map(({ key, label, options }) => ({
@@ -329,12 +378,11 @@ export function Sidebar(props: SidebarProps) {
         )}
       />
       <div ref={listRef} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <SessionViewHeader count={results.length} total={totalSessionCount} filtering={filtering} view={view} setView={setView} />
         {showCurrent && <CurrentSessionHint title={activeTitle} onLocate={locateCurrent} />}
         <SessionList
           sessions={results} agents={agents} staleAgentIds={staleAgents} selectedId={selectedId}
           clientSessionId={clientSessionId} loading={loadingSessions} isSearchActive={filtering}
-          groups={groups} showRowRecency={view !== 'flat' || history.length <= 1}
+          groups={groups} compactRows showRowRecency={view !== 'flat' || history.length <= 1}
           relationshipMode={relationshipMode} expandedSessionIds={relations.expandedSessionIds}
           onToggleSessionExpanded={relations.toggleSessionExpanded}
           onSelect={onSelect} onConfigure={onConfigure} onKill={onKill}
