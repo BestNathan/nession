@@ -10,11 +10,27 @@
   <script src="./app.js" defer></script>
 </head>
 <body data-nession-prototype-frame="v1">
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9 5v14"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.1M4 12h.1M4 18h.1"/></symbol>
+<symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" style="fill:var(--side)"/><circle cx="15" cy="17" r="2" style="fill:var(--side)"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M4 6a2 2 0 0 1 2-2h4l2 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"/></symbol>
+<symbol id="i-agent" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M7.5 7h.1M7.5 17h.1"/></symbol>
+<symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.1M12 12h.1M19 12h.1" stroke-width="3"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+<symbol id="i-terminal" viewBox="0 0 24 24"><path d="m5 7 5 5-5 5m8 0h6"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 8v4m0 4h.1M3 18l8-14a1 1 0 0 1 2 0l8 14a1 1 0 0 1-1 2H4a1 1 0 0 1-1-2Z"/></symbol>
+<symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/></symbol>
+</svg>
+
   <main class="np-page" data-np-root>
     <header class="np-overview">
       <p class="np-eyebrow">Nession · Web</p>
-      <h1 class="np-title">Find and resume a Session</h1>
-      <p class="np-subtitle">One Session list with views by activity, Project or Agent. Projects and Agents open when needed.</p>
+      <h1 class="np-title">A quieter Web sidebar</h1>
+      <p class="np-subtitle">Icon-first actions, readable Session names and two resource panels that open on demand.</p>
       <nav class="np-links" aria-label="Prototype references">
         <a data-nession-gallery-link href="../../#/prototypes">Prototype gallery</a>
         <a href="https://github.com/BestNathan/nession/issues/5379">Issue #5379</a>
@@ -35,13 +51,25 @@
             <div id="nav-home">
               <aside id="sidebar" aria-label="Session navigation">
                 <div class="sidebar-top">
-                  <button id="close-nav" class="icon" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">◫</button>
-                  <button class="outline" type="button" data-create="Session">＋ New Session</button>
+                  <button id="close-nav" class="icon" type="button" aria-label="Collapse sidebar" title="Collapse sidebar"><svg class="glyph" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+                  <button class="icon search-trigger" id="search-toggle" type="button" aria-expanded="false" aria-controls="session-search" aria-label="Search sessions" title="Search sessions"><svg class="glyph" aria-hidden="true"><use href="#i-search"/></svg></button>
+                  <button class="icon new-session" type="button" data-create="Session" aria-label="New Session" title="New Session"><svg class="glyph" aria-hidden="true"><use href="#i-plus"/></svg></button>
                 </div>
-                <div class="search">
-                  <span aria-hidden="true">⌕</span>
+                <div class="search" id="session-search" hidden>
                   <input type="search" id="query" placeholder="Search sessions…" aria-label="Search sessions">
-                  <button class="icon" id="filter-toggle" type="button" aria-expanded="false" aria-controls="filters" title="Filters and sort" aria-label="Filters and sort">☷</button>
+                </div>
+                <div class="list-head">
+                  <strong>Sessions</strong> <output id="count" aria-live="polite" hidden></output>
+                  <details class="quick-menu" id="view-menu">
+                    <summary class="icon" title="Session view" aria-label="Session view"><svg class="glyph" aria-hidden="true"><use href="#i-list"/></svg></summary>
+                    <div class="menu-items">
+                      <button type="button" data-view="flat">List</button>
+                      <button type="button" data-view="project">By Project</button>
+                      <button type="button" data-view="agent">By Agent</button>
+                    </div>
+                  </details>
+                  <button class="icon" id="filter-toggle" type="button" aria-expanded="false" aria-controls="filters" title="Filters and sort" aria-label="Filters and sort"><svg class="glyph" aria-hidden="true"><use href="#i-filter"/></svg></button>
+                  <select id="view" aria-label="Session view value" hidden><option value="flat">List</option><option value="project">By Project</option><option value="agent">By Agent</option></select>
                 </div>
                 <section id="filters" aria-label="Session filters" hidden>
                   <label>Project <select id="project-filter"><option value="">All projects</option></select></label>
@@ -52,35 +80,32 @@
                   <p id="refresh-note" role="status" hidden>Sessions refreshed</p>
                 </section>
                 <div id="chips" class="chips" hidden></div>
-                <div class="list-head">
-                  <span><strong>Sessions</strong> <output id="count" aria-live="polite"></output></span>
-                  <select id="view" aria-label="Session view"><option value="flat">Sessions</option><option value="project">By Project</option><option value="agent">By Agent</option></select>
-                </div>
                 <label id="relations-label" class="relationship" hidden><input id="relations" type="checkbox"> Show session relationships</label>
                 <button type="button" id="current" class="current" hidden><span>Current session</span><strong></strong></button>
                 <section id="results" aria-label="Session results"></section>
                 <div class="resources">
                   <section class="resource">
-                    <div class="resource-head"><button id="projects-toggle" type="button" data-section="projects" aria-expanded="false" aria-controls="projects"><span class="chevron"></span> Projects <output id="projects-count"></output></button><button class="icon" type="button" data-create="Project" title="Create Project" aria-label="Create Project">＋</button></div>
+                    <div class="resource-head"><button id="projects-toggle" type="button" data-section="projects" aria-expanded="false" aria-controls="projects"><span class="resource-label"><svg class="glyph" aria-hidden="true"><use href="#i-folder"/></svg> Projects</span><output id="projects-count" hidden></output><svg class="glyph" aria-hidden="true"><use href="#i-chevron"/></svg></button><details class="quick-menu"><summary class="icon" aria-label="Projects actions" title="Projects actions"><svg class="glyph" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="menu-items"><button type="button" data-create="Project">New Project</button><button type="button" data-refresh-resource="Projects">Refresh Projects</button></div></details></div>
                     <div id="projects" class="resource-body" hidden></div>
                   </section>
                   <section class="resource">
-                    <div class="resource-head"><button type="button" data-section="agents" aria-expanded="false" aria-controls="agents"><span class="chevron"></span> Agents / locations <output id="agents-count"></output></button></div>
+                    <div class="resource-head"><button type="button" data-section="agents" aria-expanded="false" aria-controls="agents"><span class="resource-label"><svg class="glyph" aria-hidden="true"><use href="#i-agent"/></svg> Agents</span><output id="agents-count" hidden></output><svg class="glyph" aria-hidden="true"><use href="#i-chevron"/></svg></button><details class="quick-menu"><summary class="icon" aria-label="Agents actions" title="Agents actions"><svg class="glyph" aria-hidden="true"><use href="#i-more"/></svg></summary><div class="menu-items"><button type="button" data-refresh-resource="Agents">Refresh Agents</button></div></details></div>
                     <div id="agents" class="resource-body" hidden></div>
                   </section>
                 </div>
-                <div class="server"><span></span>Server connected</div>
+                <div class="server" aria-label="Server connected" title="Server connected"><span></span>Connected</div>
+                <div id="resource-status" role="status" hidden></div>
               </aside>
             </div>
             <nav id="rail" aria-label="Quick navigation" hidden>
-              <button id="expand-nav" class="icon" type="button">◫</button>
-              <button type="button" class="icon" data-create="Session" aria-label="New Session" title="New Session">＋</button>
-              <button id="rail-search" class="icon" type="button" aria-label="Search sessions" title="Search sessions">⌕</button>
-              <button id="rail-projects" class="icon" type="button" aria-label="Projects" title="Projects">▣</button>
+              <button id="expand-nav" class="icon" type="button"><svg class="glyph" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+              <button type="button" class="icon" data-create="Session" aria-label="New Session" title="New Session"><svg class="glyph" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="rail-search" class="icon" type="button" aria-label="Search sessions" title="Search sessions"><svg class="glyph" aria-hidden="true"><use href="#i-search"/></svg></button>
+              <button id="rail-projects" class="icon" type="button" aria-label="Projects" title="Projects"><svg class="glyph" aria-hidden="true"><use href="#i-folder"/></svg></button>
               <div class="server" aria-label="Server connected" title="Server connected"><span></span></div>
             </nav>
             <main id="work" aria-label="Session work area">
-              <button class="outline icon" id="open-drawer" type="button" aria-label="Open sessions" hidden>◫</button>
+              <button class="outline icon" id="open-drawer" type="button" aria-label="Open sessions" hidden><svg class="glyph" aria-hidden="true"><use href="#i-sidebar"/></svg></button>
               <section id="terminal" aria-label="Terminal" tabindex="-1">
                 <pre id="output"></pre>
                 <form id="composer"><input id="command" placeholder="Send input…" aria-label="Send input"><button class="icon" type="submit" aria-label="Send">↑</button></form>
@@ -109,14 +134,14 @@
       </div>
     </section>
     <section class="np-details" aria-label="Design and verification">
-      <h2>Try the three Session views</h2>
+      <h2>Try the sidebar</h2>
       <ol class="np-steps">
-        <li>Search <code>nession devbox</code>, then switch views. Add an Agent status filter and clear all conditions.</li>
+        <li>Open Search and enter <code>nession devbox</code>, then switch views from the list icon. Add an Agent status filter and clear all conditions.</li>
         <li>Collapse the group containing the active Session. Use Current session to find it again.</li>
-        <li>Open Projects and Agents independently. Open a Project, then return to the same Terminal.</li>
+        <li>Expand Projects and Agents independently. Try each section’s actions menu, and open a Project.</li>
         <li>Switch to Compact Web, then use Tab and Escape in the Sessions drawer.</li>
       </ol>
-      <p><a href="./README.md">Scenario and fidelity notes</a>. Synthetic Sessions, Project details and Terminal output. Production verification is tracked separately in Issue #5379.</p>
+      <p><a href="./README.md">Scenario and fidelity notes</a>. Synthetic Sessions, Project details and Terminal output. This design revision uses synthetic data and does not change production.</p>
     </section>
   </main>
 </body>

@@ -158,21 +158,20 @@ function sessionRow(session, depth = 0, relationshipNote = '') {
   const row = button('session-row', undefined, () => chooseSession(session.id));
   row.dataset.session = session.id;
   row.setAttribute('aria-current', String(session.id === state.selected));
-  row.title = session.name;
+  const metadata = state.view === 'agent' ? projectLabel(session.project) : agentLabel(session.agent);
+  const recency = session.minutes < 60 ? session.minutes + 'm' : Math.floor(session.minutes / 60) + 'h';
+  const statusLabel = reachability === 'offline' ? 'Agent offline' : reachability === 'unknown' ? 'Agent status unknown' : '';
+  row.title = [session.name, metadata, recency, statusLabel].filter(Boolean).join(' · ');
+  if (statusLabel) row.setAttribute('aria-label', session.name + ', ' + statusLabel);
   if (depth) row.style.marginInlineStart = '14px';
   const dot = node('span', 'state-dot');
   dot.dataset.status = reachability;
   dot.setAttribute('aria-hidden', 'true');
+  if (statusLabel && session.id !== state.selected) {
+    dot.innerHTML = '<svg class="glyph" aria-hidden="true"><use href="#i-alert"/></svg>';
+  }
   const body = node('span');
   body.append(node('span', 'session-name', session.name));
-  const metadata = state.view === 'agent' ? projectLabel(session.project) : agentLabel(session.agent);
-  const recency = session.minutes < 60 ? session.minutes + 'm' : Math.floor(session.minutes / 60) + 'h';
-  body.append(node('span', 'session-meta', metadata + ' · ' + recency));
-  if (reachability !== 'online' && state.view !== 'agent') {
-    const status = node('span', 'session-state', reachability === 'offline' ? 'Agent offline' : 'Agent status unknown');
-    status.dataset.status = reachability;
-    body.append(status);
-  }
   if (relationshipNote) body.append(node('span', 'session-meta', relationshipNote));
   row.append(dot, body);
   return row;
@@ -242,12 +241,13 @@ function renderResults() {
   const rows = filtered();
   const scrollTop = results.scrollTop;
   results.replaceChildren();
+  byId('count').hidden = !filtering();
   byId('count').textContent = filtering() ? rows.length + ' of ' + sessions.length : String(rows.length);
   if (rows.length === 0) {
     const empty = node('div', 'empty', 'No sessions match' + (state.query.trim() ? ' “' + state.query.trim() + '”' : ' these filters') + '.');
     empty.append(button('outline', 'Clear search and filters', () => {
       clearConditions();
-      byId('query').focus();
+      showSearch(true, true);
     }));
     results.append(empty);
   } else if (state.view === 'flat' && state.relations) renderRelationships(rows);
@@ -268,7 +268,7 @@ function renderChips() {
     if (!label) continue;
     const chip = button('', label + ' ×', () => {
       applyCondition(key, '');
-      byId('query').focus();
+      showSearch(true, true);
     });
     chip.setAttribute('aria-label', 'Clear ' + key + ' filter: ' + label);
     chips.append(chip);
@@ -355,7 +355,7 @@ function renderWork() {
 function openDrawer() {
   drawerLayer.hidden = false;
   byId('work').inert = true;
-  byId('query').focus();
+  byId('close-nav').focus();
 }
 
 function closeDrawer(target) {
@@ -374,7 +374,7 @@ function setViewport(width) {
   byId('open-drawer').hidden = !compact;
   byId('close-nav').setAttribute('aria-label', compact ? 'Close sessions' : 'Collapse sidebar');
   byId('close-nav').title = compact ? 'Close sessions' : 'Collapse sidebar';
-  byId('close-nav').textContent = compact ? '×' : '◫';
+  byId('close-nav').querySelector('use').setAttribute('href', compact ? '#i-close' : '#i-sidebar');
   if (compact) {
     drawer.append(sidebar);
     byId('nav-home').hidden = true;
@@ -396,7 +396,9 @@ function showRail(value, focus) {
 }
 
 function openCreator(trigger) {
-  createTrigger = trigger;
+  const menu = trigger.closest('.quick-menu');
+  createTrigger = menu?.querySelector('summary') ?? trigger;
+  if (menu) menu.open = false;
   creationKind = trigger.dataset.create;
   byId('create-title').textContent = 'New ' + creationKind;
   byId('new-agent-label').hidden = creationKind === 'Project';
@@ -405,8 +407,57 @@ function openCreator(trigger) {
   byId('new-name').focus();
 }
 
+function showSearch(open, focus) {
+  byId('session-search').hidden = !open;
+  byId('search-toggle').setAttribute('aria-expanded', String(open));
+  if (open && focus) byId('query').focus();
+}
+byId('search-toggle').addEventListener('click', () => {
+  const open = byId('session-search').hidden;
+  if (!open) applyCondition('query', '');
+  showSearch(open, true);
+});
+for (const item of document.querySelectorAll('[data-view]')) {
+  item.setAttribute('aria-pressed', String(item.dataset.view === state.view));
+  item.addEventListener('click', () => {
+    byId('view').value = item.dataset.view;
+    byId('view').dispatchEvent(new Event('change'));
+    byId('view-menu').open = false;
+    byId('view-menu').querySelector('summary').focus();
+  });
+}
+let resourceNoticeTimer;
+for (const item of document.querySelectorAll('[data-refresh-resource]')) {
+  item.addEventListener('click', () => {
+    const notice = byId('resource-status');
+    notice.textContent = item.dataset.refreshResource + ' refreshed';
+    notice.hidden = false;
+    clearTimeout(resourceNoticeTimer);
+    resourceNoticeTimer = setTimeout(() => { notice.hidden = true; }, 2200);
+    item.closest('details').open = false;
+    item.closest('details').querySelector('summary').focus();
+  });
+}
+document.addEventListener('click', event => {
+  for (const menu of document.querySelectorAll('.quick-menu[open]')) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  const menu = event.target.closest('.quick-menu[open]');
+  if (!menu) return;
+  event.preventDefault();
+  event.stopPropagation();
+  menu.open = false;
+  menu.querySelector('summary').focus();
+}, true);
 byId('view').addEventListener('change', event => {
   state.view = event.target.value;
+  const summary = byId('view-menu').querySelector('summary');
+  summary.title = 'Session view: ' + event.target.selectedOptions[0].text;
+  summary.querySelector('use').setAttribute('href', '#i-' + ({flat:'list', project:'folder', agent:'agent'})[state.view]);
+  for (const item of document.querySelectorAll('[data-view]')) item.setAttribute('aria-pressed', String(item.dataset.view === state.view));
   if (!byId('filters').hidden) byId('relations-label').hidden = state.view !== 'flat';
   renderResults();
 });
@@ -437,7 +488,7 @@ new ResizeObserver(updateCurrent).observe(results);
 byId('current').addEventListener('click', locateCurrent);
 byId('close-nav').addEventListener('click', () => state.compact ? closeDrawer('button') : showRail(true, 'expand-nav'));
 byId('expand-nav').addEventListener('click', () => showRail(false, 'close-nav'));
-byId('rail-search').addEventListener('click', () => showRail(false, 'query'));
+byId('rail-search').addEventListener('click', () => { showRail(false, null); showSearch(true, true); });
 byId('rail-projects').addEventListener('click', () => {
   showRail(false, 'projects-toggle');
   setSection('projects', true);
@@ -450,7 +501,7 @@ drawer.addEventListener('keydown', event => {
     closeDrawer('button');
   }
   if (event.key !== 'Tab') return;
-  const focusable = [...drawer.querySelectorAll('button:not(:disabled), select, input')]
+  const focusable = [...drawer.querySelectorAll('button:not(:disabled), select, input, summary')]
     .filter(control => control.tabIndex >= 0 && control.getClientRects().length > 0);
   const first = focusable[0];
   const last = focusable.at(-1);
@@ -474,7 +525,7 @@ byId('project-sessions').addEventListener('click', () => {
   if (state.compact) openDrawer();
   clearConditions();
   applyCondition('project', id);
-  byId('query').focus();
+  showSearch(true, true);
 });
 byId('composer').addEventListener('submit', event => {
   event.preventDefault();
