@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "issue-audit",
+    "github_workflow": "Agent / Issue Audit",
+    "github_run_id": 49727843406,
+    "github_run_attempt": 1,
+    "job": "agent",
+    "repository": "BestNathan/nession",
+    "event": "issues",
+    "unique_run_name": "49727843406-1-issue-5378"
+  },
+  "task": {
+    "id": "issue-5378",
+    "type": "issue-audit",
+    "issue": 5378
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "audit-qwen-01",
+    "role": "auditor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "7b086298-b293-4dc4-a885-9c0c30ef9ee1",
+    "request_id": null,
+    "status": "error",
+    "prompt": {
+      "id": "issue-audit",
+      "version": "v1",
+      "sha256": "ab44b4d88bca3c8fea6c034215a8a21533b1a3958d31f982a6a4d937f8c77f1a"
+    }
+  },
+  "execution": {
+    "turns": 3,
+    "model_requests": 2,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 12,
+    "output": 19698,
+    "cache_read": 13139,
+    "cache_write": 20430,
+    "reasoning": null,
+    "total": 53279
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-16T05:37:17.011Z",
+    "finished_at": "2026-12-16T05:45:00.950Z",
+    "agent_duration_ms": 319718,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "agent-error",
+    "preflight_validation": {
+      "observed": true,
+      "calls": 1,
+      "passed": 1,
+      "final_candidate_checked": false,
+      "codes": [
+        "VALID_CANDIDATE"
+      ],
+      "evidence_kind": "local-readonly-mcp-proposal-checks"
+    }
+  }
+}
