@@ -80,7 +80,7 @@
       },
       {
         "title": "Coding Agent Runtime integration standard",
-        "description": "Approved #4949 design for the Session-scoped Coding Agent service, provider-neutral Protocol Units and MCP Tools, and terminal adapter evidence boundaries",
+        "description": "Standard Coding Agent operations, authorized persistent history and Session control fences",
         "path": "topics/engineering/coding-agent-runtime-integration-standard.md",
         "status": "verified",
         "categories": [
@@ -91,7 +91,7 @@
           "ownership",
           "integration"
         ],
-        "updated_at": "2026-12-04T02:39:34Z"
+        "updated_at": "2026-12-16T09:07:10Z"
       },
       {
         "title": "Endpoint-owned Server and Agent tokens",

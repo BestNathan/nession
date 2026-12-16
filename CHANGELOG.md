@@ -1604,3 +1604,10 @@
 - Categories: interaction, navigation, ownership, responsive, sidebar, web
 - Reason: Record shared Session results across the three Web views, independent resource sections and compact Web focus after implementation
 - Source: https://github.com/BestNathan/nession/issues/5379
+
+## 2026-12-16T09:07:10Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Replace product-version admission with operation outcomes and independent authorized history scopes
+- Source: https://github.com/BestNathan/nession/issues/5093
