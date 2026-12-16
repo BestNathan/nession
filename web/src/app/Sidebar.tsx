@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ChevronRight, SearchX } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { Button } from '@/components/ui/button';
@@ -93,9 +93,8 @@ function WebSearchMiss({ query, hasFilters, onClear }: { query: string; hasFilte
   return (
     <div
       data-testid="session-search-miss"
-      className="flex flex-col items-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] py-[calc(var(--nession-shell-space-4)*2)] text-center text-muted-foreground"
+      className="flex flex-col items-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-4)] text-center text-muted-foreground"
     >
-      <SearchX aria-hidden className="size-[length:var(--nession-control-md)]" />
       <p className={chromeSansRole('secondary')}>
         {searching ? `No sessions match “${query}”` : 'No sessions match these filters.'}
       </p>
@@ -174,7 +173,7 @@ function sidebarGroups({
       })
     : history.length <= 1 ? undefined : history.map((bucket) => ({
         key: bucket.key,
-        header: <h2 data-testid="session-group-label" className={cn('px-[var(--nession-shell-space-2)] pt-[var(--nession-shell-space-3)] pb-[var(--nession-shell-space-1)] text-muted-foreground', chromeSansRole('secondary'))}>{bucket.label}</h2>,
+        header: <h2 data-testid="session-group-label" className={cn('px-[var(--nession-shell-space-2)] pt-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-1)] text-muted-foreground', chromeSansRole('secondary'))}>{bucket.label}</h2>,
         sessions: bucket.sessions,
       }));
 }
@@ -203,6 +202,7 @@ function SessionViewHeader({
           {filtering ? `${count} of ${total}` : count}
         </output>
         <SessionNavigationSelect label="Session view" value={view} options={webSessionViews}
+          className={cn('border-transparent py-0 pl-[var(--nession-shell-space-1)] pr-[var(--nession-shell-space-1)] text-muted-foreground hover:bg-accent hover:text-accent-foreground dark:bg-transparent dark:hover:bg-accent', chromeSansRole('secondary'))}
           onChange={(value) => {
             const next = webSessionViews.find((option) => option.value === value);
             if (next) {setView(next.value);}
