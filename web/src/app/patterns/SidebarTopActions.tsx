@@ -1,8 +1,7 @@
-import { PanelLeftClose, Plus, X } from 'lucide-react';
+import { PanelLeftClose, Plus, Search, X } from 'lucide-react';
 import type { RefObject } from 'react';
 import { cn } from '@/shared/lib/utils';
 import { Button } from '@/components/ui/button';
-import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { shellIconButtonClass, shellIconFocusClass, shellMotionClass } from '@/app/shellStyles';
 
 export interface SidebarTopActionsProps {
@@ -13,6 +12,8 @@ export interface SidebarTopActionsProps {
   onCloseDrawer?: () => void;
   onCreate: () => void;
   createDisabled: boolean;
+  searchOpen: boolean;
+  onToggleSearch: () => void;
   /** The collapsed rail moves focus back here when the column expands. */
   collapseButtonRef?: RefObject<HTMLButtonElement | null>;
 }
@@ -20,19 +21,15 @@ export interface SidebarTopActionsProps {
 /**
  * The Web sidebar's top navigation row (#2851).
  *
- * One shell toggle, one explicit New Session action, and (in the narrow
- * overlay) one Close action. The row is not a new product header: 52px is the
- * 36px shell control plus the two 8px insets, and it disappears with the
- * column when the sidebar is tucked away. Keeping creation here rather than in
- * the list chrome is what lets the Session list begin with Sessions instead of
- * a toolbar.
+ * The shell toggle or drawer close anchors the leading edge. Search and
+ * New Session sit at the trailing edge of the sidebar's own toolbar.
  */
 export function SidebarTopActions({
   collapsible,
   onCollapse,
   onCloseDrawer,
   onCreate,
-  createDisabled,
+  createDisabled, searchOpen, onToggleSearch,
   collapseButtonRef,
 }: SidebarTopActionsProps) {
   return (
@@ -40,58 +37,37 @@ export function SidebarTopActions({
       data-testid="sidebar-top-actions"
       className="flex min-h-[calc(var(--nession-shell-icon-button-size)+2*var(--nession-shell-space-2))] shrink-0 items-center gap-[var(--nession-shell-space-1)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)]"
     >
-      {collapsible ? (
+      {(collapsible || onCloseDrawer) && (
         <button
           type="button"
           ref={collapseButtonRef}
-          data-testid="sidebar-collapse"
-          aria-label="Collapse sidebar"
-          title="Collapse sidebar"
-          onClick={() => onCollapse?.()}
-          className={cn(
-            shellIconButtonClass,
-            'rounded-[var(--nession-radius-control)] text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-            shellIconFocusClass,
-          )}
+          data-testid={collapsible ? 'sidebar-collapse' : 'sidebar-drawer-close'}
+          aria-label={collapsible ? 'Collapse sidebar' : 'Close sessions'}
+          title={collapsible ? 'Collapse sidebar' : 'Close sessions'}
+          onClick={collapsible ? onCollapse : onCloseDrawer}
+          className={cn(shellIconButtonClass, shellIconFocusClass, 'rounded-[var(--nession-radius-control)] text-muted-foreground hover:bg-accent max-lg:size-[length:var(--nession-projects-actions-touch-size)]')}
         >
-          <PanelLeftClose className="size-[length:var(--nession-icon-md)]" aria-hidden />
+          {collapsible ? <PanelLeftClose className="size-[length:var(--nession-icon-md)]" aria-hidden /> : <X className="size-[length:var(--nession-icon-md)]" aria-hidden />}
         </button>
-      ) : null}
+      )}
       <Button
-        type="button"
-        size="lg"
-        variant="outline"
-        data-testid="create-session"
-        aria-label="New Session"
-        disabled={createDisabled}
-        onClick={() => onCreate()}
-        className={cn(
-          'gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border-border bg-transparent px-[var(--nession-shell-space-2)]',
-          chromeSansRole('secondary'),
-          shellMotionClass,
-          collapsible ? 'ml-auto' : undefined,
-        )}
+        type="button" size="icon-lg" variant="ghost" data-testid="sidebar-search-toggle"
+        aria-label={searchOpen ? 'Close search' : 'Search sessions'}
+        title={searchOpen ? 'Close search' : 'Search sessions'}
+        aria-expanded={searchOpen} aria-controls="sidebar-search-field"
+        onClick={onToggleSearch}
+        className={cn('ml-auto text-muted-foreground max-lg:size-[length:var(--nession-projects-actions-touch-size)]', shellMotionClass)}
       >
-        <Plus className="size-[length:var(--nession-icon-md)]" aria-hidden />
-        New Session
+        <Search aria-hidden />
       </Button>
-      {!collapsible && onCloseDrawer ? (
-        <button
-          type="button"
-          data-testid="sidebar-drawer-close"
-          aria-label="Close sessions"
-          title="Close sessions"
-          onClick={() => onCloseDrawer()}
-          className={cn(
-            'ml-auto',
-            shellIconButtonClass,
-            'rounded-[var(--nession-radius-control)] text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-            shellIconFocusClass,
-          )}
-        >
-          <X className="size-[length:var(--nession-icon-md)]" aria-hidden />
-        </button>
-      ) : null}
+      <Button
+        type="button" size="icon-lg" variant="secondary" data-testid="create-session"
+        aria-label="New Session" title="New Session" disabled={createDisabled}
+        onClick={() => onCreate()}
+        className="rounded-[var(--nession-radius-control)] max-lg:size-[length:var(--nession-projects-actions-touch-size)]"
+      >
+        <Plus aria-hidden />
+      </Button>
     </div>
   );
 }

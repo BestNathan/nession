@@ -1,9 +1,9 @@
-import { Server } from 'lucide-react';
+import { RefreshCw, Server } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { SidebarAgents } from '@/app/patterns/SidebarAgents';
-import { RefreshButton } from '@/components/ui/RefreshButton';
-import { SidebarResourceHead, sidebarResourceActionClass } from './SidebarResourceHead';
+import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
+import { SidebarResourceHead, SidebarResourceMenu } from './SidebarResourceHead';
 import type { Agent } from '@/types';
 
 /**
@@ -38,19 +38,16 @@ export function SidebarAgentsEntry({
   return (
     <div data-testid="sidebar-agents-region" className="shrink-0 border-t">
       <SidebarResourceHead
-        icon={Server} label="Agents / locations" count={agents.length}
+        icon={Server} label="Agents" count={agents.length}
         toggleId="sidebar-agents-entry" panelId="sidebar-agents-panel"
         accessibleLabel={`Agents and locations. ${countLabel}`}
         open={open} onToggle={onToggle}
         actions={onRefresh && (
-          <RefreshButton
-            onClick={() => onRefresh()}
-            loading={refreshing ?? false}
-            variant="ghost"
-            ariaLabel="Refresh agents"
-            className={sidebarResourceActionClass}
-            iconClassName="size-[length:var(--nession-icon-sm)]"
-          />
+          <SidebarResourceMenu label="Agents actions" testId="sidebar-agents-actions">
+            <DropdownMenuItem onClick={onRefresh} disabled={refreshing}>
+              <RefreshCw />{refreshing ? 'Refreshing agents…' : 'Refresh agents'}
+            </DropdownMenuItem>
+          </SidebarResourceMenu>
         )}
       />
       <div

@@ -1,4 +1,4 @@
-import { FolderKanban, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { FolderKanban, MoreHorizontal, Pencil, Plus, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { RefreshButton } from '@/components/ui/RefreshButton';
 import {
@@ -9,7 +9,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { SidebarSectionHead } from './SidebarSectionHead';
-import { SidebarResourceHead, sidebarResourceActionClass } from './SidebarResourceHead';
+import { SidebarResourceHead, SidebarResourceMenu } from './SidebarResourceHead';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { Project, ProjectShellProps } from '@/product/project/types';
@@ -32,7 +32,16 @@ export function ProjectNavSection({
   variant?: 'web' | 'app';
   disclosure?: { open: boolean; onToggle: () => void };
 }) {
-  const actions = (
+  const actions = disclosure ? (
+    <SidebarResourceMenu label="Projects actions" testId="sidebar-projects-actions">
+      <DropdownMenuItem data-testid="project-create" onClick={() => shell.onCreate()}><Plus />Create Project</DropdownMenuItem>
+      {shell.onRefresh && (
+        <DropdownMenuItem onClick={shell.onRefresh} disabled={shell.refreshing}>
+          <RefreshCw />{shell.refreshing ? 'Refreshing projects…' : 'Refresh projects'}
+        </DropdownMenuItem>
+      )}
+    </SidebarResourceMenu>
+  ) : (
     <span className="flex items-center">
       {shell.onRefresh && (
         <RefreshButton
@@ -40,8 +49,6 @@ export function ProjectNavSection({
           loading={shell.refreshing ?? false}
           variant="ghost"
           ariaLabel="Refresh projects"
-          className={disclosure ? sidebarResourceActionClass : undefined}
-          iconClassName={disclosure ? 'size-[length:var(--nession-icon-sm)]' : undefined}
         />
       )}
       <Button
@@ -52,9 +59,9 @@ export function ProjectNavSection({
         aria-label="Create Project"
         title="Create Project"
         onClick={() => shell.onCreate()}
-        className={disclosure ? sidebarResourceActionClass : 'size-[length:var(--nession-projects-create-button-size)] text-muted-foreground hover:text-foreground'}
+        className="size-[length:var(--nession-projects-create-button-size)] text-muted-foreground hover:text-foreground"
       >
-        <Plus className={disclosure ? 'size-[length:var(--nession-icon-sm)]' : 'size-[length:var(--nession-projects-row-icon-size)]'} aria-hidden />
+        <Plus className="size-[length:var(--nession-projects-row-icon-size)]" aria-hidden />
       </Button>
     </span>
   );

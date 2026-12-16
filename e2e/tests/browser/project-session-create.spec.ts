@@ -22,6 +22,7 @@ test.describe('Project Existing-location Session creation', () => {
     await expect(createButton).toBeEnabled({ timeout: 60_000 });
 
     const projectName = `e2e-project-${Date.now()}`;
+    await page.getByTestId('sidebar-projects-actions').click();
     await page.getByTestId('project-create').click();
     const projectDialog = page.getByRole('dialog').filter({ hasText: 'Create Project' });
     await expect(projectDialog).toBeVisible();

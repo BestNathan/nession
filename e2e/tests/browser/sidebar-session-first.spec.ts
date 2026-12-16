@@ -74,7 +74,11 @@ for (const viewport of [
     expect(metrics.topActions?.height).toBe(52);
     expect(metrics.collapse).toMatchObject({ width: 36, height: 36 });
     expect(metrics.create?.height).toBe(36);
-    expect(metrics.search?.height).toBe(36);
+    expect(metrics.search).toBeNull();
+    await page.getByTestId('sidebar-search-toggle').click();
+    await expect(page.getByRole('textbox', { name: 'Search sessions' })).toBeFocused();
+    expect((await sidebarMetrics(page)).search?.height).toBe(36);
+    await page.getByTestId('sidebar-search-toggle').click();
     expect(metrics.title).toEqual({
       'font-size': '14px',
       'font-weight': '550',
@@ -85,7 +89,7 @@ for (const viewport of [
       'font-weight': '475',
       'line-height': '14.95px',
     });
-    expect(metrics.row).toEqual({ radius: '7px', padTop: '7px', padBottom: '7px' });
+    expect(metrics.row).toEqual({ radius: '7px', padTop: '0px', padBottom: '0px' });
     expect(metrics.statusDot).toMatchObject({ width: 5, height: 5 });
     expect(metrics.selected).toBe(1);
     expect(metrics.agentsVisible).toBe(false);
@@ -110,7 +114,8 @@ for (const viewport of [
 test('search, selection, actions and empty states are operable (#2851 SC-02)', async ({ page }) => {
   await openSidebarFixture(page, { width: 1440, height: 900 }, '?sessionMetadata=normal');
 
-  const search = page.getByLabel('Search sessions');
+  await page.getByTestId('sidebar-search-toggle').click();
+  const search = page.getByRole('textbox', { name: 'Search sessions' });
   await search.fill('design');
   await expect(page.getByTestId('session-item-row')).toHaveCount(1);
   await expect(page.getByTestId('session-item-title')).toHaveText('Design system audit');
@@ -199,7 +204,7 @@ test('search, selection, actions and empty states are operable (#2851 SC-02)', a
 });
 
 test('collapse returns 246px to the work surface and preserves state (#2851 SC-03)', async ({ page }) => {
-  await openSidebarFixture(page, { width: 1440, height: 480 });
+  await openSidebarFixture(page, { width: 1440, height: 400 });
   await waitForFixtureTerminal(page);
 
   await page.getByTestId('session-item-devbox-01:design-system').click();
@@ -261,7 +266,8 @@ test('collapse returns 246px to the work surface and preserves state (#2851 SC-0
   );
   expect(await viewport.evaluate((element) => element.scrollTop)).toBe(scrollBefore);
 
-  const search = page.getByLabel('Search sessions');
+  await page.getByTestId('sidebar-search-toggle').click();
+  const search = page.getByRole('textbox', { name: 'Search sessions' });
   await search.fill('design');
   await expect(page.getByTestId('session-item-row')).toHaveCount(1);
   await page.getByTestId('sidebar-collapse').click();
@@ -269,8 +275,8 @@ test('collapse returns 246px to the work surface and preserves state (#2851 SC-0
   // Search is one state: the rail shortcut expands and focuses the same field.
   await page.getByTestId('sidebar-rail-search').click();
   await expect.poll(async () => (await column.boundingBox())?.width ?? 0).toBe(expanded);
-  await expect(page.getByLabel('Search sessions')).toBeFocused();
-  await expect(page.getByLabel('Search sessions')).toHaveValue('design');
+  await expect(page.getByRole('textbox', { name: 'Search sessions' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Search sessions' })).toHaveValue('design');
   await expect(page.getByTestId('session-item-row')).toHaveCount(1);
 });
 

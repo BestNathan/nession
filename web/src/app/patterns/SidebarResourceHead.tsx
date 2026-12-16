@@ -1,11 +1,28 @@
 import type { ReactNode } from 'react';
-import { ChevronRight, type LucideIcon } from 'lucide-react';
+import { ChevronRight, MoreHorizontal, type LucideIcon } from 'lucide-react';
 import { shellIconFocusClass, shellMotionClass } from '@/app/shellStyles';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 
-export const sidebarResourceActionClass =
+import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+
+const sidebarResourceActionClass =
   'size-[length:var(--nession-control-sm)] min-h-0 min-w-0 px-0 text-muted-foreground hover:text-foreground md:min-h-0 max-lg:size-[length:var(--nession-projects-actions-touch-size)]';
+
+export function SidebarResourceMenu({ label, testId, children }: { label: string; testId: string; children: ReactNode }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger render={(
+        <Button type="button" variant="ghost" size="icon-sm" aria-label={label} title={label}
+          data-testid={testId} className={sidebarResourceActionClass} />
+      )}>
+        <MoreHorizontal aria-hidden className="size-[length:var(--nession-icon-sm)]" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">{children}</DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 interface SidebarResourceHeadProps {
   icon: LucideIcon;
@@ -43,7 +60,6 @@ export function SidebarResourceHead({
         <span className="col-start-1 flex min-w-0 items-center gap-[var(--nession-shell-space-1)] pl-[var(--nession-shell-space-2)]">
           <Icon aria-hidden className="size-[length:var(--nession-icon-sm)] shrink-0" />
           <span className="truncate" title={label}>{label}</span>
-          <span className={cn('shrink-0 tabular-nums', chromeSansRole('caption'))}>{count}</span>
         </span>
         <span className="col-start-3 grid h-full w-[length:var(--nession-control-md)] place-items-center max-lg:w-[length:var(--nession-projects-actions-touch-size)]">
           <ChevronRight aria-hidden className={cn('size-[length:var(--nession-icon-sm)]', open && 'rotate-90')} />
