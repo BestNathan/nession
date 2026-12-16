@@ -545,7 +545,7 @@ for (const width of [1440, 1180, 1024]) {
 
       // ── Project Settings: OperationSurface + ConfigurationForm ──
       await page.goto('/#/fixture?projects=canonical');
-      await page.getByTestId('sidebar-projects-toggle').click();
+      await expect(page.getByTestId('sidebar-projects-toggle')).toHaveAttribute('aria-expanded', 'true');
       await page.getByTestId('project-item-row').first().click();
       await page.getByTestId('project-detail-settings').click();
       const settings = page.getByTestId('project-settings-dialog');
