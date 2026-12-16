@@ -485,6 +485,10 @@ jobs:
           # Match the installer fixture's candidate build profile exactly so a
           # seeded target reuses dependency artifacts; debuginfo is unused by
           # these runtime Cases and only inflates binary hashing/extraction.
+          # Cargo fingerprints include RUSTFLAGS, and the sanitized Case env
+          # (like scripts/test-runtime.sh) never forwards the setup action's
+          # default "-D warnings"; clear it here so the cloned target is Fresh.
+          RUSTFLAGS: ""
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_DEV_DEBUG: "0"
         # Installer Cases hash and extract the built binaries synchronously;
@@ -961,7 +965,10 @@ jobs:
         if: steps.select.outputs.count != '0'
         env:
           # Must match the installer fixture's candidate build profile so its
-          # seeded target reuses dependency artifacts.
+          # seeded target reuses dependency artifacts. Cargo fingerprints
+          # include RUSTFLAGS; the sanitized Case build has none, so override
+          # the setup action's default "-D warnings" to keep dependencies Fresh.
+          RUSTFLAGS: ""
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: cd workspace && cargo build --config profile.dev.package.sha2.opt-level=3 --config profile.dev.package.miniz_oxide.opt-level=3 --config profile.dev.package.flate2.opt-level=3 --config profile.dev.package.tar.opt-level=3 -p nession-server -p nession-agent -p nession-cli
