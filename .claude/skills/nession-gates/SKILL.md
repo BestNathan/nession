@@ -169,7 +169,7 @@ Code review maps affected invariants to Gate evidence. A green unrelated job is 
 Requirement Acceptance is layered:
 
 ```text
-Requirement criteria -> Acceptance evidence -> acceptance validator -> Gate -> merge/closure router
+Requirement criteria -> Acceptance evidence -> acceptance validator -> Issue closure router
 ```
 
 Do not collapse those owners.
