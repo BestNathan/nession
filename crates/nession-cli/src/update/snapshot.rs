@@ -13,7 +13,7 @@
 //! gate data-touching commands on proven ownership (§5).
 
 use crate::update::download;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -59,6 +59,57 @@ const INSTALLATION_CLIENT_ENTRIES: [&str; 3] = [
 /// secret bound to the Agent identity, so it is captured privately — never
 /// treated as an unknown root and never exposed in diagnostics.
 const AGENT_TOKEN_FILE: &str = "agent-config.token";
+const AGENT_IDENTITY_FILE: &str = "agent/identity";
+pub(super) const AGENT_RESTART_PREIMAGES: [&str; 2] = [AGENT_IDENTITY_FILE, AGENT_TOKEN_FILE];
+pub(super) const SERVER_DATABASE: &str = "server/server.db";
+
+/// Check an installation-relative snapshot source without following aliases.
+/// A supervised or foreign writer must never be inferred safe from a path
+/// whose apparent installation-owned name resolves to shared state.
+pub(super) fn owned_restart_preimage(home: &Path, relative: &str) -> Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+
+    let mut parts = Path::new(relative).components().peekable();
+    let mut path = home.canonicalize()?;
+    while let Some(Component::Normal(component)) = parts.next() {
+        path.push(component);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error).context("cannot inspect restart preimage"),
+        };
+        let file_type = metadata.file_type();
+        let last = parts.peek().is_none();
+        ensure!(
+            metadata.uid() == super::handoff::effective_uid()
+                && metadata.mode() & 0o022 == 0
+                && if last {
+                    file_type.is_file() && metadata.nlink() == 1
+                } else {
+                    file_type.is_dir()
+                },
+            "{} is not an installation-owned restart preimage",
+            path.display()
+        );
+        if last {
+            return Ok(true);
+        }
+    }
+    bail!("invalid installation-relative restart preimage")
+}
+
+pub(super) fn require_restart_database(home: &Path, configured: &Path) -> Result<()> {
+    let home = home.canonicalize()?;
+    ensure!(
+        configured == home.join(SERVER_DATABASE) && owned_restart_preimage(&home, SERVER_DATABASE)?,
+        "service-aware replacement requires an installation-owned default Server database"
+    );
+    for sidecar in ["server/server.db-wal", "server/server.db-shm"] {
+        owned_restart_preimage(&home, sidecar)?;
+    }
+    Ok(())
+}
 
 /// How one inventory entry is covered by the archive (#4660 Fix Direction 2).
 ///
@@ -318,7 +369,7 @@ pub fn plan(home: &Path) -> Result<SnapshotPlan> {
         if identity.is_file() {
             estimated += file_len(&identity);
             plan.copies.push(CopyEntry {
-                relative: PathBuf::from("agent/identity"),
+                relative: PathBuf::from(AGENT_IDENTITY_FILE),
                 kind: CopyKind::File,
             });
             plan.coverage.push(CoverageEntry::new(
@@ -358,7 +409,7 @@ pub fn plan(home: &Path) -> Result<SnapshotPlan> {
         if db.is_file() {
             estimated += file_len(&db) + file_len(&server.join("server.db-wal"));
             plan.copies.push(CopyEntry {
-                relative: PathBuf::from("server/server.db"),
+                relative: PathBuf::from(SERVER_DATABASE),
                 kind: CopyKind::SqliteBackup,
             });
             // The capture reports Captured/Missing once the backup runs.
@@ -896,6 +947,33 @@ fn unescape_octal(field: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn service_restart_refuses_database_aliases() {
+        use std::os::unix::fs::symlink;
+
+        let home = TempDir::new().unwrap();
+        let foreign = TempDir::new().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let foreign_db = foreign.path().join("server.db");
+        fs::write(&foreign_db, "foreign fixture").unwrap();
+        let db = home.join(SERVER_DATABASE);
+
+        symlink(foreign.path(), home.join("server")).unwrap();
+        assert!(require_restart_database(&home, &db).is_err());
+        fs::remove_file(home.join("server")).unwrap();
+
+        fs::create_dir(home.join("server")).unwrap();
+        symlink(&foreign_db, &db).unwrap();
+        assert!(require_restart_database(&home, &db).is_err());
+        fs::remove_file(&db).unwrap();
+
+        fs::write(&db, "installation fixture").unwrap();
+        assert!(require_restart_database(&home, &db).is_ok());
+        symlink(&foreign_db, home.join("server/server.db-wal")).unwrap();
+        assert!(require_restart_database(&home, &db).is_err());
+        assert_eq!(fs::read_to_string(&foreign_db).unwrap(), "foreign fixture");
+    }
 
     fn home_fixture() -> TempDir {
         let root = TempDir::new().unwrap();

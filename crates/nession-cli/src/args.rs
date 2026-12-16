@@ -204,6 +204,14 @@ pub enum Commands {
         #[arg(long)]
         yes: bool,
 
+        /// Refuse Current replacement if a running daemon requires interruption
+        #[arg(long)]
+        no_restart: bool,
+
+        /// Managed bin directory (also set by NESSION_INSTALL_DIR)
+        #[arg(long, value_name = "PATH")]
+        dir: Option<std::path::PathBuf>,
+
         /// Internal: install a bootstrap-verified local tarball without
         /// re-downloading it (#4660). Requires --artifact-sha256; the CLI
         /// independently re-verifies the digest and the release identity.
@@ -213,6 +221,15 @@ pub enum Commands {
         /// Internal: expected SHA256 of --local-artifact (hex).
         #[arg(long, hide = true, value_name = "HEX", requires = "local_artifact")]
         artifact_sha256: Option<String>,
+
+        #[arg(long, hide = true, requires = "local_artifact")]
+        expected_current: Option<String>,
+
+        #[arg(long, hide = true, requires = "local_artifact")]
+        bootstrap: bool,
+
+        #[arg(long, hide = true, requires = "bootstrap", value_delimiter = ',')]
+        bins: Vec<String>,
 
         #[command(flatten)]
         policy: TransferPolicyArgs,
@@ -240,6 +257,14 @@ pub enum Commands {
         /// Skip confirmation prompt
         #[arg(long)]
         yes: bool,
+
+        /// Refuse Current replacement if a running daemon requires interruption
+        #[arg(long)]
+        no_restart: bool,
+
+        /// Managed bin directory (also set by NESSION_INSTALL_DIR)
+        #[arg(long, value_name = "PATH")]
+        dir: Option<std::path::PathBuf>,
 
         /// Also download install.sh installer script
         #[arg(long)]
@@ -1039,12 +1064,17 @@ mod tests {
                 "install".to_string(),
                 strings(&[
                     "--artifact-sha256",
+                    "--bins",
+                    "--bootstrap",
                     "--connect-timeout-secs",
+                    "--dir",
                     "--dry-run",
+                    "--expected-current",
                     "--idle-timeout-secs",
                     "--local-artifact",
                     "--lock-wait-secs",
                     "--metadata-timeout-secs",
+                    "--no-restart",
                     "--retries",
                     "--transfer-budget-secs",
                     "--yes",
@@ -1058,11 +1088,13 @@ mod tests {
                 strings(&[
                     "--check",
                     "--connect-timeout-secs",
+                    "--dir",
                     "--dry-run",
                     "--idle-timeout-secs",
                     "--include-installer",
                     "--lock-wait-secs",
                     "--metadata-timeout-secs",
+                    "--no-restart",
                     "--retries",
                     "--transfer-budget-secs",
                     "--version",

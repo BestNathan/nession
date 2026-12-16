@@ -8,6 +8,7 @@ pub mod check;
 pub mod config_check;
 pub mod download;
 pub mod github;
+pub(crate) mod handoff;
 pub mod install;
 pub mod policy;
 pub mod progress;
@@ -30,6 +31,21 @@ pub fn upgrade_contract_line() -> String {
     format!("{UPGRADE_CONTRACT_TOKEN} {}", env!("CARGO_PKG_VERSION"))
 }
 
+/// The target-owned binary apply contract. Service lifecycle support is
+/// independent of this capability.
+pub const HANDOFF_CONTRACT_TOKEN: &str = "nession-install-handoff-v2";
+
+pub fn handoff_contract_line(version: &str) -> String {
+    let manager = if cfg!(target_os = "linux") {
+        " manager=systemd-user-v1 manager=systemd-server-v1"
+    } else if cfg!(target_os = "macos") {
+        " manager=launchd-agent-v1"
+    } else {
+        ""
+    };
+    format!("{HANDOFF_CONTRACT_TOKEN} {version} journal=1,2,3,4,5 result=1{manager}")
+}
+
 /// The capability line requested by raw args, if any.
 ///
 /// Both probes are read-only handshakes that must answer without a resolvable
@@ -40,6 +56,12 @@ pub fn capability_probe_line(args: &[std::ffi::OsString]) -> Option<String> {
         .any(|argument| argument == "--lifecycle-contract")
     {
         return Some(crate::lifecycle::contract_line());
+    }
+    if args
+        .iter()
+        .any(|argument| argument == "--install-handoff-contract")
+    {
+        return Some(handoff_contract_line(env!("CARGO_PKG_VERSION")));
     }
     if args.iter().any(|argument| argument == "--upgrade-contract") {
         return Some(upgrade_contract_line());

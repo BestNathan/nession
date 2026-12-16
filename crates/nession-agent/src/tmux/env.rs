@@ -6249,6 +6249,156 @@ export ZDOTDIR
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn env_baseline_4904_sc05_bash_zsh_native_parity_and_sandbox_mapping() {
+        use crate::config::{SessionEnvConfig, ZshOriginMode};
+        use crate::tmux::env_baseline::{
+            assemble_session_environment, AgentEnvironmentBaseline, BaselineInputs,
+            TargetAvailability, ZshOriginSource,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let state_dir = dir.path().join("env-bindings");
+        let dyn_zdot = dir.path().join("dynamic-zdot");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&dyn_zdot).unwrap();
+
+        // 1. Native Bash control comparison.
+        let bash_log = dir.path().join("bash-ctrl.log");
+        let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+        let bash_out = tokio::process::Command::new("bash") // not-tmux: native bash control for #4904 SC-05
+            .args([
+                "-c",
+                &format!("echo noninteractive > '{}'", bash_log.display()),
+            ])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &path_env)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await
+            .expect("run native bash control");
+        assert!(
+            bash_out.status.success(),
+            "native bash failed: {}",
+            String::from_utf8_lossy(&bash_out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&bash_log).unwrap().trim(),
+            "noninteractive"
+        );
+
+        // 2. Native Zsh dynamic ZDOTDIR control comparison (where zsh exists).
+        if let Some(zsh_bin) = ["/bin/zsh", "/usr/bin/zsh"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+        {
+            let zsh_trace = dir.path().join("zsh-phases.log");
+            std::fs::write(
+                home.join(".zshenv"),
+                format!(
+                    "echo zshenv >> '{}'\nexport ZDOTDIR='{}'\n",
+                    zsh_trace.display(),
+                    dyn_zdot.display()
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                dyn_zdot.join(".zprofile"),
+                format!("echo zprofile >> '{}'\n", zsh_trace.display()),
+            )
+            .unwrap();
+            std::fs::write(
+                dyn_zdot.join(".zshrc"),
+                format!("echo zshrc >> '{}'\n", zsh_trace.display()),
+            )
+            .unwrap();
+            std::fs::write(
+                dyn_zdot.join(".zlogin"),
+                format!("echo zlogin >> '{}'\n", zsh_trace.display()),
+            )
+            .unwrap();
+
+            let ctrl_zsh = tokio::process::Command::new(zsh_bin) // not-tmux: native zsh control for #4904 SC-05
+                .args(["-l", "-i", "-c", "true"])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", &path_env)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await
+                .expect("run native zsh control");
+            assert!(
+                ctrl_zsh.status.success(),
+                "native zsh failed: {}",
+                String::from_utf8_lossy(&ctrl_zsh.stderr)
+            );
+            let phases = std::fs::read_to_string(&zsh_trace).unwrap();
+            assert_eq!(
+                phases.lines().collect::<Vec<_>>(),
+                vec!["zshenv", "zprofile", "zshrc", "zlogin"]
+            );
+        }
+
+        // 3. Canonical Sandbox target HOME & ZDOTDIR mapping (mapped / unmapped / missing).
+        let host_unmapped_zdot = dir.path().join("host-only-zdotdir");
+        std::fs::create_dir_all(&host_unmapped_zdot).unwrap();
+        let baseline_unmapped = AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4904-sc05".to_string(),
+            config_scope: "sc05-scope".to_string(),
+            state_dir: state_dir.clone(),
+            record_path: None,
+            config: SessionEnvConfig {
+                zsh_origin: ZshOriginMode::ExplicitDirectory,
+                zsh_zdotdir: Some(host_unmapped_zdot.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            raw_env: vec![("HOME".to_string(), home.to_string_lossy().into_owned())],
+        });
+        assert_eq!(
+            baseline_unmapped.zsh_provenance().source,
+            ZshOriginSource::ExplicitAgentConfig
+        );
+
+        let sandbox_home = "/workspace/sandbox-home";
+        let sandbox_image = nession_sandbox::ImageRuntimeEnvironment {
+            defaults: vec![("HOME".to_string(), sandbox_home.to_string())],
+            path_prepend: vec!["/opt/sandbox-tools/bin".to_string()],
+        };
+        let assembled = assemble_session_environment(
+            &baseline_unmapped,
+            &sandbox_image,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(assembled.effective_home.as_deref(), Some(sandbox_home));
+
+        let missing_zdot = dir.path().join("does-not-exist-zdot");
+        let baseline_missing = AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4904-sc05-missing".to_string(),
+            config_scope: "sc05-missing".to_string(),
+            state_dir,
+            record_path: None,
+            config: SessionEnvConfig {
+                zsh_origin: ZshOriginMode::ExplicitDirectory,
+                zsh_zdotdir: Some(missing_zdot.to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+            raw_env: vec![("HOME".to_string(), home.to_string_lossy().into_owned())],
+        });
+        assert_eq!(
+            baseline_missing.zsh_provenance().availability,
+            TargetAvailability::Missing
+        );
+        assert!(baseline_missing.startup_warning().is_some());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn env_baseline_sc06_image_path_restoration_and_provenance_invariance() {
         use crate::tmux::env_baseline::{
             assemble_session_environment, AgentEnvironmentBaseline, BaselineInputs,

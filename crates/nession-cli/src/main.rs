@@ -15,13 +15,16 @@ use std::ffi::OsString;
 #[tokio::main]
 async fn main() -> Result<()> {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
+    if nession_cli::update::transaction::activate_service_child(&raw_args).await? {
+        return Ok(());
+    }
 
     // `logs` is read-only: no install-recovery mutation, only a diagnostic
     // when a transaction is pending (#4600 SC-04). Every other command
     // recovers (or fails closed) before reading Current (#3232 F4, #4592).
     if versions::is_logs_invocation(&raw_args) || versions::is_lifecycle_status(&raw_args) {
         nession_cli::update::transaction::report_pending_journal_for_read_only_command();
-    } else {
+    } else if !versions::is_installer_invocation(&raw_args) {
         nession_cli::update::transaction::recover_before_command(&raw_args)?;
     }
 

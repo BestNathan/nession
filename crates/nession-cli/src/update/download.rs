@@ -667,7 +667,16 @@ pub fn extract_binaries(tarball_path: &Path, dest_dir: &Path) -> Result<Vec<Stri
             .to_string();
 
         if expected.contains(&name.as_str()) {
-            entry.unpack_in(dest_dir).map_err(|e| {
+            let root_entry = path.strip_prefix(".").unwrap_or(&path);
+            if root_entry.components().count() != 1
+                || !entry.header().entry_type().is_file()
+                || extracted.contains(&name)
+            {
+                return Err(UpdateError::ExtractionFailed(format!(
+                    "release must contain exactly one regular file for {name}"
+                )));
+            }
+            entry.unpack(dest_dir.join(&name)).map_err(|e| {
                 UpdateError::ExtractionFailed(format!("cannot extract {name}: {e}"))
             })?;
             extracted.push(name);
@@ -678,9 +687,11 @@ pub fn extract_binaries(tarball_path: &Path, dest_dir: &Path) -> Result<Vec<Stri
 }
 
 pub fn temp_extract_dir() -> Result<PathBuf, UpdateError> {
-    let dir = std::env::temp_dir().join(format!("nession-update-{}", std::process::id()));
-    fs::create_dir_all(&dir).map_err(UpdateError::Io)?;
-    Ok(dir)
+    tempfile::Builder::new()
+        .prefix("nession-update-")
+        .tempdir()
+        .map(tempfile::TempDir::keep)
+        .map_err(UpdateError::Io)
 }
 
 /// The owner-private partial-download cache under a Nession home.

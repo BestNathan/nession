@@ -615,17 +615,26 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Commands::Install {
             version,
             dry_run,
-            yes,
+            yes: _,
+            no_restart,
+            dir,
             local_artifact,
             artifact_sha256,
+            expected_current,
+            bootstrap,
+            bins,
             policy,
         } => {
             install::run(
                 version,
                 dry_run,
-                yes,
+                no_restart,
+                dir,
                 local_artifact,
                 artifact_sha256,
+                expected_current,
+                bootstrap,
+                bins,
                 policy.to_overrides(),
             )
             .await?
@@ -640,6 +649,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             version,
             dry_run,
             yes,
+            no_restart,
+            dir,
             include_installer,
             policy,
         } => {
@@ -648,6 +659,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 version,
                 dry_run,
                 yes,
+                no_restart,
+                dir,
                 include_installer,
                 policy.to_overrides(),
             )

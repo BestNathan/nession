@@ -1,22 +1,16 @@
 //! First-hop installer bridge contract (#4660 SC-05/SC-06): the official
 //! `scripts/install.sh` downloads the release archive exactly once and hands
 //! the verified staged artifact to the canonical target installer, which never
-//! re-downloads it. A live Agent/Server is refused by the read-only preflight
-//! before any asset transfer. These are controlled cold-cache fixtures: the
-//! httptest expectations count full asset GETs empirically (one for a committed
-//! first-hop bridge, zero for a live-writer refusal).
-//!
-//! The real built `nession` binary is the target; the Current installation is a
-//! fake old CLI (v1.0.1-shaped: supports `install`, lacks the upgrade contract)
-//! so the shell takes the verified-target MIGRATE path. All state lives in a
-//! temporary HOME/install/runtime; no production home or credentials.
+//! re-downloads it. The Rust owner checks lifecycle state under the lock.
 
 use anyhow::{Context, Result};
 use httptest::matchers::{all_of, request};
 use httptest::{responders::status_code, Expectation, Server};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 const OLD_VERSION: &str = "1.0.1";
 
@@ -66,15 +60,13 @@ fn make_executable(path: &Path) -> Result<()> {
 }
 
 /// A fake old Current CLI: supports `install`, reports v1.0.1, does NOT
-/// advertise the upgrade contract. `agent|server status` reports a live process
-/// only when `FAKE_LIVE` is set (read-only preflight probe).
+/// advertise the upgrade contract. Any unexpected mutation fails the fixture.
 fn write_fake_old_cli(dir: &Path) -> Result<()> {
     let script = "#!/bin/sh\n\
         case \"$1\" in\n\
         \x20 --upgrade-contract) exit 2 ;;\n\
         \x20 --version) echo \"nession 1.0.1\" ;;\n\
-        \x20 install) exit 0 ;;\n\
-        \x20 agent|server) if [ \"$2\" = status ]; then if [ -n \"${FAKE_LIVE:-}\" ]; then echo \"Status: running\"; echo \"PID: 99999\"; else echo \"Status: not running\"; fi; exit 0; fi; exit 2 ;;\n\
+        \x20 install|update) echo \"legacy mutation was called\" >&2; exit 77 ;;\n\
         \x20 *) exit 2 ;;\n\
         esac\n";
     for name in ["nession", "nession-agent", "nession-server"] {
@@ -105,7 +97,7 @@ fn make_target_tarball(dir: &Path) -> Result<(PathBuf, String, String)> {
         .arg(&tarball)
         .arg("-C")
         .arg(&bin_dir)
-        .args(["nession", "nession-agent", "nession-server"])
+        .arg(".")
         .status()
         .context("run tar")?;
     anyhow::ensure!(status.success(), "tar must build the target tarball");
@@ -165,21 +157,20 @@ fn bridge_fixture() -> Result<Bridge> {
     })
 }
 
-fn run_installer(bridge: &Bridge, release_base: &str, extra: &[(&str, &str)]) -> Result<Output> {
+fn installer_command(bridge: &Bridge, release_base: &str, extra: &[(&str, &str)]) -> Command {
     let mut command = Command::new("sh");
     command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", &bridge.home)
+        .env("TMPDIR", bridge._root.path())
         .arg(install_script())
         .arg("--version")
         .arg(target_version())
-        .arg("--dir")
-        .arg(&bridge.install_dir)
         .env("NESSION_HOME", &bridge.home)
         .env("NESSION_INSTALL_DIR", &bridge.install_dir)
         .env("NESSION_RUNTIME_DIR", &bridge.runtime)
         .env("NESSION_RELEASE_BASE_URL", release_base)
-        // The shell requires an API base alongside a mirror base for an existing
-        // installation; the target's local-artifact path makes no API call.
-        .env("NESSION_UPDATE_API_URL", release_base)
         .env("NESSION_NO_UPDATE_CHECK", "1")
         .env_remove("NESSION_VERSION")
         .env_remove("NESSION_VERSION_DISPATCHED")
@@ -188,7 +179,75 @@ fn run_installer(bridge: &Bridge, release_base: &str, extra: &[(&str, &str)]) ->
     for (key, value) in extra {
         command.env(key, value);
     }
-    command.output().context("run install.sh")
+    command
+}
+
+fn run_installer(bridge: &Bridge, release_base: &str, extra: &[(&str, &str)]) -> Result<Output> {
+    installer_command(bridge, release_base, extra)
+        .output()
+        .context("run install.sh")
+}
+
+/// Keep publication blocked until the test has observed progress emitted by
+/// the target. A wrapper that buffers the child's output cannot pass this check.
+fn run_with_streaming_check(mut command: Command, bridge: &Bridge) -> Result<Output> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(
+            bridge
+                .runtime
+                .join(nession_cli::lifecycle::lock::LOCK_FILE_NAME),
+        )?;
+    // SAFETY: the fixture owns the open descriptor until the wait observation.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("hold the fixture lifecycle lock");
+    }
+
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("capture the installer output")?;
+    let (seen, observation) = std::sync::mpsc::sync_channel(1);
+    let output_reader = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut stdout = BufReader::new(stdout);
+        let mut output = Vec::new();
+        loop {
+            let start = output.len();
+            if stdout.read_until(b'\n', &mut output)? == 0 {
+                return Ok(output);
+            }
+            if output
+                .get(start..)
+                .is_some_and(|line| line.starts_with(b"[wait-lock] waiting for the lifecycle lock"))
+            {
+                let _ = seen.try_send(());
+            }
+        }
+    });
+
+    let observed = observation.recv_timeout(Duration::from_secs(120));
+    let early_exit = child.try_wait();
+    drop(lock);
+    let mut output = child.wait_with_output()?;
+    output.stdout = output_reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("installer output reader panicked"))??;
+    let diagnostics = joined(&output);
+    observed.with_context(|| format!("target lock-wait progress did not stream: {diagnostics}"))?;
+    anyhow::ensure!(
+        early_exit?.is_none(),
+        "installer exited while the fixture held its lock: {diagnostics}"
+    );
+    Ok(output)
 }
 
 fn joined(output: &Output) -> String {
@@ -205,29 +264,17 @@ fn joined(output: &Output) -> String {
 #[test]
 fn first_hop_bridge_transfers_the_asset_exactly_once() -> Result<()> {
     let bridge = bridge_fixture()?;
-    let (tarball, asset, checksum) = make_target_tarball(bridge._root.path())?;
-    let tarball_bytes = fs::read(&tarball).context("read tarball")?;
-    let ver = target_version();
-    let asset_path = format!("/releases/download/v{ver}/{asset}");
-    let checksums_path = format!("/releases/download/v{ver}/checksums.txt");
-
-    let server = Server::run();
-    server.expect(
-        Expectation::matching(all_of![request::method("GET"), request::path(asset_path)])
-            .times(1)
-            .respond_with(status_code(200).body(tarball_bytes)),
+    let (_server, release_base) = serve_target(&bridge)?;
+    let path = format!(
+        "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+        bridge.install_dir.display()
     );
-    server.expect(
-        Expectation::matching(all_of![
-            request::method("GET"),
-            request::path(checksums_path)
-        ])
-        .times(1)
-        .respond_with(status_code(200).body(format!("{checksum}  {asset}\n"))),
+    let command = installer_command(
+        &bridge,
+        &release_base,
+        &[("PATH", &path), ("NESSION_INSTALL_DIR", "")],
     );
-    let release_base = format!("{}releases/download", server.url("/"));
-
-    let output = run_installer(&bridge, &release_base, &[])?;
+    let output = run_with_streaming_check(command, &bridge)?;
     let text = joined(&output);
     assert!(
         output.status.success(),
@@ -236,6 +283,11 @@ fn first_hop_bridge_transfers_the_asset_exactly_once() -> Result<()> {
     assert!(
         text.contains("nession-install-result-v1 outcome=committed result=ok"),
         "authoritative committed result line: {text}"
+    );
+    assert_eq!(
+        text.matches("nession-install-result-v1 ").count(),
+        1,
+        "{text}"
     );
     assert!(
         !text.contains("was not snapshotted into the archive"),
@@ -269,45 +321,190 @@ fn first_hop_bridge_transfers_the_asset_exactly_once() -> Result<()> {
     Ok(())
 }
 
-/// SC-05: a live Agent detected by the read-only preflight refuses the upgrade
-/// before any asset transfer — zero full asset GETs, Current unchanged.
 #[test]
-fn live_writer_preflight_refuses_with_zero_asset_gets() -> Result<()> {
+fn unprovable_writer_record_refuses_after_transfer() -> Result<()> {
     let bridge = bridge_fixture()?;
-    let (_tarball, asset, _checksum) = make_target_tarball(bridge._root.path())?;
-    let ver = target_version();
-    let asset_path = format!("/releases/download/v{ver}/{asset}");
+    fs::write(bridge.runtime.join("agent.pid"), "not an identity")?;
     let old_cli_digest = sha256_file(&bridge.install_dir.join("nession"))?;
-
-    let server = Server::run();
-    // Any asset GET would violate the preflight contract.
-    server.expect(
-        Expectation::matching(all_of![request::method("GET"), request::path(asset_path)])
-            .times(0)
-            .respond_with(status_code(200).body(Vec::new())),
-    );
-    let release_base = format!("{}releases/download", server.url("/"));
-
-    let output = run_installer(&bridge, &release_base, &[("FAKE_LIVE", "1")])?;
+    let (server, release_base) = serve_target(&bridge)?;
+    let output = run_installer(&bridge, &release_base, &[])?;
     let text = joined(&output);
-    assert!(
-        !output.status.success(),
-        "a live Agent must refuse the upgrade: {text}"
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("cannot prove agent ownership"), "{text}");
+    assert_eq!(
+        text.matches("nession-install-result-v1 ").count(),
+        1,
+        "{text}"
     );
-    assert!(
-        text.contains("live agent was detected before download"),
-        "read-only preflight refusal diagnostic: {text}"
-    );
-    // Current unchanged.
     assert_eq!(
         sha256_file(&bridge.install_dir.join("nession"))?,
-        old_cli_digest,
-        "Current must be unchanged on a live-writer refusal"
+        old_cli_digest
     );
-    assert!(
-        !bridge.home.join("versions").join(OLD_VERSION).exists(),
-        "no archive on a preflight refusal"
-    );
-    // httptest verifies the .times(0) asset expectation on drop.
+    assert!(!bridge.home.join("versions").join(OLD_VERSION).exists());
+    assert!(bridge.runtime.join("agent.pid").exists());
+    drop(server);
     Ok(())
+}
+
+#[test]
+fn fresh_bootstrap_publishes_selected_binaries_through_rust() -> Result<()> {
+    let bridge = bridge_fixture()?;
+    for name in ["nession", "nession-agent", "nession-server"] {
+        fs::remove_file(bridge.install_dir.join(name))?;
+    }
+    let (server, release_base) = serve_target(&bridge)?;
+    let output = run_installer(
+        &bridge,
+        &release_base,
+        &[("NESSION_BINS", "nession,nession-agent")],
+    )?;
+    let text = joined(&output);
+    assert!(output.status.success(), "{text}");
+    assert_eq!(
+        text.matches("nession-install-result-v1 outcome=committed result=ok")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(bridge.install_dir.join("nession").is_file());
+    assert!(bridge.install_dir.join("nession-agent").is_file());
+    assert!(!bridge.install_dir.join("nession-server").exists());
+    assert!(!bridge.home.join(".install-transaction.json").exists());
+    drop(server);
+    Ok(())
+}
+
+#[test]
+fn cli_update_delegates_to_the_verified_target() -> Result<()> {
+    let bridge = bridge_fixture()?;
+    let (server, _) = serve_target(&bridge)?;
+    let ver = target_version();
+    let asset = format!("nession-{ver}-{}.tar.gz", platform_string());
+    let release = serde_json::json!({
+        "tag_name": format!("v{ver}"),
+        "prerelease": false,
+        "assets": [
+            { "name": asset, "browser_download_url": server.url(&format!("/releases/download/v{ver}/{asset}")).to_string() },
+            { "name": "checksums.txt", "browser_download_url": server.url(&format!("/releases/download/v{ver}/checksums.txt")).to_string() }
+        ]
+    });
+    server.expect(
+        Expectation::matching(request::path(format!(
+            "/repos/BestNathan/nession/releases/tags/v{ver}"
+        )))
+        .times(1)
+        .respond_with(status_code(200).body(release.to_string())),
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_nession"));
+    command
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("HOME", &bridge.home)
+        .env("TMPDIR", bridge._root.path())
+        .env("NESSION_HOME", &bridge.home)
+        .env("NESSION_RUNTIME_DIR", &bridge.runtime)
+        .env("NESSION_INSTALL_DIR", &bridge.install_dir)
+        .env(
+            "NESSION_UPDATE_API_URL",
+            server.url("/").to_string().trim_end_matches('/'),
+        )
+        .args(["update", "--yes", "--version", ver]);
+    // The binary swap has been verified by this boundary. A commit-forward
+    // recovery must emit the same successful receipt as a normal commit.
+    if cfg!(debug_assertions) {
+        command.env("NESSION_INSTALL_FAULT", "commit");
+    }
+    let output = run_with_streaming_check(command, &bridge)?;
+    let text = joined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("Applying verified release"), "{text}");
+    if cfg!(debug_assertions) {
+        assert!(
+            text.contains("recovered a verified install at the commit boundary"),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        text.matches("nession-install-result-v1 ").count(),
+        1,
+        "{text}"
+    );
+    assert!(text.contains("outcome=committed result=ok"), "{text}");
+    assert_eq!(
+        sha256_file(&bridge.install_dir.join("nession"))?,
+        sha256_file(Path::new(env!("CARGO_BIN_EXE_nession")))?
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_same_version_is_a_no_op_with_an_unresolved_record() -> Result<()> {
+    let bridge = bridge_fixture()?;
+    let record = bridge.runtime.join("agent.pid");
+    fs::write(&record, "unresolved record")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_nession"))
+        .env_clear()
+        .env("HOME", &bridge.home)
+        .env("NESSION_HOME", &bridge.home)
+        .env("NESSION_RUNTIME_DIR", &bridge.runtime)
+        .args(["install", OLD_VERSION, "--no-restart", "--dir"])
+        .arg(&bridge.install_dir)
+        .output()?;
+    let text = joined(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("outcome=unchanged result=ok from=1.0.1 to=1.0.1"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&record)?, "unresolved record");
+    assert!(!bridge.home.join("versions").exists());
+    Ok(())
+}
+
+#[test]
+fn activation_marker_without_inherited_lock_cannot_start_a_daemon() -> Result<()> {
+    let bridge = bridge_fixture()?;
+    let output = Command::new(env!("CARGO_BIN_EXE_nession"))
+        .env_clear()
+        .env("HOME", &bridge.home)
+        .env("NESSION_HOME", &bridge.home)
+        .env("NESSION_RUNTIME_DIR", &bridge.runtime)
+        .env(
+            "NESSION_INSTALL_ACTIVATION",
+            "00000000-0000-0000-0000-000000000001",
+        )
+        .args(["server", "start", "--foreground"])
+        .output()?;
+    let text = joined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("requires inherited lifecycle exclusion"),
+        "{text}"
+    );
+    assert!(!bridge.runtime.join("server.pid").exists());
+    Ok(())
+}
+
+fn serve_target(bridge: &Bridge) -> Result<(Server, String)> {
+    let (tarball, asset, checksum) = make_target_tarball(bridge._root.path())?;
+    let ver = target_version();
+    let server = Server::run();
+    server.expect(
+        Expectation::matching(all_of![
+            request::method("GET"),
+            request::path(format!("/releases/download/v{ver}/{asset}"))
+        ])
+        .times(1)
+        .respond_with(status_code(200).body(fs::read(tarball)?)),
+    );
+    server.expect(
+        Expectation::matching(all_of![
+            request::method("GET"),
+            request::path(format!("/releases/download/v{ver}/checksums.txt"))
+        ])
+        .times(1)
+        .respond_with(status_code(200).body(format!("{checksum}  {asset}\n"))),
+    );
+    let base = format!("{}releases/download", server.url("/"));
+    Ok((server, base))
 }
