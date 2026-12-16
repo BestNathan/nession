@@ -20,13 +20,17 @@ export const CASE_RUNNERS = new Set(['standard', 'live-cli']);
 // default and retains the clean isolated/Intel hosted runner required by
 // launchd, clean-identity and hosted-only verification. A native runtime Case
 // that is proven to use only job-owned home/install/config/ports/tmux/process
-// state (never the live host's Nession state or service manager) may declare
-// `host: self-hosted`; the trusted workflow then prefers the repository's
-// self-hosted macOS ARM64 runner for that Case. The declaration is trusted
-// target data: the self-hosted job verifies the exact target is trusted main
-// ancestry before checking it out, and the runner's own guard keeps service
-// manager access unavailable.
+// state (never the live host's Nession state or service manager) may opt in
+// through the optional sibling host.json metadata file
+// ({"host": "self-hosted"}); the trusted workflow then prefers the repository's
+// self-hosted macOS ARM64 runner for that Case. Host metadata stays outside
+// case.yaml so the trusted-main PR Case Smoke reader can still parse existing
+// manifests while a new host-lane contract rolls out. The declaration is
+// trusted target data: the self-hosted job verifies the exact target is
+// trusted main ancestry before checking it out, and the runner's own guard
+// keeps service manager access unavailable.
 export const CASE_HOSTS = new Set(['github-hosted', 'self-hosted']);
+const CASE_HOST_METADATA = 'host.json';
 // Only a Case that provably leaves no observable state may join a shared
 // job-scoped runtime (#1866 SC-05). Anything else keeps its own runtime.
 export const CASE_ISOLATIONS = new Set(['isolated', 'shared']);
@@ -111,6 +115,27 @@ function relativeEntry(value) {
   return entry.replaceAll('\\', '/');
 }
 
+function readCaseHostMetadata(caseDir) {
+  const metadataPath = path.join(caseDir, CASE_HOST_METADATA);
+  const stat = fs.lstatSync(metadataPath, { throwIfNoEntry: false });
+  if (!stat) return 'github-hosted';
+  if (stat.isSymbolicLink() || !stat.isFile()) throw new Error('Case host metadata must be a real file');
+  if (stat.size > 512) throw new Error('Case host metadata is too large');
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+  } catch (error) {
+    throw new Error('invalid Case host metadata JSON: ' + error.message);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Case host metadata must be an object');
+  }
+  for (const key of Object.keys(raw)) {
+    if (key !== 'host') throw new Error('unsupported Case host metadata field: ' + key);
+  }
+  return String(raw.host ?? '').trim().toLowerCase();
+}
+
 export function validateCaseManifest(raw, caseDir) {
   const allowed = new Set([
     'schema_version',
@@ -119,7 +144,6 @@ export function validateCaseManifest(raw, caseDir) {
     'stage',
     'platform',
     'runner',
-    'host',
     'runtime',
     'isolation',
     'verifiers',
@@ -140,7 +164,7 @@ export function validateCaseManifest(raw, caseDir) {
   if (!CASE_PLATFORMS.has(platform)) throw new Error('unsupported case platform: ' + (platform || '(empty)'));
   const runner = String(raw.runner ?? 'standard').trim().toLowerCase();
   if (!CASE_RUNNERS.has(runner)) throw new Error('unsupported case runner: ' + (runner || '(empty)'));
-  const host = String(raw.host ?? 'github-hosted').trim().toLowerCase();
+  const host = caseDir ? readCaseHostMetadata(caseDir) : 'github-hosted';
   if (!CASE_HOSTS.has(host)) throw new Error('unsupported case host: ' + (host || '(empty)'));
   if (platform === 'linux' && host !== 'github-hosted') {
     throw new Error('case host self-hosted requires a macOS-capable platform');

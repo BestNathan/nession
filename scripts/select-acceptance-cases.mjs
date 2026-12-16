@@ -242,7 +242,8 @@ function selfTest() {
     const selfDir = path.join(root, '47', 'SC-01');
     fs.mkdirSync(selfDir, { recursive: true });
     fs.writeFileSync(path.join(selfDir, 'case.yaml'),
-      'schema_version: 1\nissue: 47\ncriterion: SC-01\nstage: post-merge\nplatform: both\nhost: self-hosted\nruntime: full-stack-local\nverifiers:\n  - type: runtime\n    entry: verify.js\nresult_policy: all-pass\n');
+      'schema_version: 1\nissue: 47\ncriterion: SC-01\nstage: post-merge\nplatform: both\nruntime: full-stack-local\nverifiers:\n  - type: runtime\n    entry: verify.js\nresult_policy: all-pass\n');
+    fs.writeFileSync(path.join(selfDir, 'host.json'), JSON.stringify({ host: 'self-hosted' }) + '\n');
     fs.writeFileSync(path.join(selfDir, 'verify.js'), '// self-hosted macOS fixture');
     const selfIssue = { ...issue, number: 47, body: postMergeIssueBody() };
     const selfBase = {

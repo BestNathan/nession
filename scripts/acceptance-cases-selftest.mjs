@@ -92,16 +92,16 @@ try {
     /does not match manifest criterion/,
   );
 
-  // The native host lane is an explicit trusted-manifest declaration. Only an
-  // isolated post-merge standard runtime Case on a macOS-capable platform may
-  // prefer the self-hosted ARM64 runner; hosted stays the safe default.
+  // The native host lane is explicit trusted Case metadata in the sibling
+  // host.json file. Only an isolated post-merge standard runtime Case on a
+  // macOS-capable platform may prefer the self-hosted ARM64 runner; hosted
+  // stays the safe default, and case.yaml itself rejects a duplicate host field.
   const selfHostedYaml = [
     'schema_version: 1',
-    'issue: 1474',
-    'criterion: SC-03',
+    'issue: 1475',
+    'criterion: SC-01',
     'stage: post-merge',
     'platform: both',
-    'host: self-hosted',
     'runtime: full-stack-local',
     'verifiers:',
     '  - type: runtime',
@@ -109,37 +109,56 @@ try {
     'result_policy: all-pass',
     '',
   ].join('\n');
+  const hostDir = writeCase(root, 1475, 'SC-01', selfHostedYaml);
+  const hostPath = path.join(hostDir, 'host.json');
+  const setHost = value => fs.writeFileSync(hostPath, JSON.stringify({ host: value }) + '\n');
   ok(() => {
-    const parsed = validateCaseManifest(parseCaseYaml(selfHostedYaml), dir);
+    assert.equal(validateCaseManifest(parseCaseYaml(selfHostedYaml), hostDir).host, 'github-hosted');
+    setHost('self-hosted');
+    const parsed = validateCaseManifest(parseCaseYaml(selfHostedYaml), hostDir);
     assert.equal(parsed.host, 'self-hosted');
     assert.equal(validateCaseManifest(parseCaseYaml(validYaml), dir).host, 'github-hosted');
+    fs.unlinkSync(hostPath);
   });
   rejects(
-    () => validateCaseManifest(parseCaseYaml(selfHostedYaml.replace('host: self-hosted', 'host: windows')), dir),
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml
+      .replace('platform: both', 'platform: both\nhost: self-hosted')), hostDir),
+    /unsupported case manifest field: host/,
+  );
+  setHost('windows');
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml), hostDir),
     /unsupported case host/,
   );
+  fs.writeFileSync(hostPath, '{"host":"self-hosted","extra":true}\n');
+  rejects(
+    () => validateCaseManifest(parseCaseYaml(selfHostedYaml), hostDir),
+    /unsupported Case host metadata field/,
+  );
+  setHost('self-hosted');
   rejects(
     () => validateCaseManifest(parseCaseYaml(selfHostedYaml
-      .replace('platform: both', 'platform: linux')), dir),
+      .replace('platform: both', 'platform: linux')), hostDir),
     /requires a macOS-capable platform/,
   );
   rejects(
     () => validateCaseManifest(parseCaseYaml(selfHostedYaml
-      .replace('stage: post-merge', 'stage: staging')), dir),
+      .replace('stage: post-merge', 'stage: staging')), hostDir),
     /requires stage post-merge/,
   );
   rejects(
     () => validateCaseManifest(parseCaseYaml(selfHostedYaml
       .replace('runtime: full-stack-local',
-        'runner: live-cli\nruntime: full-stack-local')), dir),
+        'runner: live-cli\nruntime: full-stack-local')), hostDir),
     /requires runner standard/,
   );
   rejects(
     () => validateCaseManifest(parseCaseYaml(selfHostedYaml
       .replace('runtime: full-stack-local',
-        'isolation: shared\nruntime: full-stack-local')), dir),
+        'isolation: shared\nruntime: full-stack-local')), hostDir),
     /requires isolated runtime/,
   );
+  fs.unlinkSync(hostPath);
 
   ok(() => assert.equal(
     aggregateVerifierResults([{ result: 'Pass' }, { result: 'Pass' }]),

@@ -61,12 +61,16 @@ Target-SHA Case code still executes in the credentialed step, so a live Case is
 only as trustworthy as the reviewed merge that carries it. Use a disposable
 test gateway credential, never a production secret.
 
-A manifest may also declare `host: github-hosted | self-hosted`; omission means
-`github-hosted`. The native macOS capability has separate host lanes:
-`github-hosted` retains the clean, isolated Intel runner required by launchd,
-clean-identity and other hosted-only proofs, while `host: self-hosted` lets an
-eligible native macOS runtime Case prefer the repository's self-hosted ARM64
-runner (`nathan-hs-mac`, labels `self-hosted`, `macOS`, `ARM64`, `hs-mac`).
+An optional sibling `host.json` metadata file (`{"host": "github-hosted" |
+"self-hosted"}`) declares a Case's native macOS host lane; absence means
+`github-hosted`, and the manifest `case.yaml` itself rejects a duplicate `host`
+field. Keeping the declaration beside the manifest preserves compatibility with
+the trusted-main PR Case Smoke reader during rollout. The native macOS
+capability has separate host lanes: `github-hosted` retains the clean, isolated
+Intel runner required by launchd, clean-identity and other hosted-only proofs,
+while `host: self-hosted` in `host.json` lets an eligible native macOS runtime
+Case prefer the repository's self-hosted ARM64 runner (`nathan-hs-mac`, labels
+`self-hosted`, `macOS`, `ARM64`, `hs-mac`).
 The declaration is only valid for an isolated, standard-runner, `post-merge`
 Case on a macOS-capable platform. The trusted selector routes each host lane
 independently and treats the other lane's manual selection as an explicit empty
