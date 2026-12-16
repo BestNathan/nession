@@ -166,6 +166,15 @@ function installerDiagnostics(env, home, state, result) {
       return `(unreadable: ${error.code || error.message})`;
     }
   };
+  const pathStat = relative => {
+    try {
+      const info = fs.lstatSync(path.join(home, relative));
+      return `${relative}: uid=${info.uid} mode=${(info.mode & 0o7777).toString(8)} ` +
+        `nlink=${info.nlink} file=${info.isFile()} dir=${info.isDirectory()} symlink=${info.isSymbolicLink()}`;
+    } catch (error) {
+      return `${relative}: (${error.code || error.message})`;
+    }
+  };
   const recipeFile = state + '.install-recipe.json';
   let recipe = '(missing)';
   if (fs.existsSync(recipeFile)) {
@@ -178,6 +187,7 @@ function installerDiagnostics(env, home, state, result) {
     `home=${home}`,
     `home entries: ${entries(home)}`,
     `runtime entries: ${entries(env.NESSION_RUNTIME_DIR)}`,
+    `path stats: ${['agent', 'agent/identity', 'agent-config.token'].map(pathStat).join('; ')}`,
     `recipe: ${recipe}`,
     'installer output:',
     String(result.output || '').slice(-6000),
