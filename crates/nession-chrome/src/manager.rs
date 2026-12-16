@@ -967,10 +967,16 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_ne!(persistent.diagnostics.pid, ephemeral.diagnostics.pid);
-        assert!(persistent.diagnostics.sandbox_enabled && ephemeral.diagnostics.sandbox_enabled);
+        let persistent_pid = persistent.diagnostics.pid.unwrap();
+        let ephemeral_pid = ephemeral.diagnostics.pid.unwrap();
+        assert_ne!(persistent_pid, ephemeral_pid);
+        #[cfg(target_os = "linux")]
+        let mut renderer_pids = HashMap::new();
         let origin = "https://fixture.invalid";
-        for (instance, path) in [(&persistent, "/persistent"), (&ephemeral, "/ephemeral")] {
+        for (instance, path, other_path) in [
+            (&persistent, "/persistent", "/ephemeral"),
+            (&ephemeral, "/ephemeral", "/persistent"),
+        ] {
             let mut entry = manager
                 .lookup(&instance.chrome_id)
                 .await
@@ -978,16 +984,37 @@ mod tests {
                 .lock_owned()
                 .await;
             let process = entry.process.as_mut().unwrap();
+            let page_url = format!("data:text/plain,{path}");
+            let other_url = format!("data:text/plain,{other_path}");
             let target = process
                 .test_request(
                     "Target.createTarget",
                     json!({
-                        "url": format!("data:text/plain,{path}"),
+                        "url": page_url,
                     }),
                 )
                 .await
                 .unwrap();
-            assert!(target["targetId"].is_string());
+            let target_id = target["targetId"].as_str().unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let targets = process
+                        .test_request("Target.getTargets", json!({}))
+                        .await
+                        .unwrap();
+                    let targets = targets["targetInfos"].as_array().unwrap();
+                    assert!(!targets.iter().any(|target| target["url"] == other_url));
+                    if targets
+                        .iter()
+                        .any(|target| target["targetId"] == target_id && target["url"] == page_url)
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            })
+            .await
+            .expect("the fixture page did not load in its own Chrome instance");
             process
                 .test_request(
                     "Storage.setCookies",
@@ -1003,12 +1030,20 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(cookies["cookies"][0]["value"], path);
+            #[cfg(target_os = "linux")]
+            renderer_pids.insert(
+                process.pid().unwrap(),
+                assert_linux_renderer_sandbox(process).await,
+            );
         }
         let stopped = manager
             .stop(&ephemeral.chrome_id, ephemeral.instance_id.as_deref())
             .await
             .unwrap();
         assert_eq!(stopped.lifecycle, Lifecycle::Stopped);
+        assert!(crate::process::pid_absent(ephemeral_pid));
+        #[cfg(target_os = "linux")]
+        assert_linux_renderer_exited(renderer_pids[&ephemeral_pid]).await;
         assert!(!context
             .data_dir()
             .join("instances")
@@ -1020,10 +1055,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(running.lifecycle, Lifecycle::Running);
+        assert!(!crate::process::pid_absent(persistent_pid));
         manager
             .stop(&persistent.chrome_id, persistent.instance_id.as_deref())
             .await
             .unwrap();
+        assert!(crate::process::pid_absent(persistent_pid));
+        #[cfg(target_os = "linux")]
+        assert_linux_renderer_exited(renderer_pids[&persistent_pid]).await;
         let restarted = manager.start(&persistent.chrome_id, None).await.unwrap();
         assert_ne!(restarted.instance_id, persistent.instance_id);
         {
@@ -1042,6 +1081,91 @@ mod tests {
                 .unwrap();
             assert_eq!(cookies["cookies"][0]["value"], "/persistent");
         }
-        manager.shutdown().await;
+        manager
+            .stop(&restarted.chrome_id, restarted.instance_id.as_deref())
+            .await
+            .unwrap();
+        assert!(crate::process::pid_absent(
+            restarted.diagnostics.pid.unwrap()
+        ));
+        eprintln!("Chrome lifecycle verified: separate processes, pages and cookies; stop independent; persistent cookie restored; ephemeral profile removed");
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn assert_linux_renderer_sandbox(process: &mut Process) -> u32 {
+        use std::time::Duration;
+
+        fn status_field<'a>(status: &'a str, name: &str) -> &'a str {
+            status
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find_map(|(key, value)| (key == name).then(|| value.trim()))
+                .unwrap_or_else(|| panic!("Linux process status is missing {name}"))
+        }
+
+        let browser_pid = process.pid().unwrap();
+        let browser = std::fs::read_to_string(format!("/proc/{browser_pid}/status")).unwrap();
+        let uid: u32 = status_field(&browser, "Uid")
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_ne!(uid, 0, "Chrome ran as root");
+        let browser_depth = status_field(&browser, "NSpid").split_whitespace().count();
+        let browser_filters: u32 = status_field(&browser, "Seccomp_filters").parse().unwrap();
+
+        // Read renderer PIDs from this browser's private pipe. Compare to the
+        // browser process so a runner-wide seccomp filter or PID namespace
+        // cannot satisfy the assertion on its own.
+        let observation = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let inventory = process
+                    .test_request("SystemInfo.getProcessInfo", json!({}))
+                    .await
+                    .unwrap();
+                for renderer in inventory["processInfo"].as_array().unwrap() {
+                    if renderer["type"] != "renderer" {
+                        continue;
+                    }
+                    let pid = u32::try_from(renderer["id"].as_u64().unwrap()).unwrap();
+                    let status = match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+                        Ok(status) => status,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => panic!("read renderer process status: {error}"),
+                    };
+                    let depth = status_field(&status, "NSpid").split_whitespace().count();
+                    let filters: u32 = status_field(&status, "Seccomp_filters").parse().unwrap();
+                    if depth > browser_depth
+                        && filters > browser_filters
+                        && status_field(&status, "Seccomp") == "2"
+                        && status_field(&status, "NoNewPrivs") == "1"
+                    {
+                        return (pid, depth, filters);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("Chrome renderer never entered a nested PID namespace with additional seccomp filters and NoNewPrivs");
+        let (renderer_pid, renderer_depth, renderer_filters) = observation;
+        eprintln!(
+            "Linux Chrome renderer sandbox verified: PID namespace depth {browser_depth}->{renderer_depth}, seccomp filters {browser_filters}->{renderer_filters}, Seccomp=2, NoNewPrivs=1"
+        );
+        renderer_pid
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn assert_linux_renderer_exited(pid: u32) {
+        use std::time::Duration;
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !crate::process::pid_absent(pid) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the recorded Chrome renderer survived shutdown");
     }
 }

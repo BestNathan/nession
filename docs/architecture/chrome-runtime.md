@@ -41,4 +41,14 @@ a previous generation when that PID is absent. A remaining or unverifiable
 marker reports unavailable and blocks restart or purge until the old launch
 can be resolved.
 
+## Linux fixture
+
+Run `bash crates/nession-chrome/fixtures/linux-sandbox.sh <exact-commit>`
+on an approved disposable Linux x86_64 runner as a non-root user. The runner
+must permit Chrome's renderer sandbox to create namespaces. The fixture pins
+the browser archive and verifies its digest. It checks each browser's actual
+renderer against its browser process for a deeper PID namespace, additional
+seccomp filters, and `NoNewPrivs`. It also checks renderer exit after shutdown.
+The acceptance receipt belongs to the trusted run that executes this fixture.
+
 [Agent protocol architecture](protocol.md) · [Chrome runtime requirement](https://github.com/BestNathan/nession/issues/5307)
