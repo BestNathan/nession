@@ -340,6 +340,30 @@ describe('Session metadata save publication across incarnations', () => {
     return [{ session_id: id, instance_id: instanceId }];
   }
 
+  it('refuses an old-incarnation draft before update even when both revisions are zero', async () => {
+    sessionsApiMock.getMetadata
+      .mockResolvedValueOnce({ ...legacy(), instance_id: 'instance-a' })
+      .mockResolvedValueOnce({ ...legacy(), instance_id: 'instance-b' });
+    sessionsApiMock.updateMetadata.mockResolvedValueOnce({ ...loaded(1, 'Old draft'), instance_id: 'instance-b' });
+    const original = await loadSessionMetadata(SESSION_A);
+
+    observeSessionIncarnations(instance(SESSION_A, 'instance-b'));
+    const response = await saveSessionMetadata(SESSION_A, {
+      title: 'Old draft',
+      description: null,
+      tags: [],
+      expectedRevision: 0,
+      expectedInstanceId: 'instance-a',
+    });
+
+    expect(response).toMatchObject({ success: false, error_kind: 'stale_session' });
+    expect(sessionsApiMock.updateMetadata).not.toHaveBeenCalled();
+    expect(original).toMatchObject({ instanceId: 'instance-a', metadata: { revision: 0 } });
+    expect(getSessionMetadataEntry(SESSION_A)).toMatchObject({
+      instanceId: 'instance-b', metadata: { revision: 0, title: null },
+    });
+  });
+
   it('discards a held save answer when the replacement read settled first', async () => {
     sessionsApiMock.getMetadata
       .mockResolvedValueOnce(loaded(4, 'Old project'))
@@ -369,7 +393,7 @@ describe('Session metadata save publication across incarnations', () => {
 
     heldSave.resolve(loaded(5, 'Old project saved'));
     const saved = await saving;
-    expect(saved.success).toBe(true);
+    expect(saved).toMatchObject({ success: false, error_kind: 'stale_session' });
 
     // The previous incarnation's committed revision must not restore itself.
     expect(getSessionMetadataEntry(SESSION_A)).toMatchObject({
@@ -403,7 +427,7 @@ describe('Session metadata save publication across incarnations', () => {
 
     // The old answer settles first. It owns neither the cache nor the order.
     heldSave.resolve(loaded(5, 'Old project saved'));
-    await saving;
+    await expect(saving).resolves.toMatchObject({ success: false, error_kind: 'stale_session' });
     expect(getSessionMetadataEntry(SESSION_A)).toMatchObject({
       status: 'loading',
       metadata: null,

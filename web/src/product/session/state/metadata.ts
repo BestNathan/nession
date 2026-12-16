@@ -19,6 +19,8 @@ export type SessionMetadataStatus = 'idle' | 'loading' | 'loaded' | 'error';
 export interface SessionMetadataEntry {
   status: SessionMetadataStatus;
   metadata: SessionMetadata | null;
+  /** The instance described by this metadata, when reported. */
+  instanceId?: string;
   error: string | null;
   /** The Agent/Server classification: conflict, invalid, not_found, ... */
   errorKind: string | null;
@@ -93,10 +95,11 @@ function incarnationEpoch(sessionId: string): number {
   return incarnationEpochs.get(sessionId) ?? 0;
 }
 
-function publishLoaded(sessionId: string, metadata: SessionMetadata): void {
+function publishLoaded(sessionId: string, metadata: SessionMetadata, instanceId?: string): void {
   publish(sessionId, {
     status: 'loaded',
     metadata,
+    ...(instanceId ? { instanceId } : {}),
     error: null,
     errorKind: null,
   });
@@ -135,6 +138,7 @@ export async function loadSessionMetadata(
   }
 
   const sequence = advanceRequestSequence(sessionId);
+  const requestInstance = incarnations.get(sessionId);
   publish(sessionId, {
     status: 'loading',
     metadata: null,
@@ -172,7 +176,7 @@ export async function loadSessionMetadata(
       errorKind: response.error_kind ?? 'unavailable',
     });
   } else {
-    publishLoaded(sessionId, response.metadata);
+    publishLoaded(sessionId, response.metadata, response.instance_id ?? requestInstance);
   }
   return getSessionMetadataEntry(sessionId);
 }
@@ -197,7 +201,8 @@ export function observeSessionIncarnations(
     if (!session.instance_id) {
       continue;
     }
-    const previous = incarnations.get(session.session_id);
+    const previous = incarnations.get(session.session_id)
+      ?? getSessionMetadataEntry(session.session_id).instanceId;
     incarnations.set(session.session_id, session.instance_id);
     if (previous !== undefined && previous !== session.instance_id) {
       replaced.push(session.session_id);
@@ -217,6 +222,15 @@ export function observeSessionIncarnations(
   }
 }
 
+function staleDraft(): SessionMetadataResponse {
+  return {
+    success: false,
+    error_kind: 'stale_session',
+    error: 'This Session was replaced while you were editing. Your draft is still here.',
+    metadata: null,
+  };
+}
+
 /**
  * Replace the user fields. On success the cache (and every subscribed row)
  * immediately reflects the Agent's answer; on refusal the last loaded
@@ -234,32 +248,34 @@ export async function saveSessionMetadata(
   sessionId: string,
   input: SessionMetadataInput,
 ): Promise<SessionMetadataResponse> {
-  // Captured before the request leaves: an incarnation replacement observed
-  // after this point invalidates whatever the Agent answers.
+  const currentInstance = incarnations.get(sessionId) ?? getSessionMetadataEntry(sessionId).instanceId;
+  if (input.expectedInstanceId && currentInstance && input.expectedInstanceId !== currentInstance) {
+    return staleDraft();
+  }
+  // A replacement observed after dispatch also invalidates the editor outcome.
   const requestEpoch = incarnationEpoch(sessionId);
+  const requestInstance = input.expectedInstanceId ?? currentInstance;
   let response: SessionMetadataResponse;
   try {
     response = await sessionsApi.updateMetadata(sessionId, input);
   } catch (error) {
-    return {
+    response = {
       success: false,
       error: error instanceof Error ? error.message : 'Session metadata could not be saved.',
       error_kind: 'unavailable',
       metadata: null,
     };
   }
+  if (incarnationEpoch(sessionId) !== requestEpoch ||
+    (requestInstance && response.instance_id && response.instance_id !== requestInstance)) {
+    return staleDraft();
+  }
   if (response.success && response.metadata) {
-    if (incarnationEpoch(sessionId) !== requestEpoch) {
-      // A replacement owns the public id now. Its empty projection and fresh
-      // read are the truthful state; this answer belongs to the previous
-      // incarnation and neither publishes nor fences.
-      return response;
-    }
     // The Agent committed a newer revision. Fence every read that was already
     // in flight: its answer predates this write and must not overwrite it,
     // even if no newer read starts before it settles (#3319).
     advanceRequestSequence(sessionId);
-    publishLoaded(sessionId, response.metadata);
+    publishLoaded(sessionId, response.metadata, response.instance_id ?? requestInstance);
   }
   // A refused or failed save changes neither the order nor the cache: the
   // caller keeps its draft, and a pending read may still publish the Agent's

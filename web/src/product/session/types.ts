@@ -34,6 +34,7 @@ export interface SessionMetadataInput {
   description: string | null;
   tags: string[];
   expectedRevision: number;
+  expectedInstanceId?: string;
 }
 
 export type {

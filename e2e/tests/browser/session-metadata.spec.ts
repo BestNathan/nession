@@ -13,7 +13,7 @@ declare global {
   interface Window {
     fixtureSessionMetadata?: {
       /** Report a same-public-id replacement under a new durable instance (#3424). */
-      replaceIncarnation: (sessionId: string) => void;
+      replaceIncarnation: (sessionId: string, options?: { report?: boolean; revision?: number }) => void;
       /** Report the current incarnation again: an ordinary list refresh (#3424). */
       refresh: (sessionId: string) => void;
       /** Hold the next metadata read until `releaseRead()` (#3319). */
@@ -22,6 +22,7 @@ declare global {
       /** Hold the next successful save answer until `releaseSave()` (#2970). */
       releaseSave: () => void;
       saves: () => number;
+      saveRequests: () => readonly { expected_revision: unknown; expected_instance_id: unknown }[];
       heldRead: () => boolean;
     };
   }
@@ -146,6 +147,48 @@ test.describe('Web', () => {
     );
   });
 
+  async function beginEmptyDraft(page: Page) {
+    await page.goto('/#/fixture/workspace?capability=session&sessionMetadata=stale-draft');
+    await expect(page.getByTestId('session-metadata-description-empty')).toContainText('no saved details yet');
+    await page.getByTestId('session-metadata-edit').click();
+    await page.getByLabel('Title').fill('Draft for the original Session');
+  }
+
+  test('an observed same-name replacement refuses an old revision-zero draft before sending it (#3981)', async ({ page }) => {
+    await beginEmptyDraft(page);
+    await page.evaluate((id) => window.fixtureSessionMetadata?.replaceIncarnation(id), SELECTED_ID);
+    await page.getByTestId('session-metadata-save').click();
+
+    await expect(page.getByTestId('session-metadata-notice')).toContainText('This Session was replaced');
+    await expect(page.getByLabel('Title')).toHaveValue('Draft for the original Session');
+    expect(await page.evaluate(() => window.fixtureSessionMetadata?.saveRequests())).toEqual([]);
+    await page.getByTestId('session-metadata-cancel').click();
+    await expect(page.getByTestId('session-metadata-description-empty')).toContainText('no saved details yet');
+    await expect(page.getByTestId('session-title')).toHaveText('fix-terminal-reconnect');
+  });
+
+  for (const revision of [0, 2]) {
+    test(`the Agent receives the draft identity before a replacement at revision ${revision} is reported (#3981)`, async ({ page }) => {
+      await beginEmptyDraft(page);
+      await page.evaluate(({ id, revision }) => {
+        window.fixtureSessionMetadata?.replaceIncarnation(id, { report: false, revision });
+      }, { id: SELECTED_ID, revision });
+      await page.getByTestId('session-metadata-save').click();
+
+      await expect(page.getByTestId('session-metadata-conflict')).toContainText('Your draft is still here');
+      await expect(page.getByLabel('Title')).toHaveValue('Draft for the original Session');
+      expect(await page.evaluate(() => window.fixtureSessionMetadata?.saveRequests())).toEqual([
+        { expected_revision: 0, expected_instance_id: 'fixture-instance-1' },
+      ]);
+
+      await page.evaluate((id) => window.fixtureSessionMetadata?.refresh(id), SELECTED_ID);
+      await page.getByTestId('session-metadata-reload').click();
+      await expect(page.getByTestId('session-metadata-editor')).toHaveCount(0);
+      await expect(page.getByTestId('session-title')).toHaveText('fix-terminal-reconnect');
+      await expect(page.getByTestId('session-metadata-description-empty')).toBeVisible();
+    });
+  }
+
   // #3748 — a save's successful answer is only the cache's answer while the
   // public id still names the instance the write was sent under. These Cases
   // hold the answer the fixture committed to the previous incarnation, recreate
@@ -200,10 +243,12 @@ test.describe('Web', () => {
     // neither publish its title nor fence the replacement's answer.
     await page.evaluate(() => window.fixtureSessionMetadata?.releaseSave());
     await expect(page.getByTestId('session-metadata-notice')).toContainText(
-      'Session ID are unchanged',
+      'This Session was replaced',
     );
+    await expect(page.getByLabel('Title')).toHaveValue(OLD_SAVE_TITLE);
     await expect(page.getByTestId('session-title')).toHaveText(TMUX_NAME);
     await expect(row.getByTestId('session-item-title')).toHaveText(TMUX_NAME);
+    await page.getByTestId('session-metadata-cancel').click();
     await expect(dialog).not.toContainText(OLD_SAVE_TITLE);
     await expect(dialog).toContainText('no saved details yet');
   });
@@ -225,14 +270,16 @@ test.describe('Web', () => {
     // the replacement's still-pending read.
     await page.evaluate(() => window.fixtureSessionMetadata?.releaseSave());
     await expect(page.getByTestId('session-metadata-notice')).toContainText(
-      'Session ID are unchanged',
+      'This Session was replaced',
     );
+    await expect(page.getByLabel('Title')).toHaveValue(OLD_SAVE_TITLE);
     await expect(page.getByTestId('session-title')).toHaveText(TMUX_NAME);
     await expect(row.getByTestId('session-item-title')).toHaveText(TMUX_NAME);
-    await expect(page.getByTestId('session-metadata-loading')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.fixtureSessionMetadata?.heldRead())).toBe(true);
 
     // Releasing the replacement's read publishes its own empty context.
     await page.evaluate(() => window.fixtureSessionMetadata?.releaseRead());
+    await page.getByTestId('session-metadata-cancel').click();
     await expect(page.getByTestId('session-metadata-loading')).toHaveCount(0);
     await expect(page.getByTestId('session-metadata-description-empty')).toContainText(
       'no saved details yet',
