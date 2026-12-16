@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BestNathan/nession/blob/scheduler/schema/schedule.schema.json",
+  "title": "Nession Independent Schedule Configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "name", "description", "enabled", "schedule", "target"],
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,46}$",
+      "description": "Stable lowercase ASCII kebab-case task ID; must equal file basename without .yaml."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "enabled": {
+      "type": "boolean"
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cron", "timezone"],
+      "properties": {
+        "cron": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 128,
+          "description": "5-field UTC cron expression compiled losslessly to AWS 6-field cron."
+        },
+        "timezone": {
+          "type": "string",
+          "const": "UTC"
+        }
+      }
+    },
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "workflow", "ref"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "workflow_dispatch"
+            },
+            "workflow": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]*\\.yml$"
+            },
+            "ref": {
+              "type": "string",
+              "const": "main"
+            },
+            "inputs": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "workflow", "event_type"],
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "repository_dispatch"
+            },
+            "workflow": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]*\\.yml$"
+            },
+            "event_type": {
+              "type": "string",
+              "pattern": "^nession-[a-z0-9][a-z0-9-]{1,80}$"
+            }
+          }
+        }
+      ]
+    },
+    "delivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_event_age_seconds": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600
+        },
+        "max_retry_attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        }
+      }
+    }
+  }
+}

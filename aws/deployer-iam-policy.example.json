@@ -1,0 +1,140 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InspectCallerIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageNessionSchedulerRuntimeRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:ListRoleTags",
+        "iam:TagRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:GetRolePolicy",
+        "iam:DeleteRolePolicy",
+        "iam:DeleteRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::REPLACE_WITH_12_DIGIT_ACCOUNT_ID:role/nession-scheduler-lambda-role",
+        "arn:aws:iam::REPLACE_WITH_12_DIGIT_ACCOUNT_ID:role/nession-scheduler-invoke-role"
+      ]
+    },
+    {
+      "Sid": "PassOnlyNessionSchedulerRuntimeRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Resource": [
+        "arn:aws:iam::REPLACE_WITH_12_DIGIT_ACCOUNT_ID:role/nession-scheduler-lambda-role",
+        "arn:aws:iam::REPLACE_WITH_12_DIGIT_ACCOUNT_ID:role/nession-scheduler-invoke-role"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": [
+            "lambda.amazonaws.com",
+            "scheduler.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ManageNessionDispatcherLambda",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:ListTags",
+        "lambda:TagResource",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:PutFunctionEventInvokeConfig",
+        "lambda:GetFunctionEventInvokeConfig",
+        "lambda:DeleteFunction"
+      ],
+      "Resource": "arn:aws:lambda:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:function:nession-github-dispatcher"
+    },
+    {
+      "Sid": "ManageNessionScheduleGroup",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateScheduleGroup",
+        "scheduler:GetScheduleGroup",
+        "scheduler:ListTagsForResource",
+        "scheduler:TagResource",
+        "scheduler:DeleteScheduleGroup"
+      ],
+      "Resource": "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule-group/nession-scheduler"
+    },
+    {
+      "Sid": "ManageNessionOwnedSchedules",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:GetSchedule",
+        "scheduler:UpdateSchedule",
+        "scheduler:DeleteSchedule",
+        "scheduler:ListSchedules"
+      ],
+      "Resource": [
+        "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule/nession-scheduler/nession-*",
+        "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule-group/nession-scheduler"
+      ]
+    },
+    {
+      "Sid": "ManageNessionSchedulerFailureQueues",
+      "Effect": "Allow",
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:GetQueueUrl",
+        "sqs:GetQueueAttributes",
+        "sqs:SetQueueAttributes",
+        "sqs:ListQueueTags",
+        "sqs:TagQueue",
+        "sqs:DeleteQueue"
+      ],
+      "Resource": [
+        "arn:aws:sqs:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:nession-scheduler-dlq",
+        "arn:aws:sqs:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:nession-dispatcher-failure-dlq"
+      ]
+    },
+    {
+      "Sid": "ManageNessionScopedGitHubSSMParameters",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:PutParameter",
+        "ssm:AddTagsToResource",
+        "ssm:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:ssm:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:parameter/nession/scheduler/github-workflow-dispatch-token",
+        "arn:aws:ssm:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:parameter/nession/scheduler/github-repository-dispatch-token"
+      ]
+    },
+    {
+      "Sid": "ManageNessionDispatcherLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:DescribeLogGroups",
+        "logs:PutRetentionPolicy",
+        "logs:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:logs:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:log-group:/aws/lambda/nession-github-dispatcher",
+        "arn:aws:logs:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:log-group:/aws/lambda/nession-github-dispatcher:*"
+      ]
+    }
+  ]
+}

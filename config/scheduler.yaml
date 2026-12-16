@@ -1,0 +1,25 @@
+version: 1
+repository: BestNathan/nession
+default_ref: main
+state: not_deployed
+revision: 0
+maintenance_lock: false
+environment: scheduler-aws
+aws:
+  account_id: ""
+  region: ""
+  schedule_group: nession-scheduler
+  name_prefix: nession-
+  dispatcher_function: nession-github-dispatcher
+  lambda_role: nession-scheduler-lambda-role
+  scheduler_role: nession-scheduler-invoke-role
+  scheduler_dlq: nession-scheduler-dlq
+  lambda_dlq: nession-dispatcher-failure-dlq
+  log_retention_days: 30
+delivery_defaults:
+  max_event_age_seconds: 600
+  max_retry_attempts: 2
+  max_clock_skew_seconds: 60
+ssm_parameters:
+  workflow_dispatch: /nession/scheduler/github-workflow-dispatch-token
+  repository_dispatch: /nession/scheduler/github-repository-dispatch-token

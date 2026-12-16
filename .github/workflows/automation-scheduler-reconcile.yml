@@ -1,0 +1,163 @@
+name: Automation / Scheduler Reconcile
+
+# Orphan-branch-only deployment workflow. Never depends on workflow_dispatch
+# registration or default-branch discovery, and never pushes to main.
+on:
+  push:
+    branches:
+      - scheduler
+    paths:
+      - 'config/**'
+      - 'schedules/**'
+      - 'schema/**'
+      - 'aws/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/automation-scheduler-reconcile.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nession-scheduler-reconcile
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/scheduler'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      need_aws: ${{ steps.gate.outputs.need_aws }}
+      aws_region: ${{ steps.gate.outputs.aws_region }}
+      main_sha: ${{ steps.main_ref.outputs.sha }}
+      snapshot_digest: ${{ steps.gate.outputs.snapshot_digest }}
+    steps:
+      - name: Checkout exact scheduler SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout default main read-only for target contract validation
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          path: main-ref
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record validated main SHA
+        id: main_ref
+        run: |
+          set -euo pipefail
+          echo "sha=$(git -C main-ref rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@42375524e23c412d93a67b42151822fe55642d37 # v5.4.0
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML for strict validation
+        run: python3 -m pip install --no-cache-dir "PyYAML>=6.0,<7"
+
+      - name: Run deterministic scheduler unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Validate scheduler config, cron compilation, and main targets
+        id: gate
+        run: |
+          set -euo pipefail
+          python3 scripts/validate.py --main-workflows main-ref/.github/workflows > "$RUNNER_TEMP/validation.json"
+          cat "$RUNNER_TEMP/validation.json"
+          python3 - "$RUNNER_TEMP/validation.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          import yaml
+          val = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          cfg = yaml.safe_load(Path("config/scheduler.yaml").read_text(encoding="utf-8"))
+          need_aws = "false" if val["global_state"] == "not_deployed" else "true"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"need_aws={need_aws}\n")
+              fh.write(f"aws_region={cfg['aws']['region']}\n")
+              fh.write(f"snapshot_digest={val['snapshot_digest']}\n")
+          PY
+
+  reconcile:
+    needs: validate
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/scheduler' &&
+      needs.validate.outputs.need_aws == 'true'
+    environment: scheduler-aws
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout exact scheduler SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout validated main SHA read-only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.validate.outputs.main_sha }}
+          path: main-ref
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@42375524e23c412d93a67b42151822fe55642d37 # v5.4.0
+        with:
+          python-version: '3.12'
+
+      - name: Install deployment dependencies
+        run: python3 -m pip install --no-cache-dir "PyYAML>=6.0,<7" "boto3>=1.35,<2"
+
+      - name: Configure AWS credentials (OIDC preferred)
+        if: vars.NESSION_AWS_DEPLOY_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          aws-region: ${{ needs.validate.outputs.aws_region }}
+          role-to-assume: ${{ vars.NESSION_AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: nession-scheduler-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Configure AWS credentials (scoped environment AK/SK fallback)
+        if: vars.NESSION_AWS_DEPLOY_ROLE_ARN == ''
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          aws-region: ${{ needs.validate.outputs.aws_region }}
+          aws-access-key-id: ${{ secrets.NESSION_AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.NESSION_AWS_SECRET_ACCESS_KEY }}
+          mask-aws-account-id: true
+
+      - name: Reconcile full scheduler state and write redacted receipt
+        env:
+          NESSION_GITHUB_WORKFLOW_DISPATCH_TOKEN: ${{ secrets.NESSION_GITHUB_WORKFLOW_DISPATCH_TOKEN }}
+          NESSION_GITHUB_REPOSITORY_DISPATCH_TOKEN: ${{ secrets.NESSION_GITHUB_REPOSITORY_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/reconcile.py reconcile \
+            --main-workflows main-ref/.github/workflows \
+            --scheduler-sha "${GITHUB_SHA}" \
+            --main-sha "${{ needs.validate.outputs.main_sha }}" \
+            > "$RUNNER_TEMP/scheduler-reconcile-receipt.json"
+          cat "$RUNNER_TEMP/scheduler-reconcile-receipt.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload redacted reconciliation receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scheduler-reconcile-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scheduler-reconcile-receipt.json
+          if-no-files-found: ignore
+          retention-days: 30
