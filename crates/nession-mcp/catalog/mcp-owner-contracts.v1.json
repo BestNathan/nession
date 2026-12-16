@@ -1506,99 +1506,25 @@
       "retired_tools": [],
       "tools": [
         {
-          "description": "List registered Coding Agent providers and their current capabilities.",
+          "description": "List registered Coding Agent providers by ID and display name.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
               "agent_id": {
                 "type": "string"
-              },
-              "session": {
-                "type": "string"
               }
             },
             "required": [
-              "agent_id",
-              "session"
+              "agent_id"
             ],
             "type": "object"
           },
           "name": "nession_coding_agent_list_providers",
           "output_schema": {
             "$defs": {
-              "Availability": {
-                "enum": [
-                  "available",
-                  "unavailable",
-                  "unknown"
-                ],
-                "type": "string"
-              },
-              "CapabilityMode": {
-                "enum": [
-                  "native",
-                  "terminal_emulated",
-                  "unsupported"
-                ],
-                "type": "string"
-              },
-              "Operation": {
-                "enum": [
-                  "providers",
-                  "status",
-                  "enter",
-                  "submit",
-                  "cancel",
-                  "exit",
-                  "conversations",
-                  "messages"
-                ],
-                "type": "string"
-              },
-              "ProviderCapability": {
-                "additionalProperties": false,
-                "properties": {
-                  "availability": {
-                    "$ref": "#/$defs/Availability"
-                  },
-                  "mode": {
-                    "$ref": "#/$defs/CapabilityMode"
-                  },
-                  "operation": {
-                    "$ref": "#/$defs/Operation"
-                  },
-                  "reason": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "required": [
-                  "operation",
-                  "mode",
-                  "availability"
-                ],
-                "type": "object"
-              },
               "ProviderDescriptor": {
                 "additionalProperties": false,
                 "properties": {
-                  "availability": {
-                    "$ref": "#/$defs/Availability"
-                  },
-                  "capabilities": {
-                    "items": {
-                      "$ref": "#/$defs/ProviderCapability"
-                    },
-                    "type": "array"
-                  },
-                  "detected_version": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
                   "display_name": {
                     "type": "string"
                   },
@@ -1608,9 +1534,7 @@
                 },
                 "required": [
                   "provider_id",
-                  "display_name",
-                  "availability",
-                  "capabilities"
+                  "display_name"
                 ],
                 "type": "object"
               }
@@ -2665,7 +2589,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Page through recent conversations in an authorized storage scope.",
+          "description": "Page through recent conversations in authorized storage, optionally selected by Session or scope ID.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -2696,14 +2620,22 @@
               "provider_id": {
                 "type": "string"
               },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "storage_scope_id": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
               "agent_id",
-              "provider_id",
-              "storage_scope_id"
+              "provider_id"
             ],
             "type": "object"
           },
@@ -2888,90 +2820,15 @@
                   "storage_scope_id"
                 ],
                 "type": "object"
-              },
-              "MessageTarget": {
-                "oneOf": [
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "conversation_ref": {
-                        "$ref": "#/$defs/ConversationRef"
-                      },
-                      "target_kind": {
-                        "const": "conversation",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "target_kind",
-                      "conversation_ref"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "runtime_ref": {
-                        "$ref": "#/$defs/RuntimeRef"
-                      },
-                      "target_kind": {
-                        "const": "runtime",
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "target_kind",
-                      "runtime_ref"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
-              "RuntimeRef": {
-                "additionalProperties": false,
-                "properties": {
-                  "provider_id": {
-                    "type": "string"
-                  },
-                  "runtime_instance_id": {
-                    "type": "string"
-                  },
-                  "session_instance_id": {
-                    "type": "string"
-                  },
-                  "target": {
-                    "$ref": "#/$defs/SessionRef"
-                  }
-                },
-                "required": [
-                  "target",
-                  "session_instance_id",
-                  "runtime_instance_id",
-                  "provider_id"
-                ],
-                "type": "object"
-              },
-              "SessionRef": {
-                "additionalProperties": false,
-                "properties": {
-                  "agent_id": {
-                    "type": "string"
-                  },
-                  "session": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "agent_id",
-                  "session"
-                ],
-                "type": "object"
               }
             },
             "additionalProperties": false,
             "properties": {
               "agent_id": {
                 "type": "string"
+              },
+              "conversation_ref": {
+                "$ref": "#/$defs/ConversationRef"
               },
               "cursor": {
                 "type": [
@@ -2987,14 +2844,11 @@
                   "integer",
                   "null"
                 ]
-              },
-              "target": {
-                "$ref": "#/$defs/MessageTarget"
               }
             },
             "required": [
               "agent_id",
-              "target"
+              "conversation_ref"
             ],
             "type": "object"
           },

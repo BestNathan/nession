@@ -6,7 +6,7 @@ use std::{
 use axum::{body::Bytes, extract::State, http::header, routing::post, Router};
 use nession_coding_agent::{
     Binding, CancelOutcome, Discovery, Endpoint, EnterMode, EnterOutcome, ExitOutcome,
-    GuardedRuntime, MessageBlock, MessageTarget, RuntimeActivity, SessionRef, SubmitOutcome,
+    GuardedRuntime, MessageBlock, RuntimeActivity, SessionRef, SubmitOutcome,
 };
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::Notify};
@@ -14,8 +14,8 @@ use tokio::{net::TcpListener, sync::Notify};
 use super::*;
 use crate::{coding_agent::CodingAgentEndpoint, execution::mutation_scheduler, tmux::cmd::TmuxCmd};
 use nession_coding_agent::protocol::{
-    cancel::v1::CancelArguments, conversations::v1::ConversationsArguments,
-    messages::v1::MessagesArguments, providers::v1::ProvidersArguments,
+    cancel::v1::CancelArguments, conversations::v2::ConversationsArguments,
+    messages::v2::MessagesArguments, providers::v2::ProvidersArguments,
     status::v1::StatusArguments, submit::v1::SubmitArguments,
 };
 
@@ -188,37 +188,33 @@ wire_api = "responses"
         tmux: tmux.clone(),
         binary: Some(binary),
     });
-    let provider = Arc::new(CodexProvider::new(host, true));
+    let provider = Arc::new(CodexProvider::new(host));
     let endpoint = CodingAgentEndpoint::new(
         &target.agent_id,
         tmux.clone(),
         mutation_scheduler(),
         [provider.clone() as Arc<dyn Provider>],
+        Arc::new(crate::coding_agent::NoPersistentHistory),
     )
     .unwrap();
     let providers = endpoint
         .providers(ProvidersArguments {
             agent_id: target.agent_id.clone(),
-            session: target.session.clone(),
         })
         .await
         .unwrap();
     assert_eq!(providers.len(), 1);
     assert_eq!(providers[0].provider_id, "codex");
-    assert_eq!(
-        providers[0].detected_version.as_deref(),
-        Some(nession_codex::VERSION)
-    );
     let status_args = |provider_id: &str| StatusArguments {
         agent_id: target.agent_id.clone(),
         session: target.session.clone(),
         provider_id: Some(provider_id.into()),
     };
     let discovered = endpoint.status(status_args("codex")).await.unwrap();
-    assert!(matches!(discovered.as_slice(), [status] if status.discovery == Discovery::Absent));
+    assert!(matches!(discovered.as_slice(), [status] if status.discovery == Discovery::Unknown));
     assert!(matches!(
         endpoint.status(status_args("unknown-provider")).await,
-        Err(Refusal::Unsupported)
+        Err(Refusal::NotFound)
     ));
     let mut enter = EnterTarget {
         session: target.clone(),
@@ -399,35 +395,35 @@ wire_api = "responses"
         && pane.window_active
         && pane.pane_active
         && !pane.window_name.starts_with("nession-codex")));
-    let inactive = endpoint
-        .conversations(ConversationsArguments {
-            agent_id: target.agent_id.clone(),
-            provider_id: "codex".into(),
-            storage_scope_id: conversation.scope.storage_scope_id.clone(),
-            cwd: None,
-            cursor: None,
-            limit: Some(1),
-        })
-        .await
-        .unwrap();
+    // The older runtime-bound Thread is still readable by the adapter.
+    // It cannot pass as an Agent-authorized persistent namespace.
+    let inactive = provider.conversations(&conversation.scope).await.unwrap();
     assert!(matches!(inactive.items.as_slice(), [item] if item.conversation_ref == conversation));
-    let message_args = |cursor| MessagesArguments {
-        agent_id: target.agent_id.clone(),
-        target: MessageTarget::Conversation {
-            conversation_ref: conversation.clone(),
-        },
-        cursor,
-        limit: Some(1),
-    };
-    let first = endpoint.messages(message_args(None)).await.unwrap();
-    assert_eq!(first.conversation.conversation_ref, conversation);
-    let cursor = first
-        .next_cursor
-        .expect("inactive history has a continuation");
-    let second = endpoint.messages(message_args(Some(cursor))).await.unwrap();
-    assert_eq!(first.items.len(), 1);
-    assert_eq!(second.items.len(), 1);
-    assert_ne!(first.items[0].message_id, second.items[0].message_id);
+    assert_eq!(
+        endpoint
+            .conversations(ConversationsArguments {
+                agent_id: target.agent_id.clone(),
+                provider_id: "codex".into(),
+                session: None,
+                storage_scope_id: Some(conversation.scope.storage_scope_id.clone()),
+                cwd: None,
+                cursor: None,
+                limit: Some(1),
+            })
+            .await,
+        Err(Refusal::Unsupported),
+    );
+    assert_eq!(
+        endpoint
+            .messages(MessagesArguments {
+                agent_id: target.agent_id.clone(),
+                conversation_ref: conversation.clone(),
+                cursor: None,
+                limit: Some(1),
+            })
+            .await,
+        Err(Refusal::Unsupported),
+    );
     enter.mode = EnterMode::Resume {
         conversation_ref: conversation.clone(),
     };

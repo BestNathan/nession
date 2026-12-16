@@ -1,5 +1,3 @@
-use std::{path::Path, time::Duration};
-
 use chrono::{DateTime, Utc};
 use nession_coding_agent::{
     Activity, ConversationRef, ConversationSummary, MessageBlock, MessageKind, MessageRecord,
@@ -121,21 +119,4 @@ pub(crate) fn message(turn: &Turn, item: &Value) -> Option<MessageRecord> {
         native_turn_ref: Some(turn.id.clone()),
         native_item_ref: Some(id.into()),
     })
-}
-
-pub async fn verifies_version(binary: &Path) -> bool {
-    let result = tokio::time::timeout(
-        Duration::from_secs(2),
-        tokio::process::Command::new(binary)
-            .arg("--version")
-            .env_clear()
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await;
-    let Ok(Ok(output)) = result else { return false };
-    output.status.success()
-        && std::str::from_utf8(&output.stdout).is_ok_and(|version| {
-            version.trim() == format!("codex-cli {}", crate::provider::VERSION)
-        })
 }

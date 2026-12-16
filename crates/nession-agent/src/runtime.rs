@@ -503,8 +503,9 @@ pub async fn run(
     };
 
     #[cfg(unix)]
-    let coding_agent_providers =
-        vec![crate::codex_session_host::provider(Arc::clone(&tmux_for_client)).await];
+    let coding_agent_providers = vec![crate::codex_session_host::provider(Arc::clone(
+        &tmux_for_client,
+    ))];
     #[cfg(not(unix))]
     let coding_agent_providers = Vec::new();
     let coding_agent = Arc::new(crate::coding_agent::CodingAgentEndpoint::new(
@@ -512,6 +513,7 @@ pub async fn run(
         Arc::clone(&tmux_for_client),
         Arc::clone(&mutation_lane),
         coding_agent_providers,
+        Arc::new(crate::coding_agent::NoPersistentHistory),
     )?);
     let mut agent_server = AgentServer::new(
         &config.listen_address,

@@ -4869,10 +4869,13 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
 
     use nession_agent::coding_agent::{CodingAgentEndpoint, CodingAgentExtension};
     use nession_coding_agent::{
-        protocol::submit::v1::WIRE as SUBMIT_WIRE, tools::CodingAgentTools, Binding, Discovery,
-        Freshness, GuardedRuntime, ObservationSource, ProcessPresence, Provider, Refusal,
-        RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef, TerminalAdapter,
-        TerminalInput,
+        protocol::{conversations::v2::WIRE as HISTORY_WIRE, submit::v1::WIRE as SUBMIT_WIRE},
+        tools::CodingAgentTools,
+        Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterOutcome,
+        EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistoryScopeResolver,
+        HistorySelector, HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence,
+        Provider, Refusal, RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef,
+        SubmitOutcome, TerminalAdapter, TerminalInput,
     };
     use nession_protocol::contracts::session::v1::{
         SessionInputAction, SessionInputDelivery, SessionInputKey,
@@ -4926,38 +4929,106 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
         }
     }
 
+    fn inactive_conversation(scope: &HistoryScope) -> nession_coding_agent::ConversationSummary {
+        nession_coding_agent::ConversationSummary {
+            conversation_ref: ConversationRef {
+                scope: scope.clone(),
+                provider_conversation_id: "archived-thread".into(),
+            },
+            title: Some("Archived conversation".into()),
+            cwd: None,
+            created_at: None,
+            last_activity_at: None,
+            last_message_preview: None,
+            activity: nession_coding_agent::Activity::Inactive,
+        }
+    }
+
     struct ScopedHistory;
     #[async_trait::async_trait]
     impl Provider for ScopedHistory {
         fn descriptor(&self) -> nession_coding_agent::ProviderDescriptor {
-            use nession_coding_agent::{
-                Availability, CapabilityMode, Operation, ProviderCapability,
-            };
             nession_coding_agent::ProviderDescriptor {
                 provider_id: "scoped-history".into(),
                 display_name: "Scoped history fixture".into(),
-                detected_version: None,
-                availability: Availability::Available,
-                capabilities: vec![ProviderCapability {
-                    operation: Operation::Conversations,
-                    mode: CapabilityMode::Native,
-                    availability: Availability::Available,
-                    reason: None,
-                }],
             }
         }
 
-        async fn conversations(
-            &self,
-            scope: &nession_coding_agent::HistoryScope,
-        ) -> Result<nession_coding_agent::HistorySnapshot, Refusal> {
-            if scope.storage_scope_id != "fixture-allowed" {
-                return Err(Refusal::Forbidden);
-            }
+        async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
             Ok(nession_coding_agent::HistorySnapshot {
                 generation: "fixture".into(),
                 completeness: nession_coding_agent::Completeness::Complete,
-                items: vec![],
+                items: vec![inactive_conversation(scope)],
+            })
+        }
+
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn messages(&self, target: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            let conversation = inactive_conversation(&target.scope);
+            if conversation.conversation_ref != *target {
+                return Err(Refusal::NotFound);
+            }
+            Ok(MessageSnapshot {
+                generation: "fixture".into(),
+                conversation,
+                items: vec![nession_coding_agent::MessageRecord {
+                    message_id: "archived-turn:item".into(),
+                    kind: nession_coding_agent::MessageKind::Unknown,
+                    created_at: None,
+                    blocks: vec![nession_coding_agent::MessageBlock::Unknown {
+                        native_kind: "fixture".into(),
+                    }],
+                    native_turn_ref: Some("archived-turn".into()),
+                    native_item_ref: Some("item".into()),
+                }],
+                completeness: nession_coding_agent::Completeness::Partial,
+            })
+        }
+    }
+
+    struct FixtureScopes;
+
+    #[async_trait::async_trait]
+    impl HistoryScopeResolver for FixtureScopes {
+        async fn resolve(
+            &self,
+            agent_id: &str,
+            provider_id: &str,
+            selector: HistorySelector<'_>,
+        ) -> Result<HistoryScope, Refusal> {
+            let storage_scope_id = match (provider_id, selector) {
+                (
+                    "scoped-history",
+                    HistorySelector::Default | HistorySelector::Explicit("fixture-allowed"),
+                ) => "fixture-allowed",
+                ("generic-terminal", HistorySelector::Explicit("fixture")) => "fixture",
+                _ => return Err(Refusal::Forbidden),
+            };
+            Ok(HistoryScope {
+                agent_id: agent_id.into(),
+                provider_id: provider_id.into(),
+                storage_scope_id: storage_scope_id.into(),
             })
         }
     }
@@ -5002,6 +5073,7 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
                 Arc::new(provider) as Arc<dyn Provider>,
                 Arc::new(ScopedHistory),
             ],
+            Arc::new(FixtureScopes),
         )
         .expect("common endpoint"),
     );
@@ -5116,6 +5188,123 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
         expected
     );
 
+    let history = json!({"agent_id": AGENT_ID, "provider_id": "scoped-history"});
+    let mut history_wire = history.clone();
+    history_wire["contract_version"] = json!(2);
+    let mut stale_wire = wire.clone();
+    stale_wire["expected_session_instance_id"] = json!("superseded");
+    let unsupported = json!({"agent_id": AGENT_ID, "provider_id": "generic-terminal", "storage_scope_id": "fixture"});
+    let mut unsupported_wire = unsupported.clone();
+    unsupported_wire["contract_version"] = json!(2);
+
+    let expected_history = websocket_call(
+        agent_addr,
+        "client.auth",
+        AGENT_TOKEN,
+        HISTORY_WIRE,
+        history_wire.clone(),
+    )
+    .await;
+    assert_eq!(expected_history["contract_version"], 2);
+    assert_eq!(
+        expected_history["result"]["items"][0]["activity"],
+        "inactive"
+    );
+    assert_eq!(expected_history["result"]["completeness"], "complete");
+    assert_eq!(
+        server_call(server_addr, HISTORY_WIRE, history_wire).await,
+        expected_history
+    );
+    let conversation = expected_history["result"]["items"][0]["conversation_ref"].clone();
+    let messages = json!({"agent_id": AGENT_ID, "conversation_ref": conversation});
+    let mut messages_wire = messages.clone();
+    messages_wire["contract_version"] = json!(2);
+    let messages_unit = nession_coding_agent::protocol::messages::v2::WIRE;
+    let expected_messages = websocket_call(
+        agent_addr,
+        "client.auth",
+        AGENT_TOKEN,
+        messages_unit,
+        messages_wire.clone(),
+    )
+    .await;
+    assert_eq!(expected_messages["result"]["completeness"], "partial");
+    assert_eq!(
+        expected_messages["result"]["items"][0]["native_item_ref"],
+        "item"
+    );
+    assert_eq!(
+        server_call(server_addr, messages_unit, messages_wire).await,
+        expected_messages
+    );
+
+    for (unit, payload, reason) in [
+        (SUBMIT_WIRE, stale_wire, "conflict"),
+        (HISTORY_WIRE, unsupported_wire, "unsupported"),
+    ] {
+        assert_eq!(
+            websocket_call(
+                agent_addr,
+                "client.auth",
+                AGENT_TOKEN,
+                unit,
+                payload.clone()
+            )
+            .await["error"],
+            reason,
+        );
+        assert_eq!(
+            server_call(server_addr, unit, payload).await["error"],
+            reason
+        );
+    }
+    let old_registry_unit = nession_coding_agent::protocol::providers::v1::WIRE;
+    let old_registry = server_call(
+        server_addr,
+        old_registry_unit,
+        json!({
+            "agent_id": AGENT_ID, "session": name, "contract_version": 1,
+        }),
+    )
+    .await;
+    assert_eq!(old_registry["result"][0]["availability"], "unknown");
+    assert_eq!(old_registry["result"][0]["capabilities"], json!([]));
+    let registry = server_call(
+        server_addr,
+        old_registry_unit,
+        json!({
+            "agent_id": AGENT_ID, "contract_version": 2,
+        }),
+    )
+    .await;
+    assert_eq!(
+        registry["result"][0],
+        json!({
+            "provider_id": "generic-terminal", "display_name": "Generic terminal",
+        })
+    );
+    let old_history = server_call(
+        server_addr,
+        HISTORY_WIRE,
+        json!({
+            "agent_id": AGENT_ID, "provider_id": "scoped-history",
+            "storage_scope_id": "fixture-allowed", "contract_version": 1,
+        }),
+    )
+    .await;
+    assert_eq!(old_history["contract_version"], 1);
+    assert_eq!(old_history["result"], expected_history["result"]);
+    let obsolete = server_call(
+        server_addr,
+        messages_unit,
+        json!({
+            "agent_id": AGENT_ID, "contract_version": 1,
+            "target": {"target_kind": "runtime", "runtime_ref": input.target },
+        }),
+    )
+    .await;
+    assert_eq!(obsolete["error"], "unsupported");
+
     for (addr, token) in [
         (agent_addr, AGENT_TOKEN),
         (server_addr, SERVER_TOKEN),
@@ -5140,20 +5329,42 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
         stale["expected_session_instance_id"] = json!("superseded");
         let receipt = call_tool(addr, token, &session, "nession_coding_agent_submit", stale).await;
         assert_eq!(receipt["isError"], true, "{receipt}");
+        assert_eq!(text_of(&receipt)["error"]["reason"], "conflict");
 
         let unsupported = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
             json!({"agent_id": AGENT_ID, "provider_id": "generic-terminal", "storage_scope_id": "fixture"})).await;
         assert_eq!(unsupported["isError"], true, "{unsupported}");
+        assert_eq!(text_of(&unsupported)["error"]["reason"], "unsupported");
 
         let denied = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
             json!({"agent_id": AGENT_ID, "provider_id": "scoped-history", "storage_scope_id": "foreign"})).await;
         assert_eq!(denied["isError"], true, "{denied}");
-        let allowed = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
-            json!({"agent_id": AGENT_ID, "provider_id": "scoped-history", "storage_scope_id": "fixture-allowed"})).await;
+        assert_eq!(text_of(&denied)["error"]["reason"], "forbidden");
+        let allowed = call_tool(
+            addr,
+            token,
+            &session,
+            "nession_coding_agent_list_conversations",
+            history.clone(),
+        )
+        .await;
         assert_eq!(allowed["isError"], false, "{allowed}");
         assert_eq!(
-            allowed["structuredContent"]["result"]["completeness"],
-            "complete"
+            allowed["structuredContent"],
+            json!({"result": expected_history["result"]}),
+        );
+        let archived = call_tool(
+            addr,
+            token,
+            &session,
+            "nession_coding_agent_get_conversation",
+            messages.clone(),
+        )
+        .await;
+        assert_eq!(archived["isError"], false, "{archived}");
+        assert_eq!(
+            archived["structuredContent"],
+            json!({"result": expected_messages["result"]}),
         );
     }
 

@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 use crate::{
     history,
     replay::{Admission, Receipts},
-    Availability, Binding, CancelOutcome, CancelTarget, CapabilityMode, Discovery, EnterMode,
-    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery,
-    MessagePage, MessageQuery, MessageTarget, Operation, ProcessPresence, Provider,
+    Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
+    ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
+    HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
     ProviderDescriptor, Refusal, RuntimeActivity, RuntimeObservation, SessionRef, SubmitOutcome,
 };
 
@@ -22,7 +22,8 @@ pub struct MutationAuthority<'a> {
 
 pub struct CodingAgentService {
     agent_id: String,
-    providers: BTreeMap<String, Arc<dyn Provider>>,
+    providers: BTreeMap<String, (ProviderDescriptor, Arc<dyn Provider>)>,
+    history_scopes: Arc<dyn HistoryScopeResolver>,
     enters: Receipts<EnterOutcome>,
     submits: Receipts<SubmitOutcome>,
     cancels: Receipts<CancelOutcome>,
@@ -33,6 +34,7 @@ impl CodingAgentService {
     pub fn new(
         agent_id: impl Into<String>,
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
+        history_scopes: Arc<dyn HistoryScopeResolver>,
     ) -> Result<Self, Refusal> {
         let agent_id = agent_id.into();
         if agent_id.is_empty() {
@@ -40,17 +42,21 @@ impl CodingAgentService {
         }
         let mut registry = BTreeMap::new();
         for provider in providers {
-            let id = provider.descriptor().provider_id;
-            if id.is_empty() {
+            let descriptor = provider.descriptor();
+            if descriptor.provider_id.is_empty() || descriptor.display_name.is_empty() {
                 return Err(Refusal::InvalidArgument);
             }
-            if registry.insert(id, provider).is_some() {
+            if registry
+                .insert(descriptor.provider_id.clone(), (descriptor, provider))
+                .is_some()
+            {
                 return Err(Refusal::Conflict);
             }
         }
         Ok(Self {
             agent_id,
             providers: registry,
+            history_scopes,
             enters: Receipts::default(),
             submits: Receipts::default(),
             cancels: Receipts::default(),
@@ -73,32 +79,57 @@ impl CodingAgentService {
         Ok(())
     }
 
-    pub fn providers(&self, target: &SessionRef) -> Result<Vec<ProviderDescriptor>, Refusal> {
-        self.authorize_session(target)?;
+    pub fn providers(&self, agent_id: &str) -> Result<Vec<ProviderDescriptor>, Refusal> {
+        self.authorize_owner(agent_id)?;
         Ok(self
             .providers
             .values()
-            .map(|provider| provider.descriptor())
+            .map(|(descriptor, _)| descriptor.clone())
             .collect())
     }
 
-    fn provider(&self, id: &str, operation: Operation) -> Result<&dyn Provider, Refusal> {
-        let provider = self.providers.get(id).ok_or(Refusal::Unsupported)?;
-        let descriptor = provider.descriptor();
-        let capability = descriptor
-            .capabilities
-            .iter()
-            .find(|capability| capability.operation == operation)
-            .ok_or(Refusal::Unsupported)?;
-        if capability.mode == CapabilityMode::Unsupported {
-            return Err(Refusal::Unsupported);
+    fn provider(&self, id: &str) -> Result<&dyn Provider, Refusal> {
+        self.providers
+            .get(id)
+            .map(|(_, provider)| provider.as_ref())
+            .ok_or(Refusal::NotFound)
+    }
+
+    pub async fn resolve_history_scope(
+        &self,
+        agent_id: &str,
+        provider_id: &str,
+        selector: HistorySelector<'_>,
+    ) -> Result<HistoryScope, Refusal> {
+        self.authorize_owner(agent_id)?;
+        self.provider(provider_id)?;
+        match selector {
+            HistorySelector::Session(session) => self.authorize_session(session)?,
+            HistorySelector::Explicit("") => return Err(Refusal::InvalidArgument),
+            _ => {}
         }
-        if descriptor.availability != Availability::Available
-            || capability.availability != Availability::Available
+        let scope = self
+            .history_scopes
+            .resolve(agent_id, provider_id, selector)
+            .await?;
+        if scope.agent_id != agent_id
+            || scope.provider_id != provider_id
+            || scope.storage_scope_id.is_empty()
+            || matches!(selector, HistorySelector::Explicit(id) if scope.storage_scope_id != id)
         {
-            return Err(Refusal::Unavailable);
+            return Err(Refusal::BackendError);
         }
-        Ok(provider.as_ref())
+        Ok(scope)
+    }
+
+    async fn authorize_scope(&self, scope: &HistoryScope) -> Result<(), Refusal> {
+        self.resolve_history_scope(
+            &scope.agent_id,
+            &scope.provider_id,
+            HistorySelector::Explicit(&scope.storage_scope_id),
+        )
+        .await?;
+        Ok(())
     }
 
     pub async fn status(
@@ -108,61 +139,36 @@ impl CodingAgentService {
     ) -> Result<Vec<(String, Discovery)>, Refusal> {
         self.authorize_session(target)?;
         if let Some(id) = filter {
-            let result = self.provider(id, Operation::Status)?.status(target).await?;
+            let result = self.provider(id)?.status(target).await?;
             return Ok(vec![(id.into(), result)]);
         }
 
         let mut observations = Vec::new();
-        for id in self.providers.keys() {
-            match self.provider(id, Operation::Status) {
-                Ok(provider) => observations.push((id.clone(), provider.status(target).await?)),
-                Err(Refusal::Unsupported) => {}
-                Err(Refusal::Unavailable) => observations.push((id.clone(), Discovery::Unknown)),
-                Err(error) => return Err(error),
-            }
+        for (id, (_, provider)) in &self.providers {
+            let result = provider.status(target).await.unwrap_or(Discovery::Unknown);
+            observations.push((id.clone(), result));
         }
         Ok(observations)
     }
 
     pub async fn conversations(&self, query: &HistoryQuery) -> Result<HistoryPage, Refusal> {
-        self.authorize_owner(&query.scope.agent_id)?;
+        self.authorize_scope(&query.scope).await?;
         history::validate_limit(query.limit, 20)?;
-        let provider = self.provider(&query.scope.provider_id, Operation::Conversations)?;
+        let provider = self.provider(&query.scope.provider_id)?;
         let snapshot = provider.conversations(&query.scope).await?;
         history::page(query, snapshot)
     }
 
     pub async fn messages(&self, query: &MessageQuery) -> Result<MessagePage, Refusal> {
         let limit = history::validate_limit(query.limit, 50)?;
-        let conversation = match &query.target {
-            MessageTarget::Conversation { conversation_ref } => conversation_ref.clone(),
-            MessageTarget::Runtime { runtime_ref } => {
-                self.authorize_session(&runtime_ref.target)?;
-                let provider = self.provider(&runtime_ref.provider_id, Operation::Status)?;
-                let Discovery::Present { observation } =
-                    provider.status(&runtime_ref.target).await?
-                else {
-                    return Err(Refusal::Conflict);
-                };
-                if &observation.runtime_ref != runtime_ref
-                    || observation.freshness != Freshness::Current
-                    || observation.process != ProcessPresence::Running
-                {
-                    return Err(Refusal::Conflict);
-                }
-                let Binding::Verified { conversation_ref } = observation.binding else {
-                    return Err(Refusal::Conflict);
-                };
-                if conversation_ref.scope.provider_id != runtime_ref.provider_id {
-                    return Err(Refusal::BackendError);
-                }
-                conversation_ref
-            }
-        };
-        self.authorize_owner(&conversation.scope.agent_id)?;
-        let provider = self.provider(&conversation.scope.provider_id, Operation::Messages)?;
-        let snapshot = provider.messages(&conversation).await?;
-        if snapshot.conversation.conversation_ref != conversation
+        let conversation = &query.conversation_ref;
+        self.authorize_scope(&conversation.scope).await?;
+        if conversation.provider_conversation_id.is_empty() {
+            return Err(Refusal::InvalidArgument);
+        }
+        let provider = self.provider(&conversation.scope.provider_id)?;
+        let snapshot = provider.messages(conversation).await?;
+        if &snapshot.conversation.conversation_ref != conversation
             || snapshot.generation.is_empty()
             || snapshot.items.len() > history::MAX_SNAPSHOT_ITEMS
         {
@@ -172,7 +178,7 @@ impl CodingAgentService {
             snapshot.items,
             query.cursor.as_deref(),
             limit,
-            &(&query.target, &conversation, &snapshot.generation),
+            &(conversation, &snapshot.generation),
         )?;
         Ok(MessagePage {
             conversation: snapshot.conversation,
@@ -222,14 +228,21 @@ impl CodingAgentService {
             target,
             EnterOutcome::Indeterminate,
             async {
-                let provider = self.provider(&target.provider_id, Operation::Enter)?;
+                let provider = self.provider(&target.provider_id)?;
+                if let EnterMode::Resume { conversation_ref } = &target.mode {
+                    self.authorize_scope(&conversation_ref.scope).await?;
+                    if conversation_ref.provider_conversation_id.is_empty() {
+                        return Err(Refusal::InvalidArgument);
+                    }
+                }
                 let result = provider.enter(target).await?;
                 if let EnterOutcome::Entered {
                     runtime_ref,
                     conversation_ref,
                 } = &result
                 {
-                    if runtime_ref.target != target.session
+                    if runtime_ref.runtime_instance_id.is_empty()
+                        || runtime_ref.target != target.session
                         || runtime_ref.provider_id != target.provider_id
                         || runtime_ref.session_instance_id != target.expected_session_instance_id
                         || conversation_ref.as_ref().is_some_and(|conversation| {
@@ -264,15 +277,14 @@ impl CodingAgentService {
             cancellation,
             CancelOutcome::Indeterminate,
             async {
-                let provider = self.provider(&runtime.provider_id, Operation::Cancel)?;
-                let observation = verified_observation(provider, target, Operation::Cancel).await?;
+                let provider = self.provider(&runtime.provider_id)?;
+                let observation = verified_observation(provider, target).await?;
                 match (
                     &observation.native_turn_ref,
                     &cancellation.expected_native_turn_ref,
                 ) {
                     (Some(actual), Some(expected)) if actual == expected => {}
-                    (None, None) if terminal_emulated(provider, Operation::Cancel) => {}
-                    (None, None) => return Err(Refusal::Unsupported),
+                    (None, None) => {}
                     _ => return Err(Refusal::Conflict),
                 }
                 provider.cancel(cancellation).await
@@ -296,8 +308,8 @@ impl CodingAgentService {
             target,
             ExitOutcome::Indeterminate,
             async {
-                let provider = self.provider(&runtime.provider_id, Operation::Exit)?;
-                verified_observation(provider, target, Operation::Exit).await?;
+                let provider = self.provider(&runtime.provider_id)?;
+                verified_observation(provider, target).await?;
                 provider.exit(target).await
             },
         )
@@ -323,12 +335,11 @@ impl CodingAgentService {
             &(target, prompt),
             SubmitOutcome::Indeterminate,
             async {
-                let provider = self.provider(&runtime.provider_id, Operation::Submit)?;
-                let observation = verified_observation(provider, target, Operation::Submit).await?;
+                let provider = self.provider(&runtime.provider_id)?;
+                let observation = verified_observation(provider, target).await?;
                 if observation.activity != RuntimeActivity::Idle {
                     return Err(Refusal::Conflict);
                 }
-                provider.validate_submission(target).await?;
                 match provider.submit(target, prompt).await {
                     SubmitOutcome::RefusedBeforeSend { reason } => Err(reason),
                     SubmitOutcome::Accepted {
@@ -367,22 +378,16 @@ async fn mutation<T: Clone>(
     outcome
 }
 
-fn terminal_emulated(provider: &dyn Provider, operation: Operation) -> bool {
-    provider.descriptor().capabilities.iter().any(|capability| {
-        capability.operation == operation && capability.mode == CapabilityMode::TerminalEmulated
-    })
-}
-
 async fn verified_observation(
     provider: &dyn Provider,
     target: &GuardedRuntime,
-    operation: Operation,
 ) -> Result<Box<RuntimeObservation>, Refusal> {
     let runtime = &target.runtime_ref;
     let Discovery::Present { observation } = provider.status(&runtime.target).await? else {
         return Err(Refusal::Conflict);
     };
-    if &observation.runtime_ref != runtime
+    if runtime.runtime_instance_id.is_empty()
+        || &observation.runtime_ref != runtime
         || observation.process != ProcessPresence::Running
         || observation.freshness != Freshness::Current
     {
@@ -393,7 +398,7 @@ async fn verified_observation(
             if conversation_ref == expected
                 && expected.scope.agent_id == runtime.target.agent_id
                 && expected.scope.provider_id == runtime.provider_id => {}
-        (Binding::Unbound, None) if terminal_emulated(provider, operation) => {}
+        (Binding::Unbound, None) => {}
         _ => return Err(Refusal::Conflict),
     }
     Ok(observation)
