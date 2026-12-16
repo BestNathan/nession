@@ -81,16 +81,25 @@ pub(super) fn owned_restart_preimage(home: &Path, relative: &str) -> Result<bool
         };
         let file_type = metadata.file_type();
         let last = parts.peek().is_none();
+        let expected_uid = super::handoff::effective_uid();
         ensure!(
-            metadata.uid() == super::handoff::effective_uid()
+            metadata.uid() == expected_uid
                 && metadata.mode() & 0o022 == 0
                 && if last {
                     file_type.is_file() && metadata.nlink() == 1
                 } else {
                     file_type.is_dir()
                 },
-            "{} is not an installation-owned restart preimage",
-            path.display()
+            "{} is not an installation-owned restart preimage \
+             (uid={}, expected_uid={}, mode={:o}, nlink={}, file={}, dir={}, symlink={})",
+            path.display(),
+            metadata.uid(),
+            expected_uid,
+            metadata.mode() & 0o7777,
+            metadata.nlink(),
+            file_type.is_file(),
+            file_type.is_dir(),
+            file_type.is_symlink()
         );
         if last {
             return Ok(true);
@@ -973,6 +982,35 @@ mod tests {
         symlink(&foreign_db, home.join("server/server.db-wal")).unwrap();
         assert!(require_restart_database(&home, &db).is_err());
         assert_eq!(fs::read_to_string(&foreign_db).unwrap(), "foreign fixture");
+    }
+
+    #[test]
+    fn restart_preimage_rejects_unsafe_metadata_with_diagnostics() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = TempDir::new().unwrap();
+        let home = root.path().join("home");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(home.join("agent")).unwrap();
+        let identity = home.join("agent/identity");
+        fs::write(&identity, "agent-fixture").unwrap();
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(owned_restart_preimage(&home, AGENT_IDENTITY_FILE).unwrap());
+        assert!(!owned_restart_preimage(&home, AGENT_TOKEN_FILE).unwrap());
+
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o660)).unwrap();
+        let error = owned_restart_preimage(&home, AGENT_IDENTITY_FILE)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("mode=660"), "{error}");
+
+        fs::set_permissions(&identity, fs::Permissions::from_mode(0o600)).unwrap();
+        let alias = home.join("agent/identity.alias");
+        fs::hard_link(&identity, &alias).unwrap();
+        let error = owned_restart_preimage(&home, AGENT_IDENTITY_FILE)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("nlink=2"), "{error}");
     }
 
     fn home_fixture() -> TempDir {
