@@ -46,8 +46,9 @@ The current Web column is **Session-first** (#2851):
   action on wide and narrow Web; it overlays the list and never changes selection by itself.
 - **Bottom:** independently collapsible Projects and Agents / locations sections,
   followed by Server connection status alone. Both start closed on a new browser/
-  Server scope and remember their own preference. Project creation remains available
-  when the list is closed. An offline Agent does not recolor the
+  Server scope and remember their own preference. Both headers show a leading icon,
+  name and count, section actions and a trailing disclosure chevron. Actions remain
+  available when the list is closed. An offline Agent does not recolor the
   Server mark, and the footer does not aggregate Session or attachment state.
 - Filter, sort and refresh live behind one disclosure in the search field. Active
   facet filters remain visible as removable chips. Creation is not repeated as a list

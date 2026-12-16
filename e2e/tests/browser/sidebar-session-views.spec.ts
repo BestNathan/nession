@@ -41,7 +41,7 @@ for (const width of [1180, 1024]) {
     await page.getByRole('textbox', { name: 'Search sessions' }).fill('  Nession development  ');
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('2 of 7');
     const filtered = await rowIds(page);
-    for (const view of ['By Agent', 'Sessions', 'By Project']) {
+    for (const view of ['By Agent', 'List', 'By Project']) {
       await choose(page, 'Session view', view);
       expect(await rowIds(page)).toEqual(filtered);
       await expect(page.locator(current)).toHaveAttribute('data-session-row', selection!);
@@ -59,7 +59,7 @@ for (const width of [1180, 1024]) {
     await page.getByRole('textbox', { name: 'Search sessions' }).fill('no match');
     await page.getByRole('button', { name: 'Clear search and filters' }).click();
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('7');
-    await choose(page, 'Session view', 'Sessions');
+    await choose(page, 'Session view', 'List');
     await page.getByRole('checkbox', { name: 'Show session relationships' }).check();
     await expect(page.getByRole('button', { name: /Expand children/ }).first()).toBeVisible();
   });
@@ -71,6 +71,24 @@ test('Projects and Agents remember independent collapse preferences', async ({ p
   const projects = page.getByTestId('sidebar-projects-toggle');
   const agents = page.getByTestId('sidebar-agents-entry');
   await expect(projects).toHaveAttribute('aria-expanded', 'false');
+  await expect(agents).toHaveAttribute('aria-expanded', 'false');
+  const create = page.getByRole('button', { name: 'Create Project', exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh agents', exact: true });
+  for (const [toggle, action] of [[projects, create], [agents, refresh]]) {
+    const [icon, name, chevron, operation] = await Promise.all([
+      toggle.locator('svg').first().boundingBox(),
+      toggle.locator('[title]').boundingBox(),
+      toggle.locator('svg').last().boundingBox(),
+      action.boundingBox(),
+    ]);
+    expect(icon!.x).toBeLessThan(name!.x);
+    expect(name!.x).toBeLessThan(operation!.x);
+    expect(operation!.x).toBeLessThan(chevron!.x);
+    await toggle.focus();
+    await page.keyboard.press('Tab');
+    await expect(action).toBeFocused();
+  }
+  await page.keyboard.press('Enter');
   await expect(agents).toHaveAttribute('aria-expanded', 'false');
   await projects.click();
   await page.reload();
@@ -96,6 +114,11 @@ for (const width of [390, 375]) {
     await page.goto(`${fixture}&experience=web`);
     const dialog = page.getByRole('dialog', { name: 'Sessions' });
     await expect(dialog).toBeVisible();
+    for (const action of ['Create Project', 'Refresh agents']) {
+      const target = await dialog.getByRole('button', { name: action, exact: true }).boundingBox();
+      expect(target!.width).toBeGreaterThanOrEqual(44);
+      expect(target!.height).toBeGreaterThanOrEqual(44);
+    }
     await choose(page, 'Session view', 'By Agent');
     for (const key of ['Tab', 'Shift+Tab']) {
       for (let step = 0; step < 24; step++) {
@@ -103,6 +126,7 @@ for (const width of [390, 375]) {
         await expect(dialog.locator(':focus')).toHaveCount(1);
       }
     }
+    await dialog.getByTestId('sidebar-drawer-close').focus();
     await page.keyboard.press('Escape');
     const trigger = page.getByTestId('session-drawer-open');
     await expect(dialog).toBeHidden();

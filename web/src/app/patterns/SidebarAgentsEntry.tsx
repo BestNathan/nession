@@ -1,9 +1,9 @@
-import { ChevronDown, Server } from 'lucide-react';
+import { Server } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { SidebarAgents } from '@/app/patterns/SidebarAgents';
 import { RefreshButton } from '@/components/ui/RefreshButton';
-import { shellMotionClass } from '@/app/shellStyles';
+import { SidebarResourceHead, sidebarResourceActionClass } from './SidebarResourceHead';
 import type { Agent } from '@/types';
 
 /**
@@ -27,7 +27,7 @@ export function SidebarAgentsEntry({
   agents: Agent[];
   activeAgentId: string | null;
   onlineCount: number;
-  /** Manual refresh of the Agent registry (#4602), drawn in the disclosure. */
+  /** Manual refresh of the Agent registry (#4602), available in the header. */
   onRefresh?: () => void;
   refreshing?: boolean;
   open: boolean;
@@ -37,61 +37,36 @@ export function SidebarAgentsEntry({
 
   return (
     <div data-testid="sidebar-agents-region" className="shrink-0 border-t">
-      <button
-        type="button"
-        data-testid="sidebar-agents-entry"
-        aria-expanded={open}
-        aria-controls="sidebar-agents-panel"
-        aria-label={`Agents and locations. ${countLabel}`}
-        onClick={onToggle}
-        className={cn(
-          'flex min-h-[length:var(--nession-control-lg)] w-full items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-shell-session-row-radius)] px-[var(--nession-shell-space-2)] text-left text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-          chromeSansRole('body'),
-          shellMotionClass,
+      <SidebarResourceHead
+        icon={Server} label="Agents / locations" count={agents.length}
+        toggleId="sidebar-agents-entry" panelId="sidebar-agents-panel"
+        accessibleLabel={`Agents and locations. ${countLabel}`}
+        open={open} onToggle={onToggle}
+        actions={onRefresh && (
+          <RefreshButton
+            onClick={() => onRefresh()}
+            loading={refreshing ?? false}
+            variant="ghost"
+            ariaLabel="Refresh agents"
+            className={sidebarResourceActionClass}
+            iconClassName="size-[length:var(--nession-icon-sm)]"
+          />
         )}
+      />
+      <div
+        id="sidebar-agents-panel"
+        data-testid="sidebar-agents-panel"
+        hidden={!open}
+        className="max-h-[var(--nession-shell-agents-panel-max-height)] overflow-y-auto pb-[var(--nession-shell-space-1)]"
       >
-        <Server className="size-[length:var(--nession-icon-md)] shrink-0" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">Agents / locations</span>
-        <span className={cn('shrink-0 tabular-nums text-muted-foreground', chromeSansRole('caption'))}>
-          {agents.length}
-        </span>
-        <ChevronDown
-          aria-hidden
-          className={cn('size-[length:var(--nession-icon-md)] shrink-0 transition-transform', open && 'rotate-180')}
-        />
-      </button>
-      {open ? (
-        <div
-          id="sidebar-agents-panel"
-          data-testid="sidebar-agents-panel"
-          className="max-h-[var(--nession-shell-agents-panel-max-height)] overflow-y-auto px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-2)]"
-        >
-          {onRefresh ? (
-            <div className="flex justify-end px-[var(--nession-shell-space-2)]">
-              <RefreshButton
-                onClick={() => onRefresh()}
-                loading={refreshing ?? false}
-                variant="ghost"
-                ariaLabel="Refresh agents"
-              />
-            </div>
-          ) : null}
-          <p className={cn('px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
-            Infrastructure context. Sessions stay reachable when their Agent is offline.
+        {open && (agents.length > 0 ? (
+          <SidebarAgents agents={agents} activeAgentId={activeAgentId} showSectionHead={false} />
+        ) : (
+          <p className={cn('px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
+            No Agents registered.
           </p>
-          {agents.length > 0 ? (
-            <SidebarAgents
-              agents={agents}
-              activeAgentId={activeAgentId}
-              showSectionHead={false}
-            />
-          ) : (
-            <p className={cn('px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('metadata'))}>
-              No Agents registered.
-            </p>
-          )}
-        </div>
-      ) : null}
+        ))}
+      </div>
     </div>
   );
 }

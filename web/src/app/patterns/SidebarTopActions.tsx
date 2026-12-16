@@ -66,8 +66,8 @@ export function SidebarTopActions({
         disabled={createDisabled}
         onClick={() => onCreate()}
         className={cn(
-          'gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border-border bg-background px-[var(--nession-shell-space-3)]',
-          chromeSansRole('body'),
+          'gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border-border bg-transparent px-[var(--nession-shell-space-2)]',
+          chromeSansRole('secondary'),
           shellMotionClass,
           collapsible ? 'ml-auto' : undefined,
         )}
