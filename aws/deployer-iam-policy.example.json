@@ -77,18 +77,24 @@
       "Resource": "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule-group/nession-scheduler"
     },
     {
+      "Sid": "ListSchedulesReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "scheduler:ListSchedules"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "ManageNessionOwnedSchedules",
       "Effect": "Allow",
       "Action": [
         "scheduler:CreateSchedule",
         "scheduler:GetSchedule",
         "scheduler:UpdateSchedule",
-        "scheduler:DeleteSchedule",
-        "scheduler:ListSchedules"
+        "scheduler:DeleteSchedule"
       ],
       "Resource": [
-        "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule/nession-scheduler/nession-*",
-        "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule-group/nession-scheduler"
+        "arn:aws:scheduler:REPLACE_WITH_CONFIRMED_REGION:REPLACE_WITH_12_DIGIT_ACCOUNT_ID:schedule/nession-scheduler/nession-*"
       ]
     },
     {

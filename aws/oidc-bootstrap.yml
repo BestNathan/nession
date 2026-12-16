@@ -104,6 +104,11 @@ Resources:
                   - scheduler:TagResource
                   - scheduler:DeleteScheduleGroup
                 Resource: !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/nession-scheduler'
+              - Sid: ListSchedulesReadOnly
+                Effect: Allow
+                Action:
+                  - scheduler:ListSchedules
+                Resource: '*'
               - Sid: ManageNessionOwnedSchedules
                 Effect: Allow
                 Action:
@@ -111,10 +116,8 @@ Resources:
                   - scheduler:GetSchedule
                   - scheduler:UpdateSchedule
                   - scheduler:DeleteSchedule
-                  - scheduler:ListSchedules
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/nession-scheduler/nession-*'
-                  - !Sub 'arn:${AWS::Partition}:scheduler:${AWS::Region}:${AWS::AccountId}:schedule-group/nession-scheduler'
               - Sid: ManageNessionSchedulerFailureQueues
                 Effect: Allow
                 Action:
