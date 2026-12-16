@@ -532,6 +532,7 @@ export function SessionItem({
         type="button"
         data-testid={`session-item-${session.session_id}`}
         aria-current={selected ? 'true' : undefined}
+        title={title}
         /* Activity joins the row's spoken summary; it is not only a glyph. */
         aria-label={`${title}. Activity: ${activityLabel}. ${workloadHint(session)}, ${agentLabel}`}
         /* The row's primary control is this button, not the row: the row's box
@@ -544,7 +545,7 @@ export function SessionItem({
            controls is what found this (`expectTouchTargetsWithin`); the drawn
            pixels are unchanged, because the row's height was never this
            button's. */
-        className="flex min-h-[length:var(--nession-control-sm)] min-w-0 flex-1 flex-col text-left"
+        className="group/session-button flex min-h-[length:var(--nession-control-sm)] min-w-0 flex-1 flex-col text-left"
         onClick={() => onSelect(session)}
       >
         {/* Both lines truncate rather than wrap. At the mockup's 246px the meta
@@ -557,6 +558,7 @@ export function SessionItem({
             data-testid="session-item-title"
             className={cn(
               'truncate',
+              selected && 'group-focus-visible/session-button:whitespace-normal group-focus-visible/session-button:wrap-anywhere',
               chromeSansRole('primary'),
               selected ? 'text-foreground' : 'text-[color:var(--nession-text-secondary)]',
             )}

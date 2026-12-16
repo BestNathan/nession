@@ -49,6 +49,11 @@ export function fixtureAgents(search: string): Agent[] {
   if (scenario === 'offline') {
     return FIXTURE_AGENTS.map((agent) => ({ ...agent, status: 'offline' as const }));
   }
+  if (scenario === 'sidebar') {
+    return FIXTURE_AGENTS.map((agent) =>
+      agent.agent_id === 'sg-prod' ? agent : { ...agent, display_name: 'Development' },
+    );
+  }
   if (scenario === 'many') {
     return [...FIXTURE_AGENTS, ...manyAgents()];
   }

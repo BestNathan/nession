@@ -6,6 +6,7 @@ test.skip(!process.env.CI, 'local only — runs in CI workflow only');
 
 async function expectWebProjectDetail(page: import('@playwright/test').Page) {
   await expect(page.getByTestId('projects-section')).toBeVisible();
+  await page.getByTestId('sidebar-projects-toggle').click();
   await expect(page.getByTestId('project-item-row')).toHaveCount(2);
 
   await page.getByTestId('project-item-row').first().click();

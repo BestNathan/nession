@@ -1,4 +1,4 @@
-import { FolderKanban, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { ChevronRight, FolderKanban, MoreHorizontal, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { RefreshButton } from '@/components/ui/RefreshButton';
 import {
@@ -25,9 +25,11 @@ import type { Project, ProjectShellProps } from '@/product/project/types';
 export function ProjectNavSection({
   shell,
   variant = 'web',
+  disclosure,
 }: {
   shell: ProjectShellProps;
   variant?: 'web' | 'app';
+  disclosure?: { open: boolean; onToggle: () => void };
 }) {
   return (
     <section
@@ -35,10 +37,23 @@ export function ProjectNavSection({
       data-navigation-section="projects"
       data-variant={variant}
       aria-label="Projects"
-      className={cn('flex shrink-0 flex-col', shell.projects.length === 0 && 'pb-[var(--nession-projects-section-inset-y)]')}
+      className={cn('flex shrink-0 flex-col', disclosure && 'border-t', !disclosure && shell.projects.length === 0 && 'pb-[var(--nession-projects-section-inset-y)]')}
     >
       <SidebarSectionHead
-        label="Projects"
+        label={disclosure ? (
+          <button
+            type="button"
+            data-testid="sidebar-projects-toggle"
+            aria-expanded={disclosure.open}
+            aria-controls="sidebar-projects-panel"
+            onClick={disclosure.onToggle}
+            className="flex min-h-[length:var(--nession-control-md)] flex-1 items-center gap-[var(--nession-shell-space-2)] text-left"
+          >
+            <ChevronRight aria-hidden className={cn('size-[length:var(--nession-icon-sm)] shrink-0', disclosure.open && 'rotate-90')} />
+            <span className="flex-1">Projects</span>
+            <span className="tabular-nums">{shell.projects.length}</span>
+          </button>
+        ) : 'Projects'}
         action={
           <span className="flex items-center">
             {shell.onRefresh ? (
@@ -64,7 +79,9 @@ export function ProjectNavSection({
           </span>
         }
       />
-      <div className="flex min-h-0 flex-col overflow-y-auto pb-[var(--nession-projects-section-inset-y)]">
+      <div id={disclosure ? 'sidebar-projects-panel' : undefined}
+        hidden={disclosure ? !disclosure.open : undefined}
+        className={cn('flex min-h-0 flex-col overflow-y-auto pb-[var(--nession-projects-section-inset-y)]', disclosure && 'max-h-[var(--nession-shell-agents-panel-max-height)]', disclosure && !disclosure.open && 'hidden')}>
         {shell.error ? (
           <div className={cn('flex items-center justify-between gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)] text-destructive', chromeSansRole('secondary'))}>
             <span className="min-w-0 truncate" data-testid="projects-error">

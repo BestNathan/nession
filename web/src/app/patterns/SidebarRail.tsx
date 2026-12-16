@@ -24,6 +24,7 @@ function RailButton({
   onClick,
   disabled,
   buttonRef,
+  description,
   children,
 }: {
   testId: string;
@@ -31,6 +32,7 @@ function RailButton({
   onClick: () => void;
   disabled?: boolean;
   buttonRef?: RefObject<HTMLButtonElement | null>;
+  description?: string;
   children: ReactNode;
 }) {
   return (
@@ -39,7 +41,8 @@ function RailButton({
       ref={buttonRef}
       data-testid={testId}
       aria-label={label}
-      title={label}
+      aria-description={description}
+      title={description ?? label}
       disabled={disabled}
       onClick={() => onClick()}
       className={railButtonClass}
@@ -67,6 +70,7 @@ export function SidebarRail({
   connectionStatus,
   projectShell,
   expandRef,
+  selectedName,
 }: {
   onExpand: () => void;
   onCreate: () => void;
@@ -75,6 +79,7 @@ export function SidebarRail({
   connectionStatus: ConnectionState;
   projectShell: ProjectShellProps;
   expandRef?: RefObject<HTMLButtonElement | null>;
+  selectedName?: string;
 }) {
   const projects = projectShell.projects;
   return (
@@ -86,10 +91,10 @@ export function SidebarRail({
         shellMotionClass,
       )}
     >
-      <RailButton testId="sidebar-rail-expand" label="Expand sidebar" onClick={onExpand} buttonRef={expandRef}>
+      <RailButton testId="sidebar-rail-expand" label="Expand sidebar" description={selectedName ? `Current session: ${selectedName}` : undefined} onClick={onExpand} buttonRef={expandRef}>
         <PanelLeftOpen className="size-[length:var(--nession-icon-md)]" aria-hidden />
       </RailButton>
-      <div className="my-[var(--nession-shell-space-1)] h-px w-[calc(var(--nession-shell-icon-button-size)-var(--nession-shell-space-4))] bg-border" aria-hidden />
+      <div className="my-[var(--nession-shell-space-1)] border-t border-border w-[calc(var(--nession-shell-icon-button-size)-var(--nession-shell-space-4))]" aria-hidden />
       <RailButton
         testId="sidebar-rail-new-session"
         label={createDisabled ? 'New Session (no online Agent)' : 'New Session'}
@@ -111,7 +116,7 @@ export function SidebarRail({
           >
             <FolderOpen className="size-[length:var(--nession-icon-md)]" aria-hidden />
           </DropdownMenuTrigger>
-          <DropdownMenuContent side="right" align="start" className="w-56">
+          <DropdownMenuContent side="right" align="start" className="w-[length:var(--nession-shell-sidebar-width)]">
             {projects.map((project) => (
               <DropdownMenuItem
                 key={project.project_id}
@@ -120,7 +125,7 @@ export function SidebarRail({
               >
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
                 {project.project_id === projectShell.selectedProjectId ? (
-                  <Check className="size-4 shrink-0" aria-hidden />
+                  <Check className="size-[length:var(--nession-icon-md)] shrink-0" aria-hidden />
                 ) : null}
               </DropdownMenuItem>
             ))}

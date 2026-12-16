@@ -1,3 +1,4 @@
+import { sortSessions } from '@/product/session/model/sortSessions';
 import { useCallback, useMemo } from 'react';
 import type { Agent, Session } from '../types';
 import type { WebSocketService } from '../platform/socket';
@@ -113,12 +114,7 @@ export function filterSessions(
       (s) => s.session_name.toLowerCase().includes(q) || s.agent_id.toLowerCase().includes(q),
     );
   }
-  return [...result].sort((a, b) => {
-    const cmp = opts.sortField === 'name'
-      ? a.session_name.localeCompare(b.session_name)
-      : a.last_activity.localeCompare(b.last_activity);
-    return opts.sortDirection === 'asc' ? cmp : -cmp;
-  });
+  return sortSessions(result, opts.sortField, opts.sortDirection);
 }
 
 // ── Composed hook ────────────────────────────────────────────────────────

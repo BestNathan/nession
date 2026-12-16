@@ -4,7 +4,7 @@ import { chromeSansRole } from '@/shared/typography/chromeRoles';
 
 export interface SidebarSectionHeadProps {
   /** The section's name. Sentence case; these are not eyebrow labels. */
-  label: string;
+  label: ReactNode;
   /**
    * Optional trailing control, rendered opposite the label — a count or a
    * disclosure action the caller owns.
@@ -28,7 +28,7 @@ export function SidebarSectionHead({ label, action }: SidebarSectionHeadProps) {
         chromeSansRole('secondary'),
       )}
     >
-      <span className="truncate">{label}</span>
+      {typeof label === 'string' ? <span className="truncate">{label}</span> : label}
       {action}
     </div>
   );

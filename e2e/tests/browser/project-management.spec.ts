@@ -10,6 +10,7 @@ test.describe('Project management', () => {
   test('creates, renames and deletes a Project without touching Sessions', async ({ page }) => {
     await page.goto('/#/fixture?projects=canonical');
     await expect(page.getByTestId('projects-section')).toBeVisible();
+    await page.getByTestId('sidebar-projects-toggle').click();
     await expect(page.getByTestId('project-item-row')).toHaveCount(2);
     await expect(page.getByTestId('session-item-row')).toHaveCount(6);
 
@@ -127,6 +128,7 @@ test.describe('Project management', () => {
     await page.goto('/#/fixture?sessions=none&selection=none&projects=canonical');
     await expect(page.getByTestId('session-item-row')).toHaveCount(0);
     await expect(page.getByTestId('projects-section')).toBeVisible();
+    await page.getByTestId('sidebar-projects-toggle').click();
     await expect(page.getByTestId('project-item-row')).toHaveCount(2);
 
     await page.getByTestId('project-item-row').first().click();

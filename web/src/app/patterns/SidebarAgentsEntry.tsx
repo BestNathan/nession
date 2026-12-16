@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { ChevronDown, Server } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -22,6 +21,8 @@ export function SidebarAgentsEntry({
   onlineCount,
   onRefresh,
   refreshing,
+  open,
+  onToggle,
 }: {
   agents: Agent[];
   activeAgentId: string | null;
@@ -29,8 +30,9 @@ export function SidebarAgentsEntry({
   /** Manual refresh of the Agent registry (#4602), drawn in the disclosure. */
   onRefresh?: () => void;
   refreshing?: boolean;
+  open: boolean;
+  onToggle: () => void;
 }) {
-  const [open, setOpen] = useState(false);
   const countLabel = `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}, ${onlineCount} online`;
 
   return (
@@ -41,7 +43,7 @@ export function SidebarAgentsEntry({
         aria-expanded={open}
         aria-controls="sidebar-agents-panel"
         aria-label={`Agents and locations. ${countLabel}`}
-        onClick={() => setOpen((value) => !value)}
+        onClick={onToggle}
         className={cn(
           'flex min-h-[length:var(--nession-control-lg)] w-full items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-shell-session-row-radius)] px-[var(--nession-shell-space-2)] text-left text-muted-foreground hover:bg-accent hover:text-accent-foreground',
           chromeSansRole('body'),

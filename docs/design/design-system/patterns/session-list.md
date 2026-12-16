@@ -105,6 +105,26 @@ Session name is primary. Workload hint, Workspace Location/Agent identity, recen
 
 This supports work-first navigation without importing an IM/chat domain model or an Agent-first tree.
 
+## Web list views
+
+The Web list view chooser changes how the same Session results are arranged.
+Sessions is the default and opens in last-active order. By Project groups by
+the explicit Project binding. It puts unassociated Sessions under No project
+and unresolved bindings under Project unavailable once the registry has loaded.
+By Agent groups by the Agent ID, distinguishes duplicate display names using
+the ID, and shows reachability in the group heading. A group expands or
+collapses its rows in place. Projects and Agents below the list are independent
+resource sections.
+
+Search matches every query term across Session name, Project name, and Agent
+name, hostname or ID. The optional Project, Agent and Agent status facets
+intersect with query matches; sorting and the Session result count apply
+before grouping. Search and active facets expand result groups without
+changing their normal collapse preferences. The same controls preserve the
+current Session. When its row is hidden or scrolled out in the expanded list,
+Current session identifies it and locates the row on demand. The reserved rail
+includes the current name in its Expand control description.
+
 ## Optional relationship mode (#4729)
 
 A Session may declare a parent Session at creation. The default list remains
@@ -112,7 +132,7 @@ flat and history-grouped; a declared association adds at most one quiet
 secondary line to its row (“Started from …”). It is not an Agent grouping and
 does not make the parent a navigation level.
 
-The existing list header may offer a **flat / relationship** switch. In
+The Sessions view exposes **Show session relationships** alongside filters. The App can offer its own **flat / relationship** switch. In
 relationship mode the same rows group by the exact parent **incarnation**
 (`session_id` + `instance_id`):
 
@@ -149,9 +169,8 @@ Previous 7 days
 
 Rules:
 
-- **Grouping is by time only.** Grouping Sessions under their Agent stays the
-  anti-pattern below; a time bucket is not a hierarchy, and the rows inside one
-  are not parented by the label.
+- **History grouping uses time buckets.** The bucket label gives temporal
+  context for its rows. Web has separate optional Project and Agent views.
 - **A bucket with no Sessions in it is not rendered.** Six Sessions on one day
   produce one bucket, and one label over the whole list is noise — that case is
   served better by the flat list.
@@ -220,7 +239,7 @@ Derived from [visual-language.md](../../visual-language.md) and [composition.md]
 
 ## Anti-patterns
 
-- Agent-grouped sections or Agent-card navigation.
+- Agent drill-down as a prerequisite to selecting a Session, or an Agent card grid as the primary navigation.
 - Dropping Sessions when their Agent/location is unreachable.
 - Permanent destructive actions in every row.
 - Treating “primary navigation” as “must always consume a fixed column.”

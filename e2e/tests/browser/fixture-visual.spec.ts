@@ -386,6 +386,7 @@ test.describe('Web 1440×900', () => {
   // The set is deliberately small and names product states, not controls.
   test('Project detail', async ({ page }) => {
     await page.goto('/#/fixture?projects=canonical');
+    await page.getByTestId('sidebar-projects-toggle').click();
     await page.getByTestId('project-item-row').first().click();
     await expect(page.getByTestId('project-detail')).toBeVisible();
     await expect(page.getByTestId('project-detail-title')).toBeVisible();

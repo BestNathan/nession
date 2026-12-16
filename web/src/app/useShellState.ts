@@ -175,6 +175,7 @@ export function useShellState() {
   });
 
   return {
+    serverScope: wsService.getUrl?.(),
     data,
     selectedId,
     selectedProjectId,

@@ -7,7 +7,8 @@ export type FixtureSessionProjectScenario =
   | 'bound'
   | 'bound-ab'
   | 'bound-offline'
-  | 'deleted';
+  | 'deleted'
+  | 'sidebar';
 
 /** The focused-Session Project input a fixture route advertises (#3082). */
 export function fixtureSessionProjectScenario(
@@ -18,7 +19,8 @@ export function fixtureSessionProjectScenario(
     value === 'bound' ||
     value === 'bound-ab' ||
     value === 'bound-offline' ||
-    value === 'deleted'
+    value === 'deleted' ||
+    value === 'sidebar'
   ) {
     return value;
   }
@@ -50,6 +52,14 @@ export function fixtureSessionBindings(
       return { 'sg-prod:prod-shell': PROJECT_ONE };
     case 'deleted':
       return { 'devbox-01:fix-terminal-reconnect': 'project-00000000-0000-4000-8000-000000000099' };
+    case 'sidebar':
+      return {
+        'devbox-01:fix-terminal-reconnect': PROJECT_ONE,
+        'macbook:review-pr-561': PROJECT_ONE,
+        'sg-prod:prod-shell': PROJECT_ONE,
+        'devbox-01:design-system': PROJECT_TWO,
+        'retired-node:missing-agent': 'project-00000000-0000-4000-8000-000000000099',
+      };
     case 'unbound':
       return {};
   }
@@ -222,7 +232,17 @@ export function applySessionParents(
 }
 
 export function fixtureSessions(search: string): Session[] {
-  return new URLSearchParams(search).get('sessions') === 'none'
-    ? []
-    : FIXTURE_SESSIONS;
+  const scenario = new URLSearchParams(search).get('sessions');
+  if (scenario === 'none') {
+    return [];
+  }
+  if (scenario === 'sidebar') {
+    return [...FIXTURE_SESSIONS, {
+      ...FIXTURE_SESSIONS[0],
+      agent_id: 'retired-node',
+      session_id: 'retired-node:missing-agent',
+      session_name: 'missing-agent',
+    }];
+  }
+  return FIXTURE_SESSIONS;
 }
