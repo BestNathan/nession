@@ -49,7 +49,7 @@ for (const width of [1180, 1024]) {
     await page.getByRole('textbox', { name: 'Search sessions' }).clear();
     await expect(nession).toHaveAttribute('aria-expanded', 'false');
     await page.getByTestId('sidebar-current-session').click();
-    await expect(page.locator(current).getByRole('button', { name: /fix-terminal-reconnect/ })).toBeFocused();
+    await expect(page.locator(current).getByTestId(`session-item-${selection}`)).toBeFocused();
 
     await page.getByRole('button', { name: 'Filters' }).click();
     await choose(page, 'Agent status', 'Offline');
