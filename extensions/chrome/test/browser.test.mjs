@@ -226,6 +226,24 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
 
   await mode.selectOption("read_only", quiet);
   await debuggerAttached(a.popup, nextUrl, true);
+  const chromeExtensions = await a.context.newPage();
+  await chromeExtensions.goto("chrome://extensions");
+  await chromeExtensions.locator("#devMode").click(quiet);
+  const popupClosed = a.popup.waitForEvent("close", quiet);
+  await chromeExtensions.locator(`extensions-item[id="${release.id}"]`)
+    .locator("#dev-reload-button").click(quiet);
+  await popupClosed;
+  await chromeExtensions.close();
+  a.popup = await a.context.newPage();
+  await until(() => a.popup.goto(`chrome-extension://${release.id}/popup.html`, { timeout: 2_000 }));
+  await triggerToolbar(a.context, a.page);
+  mode = a.popup.getByLabel("Tab access");
+  await a.popup.getByText("Profile paired.").waitFor(quiet);
+  await debuggerAttached(a.popup, nextUrl, false);
+  await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
+  await mode.selectOption("read_only", quiet);
+  await debuggerAttached(a.popup, nextUrl, true);
+
   assert.equal(await a.page.textContent("body"), "Disposable Chrome fixture");
   await a.context.close();
   a = await profile("profile-a");

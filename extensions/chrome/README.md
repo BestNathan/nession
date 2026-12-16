@@ -72,4 +72,5 @@ registers the CLI native host into two disposable Chrome for Testing profiles,
 and launches Chromium with its sandbox enabled. A test-only CDP connection
 triggers Chrome's toolbar action to verify real active-tab permission.
 Playwright drives the packaged popup document and checks debugger access
-only on the disposable fixture tabs.
+only on the disposable fixture tabs. The fixture also reloads the extension
+through Chrome’s extensions page and restarts the Agent and browser profiles.
