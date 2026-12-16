@@ -101,10 +101,11 @@ inputs are refused before downtime. See the
 
 Interactive `nession update` names the affected roles before asking once.
 `nession update --yes`, `nession install <version>`, and official shell
-installation authorize the same plan without a prompt. Use the official shell
-installer for a first hop from published v1. An active historical daemon that
-cannot supply a verified restart recipe requires an operator-managed stop and
-start. An existing v1 CLI's own `update` retains its original behavior.
+installation authorize the same plan without a prompt. In-place upgrades start
+at V2-capable installations advertising `nession-install-handoff-v2`; pre-v2
+installations (such as `1.0.1`, `1.3.0`, or `1.4.2`) are out of scope for
+in-place migration and are refused fail-closed without mutation — stop any
+running services and perform a clean reinstall instead.
 
 These additional actions require the operator's explicit approval:
 
@@ -154,7 +155,9 @@ default; out-of-range values are refused. `update` also takes `--version <v>` an
 `NESSION_UPDATE_API_URL` redirects release discovery to another API base. `install`'s
 `--local-artifact`/`--artifact-sha256` are internal to the installer bridge, not operator input.
 
-If the installed CLI predates the upgrade contract, the supported first hop is the official installer:
+If the installed CLI predates `nession-install-handoff-v2`, in-place upgrade is
+refused fail-closed with zero mutation. Stop any running services and perform a
+clean reinstall with the official installer:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/BestNathan/nession/main/scripts/install.sh \
