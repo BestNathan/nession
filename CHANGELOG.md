@@ -1688,3 +1688,10 @@
 - Categories: agent, architecture, protocol, session, identity, ownership, security, web
 - Reason: Record AGY standard Provider operations, agy 1.5.32 ACP storage isolation, and antigravity-oauth-token-unified + session marker contract after #5416 acceptance
 - Source: https://github.com/BestNathan/nession/issues/5416
+
+## 2026-12-17T14:40:00Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record consolidated #4482 (#4445/#4012/#3885) V2 production composition, fail-closed apply workflow and isolated disposable Qwen SC-06 canary proof through waiting_merge on main 36784e7427f23eac78c178cec550d3212afdeae5
+- Source: https://github.com/BestNathan/nession/issues/4482
