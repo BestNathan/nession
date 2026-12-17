@@ -46,9 +46,8 @@ export function attestQwenRepairIssueReview({
   const actionOk=isV2?(
     state?.phase==='developing'&&
     state.thread?.checkpoint!=null&&
-    state.transitions?.at(-1)?.kind==='evaluation'&&
-    state.transitions.at(-1).outcome==='repair'&&
-    state.transitions.at(-1).target_sha===admission?.input_sha&&
+    state.transitions?.some(t=>t.kind==='evaluation'&&
+      t.outcome==='repair'&&t.target_sha===admission?.input_sha)&&
     action?.status==='dispatched'&&
     action.role==='developer'&&action.action==='repair'&&
     action.agent_id==='dev-qwen-01'&&

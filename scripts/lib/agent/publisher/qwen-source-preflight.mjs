@@ -255,7 +255,7 @@ function readQwenRepairPublisherAdmission({remote,registry,run,claim,signed}){
     const actions=state?.outbox?.filter(x=>x.id===signed.action_id);
     const action=actions?.length===1?actions[0]:null;
     const devTx=isV2?[...(state.transitions??[])].reverse().find(t=>
-      t.kind==='developer'&&positive(t.run_id)):null;
+      t.kind==='developer'&&['implementation_ready','yielded'].includes(t.outcome)&&positive(t.run_id)):null;
     const origin=isV2&&state.thread?.checkpoint&&devTx?{
       checkpoint_version:state.thread.checkpoint.version,
       checkpoint_commit_sha:state.thread.checkpoint.commit_sha,

@@ -113,7 +113,7 @@ function sourceAction(state,actionId) {
     if (action.action==='repair') {
       const cp=state.thread?.checkpoint;
       const devTx=[...state.transitions].reverse().find(t=>
-        t.kind==='developer' && positive(t.run_id));
+        t.kind==='developer' && ['implementation_ready','yielded'].includes(t.outcome) && positive(t.run_id));
       if (action.resume!==true || cp==null || devTx==null ||
           !HEX40.test(state.thread.base_sha ?? '')) {
         reject('repair resume requires a Store-bound native checkpoint');
