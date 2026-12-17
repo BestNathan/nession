@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "77fae37cf511f1930780199aba0b76737a9bdd7b",
+  "run_id": 50010806991,
+  "run_attempt": 1,
+  "plan_digest": "b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3",
+  "artifact_digest": "sha256:7c46e493e49ec7c1200fa8032e03050a455d8087c2af475f78a901a0826de994",
+  "results": [
+    {
+      "id": "project-location-directory-picker",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 64
+    },
+    {
+      "id": "project-management",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 48
+    },
+    {
+      "id": "sidebar-session-views",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 239
+    }
+  ]
+}
