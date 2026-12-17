@@ -70,7 +70,7 @@ struct SealedAgyScope {
 
 /// Compose the AGY [`Provider`] and its [`HistoryScopeResolver`], sharing the
 /// Agent's single [`AgyAgentExtension`] instance.
-pub(crate) fn integration(
+pub fn integration(
     tmux: Arc<SessionManager>,
     agy_extension: Arc<AgyAgentExtension>,
 ) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
@@ -81,7 +81,7 @@ pub(crate) fn integration(
     (Arc::new(AgyProvider::new(host.clone())), host)
 }
 
-pub(crate) struct AgySessionHost {
+pub struct AgySessionHost {
     tmux: Arc<SessionManager>,
     agy_extension: Arc<AgyAgentExtension>,
     scope_key: Option<Aes256SivAead>,
@@ -99,7 +99,7 @@ fn scope_aad(agent: &str) -> Vec<u8> {
     aad
 }
 
-fn load_or_create_scope_key(path: &Path) -> std::io::Result<Aes256SivAead> {
+pub fn load_or_create_scope_key(path: &Path) -> std::io::Result<Aes256SivAead> {
     const KEY_SIZE: usize = 64;
     let read_key = || {
         let mut file = std::fs::OpenOptions::new()
@@ -192,7 +192,7 @@ fn resolve_effective_root_from_env(
 }
 
 impl AgySessionHost {
-    pub(crate) fn new(
+    pub fn new(
         tmux: Arc<SessionManager>,
         agy_extension: Arc<AgyAgentExtension>,
         scope_key: Option<Aes256SivAead>,
