@@ -443,3 +443,5 @@ authorization or self-approval is inferred from this document or from fixtures.
 ### 11.5 Disposable SC-06 Canary Probe
 
 Disposable canary probe for parent [#4482](https://github.com/BestNathan/nession/issues/4482) SC-06, based at trusted-main SHA `fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11`. This subsection is a disposable SC-06 canary probe and must not be merged.
+
+Canary-Scope: isolated-v2-reconcile-no-merge
