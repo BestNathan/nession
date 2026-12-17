@@ -4,6 +4,7 @@
 // treat the model's JSON as an authorization. Historical #1997 is separate.
 import {createHash} from 'node:crypto';
 import {validateDevelopmentState} from '../orchestration/outbox.mjs';
+import {validateLifecycleState} from '../workflow/contract.mjs';
 import {validateQwenPublisherIntent} from '../publisher/store-intent.mjs';
 import {validateQwenRepairPublisherIntent}
   from '../publisher/qwen-repair-intent.mjs';
@@ -194,23 +195,31 @@ export function admitQwenPublishedReview({
   actionId,reviewerAgentId='review-qwen-01',base_files=[],
   issue_criteria=[],recoveryRun=null,
 }){
-  validateDevelopmentState(state);
+  const isV2=state?.schema_version===2;
+  if(isV2)validateLifecycleState(state);
+  else validateDevelopmentState(state);
+  const targetSha=isV2?state.thread?.head_sha:state.target_sha;
   const record=validateQwenPublisherIntent(intent);
-  const reviewer=state.outbox.filter(a=>a.id===actionId&&
-    a.task?.type==='dispatch'&&a.task.role==='reviewer');
+  const reviewer=state.outbox.filter(a=>a.id===actionId&&(isV2
+    ?(a.role==='reviewer')
+    :(a.task?.type==='dispatch'&&a.task.role==='reviewer')));
   const publication=state.transitions.filter(t=>t.kind==='publisher'&&
-    t.outcome==='published'&&t.target_sha===state.target_sha);
-  if(state.issue!==record.issue||state.phase!=='review'||
-      state.target_sha==null||state.target_sha===record.source_sha||
-      state.target_sha!==pr?.head?.sha||
+    t.outcome==='published'&&t.target_sha===targetSha);
+  const revAgent=isV2?reviewer[0]?.agent_id:reviewer[0]?.task?.agent_id;
+  const revSha=isV2?reviewer[0]?.sha:reviewer[0]?.task?.sha;
+  const revTask=isV2?reviewer[0]?.action:reviewer[0]?.task?.task;
+  if(state.issue!==record.issue||
+      (isV2?state.phase!=='reviewing':state.phase!=='review')||
+      targetSha==null||targetSha===record.source_sha||
+      targetSha!==pr?.head?.sha||
       state.assignments?.developer!=='dev-qwen-01'||
       state.assignments?.reviewer!==reviewerAgentId||
       reviewerAgentId!=='review-qwen-01'||
       !HEX.test(actionId??'')||reviewer.length!==1||
       !['pending','dispatched'].includes(reviewer[0].status)||
-      reviewer[0].task.agent_id!==reviewerAgentId||
-      reviewer[0].task.sha!==state.target_sha||
-      reviewer[0].task.task!=='review'||publication.length!==1||
+      revAgent!==reviewerAgentId||
+      revSha!==targetSha||
+      revTask!=='review'||publication.length!==1||
       publication[0].run_id!==record.publisher_run_id||
       publication[0].attempt!==1||
       record.source_sha!==record.target_main_sha)
@@ -235,10 +244,10 @@ export function admitQwenPublishedReview({
       pr.merged_at!=null||pr.head?.ref!==record.branch||
       pr.head?.repo?.full_name!==REPO||
       pr.base?.ref!=='main'||pr.base?.repo?.full_name!==REPO||
-      pr.head?.sha!==state.target_sha||
+      pr.head?.sha!==targetSha||
       ref?.ref!=='refs/heads/'+record.branch||
-      ref.object?.sha!==state.target_sha||
-      commit?.sha!==state.target_sha||
+      ref.object?.sha!==targetSha||
+      commit?.sha!==targetSha||
       !Array.isArray(commit.parents)||commit.parents.length!==1||
       commit.parents[0]?.sha!==record.target_main_sha||
       !SHA.test(commit.tree?.sha??'')||
@@ -251,7 +260,7 @@ export function admitQwenPublishedReview({
     schema_version:1,kind:'authenticated_qwen_reviewer_admission_only',
     status:'await_native_reviewer',repository:REPO,issue:record.issue,
     role:'reviewer',agent_id:reviewerAgentId,task:'review',
-    review_action_id:actionId,pr_number:pr.number,target_sha:state.target_sha,
+    review_action_id:actionId,pr_number:pr.number,target_sha:targetSha,
     base_sha_at_publication:record.target_main_sha,
     publisher_run_id:record.publisher_run_id,publisher_attempt:1,
     publisher_intent_sha256:hash(record),publisher_branch:record.branch,
@@ -272,13 +281,17 @@ export function admitQwenRepairPublishedReview({
   actionId,reviewerAgentId='review-qwen-01',base_files=[],
   issue_criteria=[],
 }){
-  validateDevelopmentState(state);
+  const isV2=state?.schema_version===2;
+  if(isV2)validateLifecycleState(state);
+  else validateDevelopmentState(state);
+  const targetSha=isV2?state.thread?.head_sha:state.target_sha;
   const record=validateQwenRepairPublisherIntent(intent);
   const branch=record.branch.replace(/^refs\/heads\//,'');
-  const reviewer=state.outbox.filter(a=>a.id===actionId&&
-    a.task?.type==='dispatch'&&a.task.role==='reviewer');
+  const reviewer=state.outbox.filter(a=>a.id===actionId&&(isV2
+    ?(a.role==='reviewer')
+    :(a.task?.type==='dispatch'&&a.task.role==='reviewer')));
   const publication=state.transitions.filter(t=>t.kind==='publisher'&&
-    t.outcome==='published'&&t.target_sha===state.target_sha);
+    t.outcome==='published'&&t.target_sha===targetSha);
   // An exact PR-B recovery is written to Store by a second successful
   // Publisher Run. Its prior PR writer is immutable lineage, not a falsely
   // successful source; the Store transition binds both original and current.
@@ -289,16 +302,20 @@ export function admitQwenRepairPublishedReview({
     ?sourcePublisher.write_ahead_publisher_run_id===record.publisher_run_id&&
       effectivePublisherRunId>record.publisher_run_id
     :effectivePublisherRunId===record.publisher_run_id;
-  if(state.issue!==record.issue||state.phase!=='review'||
-      state.target_sha==null||state.target_sha===record.source_sha||
-      state.target_sha!==pr?.head?.sha||
+  const revAgent=isV2?reviewer[0]?.agent_id:reviewer[0]?.task?.agent_id;
+  const revSha=isV2?reviewer[0]?.sha:reviewer[0]?.task?.sha;
+  const revTask=isV2?reviewer[0]?.action:reviewer[0]?.task?.task;
+  if(state.issue!==record.issue||
+      (isV2?state.phase!=='reviewing':state.phase!=='review')||
+      targetSha==null||targetSha===record.source_sha||
+      targetSha!==pr?.head?.sha||
       state.assignments?.developer!=='dev-qwen-01'||
       state.assignments?.reviewer!==reviewerAgentId||
       !HEX.test(actionId??'')||reviewer.length!==1||
       !['pending','dispatched'].includes(reviewer[0].status)||
-      reviewer[0].task.agent_id!==reviewerAgentId||
-      reviewer[0].task.sha!==state.target_sha||
-      reviewer[0].task.task!=='review'||publication.length!==1||
+      revAgent!==reviewerAgentId||
+      revSha!==targetSha||
+      revTask!=='review'||publication.length!==1||
       !validPublisherLineage||publication[0].attempt!==1)
     deny('no exact committed Qwen Repair-to-Reviewer Outbox handoff');
   if(publisherRun?.id!==effectivePublisherRunId||
@@ -320,9 +337,9 @@ export function admitQwenRepairPublishedReview({
       pr.merged_at!=null||pr.head?.ref!==branch||
       pr.head?.repo?.full_name!==REPO||
       pr.base?.ref!=='main'||pr.base?.repo?.full_name!==REPO||
-      pr.head?.sha!==state.target_sha||
-      ref?.ref!==record.branch||ref.object?.sha!==state.target_sha||
-      commit?.sha!==state.target_sha||
+      pr.head?.sha!==targetSha||
+      ref?.ref!==record.branch||ref.object?.sha!==targetSha||
+      commit?.sha!==targetSha||
       !Array.isArray(commit.parents)||commit.parents.length!==1||
       commit.parents[0]?.sha!==record.source_sha||
       !SHA.test(commit.tree?.sha??'')||
@@ -335,7 +352,7 @@ export function admitQwenRepairPublishedReview({
     schema_version:1,kind:'authenticated_qwen_reviewer_admission_only',
     status:'await_native_reviewer',repository:REPO,issue:record.issue,
     role:'reviewer',agent_id:reviewerAgentId,task:'review',
-    review_action_id:actionId,pr_number:pr.number,target_sha:state.target_sha,
+    review_action_id:actionId,pr_number:pr.number,target_sha:targetSha,
     base_sha_at_publication:record.original_main_sha,
     publisher_run_id:effectivePublisherRunId,publisher_attempt:1,
     publisher_intent_sha256:hash(record),publisher_branch:branch,
