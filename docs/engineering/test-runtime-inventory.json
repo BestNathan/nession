@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2160,
-    "references": 1349,
+    "entries": 2162,
+    "references": 1351,
     "unresolved": 0
   },
   "crates": [
@@ -486,6 +486,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 938
+    },
+    {
+      "file": "crates/nession-agent/tests/agy_sc06_native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-agent/tests/entrypoint_advertise.rs",
@@ -8117,6 +8123,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -20263,6 +20274,24 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-05/verify.cjs",
+      "line": 35,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "const version = execFileSync(agyBin, ['--version'], {",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
+      "line": 24,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "const found = execFileSync('which', ['agy'], { encoding: 'utf8', timeout: 5000 }).trim();",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
       "line": 35,
       "kind": "process-spawn",
       "effect": "execute",
