@@ -42,6 +42,9 @@ on:
       staging_mcp_case:
         description: Exact Issue/SC for a declared remote Staging MCP Case
         type: string
+      staging_mcp_implementation:
+        description: Exact main implementation merge for a deployed Staging Case
+        type: string
       staging_mcp_start_run:
         description: Exact run/attempt of the source-bound MCP observation to bracket
         type: string
@@ -645,6 +648,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       issues: read
     steps:
       - uses: actions/checkout@v4
@@ -666,6 +670,18 @@ jobs:
           STAGING_MCP_CASE: ${{ inputs.staging_mcp_case }}
           EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
         run: node scripts/evidence/staging-mcp-case-binding.mjs "$RUNNER_TEMP/staging-mcp-case-binding.json"
+      - name: Verify live demand for the attested Staging Case
+        if: inputs.staging_mcp_case != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
+          STAGING_MCP_IMPLEMENTATION: ${{ inputs.staging_mcp_implementation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin gitops
+          node scripts/issue-environment-demand-source.mjs "$RUNNER_TEMP/staging-mcp-case-binding.json" \
+            "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-mcp-demand.json"
       - name: Read the approved Staging MCP catalog
         env:
           STAGING_MCP_CASE: ${{ inputs.staging_mcp_case }}
@@ -677,7 +693,7 @@ jobs:
           git fetch --no-tags origin gitops
           node scripts/ci/site-registry/staging-application-preflight.mjs \
             "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-application-preflight.json" \
-            "$RUNNER_TEMP/staging-mcp-case-binding.json"
+            "$RUNNER_TEMP/staging-mcp-case-binding.json" "$RUNNER_TEMP/staging-mcp-demand.json"
       - uses: actions/upload-artifact@v4
         with:
           name: staging-application-preflight-${{ github.run_id }}-${{ github.run_attempt }}
