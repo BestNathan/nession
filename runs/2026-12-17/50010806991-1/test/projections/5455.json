@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5455,
+  "run_id": 50010806991,
+  "run_attempt": 1,
+  "target_sha": "77fae37cf511f1930780199aba0b76737a9bdd7b",
+  "plan_digest": "b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3",
+  "artifact_digest": "sha256:7c46e493e49ec7c1200fa8032e03050a455d8087c2af475f78a901a0826de994",
+  "ingest_run_id": 50012308083,
+  "ingest_attempt": 1,
+  "declaration_digest": "e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf",
+  "before_body_sha256": "7229b27c00e72166e9299b1c3c64be1f7c1021f897bcc33163f824a136f4d5c6",
+  "body_sha256": "b7713a5f46ac2eaf0faad96444f5e23fca4cb7e7535262b365a5a839132fe207",
+  "readback_body": "## Description\n\nWeb Sidebar menus wrap short action labels such as Create Project, Refresh agents, By Project and By Agent onto two lines. The same wrapping is visible on wide Web and in the compact Web drawer.\n\n## Reproduction\n\n1. Open the fixture with `projects=canonical&agents=sidebar&sessions=sidebar&experience=web`.\n2. Open the Projects actions, Agents actions and Session view menus at desktop or phone widths.\n3. Observe the labels split into two lines.\n\nConfirmed in Chromium at 1440, 1024, 390 and 375px on source equivalent to current main for the affected components.\n\n## Root Cause\n\nThe popups inherit the narrow icon anchor width and use the dropdown minimum width. The action menus also repeat the resource already named by the trigger and section.\n\n## Impact\n\nShort actions scan like multiline descriptions, and the extra height makes selection less predictable.\n\n## Fix Direction\n\nSize these Sidebar menus to their finite, static labels. Use Create and Refresh within the resource context and keep full accessible names. Use Create for the submit button inside the titled Web Create Project dialog.\n\n## Location\n\n`web/src/app/Sidebar.tsx`, `web/src/app/patterns/SidebarResourceHead.tsx` and the Project and Agent action consumers.\n\n## Success Criteria\n\n- [ ] SC-01 Projects, Agents and Session view menu labels render on one line in the Web column and compact drawer. Projects shows Create, and resource actions retain descriptive accessible names. Creating a Project opens the existing dialog with a Create submit label.\n\n### Interactive prototype\n\n- Decision: Not needed\n- Reason: Copy and popup sizing polish within the existing interaction, with direct Chromium render verification.\n\n### Knowledge Impact\n\n- Decision: None\n- Related knowledge: Web Session-first navigation, reserved rail and explicit experience mode\n- Reason: This restores compact menu presentation without changing menu ownership or navigation.\n- Owner and timing: Web, during PR review\n- Evidence: Existing sidebar article and the issue-linked browser Case.\n\nSC-01 uses SCN-02. A PR-stage Chromium Case measures label line boxes and checks the resource action and dialog at desktop and phone widths.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: case\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | - |\n\n## E2E Verification\n\n### New\n\n- none: the new focused browser proof is the Acceptance Case\n\n### Regression\n\n- sidebar-session-views\n- project-management\n- project-location-directory-picker\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| project-location-directory-picker | Regression | Pass | run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50010806991) |\n| project-management | Regression | Pass | run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/50010806991) |\n| sidebar-session-views | Regression | Pass | run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/50010806991) |\n",
+  "patch_updated_at": "2026-12-17T08:40:18Z",
+  "readback_updated_at": "2026-12-17T08:40:18Z",
+  "rows": [
+    {
+      "id": "project-location-directory-picker",
+      "result": "Pass",
+      "evidence": "run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50010806991)"
+    },
+    {
+      "id": "project-management",
+      "result": "Pass",
+      "evidence": "run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/50010806991)"
+    },
+    {
+      "id": "sidebar-session-views",
+      "result": "Pass",
+      "evidence": "run 50010806991/1, SHA 77fae37cf511f1930780199aba0b76737a9bdd7b, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan b7f5f4e013ecc7d452b82fc1f3eaa6b1f922250282bde7b98b6ddcae99d05ec3, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/50010806991)"
+    }
+  ]
+}
