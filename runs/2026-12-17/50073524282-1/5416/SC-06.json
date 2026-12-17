@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7469107ea0d7e0cf7fc6dc3d132a5061319b86e4ab381da222a6bbf6370bb4b1",
+  "run_id": 50073524282,
+  "run_attempt": 1,
+  "issue": 5416,
+  "criterion": "SC-06",
+  "criterion_text": "Real native Case on exact merged main proves structured prompt through verified native endpoint/explicit managed ACP, provider acceptance and actual output/turn state readback, native cancel, inactive conversation read after exit, at least two real conversations, without terminal capture/simulated input or fake provider acceptance. Record actual binary digest/version, transport, OS and fixture identity. No silent runtime switching.",
+  "stage": "post-merge",
+  "target_sha": "75aceb098c362ffe375a2cb23b749b49add562c0",
+  "contract_sha256": "8a9a64394c32574c55be0b0e918ccdd396bb244f73de008a27e991afbee5cb1f",
+  "case_revision": "75aceb098c362ffe375a2cb23b749b49add562c0",
+  "case_tree_sha": "0dc8507403cad0efafaebece24727b8b6f65ceea",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-17T14:29:13.937Z",
+  "finished_at": "2026-12-17T14:30:21.020Z",
+  "duration_ms": 67084,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real installed AGY managed ACP prompt, actual output/turn state readback, native cancel, inactive readback after exit, and two isolated conversations verified without PTY/capture or raw token exposure.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "75aceb098c362ffe375a2cb23b749b49add562c0, darwin, 27.2.0, arm64, agy 1.5.32, binary SHA256 1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5, fixture=isolated-antigravity-gemini-dir, native_agy_managed_acp_prompt_cancel_and_history_readback, native-acp transport=acp-stdio conv1=5324bb6e-594d-4a3b-b5d8-e5cd3be75f70 conv2=40f70955-0722-49c7-bb05-f0076c0b2300 conv1_messages=2 conversations_total=2 cancel=Confirmed"
+        }
+      ],
+      "duration_ms": 60758,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50073524282,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "75aceb098c362ffe375a2cb23b749b49add562c0",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50073524282",
+    "record_path": "runs/2026-12-17/50073524282-1/5416/SC-06.json",
+    "source_result_sha256": "e2d6ebd7958bdbffb47963b14f7d55ee4476fdab9291396e081a72e6d092ea57"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50073524282-1",
+    "sha256": "e2d6ebd7958bdbffb47963b14f7d55ee4476fdab9291396e081a72e6d092ea57",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50073524282",
+    "durability": "time-limited; object archival not configured"
+  }
+}
