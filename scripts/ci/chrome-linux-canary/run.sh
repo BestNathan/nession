@@ -43,7 +43,8 @@ created=true
 sudo -n install -d -m 700 "$root/staging"
 sudo -n install -m 600 "$work/chrome.zip" "$root/staging/chrome.zip"
 printf '%s  %s\n' "$archive_sha" "$root/staging/chrome.zip" | sudo -n sha256sum --check --status
-sudo -n unzip -q "$root/staging/chrome.zip" -d "$root/staging"
+sudo -n /bin/sh -c 'umask 0022 && exec /usr/bin/unzip -q "$1" -d "$2"' sh \
+  "$root/staging/chrome.zip" "$root/staging"
 sudo -n mv -T "$root/staging/chrome-linux64" "$root/chrome-$version"
 printf '%s  %s\n' "$browser_sha" "$browser" | sha256sum --check --status
 invalid="$(find "$root/chrome-$version" \( \! \( -type f -o -type d \) -o ! -uid 0 -o -perm /6022 \) -print)"
