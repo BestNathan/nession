@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2151,
-    "references": 1340,
+    "entries": 2152,
+    "references": 1345,
     "unresolved": 0
   },
   "crates": [
@@ -9158,6 +9158,11 @@
     },
     {
       "file": "scripts/lib/agent/workflow/migration-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -22023,7 +22028,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 16,
+      "line": 18,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22032,7 +22037,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 24,
+      "line": 26,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22041,7 +22046,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 148,
+      "line": 193,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22743,7 +22748,34 @@
     },
     {
       "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
-      "line": 54,
+      "line": 61,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 68,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 75,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 81,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22802,6 +22834,24 @@
       "effect": "delete",
       "disposition": "tooling-owned-root",
       "reference": "rmSync(root, { recursive: true, force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
+      "line": 11,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-prod-effects-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
+      "line": 183,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {

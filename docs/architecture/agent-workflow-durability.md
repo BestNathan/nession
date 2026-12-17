@@ -333,10 +333,11 @@ receipts, checkpoint metadata, PR readback and the Publisher publication
 receipt. Completed work without an ingested receipt is `completed_uningested`,
 not success; missing permission/API facts are `unavailable`; a mismatched
 Run/source/receipt is `denied`. Only a fully bound terminal fact becomes a
-lifecycle observation. The Publisher/Acceptance readers remain typed `unavailable` until their
-composition slices wire them; `readReviewVerdict` composes the canonical
-read-only Reviewer verdict artifact reader (`result-artifact.mjs`) and
-normalizes canonical `reviewer_verdict` findings deterministically. The
+lifecycle observation. The production observer (`createProductionObserverPorts` in `workflow/facts.mjs`)
+composes the canonical read-only GitHub/Store readers (`readClaim`,
+`readReviewVerdict` via `result-artifact.mjs`, `readPublication`, and
+`readAcceptance`), normalizing canonical `reviewer_verdict` findings
+deterministically and failing closed on any missing or mismatched binding. The
 observer never guesses an effect from a job conclusion alone.
 
 The active scan (`workflow/scan.mjs`) reads only existing durable states,
@@ -418,12 +419,14 @@ exact-source fixtures in `scripts/lib/agent/workflow/*-selftest.mjs` and the
 `agent-provider-contract` Gate. Child slices #4525 (facts/scan/diagnostics),
 #4526 (trusted apply composition/wake router), #4527 (generic recovery) and
 #4528 (exact-head CI policy/evidence, durable CI retry and unified Developer
-input) extend the same executable owner without authorizing activation. The
-trusted-main read-only entrypoint is
-`node scripts/reconcile-agent-workflows.mjs --plan` (bounded Store read, frozen
-CI policy, exact-head evidence observation and a sanitized plan); it refuses
-`--apply`. A policy/reader failure is recorded as an unavailable observation,
-never converted into a smaller obligation. SC-06 requires a real
+input) extend the same executable owner without authorizing activation. The trusted-main entrypoint `node scripts/reconcile-agent-workflows.mjs` defaults
+to read-only `--plan` (bounded Store read, frozen CI policy, exact-head evidence
+observation and a sanitized plan). Gated `--apply` composes `workflow/apply.mjs`
+with `workflow/production-effects.mjs` and fails closed unless
+`AGENT_RECONCILE_V2_ENABLED=true`, `AGENT_RECONCILE_V2_APPLY_ENABLED=true`, an
+explicit single `--issue N` present in `AGENT_RECONCILE_V2_ALLOWED_ISSUES`, and
+trusted Store/Actions credentials are all supplied. A policy/reader failure is
+recorded as an unavailable observation, never converted into a smaller obligation. SC-06 requires a real
 owner-authorized
 trusted-main canary through the existing controlled Agent/Store path,
 independently authenticated Run/Attempt/Artifact and Store receipts; it remains

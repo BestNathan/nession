@@ -1,6 +1,7 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { resolveIdentity } from '../harness/contract.mjs';
 import { validateDevelopmentState,recordSliceYield,recordDispatchIntent } from './outbox.mjs';
+import { validateLifecycleState } from '../workflow/contract.mjs';
 import { verifyCommittedCheckpoint } from '../store/remote.mjs';
 
 const HEX40 = /^[a-f0-9]{40}$/;
@@ -98,6 +99,42 @@ function decodeTicket(ticket) {
   return { body, signature:sig, encoded };
 }
 function sourceAction(state,actionId) {
+  if (state?.schema_version === 2) {
+    validateLifecycleState(state);
+    const matches=state.outbox.filter(x=>x.id===actionId && x.status==='pending');
+    if (matches.length!==1) reject('action is not pending in persisted Outbox');
+    const action=matches[0];
+    if (!PROVIDERS[action.role]?.tasks.includes(action.action) ||
+        state.assignments[action.role]!==action.agent_id ||
+        !HEX40.test(action.sha ?? '')) {
+      reject('action is not an authorized Agent dispatch');
+    }
+    let repair_checkpoint=null;
+    if (action.action==='repair') {
+      const cp=state.thread?.checkpoint;
+      const devTx=[...state.transitions].reverse().find(t=>
+        t.kind==='developer' && positive(t.run_id));
+      if (action.resume!==true || cp==null || devTx==null ||
+          !HEX40.test(state.thread.base_sha ?? '')) {
+        reject('repair resume requires a Store-bound native checkpoint');
+      }
+      repair_checkpoint={
+        checkpoint_version:cp.version,
+        checkpoint_commit_sha:cp.commit_sha,
+        ciphertext_sha256:cp.ciphertext_sha256,
+        source_sha:state.thread.base_sha,
+        source_run_id:devTx.run_id,
+      };
+    }
+    return {
+      id:action.id,
+      task:{
+        type:'dispatch',role:action.role,task:action.action,
+        agent_id:action.agent_id,sha:action.sha,resume:action.resume===true,
+        continuation:null,repair_checkpoint,
+      },
+    };
+  }
   validateDevelopmentState(state);
   const matches=state.outbox.filter(x=>x.id===actionId && x.status==='pending');
   if (matches.length!==1) reject('action is not pending in persisted Outbox');
