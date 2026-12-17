@@ -34,10 +34,18 @@ export function ProjectNavSection({
 }) {
   const actions = disclosure ? (
     <SidebarResourceMenu label="Projects actions" testId="sidebar-projects-actions">
-      <DropdownMenuItem data-testid="project-create" onClick={() => shell.onCreate()}><Plus />Create Project</DropdownMenuItem>
+      <DropdownMenuItem data-testid="project-create" aria-label="Create Project" onClick={() => shell.onCreate()}>
+        <Plus aria-hidden />
+        Create
+      </DropdownMenuItem>
       {shell.onRefresh && (
-        <DropdownMenuItem onClick={shell.onRefresh} disabled={shell.refreshing}>
-          <RefreshCw />{shell.refreshing ? 'Refreshing projects…' : 'Refresh projects'}
+        <DropdownMenuItem
+          aria-label={shell.refreshing ? 'Refreshing projects' : 'Refresh projects'}
+          onClick={shell.onRefresh}
+          disabled={shell.refreshing}
+        >
+          <RefreshCw aria-hidden />
+          {shell.refreshing ? 'Refreshing…' : 'Refresh'}
         </DropdownMenuItem>
       )}
     </SidebarResourceMenu>
