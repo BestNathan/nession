@@ -9,6 +9,18 @@ const POLICIES = new Map([
   [5383, {
     repository: 'BestNathan/nession',
     contract: '9051ee11247eff5bf75f95b2d5a2ed02aa8dd80d5be6d59d15e85ee5f34352bf',
+    // These protected PRs implement the Issue. Their Refs-only PR text
+    // cannot establish closure on its own, so pin both GitHub identities.
+    implementation_prs: [
+      {number: 5417, head: '613f29753c59332e4fbf27c7a9760b15a20437c1',
+        merge: 'e938434b823f1db79c1eea421273566e1c655dcc'},
+      {number: 5427, head: '508310a56bab646903b13c66bc1a2dd15bf2ec04',
+        merge: '4b94051ef4beeaa28b9730072fcc31ff8fcf45bd'},
+      {number: 5446, head: 'a01c9a21fcedc85b9cf80c65366c1584e5b53520',
+        merge: 'ec1b6335e75537ad950d31fcfc158c24ca33587f'},
+      {number: 5452, head: '35815f1133f24cab99df236e5c0b75c52feec23b',
+        merge: 'abe21295bc95452647d971e0b61e23d8bdfd0201'},
+    ],
     criteria: {
       'SC-01': { stage: 'post-merge', bindings: ['merge-admission-readback-5383', 'merge-admission-controls-5383'] },
       'SC-03': { stage: 'post-merge', bindings: ['closure-canaries-5383', 'original-pr-recovery-5383'] },
