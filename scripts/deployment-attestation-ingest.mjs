@@ -111,6 +111,20 @@ export function sourceRunIdentity(event, repository = REPOSITORY) {
   };
 }
 
+// The optional public preflight is diagnostics from the same authenticated
+// dispatch. It is never parsed as a deployment attestation or a Case result.
+function validateSourceArtifactDirectories(directories, event) {
+  const source = sourceRunIdentity(event);
+  const preflight = source.run_environment === 'staging' &&
+    source.event === 'workflow_dispatch' && event.workflow_run.actor?.id === 26139217
+    ? 'staging-application-preflight-' + source.run_id + '-' + source.run_attempt
+    : null;
+  if (directories.some(name => !name.startsWith(ARTIFACT_PREFIX) && name !== preflight))
+    fail('unexpected source artifact directory');
+  if (!directories.some(name => name.startsWith(ARTIFACT_PREFIX)))
+    fail('no deployment attestation artifact on the source run');
+}
+
 // The artifact name is GitHub-owned metadata, so it is an independent binding
 // of the environment that the receipt claims.
 export function assertArtifactBoundReceipt(receipt, artifactName, source = null) {
@@ -461,6 +475,20 @@ function selfTest() {
 
   // A versioned Staging receipt binds all four roles, both GitOps overlays and
   // the trusted build source in the same immutable execution identity.
+  const stagingEvent = eventFixture({name: 'Deploy / Identity (staging)', actor: {id: 26139217}});
+  const stagingSource = sourceRunIdentity(stagingEvent);
+  const preflight = 'staging-application-preflight-' + stagingSource.run_id + '-' + stagingSource.run_attempt;
+  const stagingArtifact = ARTIFACT_PREFIX + 'staging';
+  validateSourceArtifactDirectories([stagingArtifact], stagingEvent);
+  validateSourceArtifactDirectories([stagingArtifact, preflight], stagingEvent);
+  assert.throws(() => validateSourceArtifactDirectories([preflight], stagingEvent), /no deployment attestation/);
+  assert.throws(() => validateSourceArtifactDirectories([stagingArtifact, preflight + '0'], stagingEvent),
+    /unexpected source artifact directory/);
+  assert.throws(() => validateSourceArtifactDirectories([stagingArtifact, preflight, 'unrecognized'], stagingEvent),
+    /unexpected source artifact directory/);
+  assert.throws(() => validateSourceArtifactDirectories([stagingArtifact, preflight], eventFixture()),
+    /unexpected source artifact directory/);
+
   const fourArtifact = ARTIFACT_PREFIX + 'staging';
   const fourItem = assertArtifactBoundReceipt(FOUR_ROLE_FIXTURE, fourArtifact);
   assert.deepEqual(fourItem.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
@@ -643,6 +671,12 @@ function main() {
     process.stdout.write(JSON.stringify(verified) + '\n');
     return;
   }
+  if (command === 'verify-artifacts') {
+    const directories = fs.readdirSync(process.argv[3], {withFileTypes: true})
+      .filter(entry => entry.isDirectory()).map(entry => entry.name);
+    validateSourceArtifactDirectories(directories, readJson(process.argv[4], 'event'));
+    return;
+  }
   if (command === 'validate') {
     const record = validateStoredRecord(readJson(process.argv[3], 'record'));
     process.stdout.write(JSON.stringify(record) + '\n');
@@ -677,7 +711,7 @@ function main() {
     process.stdout.write(indexPath(validateStoredRecord(record).item, validateStoredRecord(record).source) + '\n');
     return;
   }
-  fail('usage: node scripts/deployment-attestation-ingest.mjs <self-test|verify-source EVENT|validate FILE|attest RECEIPT ARTIFACT EVENT|enrich RECEIPT ARTIFACT OUT WORKFLOW_URL RECORD_PATH EVENT|index RECORD OUTPUT>');
+  fail('usage: node scripts/deployment-attestation-ingest.mjs <self-test|verify-source EVENT|verify-artifacts DIRECTORY EVENT|validate FILE|attest RECEIPT ARTIFACT EVENT|enrich RECEIPT ARTIFACT OUT WORKFLOW_URL RECORD_PATH EVENT|index RECORD OUTPUT>');
 }
 
 if (import.meta.url === 'file://' + process.argv[1]) {
