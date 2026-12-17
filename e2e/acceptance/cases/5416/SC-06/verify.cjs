@@ -43,18 +43,21 @@ run(({ evidence }) => {
   }).trim();
 
   const proof = 'native_agy_managed_acp_prompt_cancel_and_history_readback';
-  // Restore the OS user's real HOME so the real `agy` CLI can reuse the
-  // owner-authorized local macOS authentication context in-place without
-  // copying/reading raw tokens, while `isolatedTmuxEnv` keeps NESSION_HOME +
-  // NESSION_TMUX_SOCKET isolated and `agy_sc06_native` pins both
-  // ANTIGRAVITY_GEMINI_DIR and ANTIGRAVITY_APP_DATA_DIR to a disposable root.
+  const storeDir = process.env.NESSION_AGY_SC06_STORE_DIR
+    || path.join(userHome, '.nession', 'agent', 'plugins', 'agy');
+  const alias = process.env.NESSION_AGY_SC06_ALIAS || 'sc06-acceptance';
+  // Use the owner-enrolled file-backed AgyAccountStore alias with
+  // AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true (no macOS Keychain or Aqua session
+  // dependency). `isolatedTmuxEnv` keeps NESSION_HOME + NESSION_TMUX_SOCKET
+  // isolated, and `agy_sc06_native` uses a disposable HOME + iso_gemini root.
   const env = {
     ...isolatedTmuxEnv('nession-5416-sc06'),
-    HOME: userHome,
     NESSION_TEST_AGY_BIN: agyBin,
+    NESSION_AGY_SC06_STORE_DIR: storeDir,
+    NESSION_AGY_SC06_ALIAS: alias,
     ANTIGRAVITY_APP_DATA_DIR: '',
     ANTIGRAVITY_GEMINI_DIR: '',
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '',
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true',
   };
   const cargoArgs = ['test', '-p', 'nession-agent', '--test', 'agy_sc06_native', proof, '--', '--exact', '--ignored', '--show-output'];
   const result = spawnSync('cargo', cargoArgs, {

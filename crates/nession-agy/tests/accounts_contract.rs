@@ -11,7 +11,8 @@ use async_trait::async_trait;
 use nession_agy::accounts::{
     probe_native_dir_isolation, validate_account_alias, AccountState, AccountStoreError,
     AgyAccountStore, NativeIsolationSupport, NATIVE_APP_DATA_DIR_ENV_KEY,
-    NATIVE_OAUTH_TOKEN_FILENAME,
+    NATIVE_OAUTH_TOKEN_FILENAME, NATIVE_OAUTH_UNIFIED_SESSION_FILENAME,
+    NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME,
 };
 use nession_agy::agent::AgyAgentExtension;
 use nession_agy::protocol::accounts::v1::{
@@ -438,4 +439,93 @@ exit 0
             }
         }
     }
+}
+
+#[test]
+fn unified_token_reconcile_and_isolated_staging_contract() {
+    let dir = tempdir().expect("tempdir");
+    let store = AgyAccountStore::new(dir.path().join("agy-plugin")).expect("init store");
+    let src_dir = dir.path().join("native-src");
+    fs::create_dir_all(&src_dir).expect("mkdir src");
+
+    let summary = store
+        .enroll_account("sc06-test", Some("test@example.invalid"), Some("1.5.32"))
+        .expect("enroll");
+    assert_eq!(summary.state, AccountState::PendingLogin);
+
+    // Staging before authentication fails closed.
+    let iso_target = dir.path().join("iso-app-data");
+    assert_eq!(
+        store.stage_verified_token_into_isolated_dir("sc06-test", &iso_target),
+        Err(AccountStoreError::TransientOrMalformedCredential)
+    );
+
+    // Reconcile unified token (`antigravity-oauth-token-unified`).
+    let unified_src = src_dir.join(NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME);
+    fs::write(&unified_src, b"SYNTHETIC_UNIFIED_V1").expect("write unified token");
+    let auth = store
+        .reconcile_account_from_native_root(
+            "sc06-test",
+            &src_dir,
+            Some("test@example.invalid"),
+            Some("1.5.32"),
+        )
+        .expect("reconcile unified");
+    assert_eq!(auth.state, AccountState::Authenticated);
+    assert_eq!(auth.credential_generation, 1);
+
+    let staged_name = store
+        .stage_verified_token_into_isolated_dir("sc06-test", &iso_target)
+        .expect("stage verified unified token");
+    assert_eq!(staged_name, NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME);
+    let staged_path = iso_target.join(NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME);
+    let staged_session = iso_target.join(NATIVE_OAUTH_UNIFIED_SESSION_FILENAME);
+    assert_eq!(
+        fs::read(&staged_path).expect("read staged"),
+        b"SYNTHETIC_UNIFIED_V1"
+    );
+    assert!(
+        staged_session.is_file(),
+        "unified session marker must exist"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&iso_target).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&staged_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&staged_session).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Symlink target directory is rejected fail-closed.
+    #[cfg(unix)]
+    {
+        let real_outside = dir.path().join("outside");
+        fs::create_dir_all(&real_outside).expect("mkdir outside");
+        let sym_target = dir.path().join("sym-target");
+        std::os::unix::fs::symlink(&real_outside, &sym_target).expect("symlink");
+        assert_eq!(
+            store.stage_verified_token_into_isolated_dir("sc06-test", &sym_target),
+            Err(AccountStoreError::SymlinkDenied)
+        );
+    }
+
+    // Missing token transitions to LoggedOut and refuses staging.
+    fs::remove_file(&unified_src).expect("remove source unified token");
+    let logged_out = store
+        .reconcile_account_from_native_root("sc06-test", &src_dir, None, None)
+        .expect("reconcile logout");
+    assert_eq!(logged_out.state, AccountState::LoggedOut);
+    assert_eq!(
+        store.stage_verified_token_into_isolated_dir("sc06-test", &dir.path().join("iso-after")),
+        Err(AccountStoreError::TransientOrMalformedCredential)
+    );
 }
