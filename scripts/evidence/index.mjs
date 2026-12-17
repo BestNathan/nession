@@ -130,6 +130,8 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_closure_readback',
   'verified_historical_workflow_jobs',
   'verified_quality_policy_readback',
+  'verified_protected_merge_admission',
+  'verified_protected_merge_controls',
   'verified_quality_association_reproduction',
 ]));
 

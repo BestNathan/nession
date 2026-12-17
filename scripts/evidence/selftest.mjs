@@ -38,6 +38,7 @@ import {
   validWebQualityReceipt,
 } from '../acceptance-pr-web-quality-receipt.mjs';
 import { enforcePrCiTriad } from '../acceptance-pr-ci-triad.mjs';
+import { selfTestProtectedAdmissionReadback } from './protected-admission-readback.mjs';
 import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
 import { caseReceiptEvidence, e2eReceiptEvidence }
@@ -1517,4 +1518,5 @@ await testReleasePublicationAtSha();
 await testSc04InventoryAndDiagnostics();
 selfTestQualityPolicyReadback();
 await selfTestQualityAssociationReadback();
+await selfTestProtectedAdmissionReadback();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');

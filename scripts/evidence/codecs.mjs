@@ -4,6 +4,7 @@ import {collectAutomaticRegistryHistory} from './quality-registry-history.mjs';
 import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob,readWorkflowJobLogs} from './workflow-job.mjs';
 import {readClosureReadback} from './closure-readback.mjs';
+import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 // Typed historical source codecs (#4892).
 //
 // A codec re-authenticates one historical receipt from its immutable source
@@ -151,6 +152,10 @@ const CODECS = new Map([
   ['workflow-job', readWorkflowJob],
   ['workflow-job-log', readWorkflowJobLogs],
   ['closure-readback', readClosureReadback],
+  ['protected-admission', async ctx => readProtectedAdmission(ctx, await readClosureReadback({
+    ...ctx, binding: {observation: ctx.binding.observation.pendingClosure},
+  }))],
+  ['protected-admission-controls', readProtectedAdmissionControls],
   ['quality-attempt', ctx => collectQualityHistory(ctx)],
   ['quality-registry-history', ctx => collectAutomaticRegistryHistory(ctx, {readHealth:readPinnedMainQuality})],
   ['protected-quality-preflight', ctx => readProtectedPreflightReplay(ctx)],
