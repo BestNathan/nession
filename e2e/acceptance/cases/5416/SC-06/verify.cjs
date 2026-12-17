@@ -9,9 +9,10 @@ const {
   run, targetSha, checked, assertRan, isolatedTmuxEnv,
 } = require('../../../shared/mcp-cases.cjs');
 
-function resolveAgyBinary() {
+function resolveAgyBinary(userHome) {
   const candidates = [
     process.env.NESSION_TEST_AGY_BIN,
+    userHome ? path.join(userHome, '.local', 'bin', 'agy') : null,
     path.join(os.homedir(), '.local', 'bin', 'agy'),
     '/usr/local/bin/agy',
     '/opt/homebrew/bin/agy',
@@ -30,7 +31,8 @@ function resolveAgyBinary() {
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const agyBin = resolveAgyBinary();
+  const userHome = os.userInfo().homedir;
+  const agyBin = resolveAgyBinary(userHome);
   const digest = crypto.createHash('sha256').update(fs.readFileSync(agyBin)).digest('hex');
   const version = execFileSync(agyBin, ['--version'], {
     encoding: 'utf8',
@@ -39,8 +41,14 @@ run(({ evidence }) => {
   }).trim();
 
   const proof = 'native_agy_managed_acp_prompt_cancel_and_history_readback';
+  // Restore the OS user's real HOME so the real `agy` CLI can reuse the
+  // owner-authorized local macOS authentication context in-place without
+  // copying/reading raw tokens, while `isolatedTmuxEnv` keeps NESSION_HOME +
+  // NESSION_TMUX_SOCKET isolated and `agy_sc06_native` pins both
+  // ANTIGRAVITY_GEMINI_DIR and ANTIGRAVITY_APP_DATA_DIR to a disposable root.
   const env = {
     ...isolatedTmuxEnv('nession-5416-sc06'),
+    HOME: userHome,
     NESSION_TEST_AGY_BIN: agyBin,
     ANTIGRAVITY_APP_DATA_DIR: '',
     ANTIGRAVITY_GEMINI_DIR: '',
