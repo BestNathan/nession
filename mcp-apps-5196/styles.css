@@ -1,0 +1,54 @@
+/* Semantic colors sampled from design/generated/web.css at e2cfefe8d9. */
+#product {
+  --surface: oklch(1 0 0);
+  --ink: oklch(.2636 .0063 258.359);
+  --muted: oklch(.553 .0118 261.773);
+  --wash: oklch(.9519 .0013 106.424);
+  --line: oklch(.9274 .0027 106.451);
+  --error: oklch(.572 .189 25);
+  width: 100%;
+  min-height: 29rem;
+  padding: 1rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: 14px/1.5 system-ui, sans-serif;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+}
+#product * { box-sizing: border-box; }
+#product header, .toolbar, .row-main { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#product header { border-bottom: 1px solid var(--line); padding-bottom: .75rem; }
+.heading { flex: 1; min-width: 10rem; }
+#product h2 { font-size: 1rem; margin: 0; }
+#product p { margin: .25rem 0; }
+.secondary { color: var(--muted); font-size: .875em; }
+.problem { color: var(--error); }
+#product button, #product input, #product select {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .375rem;
+  padding: .375rem .625rem;
+  color: inherit;
+  font: inherit;
+}
+#product button:not(:disabled), #product summary { cursor: pointer; }
+#product button:hover:not(:disabled), #product button[aria-pressed="true"] { background: var(--wash); }
+#product button:disabled { color: var(--muted); }
+#product :focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { padding: .75rem 0; border-bottom: 1px solid var(--line); }
+.row-main { justify-content: space-between; }
+.toolbar { margin: .75rem 0; }
+.toolbar input { min-width: 0; flex: 1; }
+#product pre, .snapshot {
+  background: #16181c;
+  color: #f0f1f3;
+  border-radius: .375rem;
+  margin: .75rem 0;
+}
+#product pre { padding: .75rem; overflow-x: auto; }
+.snapshot { display: block; width: min(100%, 640px); height: auto; }
+@container (max-width: 430px) {
+  .toolbar input { flex: 1 0 100%; }
+  .row-main { align-items: flex-start; }
+}

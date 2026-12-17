@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Read-only MCP workspace · Nession Prototype</title>
+  <link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="../prototype-frame-2758/frame.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body data-nession-prototype-frame="v1">
+<main class="np-page" data-np-root>
+  <header class="np-overview">
+    <h1 class="np-title">Read-only MCP workspace</h1>
+    <p class="np-subtitle">Find a Session on one Agent and inspect its terminal snapshot inside the conversation.</p>
+    <nav class="np-links" aria-label="References">
+      <a data-nession-gallery-link href="../../#/prototypes">Prototype gallery</a>
+      <a href="https://github.com/BestNathan/nession/issues/5196">Issue #5196</a>
+      <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype">View source</a>
+    </nav>
+    <p>Initial owner review · Product baseline e2cfefe8d9</p>
+  </header>
+  <section class="np-preview" aria-label="Interactive preview">
+    <div class="np-preview-toolbar">
+      <div>
+        <button type="button" data-np-size="820" aria-pressed="true">Expanded 820</button>
+        <button type="button" data-np-size="520">Inline 520</button>
+        <button type="button" data-np-size="390">Narrow 390</button>
+        <button type="button" data-np-size="375">Narrow 375</button>
+        <span data-np-current-size></span>
+      </div>
+      <div>
+        <label>Entry <select id="entry"><option value="agents">Agent list</option><option value="sessions">Session list</option><option value="capture">Capture</option></select></label>
+        <label>Response <select id="fixture">
+          <option value="normal">Default</option><option value="empty">Empty lists</option>
+          <option value="unavailable">Unreachable Agent</option><option value="text">Text only</option>
+          <option value="image">Image only</option><option value="retry">Refresh times out</option>
+          <option value="replaced">Session replaced on refresh</option>
+        </select></label>
+        <button type="button" data-np-reset>Reset</button>
+      </div>
+    </div>
+    <div class="np-stage"><div class="np-device" data-np-device><section id="product" aria-label="Nession workspace"></section></div></div>
+  </section>
+  <section class="np-details">
+    <h2>Review the interaction</h2>
+    <ol class="np-steps">
+      <li>Open Cedar and find the Build Session. Check how the list reports missing metadata or identity.</li>
+      <li>Compare screen and text, then refresh. Switch the response to “Session replaced on refresh” to check the stop state and Back behavior.</li>
+      <li>Try all three direct entries at Inline and Narrow widths. Confirm the selected Agent or Session remains clear.</li>
+    </ol>
+    <p>Agent, Session and terminal data are fixtures. The preview exercises browser interaction using local assets. MCP and real host behavior require production verification.</p>
+  </section>
+</main>
+</body>
+</html>

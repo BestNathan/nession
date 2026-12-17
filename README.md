@@ -13,6 +13,10 @@
 - **Timing:** prototype pushes start a read-only Change Signal workflow; main's trusted Pages workflow publishes when it completes successfully. Commits made with GitHub Actions' default `GITHUB_TOKEN` are not guaranteed to trigger downstream workflows; use an approved writer identity. Always check the published `prototypes/manifest.json` SHA before claiming a refreshed preview.
 - **Evidence:** mock HTML is design discussion material, **not Acceptance evidence**.
 
+## MCP Apps
+
+- [#5196 · Read-only MCP workspace](mcp-apps-5196/index.html) · [Fidelity and verification](mcp-apps-5196/README.md)
+
 ## Catalog
 
 | Web Sidebar · compact icon actions, Session / Project / Agent views and independent resource panels · Web / Compact Web | [#5379](https://github.com/BestNathan/nession/issues/5379) | [Interactive HTML](web-sidebar-5379/index.html) · [Scenario & fidelity](web-sidebar-5379/README.md) |
