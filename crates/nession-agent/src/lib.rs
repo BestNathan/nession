@@ -8,7 +8,7 @@
 
 pub mod agy_session_context;
 #[cfg(unix)]
-mod agy_session_host;
+pub mod agy_session_host;
 pub mod claude_binding;
 pub mod claude_control;
 pub mod claude_session_context;

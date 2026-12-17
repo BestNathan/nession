@@ -38,7 +38,7 @@ run(({ evidence }) => {
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 
-  const proof = 'agy_session_host::tests::native_agy_managed_acp_prompt_cancel_and_history_readback';
+  const proof = 'native_agy_managed_acp_prompt_cancel_and_history_readback';
   const env = {
     ...isolatedTmuxEnv('nession-5416-sc06'),
     NESSION_TEST_AGY_BIN: agyBin,
@@ -48,7 +48,7 @@ run(({ evidence }) => {
   };
   const output = checked(
     'cargo',
-    ['test', '-p', 'nession-agent', '--lib', proof, '--', '--exact', '--ignored', '--show-output'],
+    ['test', '-p', 'nession-agent', '--test', 'agy_sc06_native', proof, '--', '--exact', '--ignored', '--show-output'],
     300000,
     env,
   );

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2158,
+    "entries": 2159,
     "references": 1344,
     "unresolved": 0
   },
@@ -486,6 +486,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 938
+    },
+    {
+      "file": "crates/nession-agent/tests/agy_sc06_native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-agent/tests/entrypoint_advertise.rs",
