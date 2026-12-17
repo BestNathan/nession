@@ -91,7 +91,7 @@
           "ownership",
           "integration"
         ],
-        "updated_at": "2026-12-16T13:48:08Z"
+        "updated_at": "2026-12-17T14:35:00Z"
       },
       {
         "title": "Endpoint-owned Server and Agent tokens",
@@ -156,7 +156,7 @@
           "security",
           "web"
         ],
-        "updated_at": "2026-12-02T09:10:00Z"
+        "updated_at": "2026-12-17T14:35:00Z"
       },
       {
         "title": "Nession Agent-owned Chrome runtime and attachment generations",

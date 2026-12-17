@@ -1674,3 +1674,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Cross-link the AWS EventBridge Scheduler orphan branch and dispatch contract after Wave D cutover
 - Source: https://github.com/BestNathan/nession/issues/5378
+
+## 2026-12-17T14:35:00Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record AGY standard Coding Agent adapter, explicit managed ACP control, RoutedHistoryScopeResolver, and unified file-backed OAuth storage after #5416 acceptance
+- Source: https://github.com/BestNathan/nession/issues/5416
+
+## 2026-12-17T14:35:00Z | update | Native Antigravity CLI extension and transcript contract
+- Path: topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership, security, web
+- Reason: Record AGY standard Provider operations, agy 1.5.32 ACP storage isolation, and antigravity-oauth-token-unified + session marker contract after #5416 acceptance
+- Source: https://github.com/BestNathan/nession/issues/5416
