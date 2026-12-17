@@ -1,9 +1,9 @@
 version: 1
 name: deploy-pages
 description: Periodic public Pages projection reconciliation on main
-enabled: false
+enabled: true
 schedule:
-  cron: "43 */4 * * *"
+  cron: "13/15 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

@@ -1,9 +1,9 @@
 version: 1
 name: ci-run-store-integrity-audit
 description: Daily trusted-main Run Store integrity audit
-enabled: false
+enabled: true
 schedule:
-  cron: "23 5 * * *"
+  cron: "10/15 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch

@@ -1,9 +1,9 @@
 version: 1
 name: store-governance-audit
 description: Daily Run Store governance read-only audit on main
-enabled: false
+enabled: true
 schedule:
-  cron: "43 3 * * *"
+  cron: "9/15 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch
