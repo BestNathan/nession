@@ -3,7 +3,7 @@ name: metrics-repository-analytics
 description: Collect and publish daily repository analytics on main
 enabled: true
 schedule:
-  cron: "31 */4 * * *"
+  cron: "2/5 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch

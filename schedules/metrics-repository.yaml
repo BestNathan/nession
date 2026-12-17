@@ -3,7 +3,7 @@ name: metrics-repository
 description: Collect and publish repository health metrics on main
 enabled: true
 schedule:
-  cron: "17 */4 * * *"
+  cron: "*/5 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch
