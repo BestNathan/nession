@@ -28,7 +28,7 @@ import {
   assertSafeDiagnosticPayload, projectReconcileDiagnostic,
 } from './lib/agent/workflow/diagnostic.mjs';
 import {
-  createProductionApplyComposition, createRemoteStorePort,
+  createAuthorizedStart, createProductionApplyComposition, createRemoteStorePort,
 } from './lib/agent/workflow/apply.mjs';
 import { createProductionEffects } from './lib/agent/workflow/production-effects.mjs';
 import { deriveDispatchKey } from './lib/agent/orchestration/controller-dispatch.mjs';
@@ -155,7 +155,60 @@ function requireApplyActivation(hint) {
   return { enabled: true, apply: true, explicitSelection: true };
 }
 
-async function runGatedApply({ hint, wake, now }) {
+async function runGatedStart({ hint, baseSha, now }) {
+  const activation = { ...requireApplyActivation(hint), v2Start: true };
+  if (!SHA40.test(baseSha ?? '')) fail('--start requires a 40-hex --base-sha');
+  const remote = process.env.AGENT_STORE_CONTROLLER_REMOTE;
+  const readToken = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const issuerRunId = Number(process.env.GITHUB_RUN_ID ?? 0);
+  if (!remote) fail('trusted Store remote required for --start');
+  if (!readToken || readToken.length < 8) fail('read-only GitHub token required for --start');
+  if (!Number.isSafeInteger(issuerRunId) || issuerRunId < 1) {
+    fail('positive GITHUB_RUN_ID required for --start');
+  }
+  const fetchGitHub = githubFetcher(readToken, { repository: REPO });
+  const issueRecord = await fetchGitHub('issues/' + hint);
+  const labels = Array.isArray(issueRecord?.labels) ?
+    issueRecord.labels.map((l) => typeof l === 'string' ? l : l?.name) : [];
+  if (issueRecord?.number !== hint || issueRecord?.state !== 'open' ||
+      issueRecord?.pull_request != null || !labels.includes('ai:enabled')) {
+    fail('--start refused: Issue #' + hint + ' must be an open non-PR Issue with ai:enabled');
+  }
+  const registry = JSON.parse(fs.readFileSync('automation/agents/registry.json', 'utf8'));
+  const store = createRemoteStorePort({ remote });
+  try {
+    const start = createAuthorizedStart({ store, registry, activation, now: now() });
+    const started = await start({
+      issue: hint,
+      base_sha: baseSha,
+      developer_sha: baseSha,
+      developer: 'dev-qwen-01',
+      reviewer: 'review-qwen-01',
+      acceptor: 'accept-qwen-01',
+      authority: {
+        repository: REPO,
+        event: 'workflow_dispatch',
+        permission: 'write',
+        ref: 'refs/heads/main',
+        run_id: issuerRunId,
+      },
+    });
+    const output = {
+      schema_version: 1,
+      kind: 'agent_workflow_v2_reconcile_start',
+      mode: 'start',
+      issue: started.issue,
+      version: started.version,
+      thread_id: started.thread_id,
+      action_id: started.action_id,
+    };
+    console.log(JSON.stringify(output, null, 2));
+  } finally {
+    await store.close();
+  }
+}
+
+async function runGatedApply({ hint, wake, maxRepairRounds, now }) {
   const activation = requireApplyActivation(hint);
   const remote = process.env.AGENT_STORE_CONTROLLER_REMOTE;
   const actionsToken = process.env.ACTIONS_DISPATCH_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
@@ -194,8 +247,9 @@ async function runGatedApply({ hint, wake, now }) {
     const effects = createProductionEffects({
       actionsToken, signingKey, issuerRunId, registry, storeRoot: store.checkoutPath, now,
     });
+    const config = maxRepairRounds == null ? {} : { max_repair_rounds: maxRepairRounds };
     const runtime = createProductionApplyComposition({
-      store, effects, observer, registry, activation,
+      store, effects, observer, registry, activation, config,
     });
     const summary = await runtime.reconcile({ issue: hint, wake, apply: true });
     const after = await store.load(hint);
@@ -223,11 +277,12 @@ async function runGatedApply({ hint, wake, now }) {
 }
 
 async function realMain(argv) {
+  const startMode = argv.includes('--start');
   const applyMode = argv.includes('--apply');
   const planMode = argv.includes('--plan');
-  if (applyMode && planMode) fail('choose either --plan or --apply');
-  if (!applyMode && !planMode) {
-    fail('usage: --plan [--issue N] [--cursor N] [--max-issues N] [--wake-source SOURCE]');
+  const modes = [startMode, applyMode, planMode].filter(Boolean).length;
+  if (modes !== 1) {
+    fail('usage: --plan|--apply|--start [--issue N] [--cursor N] [--max-issues N] [--wake-source SOURCE]');
   }
   const hintValue = argValue(argv, '--issue');
   const hint = hintValue == null ? null : Number(hintValue);
@@ -236,8 +291,19 @@ async function realMain(argv) {
   const reason = argValue(argv, '--reason') ?? (applyMode ? 'authorized_apply' : 'operator_plan');
   const wake = normalizeReconcileWake({ source, reason, correlation_id: null });
   const now = () => Date.now();
+  if (startMode) {
+    const baseSha = argValue(argv, '--base-sha');
+    await runGatedStart({ hint, baseSha, now });
+    return;
+  }
   if (applyMode) {
-    await runGatedApply({ hint, wake, now });
+    const roundsVal = argValue(argv, '--max-repair-rounds');
+    const maxRepairRounds = roundsVal == null ? null : Number(roundsVal);
+    if (maxRepairRounds != null && (!Number.isSafeInteger(maxRepairRounds) ||
+        maxRepairRounds < 1 || maxRepairRounds > 3)) {
+      fail('invalid max-repair-rounds');
+    }
+    await runGatedApply({ hint, wake, maxRepairRounds, now });
     return;
   }
   const cursorValue = argValue(argv, '--cursor');
