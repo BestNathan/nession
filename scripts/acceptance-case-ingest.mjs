@@ -12,12 +12,14 @@ import {
 import { extractSection, isAcceptanceIssue, parseAcceptanceReport, parsePreMergeIssueNumbers } from './requirement-acceptance.mjs';
 import { artifactEvidence, validateArtifactEvidence } from './run-record-artifact-evidence.mjs';
 import { makeRunIndex } from './run-record-index-contract.mjs';
-import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
-import { deployedApplicationCaseBlocker, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { enrichReceipt } from './deployment-attestation-ingest.mjs';
+import { verifyDeployedProof } from './deployment-binding-lookup.mjs';
+import { CORE_ROLES as DEPLOYMENT_ROLES, deployedApplicationCaseBlocker, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+
+export { verifyDeployedProof };
 
 const RESULTS = new Set(['Pass', 'Fail', 'Pending', 'Error']);
 const STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy record reads only
-const DEPLOYMENT_ROLES = Object.freeze(['agent', 'server', 'ui']);
 const DEPLOYMENT_ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
 const IMAGE_DIGEST = /^sha256:[0-9a-f]{64}$/;
 // GitHub evaluates this step name from the original workflow_dispatch inputs;
@@ -994,62 +996,6 @@ export function historicalCaseMayProject(issueBody, criterion, newRunId) {
   if (!previousRun) return true;
   const next = Number(newRunId);
   return Number.isSafeInteger(next) && next > Number(previousRun);
-}
-
-// A deployed Case may project only against the exact attestation it was
-// executed under. The binding is re-derived from the trusted store record;
-// nothing in the Case result is trusted to name its own environment.
-export function verifyDeployedProof(item, deploymentRecords) {
-  if (!Array.isArray(deploymentRecords)) {
-    throw new Error('deployed Case projection requires trusted deployment records');
-  }
-  const matches = [];
-  for (const entry of deploymentRecords) {
-    if (!entry || typeof entry !== 'object') throw new Error('deployment record entry must be an object');
-    const stored = validateStoredRecord(entry.record);
-    if (stored.execution_id === item.deployment.attestation_execution_id) {
-      matches.push({ ...stored, path: String(entry.path ?? '') });
-    }
-  }
-  if (matches.length !== 1) {
-    throw new Error('deployed Case attestation is missing or ambiguous');
-  }
-  const { item: receipt } = matches[0];
-  if (receipt.environment_id !== item.deployment.environment_id) {
-    throw new Error('deployed Case environment disagrees with the attestation');
-  }
-  if (receipt.source_sha !== item.target_sha) {
-    throw new Error('deployed Case target SHA disagrees with the attestation');
-  }
-  if (receipt.gitops_revision !== item.deployment.gitops_revision) {
-    throw new Error('deployed Case GitOps revision disagrees with the attestation');
-  }
-  const roles = item.deployment.identity_schema === 2
-    ? item.deployment.roles : [...DEPLOYMENT_ROLES];
-  if (item.deployment.identity_schema === 2) {
-    const receiptRoles = receipt.role_contract?.roles;
-    if (!Array.isArray(receiptRoles) || receiptRoles.length !== roles.length ||
-        !roles.every((role) => receiptRoles.includes(role))) {
-      throw new Error('deployed Case role contract disagrees with the attestation');
-    }
-  } else if (receipt.role_contract !== undefined) {
-    throw new Error('deployed Case legacy binding cannot use a versioned role contract');
-  }
-  for (const role of roles) {
-    const image = receipt.images.find((entry) => entry.role === role);
-    if ((image?.pinned_digest ?? image?.digest) !== item.deployment.image_digests[role]) {
-      throw new Error(role + ' deployed Case digest disagrees with the attestation');
-    }
-  }
-  return {
-    environment_id: receipt.environment_id,
-    attested: true,
-    attestation_execution_id: matches[0].execution_id,
-    gitops_revision: receipt.gitops_revision,
-    ...(item.deployment.identity_schema === 2
-      ? { identity_schema: 2, roles: [...roles] } : {}),
-    image_digests: Object.fromEntries(receipt.images.map((image) => [image.role, image.digest])),
-  };
 }
 
 export async function applyCaseRecord(record, { repository, token, request = githubRequest, deploymentRecords = null }) {
