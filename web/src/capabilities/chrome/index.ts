@@ -1,0 +1,1 @@
+export { chromeApi } from './ChromePlugin';

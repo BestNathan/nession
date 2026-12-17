@@ -2399,6 +2399,7 @@ dependencies = [
  "libc",
  "mime_guess",
  "nession-agy",
+ "nession-chrome",
  "nession-claude-code",
  "nession-codex",
  "nession-coding-agent",
@@ -2459,6 +2460,28 @@ dependencies = [
  "tokio",
  "tracing",
  "ts-rs",
+]
+
+[[package]]
+name = "nession-chrome"
+version = "1.4.6"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "libc",
+ "nession-common",
+ "nession-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "ts-rs",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2765,6 +2788,7 @@ version = "1.4.6"
 dependencies = [
  "nession-agent",
  "nession-agy",
+ "nession-chrome",
  "nession-claude-code",
  "nession-coding-agent",
  "nession-git",

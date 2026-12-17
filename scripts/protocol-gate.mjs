@@ -898,6 +898,7 @@ const EXTERNAL_STANDARD_FIELDS = new Set([
 const CONTRACT_DIRS = [
   'crates/nession-protocol/src/contracts',
   'crates/nession-git/src/protocol',
+  'crates/nession-chrome/src/protocol',
   'crates/nession-github/src/protocol',
   'crates/nession-claude-code/src/protocol',
   'crates/nession-coding-agent/src/protocol',

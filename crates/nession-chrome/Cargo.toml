@@ -1,0 +1,33 @@
+[package]
+name = "nession-chrome"
+version.workspace = true
+edition.workspace = true
+description = "Agent-owned Chrome runtime and multi-instance lifecycle extension (#5307)"
+
+[dependencies]
+nession-common = { path = "../nession-common" }
+nession-protocol = { path = "../nession-protocol" }
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+url.workspace = true
+schemars = { workspace = true, features = ["derive"] }
+# Codegen only — see nession-protocol/Cargo.toml.
+ts-rs = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+tempfile = "3"
+
+[features]
+codegen = ["dep:ts-rs", "nession-protocol/codegen"]
+
+[lints]
+workspace = true

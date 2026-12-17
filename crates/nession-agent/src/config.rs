@@ -740,10 +740,19 @@ pub struct AgentConfig {
     /// Git capability execution budget (#4456).
     #[serde(default)]
     pub git: GitConfig,
+    /// Agent-owned Chrome runtime. The executable must be explicitly configured.
+    #[serde(default)]
+    pub chrome: ChromeConfig,
     /// Optional shared OpenTelemetry runtime telemetry (`#4505`).
     /// Disabled by default (`enabled = false`): zero background tasks or egress.
     #[serde(default)]
     pub telemetry: nession_telemetry::TelemetryRuntimeConfig,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChromeConfig {
+    pub executable: Option<std::path::PathBuf>,
 }
 
 impl Default for AgentConfig {
@@ -785,6 +794,7 @@ impl Default for AgentConfig {
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
             git: GitConfig::default(),
+            chrome: ChromeConfig::default(),
             telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
         }
     }
