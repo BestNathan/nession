@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5455,
+  "run_id": 50030655862,
+  "run_attempt": 1,
+  "target_sha": "5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c",
+  "plan_digest": "c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b",
+  "artifact_digest": "sha256:03a13dcf56536a582f5334ecf382e318764702a9151450bb906e26d423a84fba",
+  "ingest_run_id": 50032200343,
+  "ingest_attempt": 1,
+  "declaration_digest": "e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf",
+  "before_body_sha256": "e03fcdbfa0313eafba631a25ecc05cd12d1113ea0c1ec526c19ccf407f9ba742",
+  "body_sha256": "770e5b398ce88a403e7781a0e413e680496cc1f80dfa9c972fb769cec1da925c",
+  "readback_body": "## Description\n\nWeb Sidebar menus wrap short action labels such as Create Project, Refresh agents, By Project and By Agent onto two lines. The same wrapping is visible on wide Web and in the compact Web drawer.\n\n## Reproduction\n\n1. Open the fixture with `projects=canonical&agents=sidebar&sessions=sidebar&experience=web`.\n2. Open the Projects actions, Agents actions and Session view menus at desktop or phone widths.\n3. Observe the labels split into two lines.\n\nConfirmed in Chromium at 1440, 1024, 390 and 375px on source equivalent to current main for the affected components.\n\n## Root Cause\n\nThe popups inherit the narrow icon anchor width and use the dropdown minimum width. The action menus also repeat the resource already named by the trigger and section.\n\n## Impact\n\nShort actions scan like multiline descriptions, and the extra height makes selection less predictable.\n\n## Fix Direction\n\nSize these Sidebar menus to their finite, static labels. Use Create and Refresh within the resource context and keep full accessible names. Use Create for the submit button inside the titled Web Create Project dialog.\n\n## Location\n\n`web/src/app/Sidebar.tsx`, `web/src/app/patterns/SidebarResourceHead.tsx` and the Project and Agent action consumers.\n\n## Success Criteria\n\n- [x] SC-01 Projects, Agents and Session view menu labels render on one line in the Web column and compact drawer. Projects shows Create, and resource actions retain descriptive accessible names. Creating a Project opens the existing dialog with a Create submit label.\n\n### Interactive prototype\n\n- Decision: Not needed\n- Reason: Copy and popup sizing polish within the existing interaction, with direct Chromium render verification.\n\n### Knowledge Impact\n\n- Decision: None\n- Related knowledge: Web Session-first navigation, reserved rail and explicit experience mode\n- Reason: This restores compact menu presentation without changing menu ownership or navigation.\n- Owner and timing: Web, during PR review\n- Evidence: Existing sidebar article and the issue-linked browser Case.\n\nSC-01 uses SCN-02. A PR-stage Chromium Case measures label line boxes and checks the resource action and dialog at desktop and phone widths.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: case\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pass | run 50010807027; ref 77fae37cf511f1930780199aba0b76737a9bdd7b; source case-runner; case: execution=ecbfb7d05ce62e25a05d532446db79c3327a3945b5d530ac9ba666f028245eb7 tree=63147bd6211367b599dbdb4c15a5cb0b4d56f20f revision=77fae37cf511f1930780199aba0b76737a9bdd7b; browser: Playwright discovered=2 passed=2 skipped=0 assertions=42; workflow: https://github.com/BestNathan/nession/actions/runs/50010807027; record: runs/2026-12-17/50010807027-1/5455/SC-01.json; summary: Playwright JSON confirms executed passing tests and assertions with no skips |\n\n## E2E Verification\n\n### New\n\n- none: the new focused browser proof is the Acceptance Case\n\n### Regression\n\n- sidebar-session-views\n- project-management\n- project-location-directory-picker\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| project-location-directory-picker | Regression | Pass | run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50030655862) |\n| project-management | Regression | Pass | run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/50030655862) |\n| sidebar-session-views | Regression | Pass | run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/50030655862) |\n",
+  "patch_updated_at": "2026-12-17T10:32:03Z",
+  "readback_updated_at": "2026-12-17T10:32:03Z",
+  "rows": [
+    {
+      "id": "project-location-directory-picker",
+      "result": "Pass",
+      "evidence": "run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50030655862)"
+    },
+    {
+      "id": "project-management",
+      "result": "Pass",
+      "evidence": "run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 3/3 (https://github.com/BestNathan/nession/actions/runs/50030655862)"
+    },
+    {
+      "id": "sidebar-session-views",
+      "result": "Pass",
+      "evidence": "run 50030655862/1, SHA 5076614e7ff2f6fd0e6bebc896b8ce0343b3f93c, contract e4f5186999729b6e2155bebb1906449d9344c071884d06c55c891b7edf24d5cf, plan c5997e241262dc92d737de26a99f2bcdcfa0d1eb94d2dd4a1c2854fe91d25b2b, tests 5/5 (https://github.com/BestNathan/nession/actions/runs/50030655862)"
+    }
+  ]
+}
