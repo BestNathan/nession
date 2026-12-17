@@ -1537,6 +1537,51 @@ export const SOURCE_BINDINGS = Object.freeze([
         head: 'ca19de4afc769c1013b4cfa83716c23710dba662'},
     },
   }),
+  issueBinding({
+    id: 'closure-canaries-5383',
+    family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/closure-canary-readback.mjs',
+    stages: POST, issues: [5383],
+    codec: 'non-deployed-closure-canary', field: 'verified_non_deployed_closure_canary',
+    anchor_sha: 'dae3c9824dc38e82e7897fc2a280654acefc1f04',
+    observation: {
+      issue: 5422, pull: 5423, head: '8f0ce60aa7e888b666bac8fa0efd41d59e42cb6a',
+      pending: {
+        repository: 'BestNathan/nession', runId: 49953418386, attempt: 1, jobId: 153970666251,
+        workflowPath: '.github/workflows/acceptance-orchestrator.yml',
+        event: 'pull_request_target', headBranch: 'fix/5383-e2e-closure',
+        headSha: '8f0ce60aa7e888b666bac8fa0efd41d59e42cb6a', jobName: 'reconcile-merged-pr',
+        requiredSteps: ['Checkout trusted lifecycle owner', 'Verify deterministic lifecycle policy',
+          'Reconcile Issues associated with the merged PR'],
+        closure: {issue: 5422, action: 'pending',
+          reason: 'canonical closure validation: SC-01 is not checked; SC-01 result is Pending; expected Pass or N/A before closure',
+          prs: [5423]},
+      },
+      closed: {
+        repository: 'BestNathan/nession', runId: 49953499249, attempt: 1, jobId: 153974017874,
+        workflowPath: '.github/workflows/agent-sc-acceptance.yml', event: 'workflow_dispatch',
+        headBranch: 'main', headSha: 'dae3c9824dc38e82e7897fc2a280654acefc1f04',
+        jobName: 'Deterministic Issue updater',
+        requiredSteps: ['Checkout trusted updater', 'Apply Acceptance Report and checkbox projection'],
+        closure: {action: 'closed', reason: 'accepted SCs and merged implementation PRs', prs: [5423]},
+      },
+    },
+  }),
+  issueBinding({
+    id: 'original-pr-recovery-5383',
+    family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/closure-canary-readback.mjs',
+    stages: POST, issues: [5383],
+    codec: 'original-pr-head-recovery', field: 'verified_original_pr_head_recovery',
+    anchor_sha: 'dae3c9824dc38e82e7897fc2a280654acefc1f04',
+    observation: {
+      issue: 5422, pull: 5423, head: '8f0ce60aa7e888b666bac8fa0efd41d59e42cb6a', criterion: 'SC-01',
+      contract: 'd3be7997cd30023ecb674271fde1dcbfba605ddf6b11ad2d907e8d28d8a6dd57',
+      closed: {runId: 49953499249, attempt: 1, jobId: 153974017874,
+        workflowPath: '.github/workflows/agent-sc-acceptance.yml'},
+      artifact: {id: 17070808875, digest: 'sha256:9a44d8664b83c49c4854a83d6a030f685a02f69b1a26f631b58f97204bd8d572'},
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {
