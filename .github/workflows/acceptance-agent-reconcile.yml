@@ -143,6 +143,7 @@ jobs:
       issues: read
       pull-requests: read
       checks: read
+      statuses: write
     env:
       ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
       WAKE_MODE: ${{ github.event.inputs.wake_mode }}
@@ -216,6 +217,23 @@ jobs:
             echo '- Exact main SHA: `'"$GITHUB_SHA"'`'
             cat "$RUNNER_TEMP/reconcile-apply.json"
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Refresh managed PR convergence-qualification status from durable agent-store
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_GITHUB_TOKEN: ${{ github.token }}
+          STATUS_GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]] || exit 0
+          head_path="$(gh api "repos/${GITHUB_REPOSITORY}/contents/workflows/issues/${ISSUE_NUMBER}/head.json?ref=agent-store" --jq '.content' | base64 -d | jq -r '.path // empty' || true)"
+          [[ -n "$head_path" ]] || exit 0
+          state_json="$(gh api "repos/${GITHUB_REPOSITORY}/contents/${head_path}?ref=agent-store" --jq '.content' | base64 -d || true)"
+          pr_num="$(printf '%s' "$state_json" | jq -r '.pr.number // .publication.pr_number // empty')"
+          head_sha="$(printf '%s' "$state_json" | jq -r '.pr.head_sha // .thread.head_sha // .publication.head_sha // empty')"
+          if [[ "$pr_num" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            node scripts/staging-convergence-automerge.mjs reconcile-managed-pr "$pr_num" "$head_sha"
+          fi
       - name: Upload sanitized Apply observation
         uses: actions/upload-artifact@v4
         with:
