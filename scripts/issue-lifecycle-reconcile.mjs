@@ -269,20 +269,37 @@ export function independentReplacementContract(issue, previousPr, replacementPr,
     SHA.test(String(pr.head?.sha || '')) &&
     SHA.test(String(pr.merge_commit_sha || '')) &&
     explicitlyImplementsIssue(pr,issue.number,owner,name);
-  // The retired PR may carry only a historical Refs declaration (#3919).
-  // It is never an authority for a new Pass; the independently checked new PR
-  // still must explicitly IMPLEMENT the Issue under the canonical rule.
-  const oldHistoricallyLinked = eligible(previousPr) ||
-    (Boolean(previousPr?.merged_at) &&
-      previousPr.head?.repo?.full_name === repository &&
-      previousPr.base?.repo?.full_name === repository &&
-      ['main','staging'].includes(previousPr.base?.ref) &&
-      SHA.test(String(previousPr.head?.sha || '')) &&
-      SHA.test(String(previousPr.merge_commit_sha || '')) &&
-      new RegExp('(?:^|\\n)Refs\\s+#'+issue.number+'(?:\\.|\\s|$)','i')
-        .test(String(previousPr.body || '')));
-  if (!oldHistoricallyLinked || !eligible(replacementPr) ||
-      String(previousPr.merged_at) >= String(replacementPr.merged_at))
+  const oldSameRepoBase = pr =>
+    pr?.head?.repo?.full_name === repository &&
+    pr?.base?.repo?.full_name === repository &&
+    ['main','staging'].includes(pr?.base?.ref) &&
+    SHA.test(String(pr?.head?.sha || ''));
+  const oldExplicitOrRefs = pr => explicitlyImplementsIssue(pr,issue.number,owner,name) ||
+    new RegExp('(?:^|\\n)Refs\\s+#'+issue.number+'(?:\\.|\\s|$)','i')
+      .test(String(pr?.body || ''));
+  // The retired PR may be either an earlier merged PR (#4253) or a superseded
+  // closed-unmerged PR (#5419) that carried historical accepted SC receipts at
+  // its exact head SHA. It is never an authority for a new Pass; the
+  // independently checked replacement PR still must be merged and explicitly
+  // IMPLEMENT the Issue under the canonical rule.
+  const oldMerged = Boolean(previousPr?.merged_at) &&
+    oldSameRepoBase(previousPr) &&
+    SHA.test(String(previousPr.merge_commit_sha || '')) &&
+    oldExplicitOrRefs(previousPr);
+  const oldClosedUnmerged = !previousPr?.merged_at &&
+    String(previousPr?.state || '').toLowerCase() === 'closed' &&
+    Boolean(previousPr?.closed_at) &&
+    oldSameRepoBase(previousPr) &&
+    oldExplicitOrRefs(previousPr);
+  const replacementMergedAtMs = Date.parse(String(replacementPr?.merged_at || ''));
+  const previousRetiredAt = oldMerged ? previousPr.merged_at : previousPr?.closed_at;
+  const previousRetiredAtMs = Date.parse(String(previousRetiredAt || ''));
+  const validChronology = Number.isFinite(previousRetiredAtMs) &&
+    Number.isFinite(replacementMergedAtMs) &&
+    (oldMerged
+      ? previousRetiredAtMs < replacementMergedAtMs
+      : previousRetiredAtMs <= replacementMergedAtMs);
+  if ((!oldMerged && !oldClosedUnmerged) || !eligible(replacementPr) || !validChronology)
     return null;
   const criteria = parseSuccessCriteria(extractSection(issue.body,'Success Criteria'));
   const report = parseAcceptanceReport(extractSection(issue.body,'Acceptance Report'));
@@ -314,6 +331,11 @@ export function independentReplacementContract(issue, previousPr, replacementPr,
   }
   if (selected.length !== prCriteria.length || oldSources.size > 16)
     return null;
+  // For a closed-unmerged superseded PR (#5419), every historical accepted SC
+  // receipt must be cryptographically bound to that retired PR's exact HEAD.
+  if (oldClosedUnmerged &&
+      (oldSources.size !== 1 || !oldSources.has(previousPr.head.sha.toLowerCase())))
+    return null;
   return {issue:issue.number, previous_pr:oldId, replacement_pr:newId,
     target_ref:replacementPr.head.sha, comment_id:sourceComment.id,
     old_sources:[...oldSources].sort(), criteria:selected.sort()};
@@ -322,7 +344,18 @@ export function independentReplacementContract(issue, previousPr, replacementPr,
 // Shared pure verifier used by both /accept dispatch and the trusted
 // Acceptance projector. Never treat the caller's claimed target as proof.
 export function independentReplacementSourceEvidence(policy, replacement,
-  associated, branch, merge, compare, repository) {
+  associated, branch, merge, compare, repository, headCommit = null) {
+  const validParents = Array.isArray(merge?.parents) &&
+    merge.parents.every(parent => SHA.test(String(parent?.sha || '')));
+  const twoParentMerge = validParents && merge.parents.length === 2;
+  // #5419: A 1-parent GitHub squash-merged replacement PR is accepted ONLY
+  // with cryptographic tree equality against the authenticated replacement
+  // HEAD commit; missing/mismatched trees fail closed.
+  const verifiedSquashMerge = validParents && merge.parents.length === 1 &&
+    headCommit?.sha === policy?.target_ref &&
+    SHA.test(String(merge?.commit?.tree?.sha || '')) &&
+    SHA.test(String(headCommit?.commit?.tree?.sha || '')) &&
+    merge.commit.tree.sha === headCommit.commit.tree.sha;
   return Boolean(policy && replacement && policy.target_ref === replacement.head?.sha &&
     replacement.head?.repo?.full_name === repository &&
     replacement.base?.repo?.full_name === repository &&
@@ -335,8 +368,7 @@ export function independentReplacementSourceEvidence(policy, replacement,
       p.base?.repo?.full_name === repository &&
       p.base?.ref === replacement.base.ref) &&
     merge?.sha === replacement.merge_commit_sha &&
-    Array.isArray(merge.parents) && merge.parents.length === 2 &&
-    merge.parents.every(parent => SHA.test(String(parent?.sha || ''))) &&
+    (twoParentMerge || verifiedSquashMerge) &&
     SHA.test(String(branch?.commit?.sha || '')) &&
     isMainMergeAncestorOfStaging(replacement.merge_commit_sha,
       branch.commit.sha,compare));
@@ -361,7 +393,7 @@ export async function verifyIndependentReplacement(repository, issue,
   ]);
   const policy = independentReplacementContract(issue,previous,replacement,
     repository,comment);
-  if (!policy) throw Error('replacement requires original Owner intent, historical accepted SCs and two independently merged implementing PRs');
+  if (!policy) throw Error('replacement requires original Owner intent, historical accepted SCs, retired implementing PR and merged replacement PR');
   const [associated,branch,merge] = await Promise.all([
     request(prefix+'/commits/'+policy.target_ref+'/pulls?per_page=100',{token}),
     request(prefix+'/branches/'+replacement.base.ref,{token}),
@@ -369,11 +401,14 @@ export async function verifyIndependentReplacement(repository, issue,
   ]);
   if (!SHA.test(String(branch?.commit?.sha || '')))
     throw Error('replacement protected destination branch lacks commit');
+  const headCommit = Array.isArray(merge?.parents) && merge.parents.length === 1
+    ? await request(prefix+'/commits/'+policy.target_ref,{token})
+    : null;
   const compare = await request(prefix+'/compare/'+replacement.merge_commit_sha+
     '...'+branch.commit.sha,{token});
   if (!independentReplacementSourceEvidence(policy,replacement,
-    associated,branch,merge,compare,repository))
-    throw Error('replacement lacks authenticated exact-head PR, two-parent merge or protected-branch ancestry');
+    associated,branch,merge,compare,repository,headCommit))
+    throw Error('replacement lacks authenticated exact-head PR, verified merge/squash tree or protected-branch ancestry');
   return policy;
 }
 
@@ -2667,6 +2702,79 @@ async function selfTest() {
     replacementIssue,31,32,501,'fixture-token',
     async path=>path.includes('/compare/')?
       {...replacementCompare,status:'diverged'}:replacementRead(path)),
+    /replacement lacks authenticated/);
+
+  // #5419: closed-unmerged superseded PR + tree-verified 1-parent squash-merged successor.
+  const closedPreviousPr={number:31,state:'closed',merged_at:null,
+    closed_at:'2026-11-17T23:00:00Z',
+    body:'Refs #19.',title:'AGY accounts',
+    head:{sha:'b'.repeat(40),repo:repRepo},
+    base:{ref:'main',repo:repRepo},merge_commit_sha:null};
+  const squashReplacementPr={...replacementPr,base:{ref:'main',repo:repRepo}};
+  const closedExpected=independentReplacementContract(replacementIssue,
+    closedPreviousPr,squashReplacementPr,'BestNathan/nession',replacementComment);
+  assert.deepEqual(closedExpected,{
+    issue:19,previous_pr:31,replacement_pr:32,
+    target_ref:squashReplacementPr.head.sha,comment_id:501,
+    old_sources:['b'.repeat(40)],criteria:['SC-01'],
+  },'closed-unmerged superseded PR bound to exact old HEAD satisfies contract');
+  for (const invalidClosed of [
+    {old:{...closedPreviousPr,state:'open'}},
+    {old:{...closedPreviousPr,closed_at:null}},
+    {old:{...closedPreviousPr,closed_at:'2026-11-20T00:00:00Z'}},
+    {old:{...closedPreviousPr,head:{sha:'c'.repeat(40),repo:repRepo}}},
+    {old:{...closedPreviousPr,body:'unrelated',title:'unrelated'}},
+    {old:{...closedPreviousPr,head:{sha:'b'.repeat(40),repo:{full_name:'foreign/r'}}}},
+    {comment:{...replacementComment,updated_at:'2026-11-19T08:05:00Z'}},
+    {new:{...squashReplacementPr,merged_at:null}},
+  ]) assert.equal(independentReplacementContract(replacementIssue,
+    invalidClosed.old??closedPreviousPr,invalidClosed.new??squashReplacementPr,
+    'BestNathan/nession',invalidClosed.comment??replacementComment),null,
+    'invalid closed-unmerged replacement rejected');
+  const squashTree='7'.repeat(40);
+  const squashAssoc=[{number:32,merged_at:squashReplacementPr.merged_at,
+    head:squashReplacementPr.head,base:squashReplacementPr.base}];
+  const squashMerge={sha:squashReplacementPr.merge_commit_sha,
+    commit:{tree:{sha:squashTree}},
+    parents:[{sha:'1'.repeat(40)}]};
+  const squashHeadCommit={sha:squashReplacementPr.head.sha,
+    commit:{tree:{sha:squashTree}}};
+  assert.equal(independentReplacementSourceEvidence(closedExpected,
+    squashReplacementPr,squashAssoc,replacementBranch,squashMerge,
+    replacementCompare,'BestNathan/nession',squashHeadCommit),true,
+    'tree-verified 1-parent squash successor passes source evidence');
+  for (const badSquash of [
+    {head:null},
+    {head:{sha:'9'.repeat(40),commit:{tree:{sha:squashTree}}}},
+    {head:{sha:squashReplacementPr.head.sha,commit:{tree:{sha:'8'.repeat(40)}}}},
+    {merge:{...squashMerge,commit:{tree:{sha:''}}}},
+    {merge:{...squashMerge,parents:[]}},
+    {merge:{...squashMerge,parents:[{sha:'1'.repeat(40)},{sha:'2'.repeat(40)},{sha:'3'.repeat(40)}]}},
+    {compare:{...replacementCompare,status:'diverged',behind_by:1}},
+  ]) assert.equal(independentReplacementSourceEvidence(closedExpected,
+    squashReplacementPr,squashAssoc,replacementBranch,
+    badSquash.merge??squashMerge,badSquash.compare??replacementCompare,
+    'BestNathan/nession','head' in badSquash?badSquash.head:squashHeadCommit),false,
+    'unverified or mismatched squash successor fails closed');
+  const squashRead=async path=>{
+    if(path.endsWith('/pulls/31'))return closedPreviousPr;
+    if(path.endsWith('/pulls/32'))return squashReplacementPr;
+    if(path.endsWith('/issues/comments/501'))return replacementComment;
+    if(path.endsWith('/commits/'+squashReplacementPr.head.sha+'/pulls?per_page=100'))
+      return squashAssoc;
+    if(path.endsWith('/branches/main'))return replacementBranch;
+    if(path.endsWith('/commits/'+squashReplacementPr.merge_commit_sha))return squashMerge;
+    if(path.endsWith('/commits/'+squashReplacementPr.head.sha))return squashHeadCommit;
+    if(path.includes('/compare/'))return replacementCompare;
+    throw Error('unknown squash replacement test endpoint '+path);
+  };
+  assert.deepEqual(await verifyIndependentReplacement('BestNathan/nession',
+    replacementIssue,31,32,501,'fixture-token',squashRead),closedExpected);
+  await assert.rejects(verifyIndependentReplacement('BestNathan/nession',
+    replacementIssue,31,32,501,'fixture-token',
+    async path=>path.endsWith('/commits/'+squashReplacementPr.head.sha)
+      ? {sha:squashReplacementPr.head.sha,commit:{tree:{sha:'8'.repeat(40)}}}
+      : squashRead(path)),
     /replacement lacks authenticated/);
 
   assert.equal(resolveAcceptComment(e, 'X/y', 'owner').issueNumber, 19);
