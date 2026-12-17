@@ -19,7 +19,7 @@ export function SidebarResourceMenu({ label, testId, children }: { label: string
       )}>
         <MoreHorizontal aria-hidden className="size-[length:var(--nession-icon-sm)]" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">{children}</DropdownMenuContent>
+      <DropdownMenuContent align="end" className="w-max whitespace-nowrap">{children}</DropdownMenuContent>
     </DropdownMenu>
   );
 }

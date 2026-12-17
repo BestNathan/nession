@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { discoverCases } from '../e2e/acceptance/contract/cases.mjs';
 
 export function selectRepresentativeCases(cases) {
-  const ordered = [...cases].sort((a, b) => {
+  const ordered = cases.filter(({ manifest }) => manifest.runtime === 'full-stack-local').sort((a, b) => {
     const ak = String(a.manifest.issue).padStart(12, '0') + '/' + a.manifest.criterion;
     const bk = String(b.manifest.issue).padStart(12, '0') + '/' + b.manifest.criterion;
     return ak.localeCompare(bk);
@@ -40,7 +40,9 @@ function selfTest() {
   const a = item(7, 'SC-02', 'pre-merge', ['protocol']);
   const b = item(2, 'SC-03', 'staging', ['browser', 'protocol']);
   const c = item(1, 'SC-04', 'staging', ['browser']);
-  const result = selectRepresentativeCases([c, b, a]);
+  const remote = item(1, 'SC-05', 'post-merge', ['protocol']);
+  remote.manifest.runtime = 'remote-staging';
+  const result = selectRepresentativeCases([c, b, a, remote]);
   assert.deepEqual(result.map((x) => x.issue + '/' + x.criterion), ['7/SC-02','2/SC-03']);
   assert.deepEqual(result.map((x) => x.needs_browser), [false, true]);
   assert.deepEqual(result.map((x) => x.stage), ['pr','staging'], 'new smoke records never emit the legacy PR alias');

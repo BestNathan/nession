@@ -154,3 +154,122 @@ export async function selfTestDeployedCaseReadback() {
     size: 2, content: Buffer.from('{}').toString('base64')};
   assert.throws(() => readStoredObservation(blob, {record: blob.path, blob: sha}, {}));
 }
+
+// Protected Quality controls and actual snapshot reuse are independent.
+// The tested in-flight matrix is not evidence that a real run reused a build.
+export async function readDeploymentDemandControls(context) {
+  const {binding: {observation}, repository, get, getText} = context;
+  const controls = await readDeployedCaseRejections(context);
+  const {build, reuse, artifact, config_digest, source} = observation.snapshot;
+  const read = endpoint => get('/repos/' + repository + '/' + endpoint);
+  const [producer, consumer, storedArtifact] = await Promise.all([
+    readAttempt(read, repository, build), readAttempt(read, repository, reuse),
+    read('actions/artifacts/' + artifact.id),
+  ]);
+  for (const {run} of [producer, consumer]) {
+    assert.equal(run.display_title, 'Snapshot ' + source);
+    assert.equal(run.actor?.id, 26139217);
+    assert.equal(run.triggering_actor?.id, 26139217);
+  }
+  assert.equal(storedArtifact.id, artifact.id);
+  assert.equal(storedArtifact.workflow_run?.id, build.id);
+  assert.equal(storedArtifact.workflow_run?.head_sha, build.head);
+  assert.equal(storedArtifact.digest, artifact.digest);
+  const artifactName = 'nession-build-provenance-' + source + '-' + config_digest.slice('sha256:'.length);
+  assert.equal(storedArtifact.name, artifactName);
+  await readSteps(read, producer, [[build.job, ['Upload authenticated snapshot provenance']]]);
+  const listing = await read(consumer.path + '/jobs?per_page=100');
+  assert.ok(Array.isArray(listing.jobs) && listing.jobs.length === listing.total_count);
+  const job = only(listing.jobs.filter(entry => entry.id === reuse.job), 'snapshot reuse preparation');
+  assert.equal(job.name, 'prepare');
+  successfulJob(job, consumer.run);
+  const step = completedStep(job, 'Resolve source and check for an authenticated snapshot');
+  for (const name of ['build', 'publish']) {
+    const skipped = only(listing.jobs.filter(entry => entry.name === name), 'snapshot reuse ' + name);
+    assert.equal(skipped.run_id, reuse.id);
+    assert.equal(skipped.run_attempt, reuse.attempt);
+    assert.equal(skipped.conclusion, 'skipped');
+  }
+  const logs = await getText('/repos/' + repository + '/actions/jobs/' + reuse.job + '/logs', 512 * 1024);
+  const expected = 'SNAPSHOT_REUSED_V1 ';
+  const entries = logs.split(/\r?\n/).flatMap(line => {
+    const prefix = /^(\d{4}-\d{2}-\d{2}T\S+Z) (.*)$/.exec(line);
+    const stamped = prefix?.[2].startsWith(expected) && Date.parse(prefix[1]);
+    if (!stamped || stamped < Date.parse(step.started_at) ||
+        stamped >= Date.parse(step.completed_at) + 1000) return [];
+    return [JSON.parse(prefix[2].slice(expected.length))];
+  });
+  const record = only(entries, 'authenticated snapshot reuse marker');
+  assert.equal(record.kind, 'nession_snapshot_build_source');
+  assert.equal(record.repository, repository);
+  assert.equal(record.source_sha, source);
+  assert.equal(record.build_config_digest, config_digest);
+  assert.equal(record.run_id, build.id);
+  assert.equal(record.run_attempt, build.attempt);
+  assert.equal(record.workflow_id, producer.run.workflow_id);
+  assert.equal(record.head_sha, build.head);
+  assert.equal(record.artifact_name, artifactName);
+  assert.equal(record.artifact_id, artifact.id);
+  assert.equal(record.artifact_digest, artifact.digest);
+  return {...controls, proof_kind: 'protected deployment demand controls and authenticated snapshot reuse',
+    snapshot_source: source, original_build: build.id, reuse_run: reuse.id, artifact_id: artifact.id,
+    artifact_digest: artifact.digest};
+}
+
+// Read the protected demand decision for an actually deployed eligible
+// descendant, and match its Case contract and deployment to immutable data.
+export async function readDeployedCaseDemandReuse({binding: {observation}, repository, sha, get, getText}) {
+  const {source, implementation, probe, deployment, caseTree, contract, issue, criterion} = observation;
+  const read = endpoint => get('/repos/' + repository + '/' + endpoint);
+  const [attempt, ancestry, commit, stored] = await Promise.all([
+    readAttempt(read, repository, probe), read('compare/' + implementation + '...' + source),
+    read('git/commits/' + source), read('contents/' + deployment.record + '?ref=acceptance-results'),
+  ]);
+  assert.notEqual(source, implementation);
+  assert.equal(ancestry.status, 'ahead');
+  assert.equal(ancestry.merge_base_commit?.sha, implementation);
+  assert.equal(ancestry.base_commit?.sha, implementation);
+  assert.equal(ancestry.behind_by, 0);
+  assert.equal(attempt.run.actor?.id, 26139217);
+  assert.equal(attempt.run.triggering_actor?.id, 26139217);
+  const sourceIdentity = sourceRunIdentity({workflow_run: attempt.run}, repository);
+  const attestation = readStoredObservation(stored, {...deployment, deployed: source, environment: 'staging'}, sourceIdentity);
+  assert.equal(commit.sha, source);
+  const tree = await read('git/trees/' + commit.tree.sha + '?recursive=1');
+  assert.equal(tree.truncated, false, 'incomplete deployed Case tree');
+  const canonical = 'e2e/acceptance/cases/' + issue + '/' + criterion;
+  const legacy = 'acceptance/cases/' + issue + '/' + criterion;
+  const selected = only(tree.tree.filter(entry =>
+    entry.type === 'tree' && (entry.path === canonical || entry.path === legacy)), 'deployed Case tree');
+  assert.equal(selected.path, canonical);
+  assert.equal(selected.sha, caseTree);
+
+  const jobs = await read(attempt.path + '/jobs?per_page=100');
+  assert.ok(Array.isArray(jobs.jobs) && jobs.total_count === jobs.jobs.length && jobs.total_count < 100);
+  const job = only(jobs.jobs.filter(candidate => candidate.id === probe.job), 'Staging demand job');
+  assert.equal(job.name, 'authenticated-staging-read');
+  successfulJob(job, attempt.run);
+  const bound = completedStep(job, 'Bind the deployed Case to its exact source and Issue contract');
+  const planned = completedStep(job, 'Verify live demand for the attested Staging Case');
+  const confirmed = completedStep(job, 'Read the approved Staging MCP catalog');
+  assert.ok(bound.number < planned.number && planned.number < confirmed.number);
+  const logs = await getText('/repos/' + repository + '/actions/jobs/' + probe.job + '/logs', 512 * 1024);
+  const decisions = logs.split(/\r?\n/).flatMap(line => {
+    const marker = /^(\d{4}-\d{2}-\d{2}T\S+Z) (\{"kind":"case",.*\})$/.exec(line);
+    const stamp = Date.parse(marker?.[1] ?? '');
+    if (!(stamp >= Date.parse(planned.started_at) && stamp < Date.parse(planned.completed_at) + 1000)) return [];
+    return [JSON.parse(marker[2])];
+  });
+  const decision = only(decisions, 'deployed Case demand decision');
+  assert.match(decision.key, /^case:[a-f0-9]{64}$/);
+  assert.equal(decision.implementing_sha, implementation);
+  assert.equal(decision.deployment_revision, attestation.stored.item.gitops_revision);
+  assert.equal(decision.target_sha, source);
+  assert.equal(decision.environment, 'staging');
+  assert.equal(decision.attestation, attestation.stored.execution_id);
+  assert.equal(decision.case_tree_sha, caseTree);
+  assert.equal(decision.contract_sha256, contract);
+  assert.equal(decision.issue, issue);
+  assert.equal(decision.criterion, criterion);
+  return {target_sha: sha, decision, probe_run: probe.id, deployment_blob: stored.sha};
+}

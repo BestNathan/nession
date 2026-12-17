@@ -4,9 +4,12 @@ import {collectAutomaticRegistryHistory} from './quality-registry-history.mjs';
 import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob,readWorkflowJobLogs} from './workflow-job.mjs';
 import {readClosureReadback} from './closure-readback.mjs';
+import {readSchedulerDeliveryEvidence} from './scheduler-delivery.mjs';
+import {readV2LifecycleReadback} from './v2-lifecycle-readback.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
-import { readDeployedCaseRejections, readDeploymentReceiptReplay } from './deployed-case-readback.mjs';
+import { readDeployedCaseRejections, readDeploymentReceiptReplay, readDeploymentDemandControls, readDeployedCaseDemandReuse } from './deployed-case-readback.mjs';
+import {readDeploymentWriteRecovery, readLifecycleControlsAndHistory} from './deployment-lifecycle-readback.mjs';
 import {downloadedResult} from '../acceptance-cross-issue-receipt.mjs';
 // Typed historical source codecs (#4892).
 //
@@ -161,6 +164,22 @@ const CODECS = new Map([
   ['protected-admission-controls', readProtectedAdmissionControls],
   ['deployed-case-rejections', readDeployedCaseRejections],
   ['deployment-receipt-replay', readDeploymentReceiptReplay],
+  ['deployment-demand-controls', readDeploymentDemandControls],
+  ['deployed-case-demand-reuse', readDeployedCaseDemandReuse],
+  ['deployment-lifecycle-recovery', async ctx => {
+    const {pending, stale, recovered} = ctx.binding.observation;
+    const [pendingReceipt, staleReceipt, recoveredReceipt] = await Promise.all([pending, stale, recovered]
+      .map(entry => readClosureReadback({...ctx, sha: entry.checkout, binding: {observation: entry}})));
+    return readDeploymentWriteRecovery(ctx, {pending: pendingReceipt, stale: staleReceipt, recovered: recoveredReceipt});
+  }],
+  ['lifecycle-controls-and-history', async ctx => {
+    const {controls, history} = ctx.binding.observation;
+    const [fixture, closure] = await Promise.all([
+      readDeployedCaseRejections({...ctx, sha: controls.quality.head, binding: {observation: controls}}),
+      readClosureReadback({...ctx, sha: history.checkout, binding: {observation: history.closure}}),
+    ]);
+    return readLifecycleControlsAndHistory(ctx, {fixture, closure});
+  }],
   ['non-deployed-closure-canary', async ctx => {
     const [pending, closed] = await Promise.all(['pending', 'closed'].map(phase =>
       readClosureReadback({...ctx, binding: {observation: ctx.binding.observation[phase]}})));
@@ -621,6 +640,10 @@ const CODECS = new Map([
     workspace: requireWorkspace(ctx),
     metricsRoot: ctx.metricsRoot,
   })],
+
+  ['scheduler-delivery', async (ctx) => readSchedulerDeliveryEvidence(ctx)],
+
+  ['agent-v2-lifecycle-readback', async (ctx) => readV2LifecycleReadback(ctx)],
 ]);
 
 export function getCodec(name) {

@@ -91,7 +91,9 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
   for (const [criterion, entry] of plan ?? []) {
     if (entry.when !== 'deployed' || entry.method !== 'case') continue;
     const blocker = deployedApplicationCaseBlocker(entry.environment);
-    if (blocker) return {action: 'pending', reason: criterion + ' ' + blocker};
+    if (blocker && !options.verifiedDeployedCriteria?.has(criterion)) {
+      return {action: 'pending', reason: criterion + ' ' + blocker};
+    }
   }
   if ([...activeReport.rows].some(([criterion, row]) =>
     invalidatedChromeRuntimeRow(issue.number, criterion, row.evidence))) {
@@ -1164,6 +1166,97 @@ async function qualifyIssueE2EClosure(repository, issue, prs, token, request) {
   }
 }
 
+// A protected policy can declare exact implementing PRs for an Issue whose
+// historical PR descriptions used only Refs. Check each GitHub identity,
+// protected merge ancestry and original-head Quality at both close boundaries.
+async function reviewedClosureImplementations(repository, issueNumber, sources, {get, readQuality}) {
+  const {owner, name, prefix} = repoParts(repository);
+  const main = await get(prefix + '/branches/main');
+  if (main?.name !== 'main' || main.protected !== true || !SHA.test(main.commit?.sha ?? '')) {
+    throw Error('reviewed implementation requires a protected main branch');
+  }
+  const byNumber = new Map();
+  for (const source of sources) {
+    const pr = await get(prefix + '/pulls/' + source.number);
+    if (byNumber.has(source.number) || pr?.number !== source.number || !pr.merged_at ||
+        pr.base?.ref !== 'main' || pr.base?.repo?.full_name !== repository ||
+        pr.head?.repo?.full_name !== repository || pr.head.sha !== source.head ||
+        pr.merge_commit_sha !== source.merge ||
+        !parsePreMergeIssueNumbers(pr.body, owner, name, pr.title).includes(issueNumber)) {
+      throw Error('reviewed implementation PR #' + source.number + ' no longer matches its authenticated source');
+    }
+    if (source.merge !== main.commit.sha) {
+      const compare = await get(prefix + '/compare/' + source.merge + '...' + main.commit.sha);
+      if (!isMainMergeAncestorOfStaging(source.merge, main.commit.sha, compare)) {
+        throw Error('reviewed implementation PR #' + source.number + ' is outside protected main ancestry');
+      }
+    }
+    const quality = await readQuality(source.head);
+    if (quality?.status !== 'pass' || !validPrRequiredQualityReceipt(quality.receipt, source.head)) {
+      throw Error('reviewed implementation PR #' + source.number + ' lacks independent exact-head Quality');
+    }
+    byNumber.set(source.number, pr);
+  }
+  return [...byNumber.values()];
+}
+
+async function readClosureImplementations(repository, issue, token, {includePr, request, qualityReader}) {
+  const prs = await relatedPulls(repository, issue.number, token, includePr, request);
+  const get = path => request(path, {token});
+  const read = qualityReader ?? (head => collectPrRequiredQualityAsync(head, get));
+  const quality = new Map();
+  const readQuality = head => {
+    if (!quality.has(head)) quality.set(head, read(head));
+    return quality.get(head);
+  };
+  const policy = agentProofPolicy(issue.number);
+  if (policy?.repository !== repository || !policy.implementation_prs?.length ||
+      completedIssueAcceptanceDecision(issue).kind !== 'accepted') return {prs, readQuality};
+  try {
+    const reviewed = await reviewedClosureImplementations(repository, issue.number, policy.implementation_prs,
+      {get, readQuality});
+    const merged = new Map([...prs, ...reviewed].map(pr => [pr.number, pr]));
+    return {prs: [...merged.values()], readQuality};
+  } catch (error) {
+    return {prs, readQuality, reason: error.message};
+  }
+}
+
+async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, request, manualReopened}) {
+  const baseline = decideIssueClosure(issue, prs, {manualReopened});
+  if (baseline.action !== 'pending' ||
+      completedIssueAcceptanceDecision(issue).kind !== 'accepted') return baseline;
+  const report = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
+  const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
+  const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), report.rows);
+  const stagingCases = [...(plan ?? [])].filter(([, entry]) =>
+    entry.when === 'deployed' && entry.method === 'case' && entry.environment === 'staging');
+  if (!stagingCases.some(([criterion]) =>
+    baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker('staging'))) return baseline;
+  const verifiedDeployedCriteria = new Set();
+  for (const [criterion] of stagingCases) {
+    try {
+      const {verifyStagingMcpCaseForClosure} = await import('./acceptance-case-ingest.mjs');
+      const target = await verifyStagingMcpCaseForClosure(issue.number, criterion,
+        report.rows.get(criterion), {repository, token, request});
+      let related = false;
+      for (const pr of prs) {
+        const merge = pr.merge_commit_sha;
+        if (!pr.merged_at || pr.base?.ref !== 'main' || pr.base?.repo?.full_name !== repository ||
+            !SHA.test(merge ?? '')) continue;
+        if (merge === target) { related = true; break; }
+        const proof = await request(repoParts(repository).prefix + '/compare/' + merge + '...' + target, {token});
+        if (isMainMergeAncestorOfStaging(merge, target, proof)) { related = true; break; }
+      }
+      if (!related) return {action:'pending', reason: criterion + ' deployed Case lacks related merged main ancestry'};
+      verifiedDeployedCriteria.add(criterion);
+    } catch {
+      return {action:'pending', reason: criterion + ' deployed Case immutable proof could not be verified'};
+    }
+  }
+  return decideIssueClosure(issue, prs, {manualReopened, verifiedDeployedCriteria});
+}
+
 // Native GitHub PR closing keywords can close an Issue outside our trusted
 // reconcileIssue path. The issues:closed guard must consume the SAME merged
 // implementation+exact-HEAD Quality policy rather than checked rows alone.
@@ -1197,8 +1290,9 @@ export async function assessNativeCompletedIssueSource(repository, number, token
       ? {qualified:true,reason:'authenticated orphan GHCR source + historical PR Quality'}
       : {qualified:false,reason:'toolchains SC-01 Quality: '+quality.reason};
   }
-  const prs = await relatedPulls(repository, number, token, null, request);
-  const decision = decideIssueClosure({...issue,state:'open'},prs);
+  const {prs, readQuality, reason} = await readClosureImplementations(repository, issue, token, {request, qualityReader});
+  if (reason) return {qualified:false, reason};
+  const decision = await decideAuthenticatedIssueClosure(repository, {...issue,state:'open'}, prs, {token, request});
   if (decision.action !== 'close')
     return {qualified:false,reason:'canonical Issue lifecycle: '+decision.reason};
   try {
@@ -1206,9 +1300,7 @@ export async function assessNativeCompletedIssueSource(repository, number, token
   } catch (error) {
     return {qualified:false,reason:'Quality policy lifecycle: '+error.message};
   }
-  const qualified = await qualifyIssuePrSourceForClosure(issue,prs,
-    qualityReader ?? (sha => collectPrRequiredQualityAsync(sha,
-      path => request(path, {token}))),
+  const qualified = await qualifyIssuePrSourceForClosure(issue,prs, readQuality,
     (head,pr)=>verifyHistoricalPrSourceSuccessor(repository,head,pr,token,request),
     (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request),
     (head,pr)=>verifyForcePushedPrSourceRebind(repository,head,pr,token,request));
@@ -1279,18 +1371,18 @@ async function reconcileIssue(repository, number, token, { includePr = null,
     return {action:'closed',reason:'authenticated toolchains source, 14 GHCR receipts, SC Gate and historical PR Quality',
       prs:proof.orphan_prs.map(x=>x.number)};
   }
-  const prs = await relatedPulls(repository, number, token, includePr, request);
+  const {prs, readQuality, reason} = await readClosureImplementations(repository, issue, token,
+    {includePr, request, qualityReader});
+  if (reason) return {action:'pending', reason, prs:prs.map(pr => pr.number)};
   const manualReopened = await humanReopened(repository, number, token, request);
-  const decision = decideIssueClosure(issue, prs, { manualReopened });
+  const decision = await decideAuthenticatedIssueClosure(repository, issue, prs, {token, request, manualReopened});
   if (decision.action !== 'close') return { ...decision, prs: prs.map(pr => pr.number) };
   try {
     await verifyQualityLifecycleClosure(issue,path=>request(path,{token}));
   } catch (error) {
     return {action:'pending',reason:'Quality policy lifecycle: '+error.message,prs:prs.map(pr=>pr.number)};
   }
-  const qualified = await qualifyIssuePrSourceForClosure(issue, prs,
-    qualityReader ?? (head => collectPrRequiredQualityAsync(head,
-      path => request(path, {token}))),
+  const qualified = await qualifyIssuePrSourceForClosure(issue, prs, readQuality,
     (head,pr)=>verifyHistoricalPrSourceSuccessor(repository,head,pr,token,request),
     (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request),
     (head,pr)=>verifyForcePushedPrSourceRebind(repository,head,pr,token,request));
@@ -1576,6 +1668,29 @@ async function selfTest() {
   };
   const fixtureQuality = async head => ({status:'pass',
     receipt:{...qualityReceipt,head_sha:head}});
+  const reviewedSource = {number: 59, head: sha, merge: 'a'.repeat(40)};
+  const reviewedRepository = 'BestNathan/nession';
+  const reviewedPr = {number: 59, merged_at: '2026-12-17', body: 'Refs #5383',
+    merge_commit_sha: reviewedSource.merge,
+    base: {ref: 'main', repo: {full_name: reviewedRepository}},
+    head: {sha, repo: {full_name: reviewedRepository}}};
+  const mainBranch = {name: 'main', protected: true, commit: {sha: reviewedSource.merge}};
+  const verifyReviewed = ({candidate = reviewedPr, branch = mainBranch, readQuality = fixtureQuality} = {}) =>
+    reviewedClosureImplementations(reviewedRepository, 5383, [reviewedSource], {
+      readQuality, get: async path => path.endsWith('/branches/main') ? branch : candidate,
+    });
+  assert.deepEqual(await verifyReviewed(), [reviewedPr]);
+  assert.equal(explicitlyImplementsIssue(reviewedPr, 5383, 'BestNathan', 'nession'), false,
+    'text-only references still cannot establish ordinary implementation association');
+  await assert.rejects(verifyReviewed({candidate: {...reviewedPr, head: {...reviewedPr.head, sha: 'b'.repeat(40)}}}),
+    /no longer matches/);
+  await assert.rejects(verifyReviewed({candidate: {...reviewedPr, merge_commit_sha: 'c'.repeat(40)}}),
+    /no longer matches/);
+  await assert.rejects(verifyReviewed({branch: {...mainBranch, protected: false}}), /protected main/);
+  await assert.rejects(verifyReviewed({branch: {...mainBranch, commit: {sha: 'd'.repeat(40)}}}),
+    /outside protected main ancestry/);
+  await assert.rejects(verifyReviewed({readQuality: async () => ({status:'pending'})}), /independent exact-head Quality/);
+
   assert.equal((await qualifyIssuePrSourceForClosure(issue,[pr],fixtureQuality)).qualified,
     true,'source-aligned qualified PR is eligible for eventual closure');
   for (const blocked of [

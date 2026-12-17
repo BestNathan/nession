@@ -97,6 +97,7 @@ export function createRemoteStorePort({
   };
   const port = {
     kind: 'agent_workflow_v2_remote_store',
+    checkoutPath: checkout,
     capabilities: { load: true, cas: true, remoteRefCas: true },
     async load(issue) {
       if (closed) reject('closed Store port');
@@ -336,12 +337,12 @@ export function createApplyComposition({
 // injects the existing signed dispatch/Publisher/Acceptance adapters and an
 // explicit activation. A missing binding is not silently replaced.
 export function createProductionApplyComposition(bindings = {}) {
-  const { store, effects, observer, registry, activation } = bindings;
+  const { store, effects, observer, registry, activation, config = {} } = bindings;
   if (store == null || effects == null || observer == null || registry == null) {
     reject('production apply composition is not activated: trusted bindings missing');
   }
   requireActivation(activation, 'apply');
   return createApplyComposition({
-    store, effects: createScopedEffects(effects), observer, registry, activation,
+    store, effects: createScopedEffects(effects), observer, registry, activation, config,
   });
 }

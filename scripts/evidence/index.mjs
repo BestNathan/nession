@@ -26,6 +26,7 @@ export * from './reader.mjs';
 export * from './registry.mjs';
 export * from './projections.mjs';
 export * from './bindings.mjs';
+export { readPinnedCiActionBindings } from './providers/ci-actions.mjs';
 export {
   COLLECTOR_MIGRATION_LEDGER,
   LEGACY_COLLECTOR_INVENTORY,
@@ -128,7 +129,12 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_cloudflare_bootstrap_inventory_job',
   'verified_protected_quality_preflight',
   'verified_closure_readback',
+  'verified_scheduler_delivery_5378',
   'verified_non_deployed_closure_canary',
+  'verified_lifecycle_controls_and_history',
+  'verified_deployment_lifecycle_recovery',
+  'verified_deployment_demand_controls',
+  'verified_deployed_case_demand_reuse',
   'verified_deployed_case_rejections',
   'verified_deployment_receipt_replay',
   'verified_original_pr_head_recovery',
@@ -137,6 +143,7 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_protected_merge_admission',
   'verified_protected_merge_controls',
   'verified_quality_association_reproduction',
+  'verified_agent_v2_lifecycle_readback',
 ]));
 
 function camelCaseField(field) {

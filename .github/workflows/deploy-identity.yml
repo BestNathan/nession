@@ -32,6 +32,22 @@ on:
         description: Check the public Staging MCP discovery and anonymous denial without credentials
         type: boolean
         default: false
+      authenticated_mcp_read:
+        description: Owner-only authenticated tools/list on the attested Staging application
+        type: boolean
+        default: false
+      expected_staging_source:
+        description: Exact deployed main source required for the authenticated Staging read
+        type: string
+      staging_mcp_case:
+        description: Exact Issue/SC for a declared remote Staging MCP Case
+        type: string
+      staging_mcp_implementation:
+        description: Exact main implementation merge for a deployed Staging Case
+        type: string
+      staging_mcp_start_run:
+        description: Exact run/attempt of the source-bound MCP observation to bracket
+        type: string
       issue_number:
         description: Original Issue number for an Issue-owned deployment
         type: string
@@ -589,7 +605,8 @@ jobs:
       github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
       github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
-      inputs.environment == 'staging' && inputs.application_preflight == true
+      inputs.environment == 'staging' && inputs.application_preflight == true &&
+      inputs.authenticated_mcp_read != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -618,3 +635,101 @@ jobs:
           path: ${{ runner.temp }}/staging-application-preflight.json
           if-no-files-found: error
           retention-days: 90
+
+  authenticated-staging-read:
+    needs: attest
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+      inputs.environment == 'staging' && inputs.authenticated_mcp_read == true
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nession-deployment-attestation-staging
+          path: ${{ runner.temp }}/identity
+      - name: Bind the deployed Case to its exact source and Issue contract
+        if: inputs.staging_mcp_case != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_MCP_CASE: ${{ inputs.staging_mcp_case }}
+          EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
+        run: node scripts/evidence/staging-mcp-case-binding.mjs "$RUNNER_TEMP/staging-mcp-case-binding.json"
+      - name: Verify live demand for the attested Staging Case
+        if: inputs.staging_mcp_case != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
+          STAGING_MCP_IMPLEMENTATION: ${{ inputs.staging_mcp_implementation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin gitops
+          node scripts/issue-environment-demand-source.mjs "$RUNNER_TEMP/staging-mcp-case-binding.json" \
+            "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-mcp-demand.json"
+      - name: Read the approved Staging MCP catalog
+        env:
+          STAGING_MCP_CASE: ${{ inputs.staging_mcp_case }}
+          STAGING_MCP_AUTHENTICATED_READ: 'true'
+          EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
+          STAGING_MCP_BEARER: ${{ secrets.NESSION_MCP_INBOUND_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin gitops
+          node scripts/ci/site-registry/staging-application-preflight.mjs \
+            "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-application-preflight.json" \
+            "$RUNNER_TEMP/staging-mcp-case-binding.json" "$RUNNER_TEMP/staging-mcp-demand.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-application-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staging-application-preflight.json
+          if-no-files-found: error
+          retention-days: 90
+
+  staging-mcp-case-handoff:
+    needs: attest
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+      inputs.environment == 'staging' && inputs.authenticated_mcp_read == false &&
+      inputs.staging_mcp_start_run != '' && inputs.staging_mcp_case != '' &&
+      inputs.expected_staging_source != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nession-deployment-attestation-staging
+          path: ${{ runner.temp }}/identity
+      - name: Bind Staging MCP observation ${{ inputs.staging_mcp_start_run }} ${{ inputs.staging_mcp_case }} ${{ inputs.expected_staging_source }}
+        env:
+          START_RUN: ${{ inputs.staging_mcp_start_run }}
+          CASE_LOCATOR: ${{ inputs.staging_mcp_case }}
+          TARGET: ${{ inputs.expected_staging_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$START_RUN" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]
+          [[ "$CASE_LOCATOR" =~ ^[1-9][0-9]*/SC-[0-9][0-9]+$ ]]
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          jq -e --arg target "$TARGET" '
+            .source_sha == $target and .environment_id == "staging" and .status == "Attested"
+          ' "$RUNNER_TEMP/identity/deployment-attestation.json" >/dev/null

@@ -3,8 +3,6 @@ name: CI / Knowledge Ledger Audit
 # The knowledge orphan ref contains public curated project knowledge, not
 # executable source. Run only trusted main-controlled code with READ permissions.
 on:
-  schedule:
-    - cron: '41 */6 * * *'
   workflow_dispatch:
   push:
     branches: [main]

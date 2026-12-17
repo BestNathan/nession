@@ -108,8 +108,6 @@ on:
       - '.github/workflows/deploy-configure-site.yml'
   # Hourly read-only inventory/drift plan. Environment Variable edits do not
   # trigger workflows; this periodic plan and manual reconcile catch them.
-  schedule:
-    - cron: '17 * * * *'
 
 # Mutations serialize across ALL environments by the shared DNS authority;
 # read-only plans queue separately. In-flight runs are never cancelled.

@@ -470,3 +470,88 @@ test('public Staging probe refuses false discovery, open access, and redirect fo
     /authorization metadata binding differs/);
   await assert.rejects(probeStagingApplication(route, responses({status: 200})), /unauthenticated MCP response/);
 });
+
+test('authorized Staging catalog read sends a fixed stateless request and returns only assertions', async () => {
+  const {probeAuthenticatedStagingCatalog} = await import('./staging-application-preflight.mjs');
+  const site = registry.sites.find(entry => entry.id === 'staging-mcp');
+  const route = {site: site.id, origin: 'https://' + site.fqdn, resourcePath: '/mcp'};
+  const bearer = 'fixture-only-staging-token';
+  const request = async (url, options) => {
+    assert.equal(url, route.origin + '/mcp');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer ' + bearer);
+    assert.equal(options.headers.accept, 'application/json, text/event-stream');
+    assert.equal(JSON.parse(options.body).method, 'tools/list');
+    return Response.json({jsonrpc: '2.0', id: 2, result: {
+      tools: [{name: 'nession_server_list_agents', description: 'do not retain'}],
+    }});
+  };
+  assert.deepEqual(await probeAuthenticatedStagingCatalog(route, bearer, request), {
+    authenticated_tools_list: 200, expected_read_tool_present: true, client_credentials_used: true,
+  });
+  const eventStream = async () => new Response(
+    'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n' +
+    'data: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"nession_server_list_agents"}]}}\n\n',
+    {headers: {'content-type': 'text/event-stream'}});
+  assert.equal((await probeAuthenticatedStagingCatalog(route, bearer, eventStream)).authenticated_tools_list, 200);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, bearer, async () =>
+    new Response('must not reach logs', {status: 406})), /^Error: authenticated MCP catalog returned HTTP 406$/);
+  const never = () => assert.fail('unexpected request');
+  await assert.rejects(probeAuthenticatedStagingCatalog({...route, origin: 'https://example.test'}, bearer, never),
+    /not approved Staging MCP/);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, '', never), /credential binding unavailable/);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, bearer, async () =>
+    Response.json({jsonrpc: '2.0', id: 3, result: {tools: []}})), /missing its expected read capability/);
+});
+
+test('remote Case binding checks exact source, active contract, and data-only assertion', async () => {
+  const {readStagingMcpCaseBinding} = await import('../../evidence/staging-mcp-case-binding.mjs');
+  const text = [
+    '## Success Criteria', '- [ ] SC-06 Read the authorized catalog', '',
+    '## Acceptance Plan', '```yaml', 'acceptance:', '  SC-06:', '    when: deployed',
+    '    environment: staging', '    method: case', '```', '',
+    '## Acceptance Report', '| Criterion | Result | Evidence |', '|---|---|---|',
+    '| SC-06 | Pending | Awaiting remote receipt |',
+  ].join('\n');
+  const manifest = [
+    'schema_version: 1', 'issue: 42', 'criterion: SC-06', 'stage: post-merge',
+    'runtime: remote-staging', 'verifiers:', '  - type: protocol', '    entry: assertion.json',
+    'result_policy: all-pass',
+  ].join('\n');
+  const oid = index => index.toString(16).repeat(40);
+  const dir = (path, index) => ({path, sha: oid(index), mode: '040000', type: 'tree'});
+  const file = (path, index) => ({path, sha: oid(index), mode: '100644', type: 'blob'});
+  const blob = (index, content) => ({sha: oid(index), encoding: 'base64', size: Buffer.byteLength(content),
+    content: Buffer.from(content).toString('base64')});
+  const prefix = '/repos/BestNathan/nession/';
+  const readback = new Map([
+    ['issues/42', {number: 42, state: 'open', body: text, labels: [{name: 'requirement'}]}],
+    ['git/commits/' + sourceSha, {sha: sourceSha, tree: {sha: oid(2)}}],
+    ...[
+      [2, [dir('e2e', 3)]], [3, [dir('acceptance', 4)]], [4, [dir('cases', 5)]],
+      [5, [dir('42', 6)]], [6, [dir('SC-06', 7)]],
+      [7, [file('case.yaml', 8), file('assertion.json', 9)]],
+    ].map(([index, tree]) => ['git/trees/' + oid(index), {sha: oid(index), truncated: false, tree}]),
+    ['git/blobs/' + oid(8), blob(8, manifest)],
+    ['git/blobs/' + oid(9), blob(9, '{"operation":"mcp-catalog"}')],
+  ]);
+  const verify = (changes = {}) => readStagingMcpCaseBinding({locator: '42/SC-06', target: sourceSha,
+    runId: 124, get: async path => {
+      assert.ok(path.startsWith(prefix));
+      const key = path.slice(prefix.length);
+      assert.ok(readback.has(key), 'unrecognized fixture read ' + key);
+      return changes[key] ?? readback.get(key);
+    }});
+  const bound = await verify();
+  assert.equal(bound.case_tree_sha, oid(7));
+  assert.equal(bound.target_sha, sourceSha);
+  assert.match(bound.contract_sha256, /^[a-f0-9]{64}$/);
+  assert.equal(bound.operation, 'mcp-catalog');
+  await assert.rejects(verify({'issues/42': {...readback.get('issues/42'),
+    body: text.replace('environment: staging', 'environment: production')}}), /contract does not select/);
+  await assert.rejects(verify({['git/trees/' + oid(6)]: {sha: oid(6), truncated: false, tree: []}}),
+    /lacks the declared Case tree/);
+  await assert.rejects(verify({['git/blobs/' + oid(9)]: blob(9, '{"operation":"mcp-catalog","url":"https://unapproved.invalid"}')}),
+    /unsupported remote Staging assertion/);
+});

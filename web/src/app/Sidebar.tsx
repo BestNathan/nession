@@ -218,7 +218,7 @@ function SidebarViewActions({
         )}>
           <Icon className="size-[length:var(--nession-icon-sm)]" aria-hidden />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end">
+        <DropdownMenuContent align="end" className="w-max whitespace-nowrap">
           <DropdownMenuRadioGroup value={view} onValueChange={(value) => {
             const next = webSessionViews.find((option) => option.value === value);
             if (next) {setView(next.value);}

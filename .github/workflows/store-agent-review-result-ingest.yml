@@ -25,6 +25,7 @@ permissions:
   actions: read
   pull-requests: read
   issues: write
+  statuses: write
 
 concurrency:
   group: store-review-result-${{ github.event.client_payload.source_run_id || inputs.source_run_id }}
@@ -42,7 +43,7 @@ jobs:
          github.actor == 'github-actions[bot]' &&
          github.event.sender.login == 'github-actions[bot]') ||
         (github.event_name == 'workflow_dispatch' &&
-         github.actor == 'BestNathan') ||
+         (github.actor == 'BestNathan' || github.actor == 'github-actions[bot]')) ||
         (github.event_name == 'issue_comment' &&
          github.actor == 'BestNathan' &&
          github.event.sender.login == 'BestNathan' &&
@@ -145,3 +146,21 @@ jobs:
             echo
             echo "This is an Agent orchestration record, not independent Acceptance Pass."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Refresh managed PR convergence-qualification status from durable agent-store
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_GITHUB_TOKEN: ${{ github.token }}
+          STATUS_GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          issue="$(jq -r '.issue // empty' "$RUNNER_TEMP/reviewer-result-ingest.json")"
+          [[ "$issue" =~ ^[1-9][0-9]*$ ]] || exit 0
+          head_path="$(gh api "repos/${GITHUB_REPOSITORY}/contents/workflows/issues/${issue}/head.json?ref=agent-store" --jq '.content' | base64 -d | jq -r '.path // empty' || true)"
+          [[ -n "$head_path" ]] || exit 0
+          state_json="$(gh api "repos/${GITHUB_REPOSITORY}/contents/${head_path}?ref=agent-store" --jq '.content' | base64 -d || true)"
+          pr_num="$(printf '%s' "$state_json" | jq -r '.pr.number // .publication.pr_number // empty')"
+          head_sha="$(printf '%s' "$state_json" | jq -r '.pr.head_sha // .thread.head_sha // .publication.head_sha // empty')"
+          if [[ "$pr_num" =~ ^[1-9][0-9]*$ && "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            node scripts/staging-convergence-automerge.mjs reconcile-managed-pr "$pr_num" "$head_sha"
+          fi

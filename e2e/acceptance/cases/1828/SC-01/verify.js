@@ -26,8 +26,12 @@ function validateSource(env, checkoutSha) {
 }
 
 function validateTrustedPipeline(ingest, readback, cases) {
-  assert.match(ingest, /^\s*workflows:\s*\["Acceptance \/ Cases", "Acceptance \/ Case Smoke"\]\s*$/m,
-    'Case Ingest may subscribe only to the authenticated Cases and PR Smoke families');
+  assert.match(ingest, /^\s*workflows:\s*\["Acceptance \/ Cases", "Acceptance \/ Case Smoke", "Deploy \/ Identity"\]\s*$/m,
+    'Case Ingest may subscribe only to the authenticated Case and deployment source families');
+  assert.match(ingest, /github.event.workflow_run.actor.id == 26139217/,
+    'the deployment handoff requires the owner dispatch');
+  assert.match(ingest, /acceptance-case-ingest\.mjs prepare-deployed/,
+    'the deployment handoff must authenticate its source before using Store credentials');
   assert.doesNotMatch(ingest, /^  workflow_dispatch:\s*$/m,
     'privileged Case Store writer must never expose a manual dispatch');
   assert.match(ingest, /repository_dispatch:\s*\n\s*types: \[nession-comment-case-ingest\]/,
@@ -81,6 +85,8 @@ function test() {
   validateTrustedPipeline(ingest, readback, cases);
   assert.throws(() => validateTrustedPipeline(ingest.replace('"Acceptance / Cases"', '"Other workflow"'), readback, cases));
   assert.throws(() => validateTrustedPipeline(ingest.replace('"Acceptance / Case Smoke"', '"Untrusted source"'), readback, cases));
+  assert.throws(() => validateTrustedPipeline(ingest.replace('"Deploy / Identity"', '"Untrusted source"'), readback, cases));
+  assert.throws(() => validateTrustedPipeline(ingest.replace('actor.id == 26139217', 'actor.id != 0'), readback, cases));
   assert.throws(() => validateTrustedPipeline(ingest.replace('  workflow_run:', '  workflow_dispatch:\n  workflow_run:'), readback, cases));
   assert.throws(() => validateTrustedPipeline(ingest.replace('nession-comment-case-ingest', 'unscoped-wake'), readback, cases));
   assert.throws(() => validateTrustedPipeline(ingest, readback, cases.replace('wake-comment-ingest:', 'disabled-wake:')));

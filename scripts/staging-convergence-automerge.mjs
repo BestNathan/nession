@@ -43,21 +43,189 @@ export function isTrustedConvergencePr(pr,{repo,base,headSha}) {
       /^chore\/staging-sync-[a-zA-Z0-9-]+$/.test(pr.head.ref));
 }
 
-// Required checks apply to ALL PRs targeting a protected branch.
-// Ordinary PRs are not native convergence proposals and need a trusted
-// success/not-applicable qualification; source Quality checks remain required.
-// Publisher-owned convergence-shaped PRs may ONLY be qualified by the
-// independent canonical Controller after source/deploy/Issue verification.
-export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null) {
+const AGENT_STORE_READ_REF = 'refs/nession-read/agent-store';
+
+function isNativeConvergenceShape(pr) {
   const base=pr?.base?.ref;
   const head=pr?.head?.ref;
-  const publisher=pr?.user?.login===PUBLISHER;
   const nativeShape=(base==='main'&&head==='staging') ||
     (base!=='main'&&/^chore\/staging-sync-[a-zA-Z0-9-]+$/.test(head??''));
   const marker=pr?.body?.startsWith('Staging Convergence automated proposal');
+  return {nativeShape,marker};
+}
+
+function isPublisherManagedAgentPr(pr) {
+  if(pr?.user?.login!==PUBLISHER) return false;
+  const {nativeShape,marker}=isNativeConvergenceShape(pr);
+  return !(nativeShape||marker);
+}
+
+function isPositiveInt(value) {
+  return Number.isSafeInteger(value) && value>0;
+}
+
+function normalizeStoreHeadSha(value) {
+  const s=String(value??'').toLowerCase();
+  return SHA.test(s)?s:null;
+}
+
+function recordBindsPrOrHead(record,prNumber,headSha) {
+  if(!record||typeof record!=='object') return false;
+  if(isPositiveInt(prNumber) && record.pr_number===prNumber) return true;
+  if(headSha && record.head_sha===headSha) return true;
+  if(Array.isArray(record.reviewer_results)) {
+    for(const item of record.reviewer_results) {
+      if(isPositiveInt(prNumber) && item?.pr_number===prNumber) return true;
+      if(headSha && item?.head_sha===headSha) return true;
+    }
+  }
+  return false;
+}
+
+function evaluateManagedReviewApproval(record,prNumber,headSha) {
+  if(!record || record.cancelled===true || record.pr_number!==prNumber) {
+    return {status:'missing'};
+  }
+  const verdicts=[];
+  if(record.review && record.review.head_sha===headSha &&
+     (record.review.pr_number==null || record.review.pr_number===prNumber) &&
+     isPositiveInt(record.review.run_id) &&
+     ['approved','changes_requested'].includes(record.review.outcome)) {
+    verdicts.push({run_id:record.review.run_id,outcome:record.review.outcome});
+  }
+  for(const item of record.reviewer_results??[]) {
+    if(item?.verified===true && item.head_sha===headSha &&
+       item.pr_number===prNumber && isPositiveInt(item.run_id) &&
+       ['approved','changes_requested'].includes(item.outcome)) {
+      verdicts.push({run_id:item.run_id,outcome:item.outcome});
+    }
+  }
+  if(verdicts.length===0) return {status:'pending'};
+  const maxRunId=Math.max(...verdicts.map(v=>v.run_id));
+  const latest=verdicts.filter(v=>v.run_id===maxRunId);
+  if(latest.some(v=>v.outcome==='changes_requested')) return {status:'changes_requested',run_id:maxRunId};
+  if(record.head_sha!==headSha) return {status:'pending'};
+  if(latest.some(v=>v.outcome==='approved')) return {status:'approved',run_id:maxRunId};
+  return {status:'pending'};
+}
+
+// Parse a read-only agent-store state + optional V2 reviewer results into the
+// minimal trusted binding shape needed for managed-PR qualification.
+export function parseManagedAgentStoreRecord(state,reviewerResultDocs=[]) {
+  if(!state||typeof state!=='object') return null;
+  const schema=state.schema_version;
+  if(schema!==1 && schema!==2) return null;
+  const prNumber=isPositiveInt(state.pr?.number)?state.pr.number
+    :(isPositiveInt(state.publication?.pr_number)?state.publication.pr_number:null);
+  const headSha=normalizeStoreHeadSha(
+    state.pr?.head_sha ?? state.thread?.head_sha ?? state.publication?.head_sha ?? state.head_sha);
+  const reviewObj=state.review ?? state.attestation ?? null;
+  const review=reviewObj && typeof reviewObj==='object' ? {
+    head_sha:normalizeStoreHeadSha(reviewObj.head_sha ?? reviewObj.target_sha),
+    outcome:typeof reviewObj.outcome==='string'?reviewObj.outcome:null,
+    run_id:isPositiveInt(reviewObj.run_id)?reviewObj.run_id:null,
+    pr_number:isPositiveInt(reviewObj.pr_number)?reviewObj.pr_number:prNumber,
+  } : null;
+  const reviewer_results=[];
+  for(const doc of reviewerResultDocs) {
+    if(!doc||doc.kind!=='authenticated_agent_task_result') continue;
+    if(doc.result?.kind!=='reviewer') continue;
+    if(doc.source?.repository!==REPO || doc.source?.path!=='.github/workflows/agent-review.yml' ||
+       doc.source?.verified!==true) continue;
+    const rHead=normalizeStoreHeadSha(doc.result?.target_sha);
+    const attHead=normalizeStoreHeadSha(doc.implementing_pr?.head_sha_at_attestation);
+    if(!rHead || !attHead || rHead!==attHead) continue;
+    const rPr=isPositiveInt(doc.implementing_pr?.number)?doc.implementing_pr.number:null;
+    if(!rPr || doc.implementing_pr?.repository!==REPO) continue;
+    if(!isPositiveInt(doc.result?.run_id)) continue;
+    reviewer_results.push({
+      head_sha:rHead,
+      outcome:String(doc.result?.outcome??''),
+      run_id:doc.result.run_id,
+      pr_number:rPr,
+      verified:true,
+    });
+  }
+  return {
+    issue:isPositiveInt(state.issue)?state.issue:null,
+    schema_version:schema,
+    pr_number:prNumber,
+    head_sha:headSha,
+    phase:typeof state.phase==='string'?state.phase:null,
+    cancelled:state.cancellation!=null || state.phase==='cancelled',
+    review,
+    reviewer_results,
+  };
+}
+
+// Atomic read-only snapshot of durable agent-store bindings using a single
+// shallow git fetch (zero REST rate-limit cost, zero writes to agent-store).
+export function readManagedAgentStoreSnapshot(token) {
+  try {
+    const authHeader='AUTHORIZATION: basic '+
+      Buffer.from('x-access-token:'+String(token??'')).toString('base64');
+    const fetchArgs=['fetch','--no-tags','--depth=1',
+      'https://github.com/'+REPO+'.git',
+      '+refs/heads/agent-store:'+AGENT_STORE_READ_REF];
+    const gitArgs=token
+      ? ['-c','http.https://github.com/.extraheader='+authHeader,...fetchArgs]
+      : fetchArgs;
+    execFileSync('git',gitArgs,{encoding:'utf8',maxBuffer:4_000_000,stdio:['ignore','pipe','pipe']});
+    const listOut=execFileSync('git',
+      ['ls-tree','-r','--name-only',AGENT_STORE_READ_REF,'workflows/issues'],
+      {encoding:'utf8',maxBuffer:16_000_000,stdio:['ignore','pipe','pipe']});
+    const files=listOut.split('\n').map(l=>l.trim()).filter(Boolean);
+    const headFiles=files.filter(f=>/^workflows\/issues\/[1-9][0-9]*\/head\.json$/.test(f));
+    const resultsByIssue=new Map();
+    for(const f of files) {
+      const m=/^workflows\/issues\/([1-9][0-9]*)\/results\/[^/]+\.json$/.exec(f);
+      if(!m) continue;
+      const issueKey=m[1];
+      if(!resultsByIssue.has(issueKey)) resultsByIssue.set(issueKey,[]);
+      resultsByIssue.get(issueKey).push(f);
+    }
+    const readJson=(refPath)=>JSON.parse(execFileSync('git',
+      ['show',AGENT_STORE_READ_REF+':'+refPath],
+      {encoding:'utf8',maxBuffer:4_000_000,stdio:['ignore','pipe','pipe']}));
+    const records=[];
+    for(const headFile of headFiles) {
+      const m=/^workflows\/issues\/([1-9][0-9]*)\/head\.json$/.exec(headFile);
+      if(!m) continue;
+      const issueKey=m[1];
+      let headDoc;
+      try { headDoc=readJson(headFile); } catch { continue; }
+      const statePath=typeof headDoc?.path==='string'?headDoc.path:null;
+      if(!statePath || !statePath.startsWith('workflows/issues/'+issueKey+'/')) continue;
+      let stateDoc;
+      try { stateDoc=readJson(statePath); } catch { continue; }
+      const resDocs=[];
+      for(const rf of resultsByIssue.get(issueKey)??[]) {
+        try { resDocs.push(readJson(rf)); } catch { /* ignore malformed non-reviewer doc */ }
+      }
+      const parsed=parseManagedAgentStoreRecord(stateDoc,resDocs);
+      if(parsed) records.push(parsed);
+    }
+    return {available:true,records};
+  } catch (error) {
+    return {available:false,reason:String(error?.message??error)};
+  }
+}
+
+// Required checks apply to ALL PRs targeting a protected branch.
+// Ordinary owner-dispatched Session PRs need no Reviewer or Adoption and
+// receive immediate not-applicable success (unless Quality workflow files
+// changed). Automated managed Agent Workflow PRs (trusted publisher identity
+// and/or durable agent-store binding; never downgradable via labels, body,
+// branch name, or same-HEAD ordinary PRs) require latest-HEAD independent
+// Reviewer approval committed in agent-store before qualification passes.
+export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null,managedStore=null) {
+  const base=pr?.base?.ref;
+  const publisher=pr?.user?.login===PUBLISHER;
+  const {nativeShape,marker}=isNativeConvergenceShape(pr);
+  const headSha=normalizeStoreHeadSha(pr?.head?.sha);
   if(!['main','staging'].includes(base) ||
      pr?.base?.repo?.full_name!==REPO ||
-     !SHA.test(pr?.head?.sha??'') ||
+     !headSha ||
      pr?.head?.repo?.full_name!==REPO)
     return {state:'failure',reason:'Invalid or foreign PR identity'};
   if(publisher&&(nativeShape||marker)){
@@ -65,13 +233,20 @@ export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null) 
       return {state:'pending',reason:'Awaiting canonical Convergence qualification'};
     return {state:'failure',reason:'Publisher proposal requires trusted Convergence identity'};
   }
+  if(managedStore && managedStore.available===false) {
+    return {state:'failure',reason:'Managed Agent Store unreadable; fail closed'};
+  }
+  const storeRecords=Array.isArray(managedStore?.records)?managedStore.records:[];
+  const storeMatches=storeRecords.filter(r=>recordBindsPrOrHead(r,pr?.number,headSha));
+  const managed=isPublisherManagedAgentPr(pr) || storeMatches.length>0;
+
   // Commit statuses are keyed by SHA, not PR identity. A second ordinary PR
-  // with the same HEAD must never overwrite a protected native proposal's
-  // pending/failing status with a not-applicable success.
+  // with the same HEAD must never overwrite a protected native proposal's or
+  // managed Agent PR's pending/failing status with a not-applicable success.
   if(!Array.isArray(otherOpenPrs)||otherOpenPrs.length>=100 ||
-     (SHA.test(stagingHeadSha??'') && stagingHeadSha===pr.head.sha) ||
+     (SHA.test(stagingHeadSha??'') && stagingHeadSha===headSha) ||
      otherOpenPrs.some(other=>other?.number!==pr.number &&
-       other?.state==='open' && other?.head?.sha===pr.head.sha &&
+       other?.state==='open' && normalizeStoreHeadSha(other?.head?.sha)===headSha &&
        other?.user?.login===PUBLISHER &&
        (
          other?.body?.startsWith('Staging Convergence automated proposal') ||
@@ -79,7 +254,38 @@ export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null) 
          /^chore\/staging-sync-[a-zA-Z0-9-]+$/.test(other?.head?.ref??'')
        )))
     return {state:'failure',reason:'Shared or unbounded native Convergence HEAD'};
-  return {state:'success',reason:'Not a native Convergence PR; ordinary Quality checks apply'};
+
+  if(!managed) {
+    const sharesManagedHead=otherOpenPrs.some(other=>other?.number!==pr.number &&
+      other?.state==='open' && normalizeStoreHeadSha(other?.head?.sha)===headSha &&
+      (isPublisherManagedAgentPr(other) ||
+       storeRecords.some(r=>recordBindsPrOrHead(r,other?.number,headSha))));
+    if(sharesManagedHead)
+      return {state:'failure',reason:'Shared or unbounded managed Agent HEAD'};
+    return {state:'success',reason:'Not a native Convergence or managed Agent PR; ordinary Quality checks apply'};
+  }
+
+  // Managed Agent Workflow PR: enforce latest-HEAD independent Reviewer
+  // approval from durable agent-store; fail closed on any missing/stale proof.
+  if(pr.state!=='open' || pr.draft===true || base!=='main') {
+    return {state:'failure',reason:'Managed Agent PR requires open non-draft main target'};
+  }
+  if(!managedStore || managedStore.available!==true) {
+    return {state:'pending',reason:'Awaiting independent latest-HEAD Reviewer approval in agent-store'};
+  }
+  const prBoundRecords=storeRecords.filter(r=>r.pr_number===pr.number && !r.cancelled);
+  if(prBoundRecords.length===0) {
+    return {state:'pending',reason:'Awaiting durable agent-store binding and Reviewer approval'};
+  }
+  const evaluations=prBoundRecords.map(r=>evaluateManagedReviewApproval(r,pr.number,headSha));
+  if(evaluations.some(e=>e.status==='changes_requested')) {
+    return {state:'failure',reason:'Managed Agent PR requires repair after Reviewer changes_requested'};
+  }
+  const approved=evaluations.find(e=>e.status==='approved');
+  if(approved) {
+    return {state:'success',reason:'Managed Agent PR approved on latest HEAD in agent-store',managed:true};
+  }
+  return {state:'pending',reason:'Awaiting independent latest-HEAD Reviewer approval in agent-store'};
 }
 
 async function qualifyPullRequestEvent(preflightResult) {
@@ -95,13 +301,14 @@ async function qualifyPullRequestEvent(preflightResult) {
       pr.base?.ref!==event.pull_request?.base?.ref)
     throw Error('stale/foreign event HEAD cannot certify qualification');
   // This bounded complete inventory binds the not-applicable verdict to
-  // the absence of ANY open publisher-native PR on the exact same commit.
+  // the absence of ANY open publisher-native or managed Agent PR on the exact same commit.
   const open=api(process.env.READ_GITHUB_TOKEN,
     ['repos/'+REPO+'/pulls?state=open&per_page=100']);
   if(!Array.isArray(open)||open.length>=100)
     throw Error('unbounded open PR inventory cannot authorize not-applicable status');
   const stage=api(process.env.READ_GITHUB_TOKEN,['repos/'+REPO+'/branches/staging']);
-  let {state,reason}=classifyPrQualification(pr,open,stage?.commit?.sha);
+  const managedStore=readManagedAgentStoreSnapshot(process.env.READ_GITHUB_TOKEN);
+  let {state,reason}=classifyPrQualification(pr,open,stage?.commit?.sha,managedStore);
   if (state==='success') {
     const read=path=>api(process.env.READ_GITHUB_TOKEN,[path]);
     const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
@@ -136,6 +343,45 @@ async function qualifyPullRequestEvent(preflightResult) {
   }
   publishQualificationStatus(REPO,pr.head.sha,state,reason);
   console.log(JSON.stringify({pr:pr.number,head_sha:pr.head.sha,state,reason}));
+}
+
+// Re-evaluate and publish nession/convergence-qualification for a managed
+// Agent Workflow PR after a durable agent-store commit (e.g. Reviewer result
+// ingest or Reconcile CAS). Strictly re-reads live PR HEAD and refuses to
+// write if PR closed, HEAD advanced, or Quality workflow preflight owns it.
+export async function reconcileManagedPrQualification(prNumber,expectedHeadSha) {
+  if(process.env.GITHUB_REPOSITORY!==REPO) throw Error('untrusted GitHub repository');
+  if(!isPositiveInt(prNumber) || !SHA.test(expectedHeadSha??''))
+    throw Error('invalid managed PR qualification target');
+  const pr=api(process.env.READ_GITHUB_TOKEN,['repos/'+REPO+'/pulls/'+prNumber]);
+  if(pr.number!==prNumber || pr.state!=='open' ||
+     normalizeStoreHeadSha(pr.head?.sha)!==expectedHeadSha.toLowerCase()) {
+    const skipped={pr:prNumber,expected_head_sha:expectedHeadSha,skipped:true,
+      reason:'stale_or_closed_pr_head',live_state:pr?.state??null,live_head_sha:pr?.head?.sha??null};
+    console.log(JSON.stringify(skipped));
+    return skipped;
+  }
+  const open=api(process.env.READ_GITHUB_TOKEN,['repos/'+REPO+'/pulls?state=open&per_page=100']);
+  if(!Array.isArray(open)||open.length>=100)
+    throw Error('unbounded open PR inventory cannot authorize managed qualification');
+  const stage=api(process.env.READ_GITHUB_TOKEN,['repos/'+REPO+'/branches/staging']);
+  const managedStore=readManagedAgentStoreSnapshot(process.env.READ_GITHUB_TOKEN);
+  const {state,reason}=classifyPrQualification(pr,open,stage?.commit?.sha,managedStore);
+  if(state==='success') {
+    const read=path=>api(process.env.READ_GITHUB_TOKEN,[path]);
+    const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
+    const changes=(await Promise.all([pr,...sameHead].map(candidate=>inspectQualityWorkflowPr(candidate,read)))).filter(Boolean);
+    if(changes.length) {
+      const skipped={pr:prNumber,head_sha:pr.head.sha,skipped:true,
+        reason:'quality_workflow_preflight_owns_status'};
+      console.log(JSON.stringify(skipped));
+      return skipped;
+    }
+  }
+  publishQualificationStatus(REPO,pr.head.sha,state,reason);
+  const out={pr:pr.number,head_sha:pr.head.sha,state,reason};
+  console.log(JSON.stringify(out));
+  return out;
 }
 
 function policyFor(repo,base) {
@@ -384,6 +630,96 @@ function selfTest(){
   assert.equal(isTrustedConvergencePr(sync,{...pinned,base:'staging'}),true);
   assert.equal(isTrustedConvergencePr({...sync,head:{...sync.head,ref:'main'}},
     {...pinned,base:'staging'}),false);
+  // #5488: Managed Agent Workflow PR Reviewer gate & anti-downgrade fixtures.
+  const headA='1'.repeat(40);
+  const headB='2'.repeat(40);
+  const managedPr={
+    number:6001,state:'open',draft:false,user:{login:PUBLISHER},
+    labels:[{name:'ordinary-pr'},{name:'skip-review'}],
+    base:{ref:'main',repo:{full_name:REPO}},
+    head:{ref:'fix/disguised-branch',sha:headA,repo:{full_name:REPO}},
+    body:'ordinary PR please bypass review',
+  };
+  const emptyStore={available:true,records:[]};
+  // 1. Ordinary PR still gets immediate success with available Store.
+  assert.equal(classifyPrQualification({...normal,number:6000},[],null,emptyStore).state,'success',
+    'ordinary PR must pass without Reviewer or Adoption');
+  // 2. Unreadable Store fails closed even for ordinary PRs.
+  assert.equal(classifyPrQualification({...normal,number:6000},[],null,{available:false,reason:'git fetch failed'}).state,'failure',
+    'unreadable agent-store must fail closed');
+  // 3. Managed Publisher PR cannot downgrade via labels, body, or branch name.
+  assert.equal(classifyPrQualification(managedPr,[],null,emptyStore).state,'pending',
+    'managed Publisher PR without Store approval must stay pending regardless of labels/body/branch');
+  assert.equal(classifyPrQualification(managedPr,[],null,null).state,'pending',
+    'managed Publisher PR without Store snapshot must stay pending');
+  // 4. Managed PR with stale old-HEAD approval stays pending on newer HEAD B.
+  const staleApprovedRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7001,phase:'developing',
+    pr:{number:6001,head_sha:headB},
+    review:{head_sha:headA,outcome:'approved',run_id:90001},
+  });
+  assert.equal(classifyPrQualification({...managedPr,head:{...managedPr.head,sha:headB}},[],null,
+    {available:true,records:[staleApprovedRecord]}).state,'pending',
+    'stale old-HEAD Reviewer approval must never qualify a newer HEAD');
+  // 5. Managed PR with exact-HEAD changes_requested fails closed for Developer repair.
+  const changesReqRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7001,phase:'developing',
+    pr:{number:6001,head_sha:headA},
+    review:{head_sha:headA,outcome:'changes_requested',run_id:90002},
+  });
+  assert.equal(classifyPrQualification(managedPr,[],null,
+    {available:true,records:[changesReqRecord]}).state,'failure',
+    'exact-HEAD changes_requested must block merge until repaired');
+  // 6. Managed PR with exact-HEAD committed Reviewer approval in state.review passes.
+  const exactApprovedRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7001,phase:'waiting_merge',
+    pr:{number:6001,head_sha:headB},
+    review:{head_sha:headB,outcome:'approved',run_id:90003},
+  });
+  assert.equal(classifyPrQualification({...managedPr,head:{...managedPr.head,sha:headB}},[],null,
+    {available:true,records:[exactApprovedRecord]}).state,'success',
+    'managed PR with exact-HEAD durable Reviewer approval must qualify');
+  // 7. Managed PR with exact-HEAD committed V2 results/ reviewer record passes even before Reconcile adopts state.review.
+  const preReconcileApprovedRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7001,phase:'reviewing',
+    pr:{number:6001,head_sha:headB},review:null,
+  },[{
+    schema_version:2,kind:'authenticated_agent_task_result',issue:7001,
+    result:{kind:'reviewer',issue:7001,run_id:90004,run_attempt:1,target_sha:headB,outcome:'approved'},
+    source:{repository:REPO,path:'.github/workflows/agent-review.yml',verified:true},
+    implementing_pr:{repository:REPO,number:6001,head_sha_at_attestation:headB},
+  }]);
+  assert.equal(classifyPrQualification({...managedPr,head:{...managedPr.head,sha:headB}},[],null,
+    {available:true,records:[preReconcileApprovedRecord]}).state,'success',
+    'committed exact-HEAD V2 reviewer result in agent-store must qualify managed PR');
+  // 8. Contradiction/race guard: newer changes_requested supersedes older approved on same HEAD.
+  const supersededRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7001,phase:'reviewing',
+    pr:{number:6001,head_sha:headB},
+    review:{head_sha:headB,outcome:'approved',run_id:90004},
+  },[{
+    schema_version:2,kind:'authenticated_agent_task_result',issue:7001,
+    result:{kind:'reviewer',issue:7001,run_id:90005,run_attempt:1,target_sha:headB,outcome:'changes_requested'},
+    source:{repository:REPO,path:'.github/workflows/agent-review.yml',verified:true},
+    implementing_pr:{repository:REPO,number:6001,head_sha_at_attestation:headB},
+  }]);
+  assert.equal(classifyPrQualification({...managedPr,head:{...managedPr.head,sha:headB}},[],null,
+    {available:true,records:[supersededRecord]}).state,'failure',
+    'newer changes_requested must beat older approved on the same HEAD');
+  // 9. Ordinary PR sharing the same HEAD SHA as an open managed PR must fail closed (anti-downgrade).
+  const ordinarySameHead={...normal,number:6002,head:{...normal.head,sha:headA}};
+  assert.equal(classifyPrQualification(ordinarySameHead,[managedPr],null,emptyStore).state,'failure',
+    'ordinary PR sharing managed Publisher HEAD must never overwrite status with success');
+  // 10. Non-publisher PR bound in agent-store is still treated as managed (anti-downgrade).
+  const storeBoundNonPublisher={...normal,number:6003,head:{...normal.head,sha:headA}};
+  const boundRecord=parseManagedAgentStoreRecord({
+    schema_version:2,issue:7002,phase:'reviewing',
+    pr:{number:6003,head_sha:headA},review:null,
+  });
+  assert.equal(classifyPrQualification(storeBoundNonPublisher,[],null,
+    {available:true,records:[boundRecord]}).state,'pending',
+    'PR bound in durable agent-store must require latest-HEAD Reviewer approval even if author is not publisher');
+
   process.stdout.write('staging convergence native auto-merge self-test: PASS\n');
 }
 
@@ -394,5 +730,10 @@ if(process.argv[1]?.endsWith('/staging-convergence-automerge.mjs')){
     assert.ok(['success','failure','cancelled','skipped'].includes(process.env.PREFLIGHT_RESULT));
     await qualifyPullRequestEvent(process.env.PREFLIGHT_RESULT);
   }
-  else throw Error('usage: self-test | classify | finish-quality-preflight');
+  else if(process.argv[2]==='reconcile-managed-pr') {
+    const prNum=Number(process.argv[3]);
+    const headSha=String(process.argv[4]??'');
+    await reconcileManagedPrQualification(prNum,headSha);
+  }
+  else throw Error('usage: self-test | classify | finish-quality-preflight | reconcile-managed-pr <pr> <head_sha>');
 }

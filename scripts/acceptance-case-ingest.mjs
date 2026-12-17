@@ -12,7 +12,8 @@ import {
 import { extractSection, isAcceptanceIssue, parseAcceptanceReport, parsePreMergeIssueNumbers } from './requirement-acceptance.mjs';
 import { artifactEvidence, validateArtifactEvidence } from './run-record-artifact-evidence.mjs';
 import { makeRunIndex } from './run-record-index-contract.mjs';
-import { enrichReceipt } from './deployment-attestation-ingest.mjs';
+import { enrichReceipt, sourceRunIdentity as deploymentRunIdentity } from './deployment-attestation-ingest.mjs';
+import { completedStep, only, successfulJob } from './evidence/quality-attempt.mjs';
 import { verifyDeployedProof } from './deployment-binding-lookup.mjs';
 import { CORE_ROLES as DEPLOYMENT_ROLES, deployedApplicationCaseBlocker, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
@@ -644,7 +645,7 @@ function assertRunIdentity(record, source) {
 }
 
 /** The deterministic execution digest, checked for every source-bound record. */
-function assertExecutionIdentity(item) {
+function caseExecutionId(item) {
   const canonical = JSON.stringify({
     schema_version: 1,
     run_id: item.run_id,
@@ -655,8 +656,11 @@ function assertExecutionIdentity(item) {
     contract_sha256: item.contract_sha256,
     case_tree_sha: item.case_tree_sha,
   });
-  const expected = crypto.createHash('sha256').update(canonical).digest('hex');
-  if (item.execution_id !== expected) {
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+function assertExecutionIdentity(item) {
+  if (item.execution_id !== caseExecutionId(item)) {
     throw new Error('Case execution_id does not match canonical source identity digest');
   }
   return item;
@@ -780,10 +784,161 @@ function requireDeployedApplicationEvidence(item) {
   if (blocker) throw new Error(blocker);
 }
 
+const stagingMcpCaseKind = 'remote-staging-mcp';
+
+function stagingMcpInputs(raw) {
+  const {observation_run, end_run, target_sha, issue_criterion} = raw ?? {};
+  const runAttempt = /^[1-9]\d*\/[1-9]\d*$/;
+  if (!runAttempt.test(observation_run ?? '') || !runAttempt.test(end_run ?? '') ||
+      !/^[a-f0-9]{40}$/.test(target_sha ?? '') ||
+      !/^[1-9]\d*\/SC-\d{2,}$/.test(issue_criterion ?? '')) {
+    throw new Error('remote Staging Case requires exact Run/Attempts, deployed SHA and Issue/SC');
+  }
+  return {observation_run, end_run, target_sha, issue_criterion};
+}
+
+async function stagingMcpHandoff(event, {repository, token, request = githubRequest}) {
+  const source = deploymentRunIdentity(event, repository);
+  const prefix = '/repos/' + repository + '/actions/runs/';
+  const attemptPath = prefix + source.run_id + '/attempts/' + source.run_attempt;
+  const run = await request(attemptPath, {token});
+  assert.deepEqual(deploymentRunIdentity({workflow_run: run}, repository), source);
+  assert.equal(source.run_environment, 'staging');
+  assert.equal(run.event, 'workflow_dispatch');
+  assert.equal(run.actor?.id, 26139217);
+  assert.equal(run.triggering_actor?.id, 26139217);
+  const jobs = await request(attemptPath + '/jobs?per_page=100', {token});
+  assert.ok(jobs.jobs.length === jobs.total_count && jobs.total_count < 100, 'incomplete end Run inventory');
+  const candidates = jobs.jobs.filter(job => job.name === 'staging-mcp-case-handoff' &&
+    job.conclusion !== 'skipped');
+  if (!candidates.length) return null;
+  const job = only(candidates, 'Staging MCP Case handoff');
+  successfulJob(job, run);
+  const prefixStep = 'Bind Staging MCP observation ';
+  const marker = only(job.steps.filter(step => step.name.startsWith(prefixStep)), 'Case handoff binding step');
+  completedStep(job, marker.name);
+  const [observationRun, issueCriterion, targetSha, ...extra] = marker.name.slice(prefixStep.length).split(' ');
+  assert.equal(extra.length, 0, 'ambiguous Case handoff');
+  return stagingMcpInputs({observation_run: observationRun, issue_criterion: issueCriterion,
+    target_sha: targetSha, end_run: source.run_id + '/' + source.run_attempt});
+}
+
+async function waitForEndStagingRecord(input, {repository, token}) {
+  // The Deployment Identity writer and this reader observe the same source
+  // completion event. Wait only for the exact end Run's immutable SHA index.
+  const suffix = input.end_run.replace('/', '-') + '-staging.json';
+  const path = '/repos/' + repository + '/contents/indexes/by-sha/' + input.target_sha +
+    '/deployment/' + suffix + '?ref=acceptance-results';
+  for (let attempt = 1; attempt <= 20; attempt += 1) {
+    try {
+      await githubRequest(path, {token});
+      return;
+    } catch (error) {
+      if (!String(error.message).includes(' failed: 404 ') || attempt === 20) throw error;
+    }
+    await sleep(5000);
+  }
+}
+
+// Materialize a result from the trusted application assertion and both
+// deployment receipts. No uploaded Case JSON can attest itself on this path.
+async function readStagingMcpCase(raw, {repository, token, request = githubRequest, requirePending = false}) {
+  assert.equal(repository, 'BestNathan/nession');
+  const input = stagingMcpInputs(raw);
+  const [endRun, endAttempt] = input.end_run.split('/');
+  const final = await request('/repos/' + repository + '/actions/runs/' + endRun + '/attempts/' + endAttempt, {token});
+  const handoff = await stagingMcpHandoff({workflow_run: final}, {repository, token, request});
+  assert.deepEqual(handoff, input, 'end Run does not authenticate these exact Case inputs');
+  const [{readStagingMcpCaseBinding}, {readStagingMcpObservation}] = await Promise.all([
+    import('./evidence/staging-mcp-case-binding.mjs'), import('./evidence/staging-mcp-observation.mjs'),
+  ]);
+  const [runId] = input.observation_run.split('/');
+  const binding = await readStagingMcpCaseBinding({locator: input.issue_criterion,
+    target: input.target_sha, runId, requirePending, get: path => request(path, {token})});
+  const observation = readStagingMcpObservation(input.observation_run, input.end_run, input.target_sha, binding);
+  const source = {...observation.source, source_kind: stagingMcpCaseKind, remote_mcp_inputs: input,
+    assertion_artifact: observation.assertion_artifact, start_record: observation.start_record,
+    end_record: observation.end_record,
+    ...(observation.deployment_demand ? {deployment_demand: observation.deployment_demand} : {})};
+  const record = {
+    schema_version: 1, kind: 'acceptance_case_result',
+    issue: binding.issue, criterion: binding.criterion, criterion_text: binding.criterion_text,
+    stage: 'post-merge', target_sha: input.target_sha,
+    case_revision: input.target_sha, case_tree_sha: binding.case_tree_sha,
+    contract_sha256: binding.contract_sha256,
+    run_id: observation.initial_run, run_attempt: observation.initial_attempt,
+    runtime_profile: 'remote-staging', result_policy: 'all-pass', result: 'Pass',
+    infrastructure_status: 'ready', infrastructure_error: null,
+    started_at: observation.started_at, finished_at: observation.completed_at,
+    duration_ms: Date.parse(observation.completed_at) - Date.parse(observation.started_at),
+    verifiers: [{type: 'protocol', entry: 'assertion.json', result: 'Pass',
+      summary: 'Authenticated Staging tools/list returned the expected read capability; anonymous invocation returned 401',
+      evidence: [{type: 'artifact', value: 'MCP catalog assertion ' + observation.assertion_artifact.id +
+        ' (' + observation.assertion_artifact.digest + ')'}]}],
+    deployment: observation.deployment,
+  };
+  return {item: validateCaseRecord({...record, execution_id: caseExecutionId(record)}), source};
+}
+
+async function readStoredStagingMcpCase(durablePath, {repository, token, request}) {
+  const prefix = '/repos/' + repository + '/';
+  const stored = await request(prefix + 'contents/' + durablePath + '?ref=acceptance-results', {token});
+  assert.equal(stored.path, durablePath);
+  assert.equal(stored.encoding, 'base64');
+  assert.ok(stored.size > 0 && stored.size < 65536);
+  const bytes = Buffer.from(stored.content, 'base64');
+  assert.equal(bytes.length, stored.size);
+  assert.equal(crypto.createHash('sha1').update('blob ' + bytes.length + '\0')
+    .update(bytes).digest('hex'), stored.sha, 'remote Case blob identity mismatch');
+  return validateCaseRecord(JSON.parse(bytes));
+}
+
+async function authenticateStoredStagingMcpCase(item, {repository, token, request}, alreadyRead = false) {
+  const durablePath = recordPath(item);
+  const source = item.provenance?.verified_source;
+  assert.equal(source?.source_kind, stagingMcpCaseKind, 'remote Case has no verified source');
+  if (!alreadyRead) {
+    const stored = await readStoredStagingMcpCase(durablePath, {repository, token, request});
+    assert.deepEqual(stored, item, 'remote Case differs from immutable Store');
+  }
+  const recomputed = await readStagingMcpCase(source.remote_mcp_inputs, {repository, token, request});
+  assert.deepEqual(enrichCaseRecord(recomputed.item, {workflowUrl: 'https://github.com/' + repository +
+    '/actions/runs/' + item.run_id, recordPath: durablePath, source: recomputed.source}), item);
+}
+
+function stagingMcpClosureLocator(evidence) {
+  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment staging; /.exec(evidence);
+  const records = [...String(evidence ?? '').matchAll(/; record: (runs\/\d{4}-\d{2}-\d{2}\/[1-9]\d*-[1-9]\d*\/[1-9]\d*\/SC-\d{2,}\.json)(?=;)/g)];
+  if (!source || records.length !== 1) return null;
+  return {run: Number(source[1]), target: source[2], path: records[0][1]};
+}
+
+export async function verifyStagingMcpCaseForClosure(issue, criterion, row, options) {
+  assert.equal(row?.result, 'Pass', 'deployed Case closure requires a Pass');
+  const locator = stagingMcpClosureLocator(row.evidence);
+  assert.ok(locator, 'deployed Case row lacks its exact immutable result locator');
+  const item = await readStoredStagingMcpCase(locator.path, options);
+  assert.equal(recordPath(item), locator.path);
+  assert.equal(item.issue, issue);
+  assert.equal(item.criterion, criterion);
+  assert.equal(item.run_id, locator.run);
+  assert.equal(item.target_sha, locator.target);
+  assert.equal(item.deployment?.environment_id, 'staging');
+  assert.equal(item.runtime_profile, 'remote-staging');
+  assert.equal(item.result, 'Pass');
+  await authenticateStoredStagingMcpCase(item, options, true);
+  return item.target_sha;
+}
+
 async function attestCaseRecord(record, {
   event, repository, token, request = githubRequest, deploymentRecords = null,
 }) {
   const candidate = validateCaseRecord(record);
+  if (event.remote_staging_mcp) {
+    const {item, source} = await readStagingMcpCase(event.remote_staging_mcp, {repository, token, request});
+    assert.deepEqual(candidate, item, 'remote Case result differs from verified observations');
+    return {item: assertDeployedSourceRecord(item, source, deploymentRecords), source};
+  }
   const original = await attestCaseRun(event, { repository, token, request });
   const source = original.source_kind === 'pr-smoke'
     ? await attestPrSmokeSource(candidate, original, { repository, token, request })
@@ -1000,7 +1155,9 @@ export function historicalCaseMayProject(issueBody, criterion, newRunId) {
 
 export async function applyCaseRecord(record, { repository, token, request = githubRequest, deploymentRecords = null }) {
   const item = validateCaseRecord(record);
-  requireDeployedApplicationEvidence(item);
+  const remoteMcp = item.runtime_profile === 'remote-staging' && item.deployment?.environment_id === 'staging';
+  if (remoteMcp) await authenticateStoredStagingMcpCase(item, {repository, token, request});
+  else requireDeployedApplicationEvidence(item);
   const [owner, name] = String(repository ?? '').split('/');
   if (!owner || !name) throw new Error('repository must be owner/name');
 
@@ -1052,6 +1209,15 @@ export async function applyCaseRecord(record, { repository, token, request = git
     if (!isAcceptanceIssue(issue)) throw new Error('#' + item.issue + ' must be labeled bug or requirement');
     if (String(issue.state).toLowerCase() !== 'open') {
       return { projected: false, reason: 'Requirement #' + item.issue + ' is not open' };
+    }
+    if (!historicalCaseMayProject(issue.body, item.criterion, item.run_id)) {
+      return {projected: false, reason: 'deployed Case cannot replay or overwrite an existing verdict'};
+    }
+    const {issueDeploymentHeld} = await import('./issue-environment-demand.mjs');
+    if (issueDeploymentHeld(issue)) return {projected: false, reason: 'Issue is held'};
+    const revision = await request('/repos/' + repository + '/git/ref/heads/gitops', {token});
+    if (revision.object?.sha !== item.deployment.gitops_revision) {
+      return {projected: false, reason: 'deployed Case GitOps revision is stale'};
     }
     const context = buildAcceptanceContext(issue, item.stage, {
       method: 'case',
@@ -1151,6 +1317,38 @@ function fixtureRecord(overrides = {}) {
 }
 
 async function selfTest() {
+  const caseRow = 'run 100; ref ' + 'a'.repeat(40) + '; source case-runner; deployment staging; ';
+  const locator = 'runs/2026-12-17/100-1/5383/SC-06.json';
+  assert.deepEqual(stagingMcpClosureLocator(caseRow + 'case: fixture; record: ' + locator + '; summary: known'),
+    {run: 100, target: 'a'.repeat(40), path: locator});
+  assert.equal(stagingMcpClosureLocator(caseRow + 'record: ' + locator + '; record: ' + locator + '; end'), null);
+  assert.equal(stagingMcpClosureLocator(caseRow.replace('case-runner', 'agent-qwen') +
+    'record: ' + locator + '; end'), null);
+  const handoffRun = {
+    name: 'Deploy / Identity (staging)', id: 102, run_attempt: 1, workflow_id: 104,
+    path: '.github/workflows/deploy-identity.yml', event: 'workflow_dispatch',
+    head_branch: 'main', head_sha: 'b'.repeat(40), status: 'completed', conclusion: 'success',
+    repository: {full_name: 'BestNathan/nession'}, head_repository: {full_name: 'BestNathan/nession'},
+    actor: {id: 26139217}, triggering_actor: {id: 26139217},
+  };
+  const job = {id: 123, run_id: 102, run_attempt: 1, head_sha: handoffRun.head_sha,
+    name: 'staging-mcp-case-handoff', status: 'completed', conclusion: 'success',
+    steps: [{name: 'Bind Staging MCP observation 100/1 5383/SC-06 ' + 'a'.repeat(40),
+      number: 2, status: 'completed', conclusion: 'success'}]};
+  const authenticateHandoff = (run, jobs) => stagingMcpHandoff({workflow_run: run}, {
+    repository: 'BestNathan/nession', token: 'fixture',
+    request: async path => path.endsWith('/jobs?per_page=100') ? {jobs, total_count: jobs.length} : run,
+  });
+  assert.deepEqual(await authenticateHandoff(handoffRun, [job]), {
+    observation_run: '100/1', issue_criterion: '5383/SC-06', target_sha: 'a'.repeat(40), end_run: '102/1',
+  });
+  assert.equal(await authenticateHandoff(handoffRun, [{...job, conclusion: 'skipped'}]), null);
+  await assert.rejects(authenticateHandoff(handoffRun, [{...job, run_attempt: 2}]), /foreign attempt/);
+  await assert.rejects(authenticateHandoff({...handoffRun, triggering_actor: {id: 2}}, [job]));
+  await assert.rejects(authenticateHandoff(handoffRun, [{...job, steps: [
+    {...job.steps[0], conclusion: 'skipped'},
+  ]}]), /unsuccessful step/);
+
   // Async ingestion must recognize validated ancestor evidence but refuse
   // unmerged/foreign refs, incomplete comparisons, or replacement of a later
   // Issue decision. No network or mutable GitHub fixtures required.
@@ -2170,6 +2368,29 @@ async function main() {
     const entry = caseIndexRecord(record, { deploymentRecords: deploymentRecordsFromEnv() });
     fs.writeFileSync(output, JSON.stringify(entry, null, 2) + '\n');
     process.stdout.write(caseIndexPath(record) + '\n');
+    return;
+  }
+  if (command === 'prepare-deployed') {
+    const [input, output, result] = process.argv.slice(3);
+    const event = JSON.parse(fs.readFileSync(input, 'utf8'));
+    const repository = process.env.GITHUB_REPOSITORY;
+    const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+    const bindings = await stagingMcpHandoff(event, {repository, token});
+    if (!bindings) {
+      const source = deploymentRunIdentity(event, repository);
+      process.stdout.write(JSON.stringify({run_id: source.run_id, run_attempt: source.run_attempt,
+        source_kind: 'no-case', source_conclusion: 'success',
+        source_url: 'https://github.com/' + repository + '/actions/runs/' + source.run_id}) + '\n');
+      return;
+    }
+    await waitForEndStagingRecord(bindings, {repository, token});
+    const {item} = await readStagingMcpCase(bindings, {repository, token, requirePending: true});
+    fs.writeFileSync(output, JSON.stringify({remote_staging_mcp: bindings}) + '\n', {flag: 'wx'});
+    fs.writeFileSync(result, JSON.stringify(item) + '\n', {flag: 'wx'});
+    process.stdout.write(JSON.stringify({
+      run_id: item.run_id, run_attempt: item.run_attempt, source_kind: stagingMcpCaseKind,
+      source_conclusion: 'success', source_url: 'https://github.com/' + repository + '/actions/runs/' + item.run_id,
+    }) + '\n');
     return;
   }
   if (command === 'prepare-event') {

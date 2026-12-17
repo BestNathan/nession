@@ -150,9 +150,21 @@ export async function readRequiredChecks({ fetchGitHub, branch }) {
       branch.split('/').includes('..')) {
     reject('invalid protected branch');
   }
-  const response = await fetchGitHub(
-    'branches/' + encodeURIComponent(branch) + '/protection/required_status_checks');
-  const checks = response?.checks;
+  const encoded = encodeURIComponent(branch);
+  let checks = null;
+  try {
+    const response = await fetchGitHub('branches/' + encoded + '/protection/required_status_checks');
+    if (Array.isArray(response?.checks)) checks = response.checks;
+  } catch {
+    // GITHUB_TOKEN lacks administration:read for /protection/*; fall back to
+    // the server-side branch metadata endpoint which carries the same
+    // protection.required_status_checks.checks under contents:read.
+    const branchMeta = await fetchGitHub('branches/' + encoded);
+    if (branchMeta?.protection?.enabled === true &&
+        Array.isArray(branchMeta.protection.required_status_checks?.checks)) {
+      checks = branchMeta.protection.required_status_checks.checks;
+    }
+  }
   if (!Array.isArray(checks) || checks.length > MAX_CONTEXTS) {
     reject('required-check policy unavailable');
   }

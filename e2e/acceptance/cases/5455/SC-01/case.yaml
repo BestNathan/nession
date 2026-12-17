@@ -1,0 +1,10 @@
+schema_version: 1
+issue: 5455
+criterion: SC-01
+stage: pr
+runtime: full-stack-local
+isolation: shared
+verifiers:
+  - type: browser
+    entry: verify.spec.ts
+result_policy: all-pass

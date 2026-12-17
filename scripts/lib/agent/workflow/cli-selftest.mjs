@@ -44,11 +44,50 @@ try {
     path.join(root, 'workflows/issues/4482/head.json'), 'utf8'));
   assert.equal(after.version, 1);
 
-  // Effect execution is the separately authorized SC-06 canary.
+  // Effect execution is fail-closed without explicit activation + allowlist + credentials.
   assert.throws(() => execFileSync('node', [
     'scripts/reconcile-agent-workflows.mjs', '--apply',
   ], { encoding: 'utf8', env, stdio: 'pipe' }), (error) => {
     return String(error.stderr).includes('separately authorized SC-06 canary');
+  });
+
+  // Activation flags without explicit single --issue still fail closed.
+  const applyFlags = {
+    ...env,
+    AGENT_RECONCILE_V2_ENABLED: 'true',
+    AGENT_RECONCILE_V2_APPLY_ENABLED: 'true',
+    AGENT_RECONCILE_V2_ALLOWED_ISSUES: '4482',
+  };
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--apply',
+  ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('explicit single --issue');
+  });
+
+  // Explicit --issue outside AGENT_RECONCILE_V2_ALLOWED_ISSUES fails closed.
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--apply', '--issue', '9999',
+  ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('not in AGENT_RECONCILE_V2_ALLOWED_ISSUES');
+  });
+
+  // Allowlisted --issue without trusted Store remote / writer key fails closed.
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--apply', '--issue', '4482',
+  ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('trusted Store remote required');
+  });
+
+  // --start fails closed without activation flags or valid 40-hex --base-sha.
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--start', '--issue', '4482', '--base-sha', 'a'.repeat(40),
+  ], { encoding: 'utf8', env, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('separately authorized SC-06 canary');
+  });
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--start', '--issue', '4482',
+  ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('40-hex --base-sha');
   });
 } finally {
   rmSync(root, { recursive: true, force: true });

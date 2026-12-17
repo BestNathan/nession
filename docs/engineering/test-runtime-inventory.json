@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 21,
-    "entries": 2160,
-    "references": 1342,
+    "entries": 2164,
+    "references": 1352,
     "unresolved": 0
   },
   "crates": [
@@ -487,6 +487,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 938
+    },
+    {
+      "file": "crates/nession-agent/tests/agy_sc06_native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-agent/tests/entrypoint_advertise.rs",
@@ -8134,12 +8140,22 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/5416/SC-08/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
     {
       "file": "e2e/acceptance/cases/5433/SC-01/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5455/SC-01/verify.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -9210,6 +9226,11 @@
     },
     {
       "file": "scripts/lib/agent/workflow/migration-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -13228,7 +13249,7 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
-      "line": 151,
+      "line": 152,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13237,11 +13258,20 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
-      "line": 214,
+      "line": 215,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "fs::remove_file(&src_token).expect(\"remove src token\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "line": 522,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "fs::remove_file(&unified_src).expect(\"remove source unified token\");",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -18484,7 +18514,7 @@
     },
     {
       "file": "e2e/acceptance/cases/1828/SC-01/verify.js",
-      "line": 94,
+      "line": 100,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "read-only-tooling",
@@ -20274,6 +20304,24 @@
       "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
     },
     {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
+      "line": 27,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "const found = execFileSync('which', ['agy'], { encoding: 'utf8', timeout: 5000 }).trim();",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
+      "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
+      "line": 39,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "const version = execFileSync(agyBin, ['--version'], {",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
       "file": "e2e/acceptance/cases/565/SC-12/verify.cjs",
       "line": 25,
       "kind": "fixed-port",
@@ -21832,7 +21880,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/qwen-reviewer-source-selftest.mjs",
-      "line": 107,
+      "line": 142,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22093,7 +22141,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 16,
+      "line": 18,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22102,7 +22150,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 24,
+      "line": 26,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22111,7 +22159,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/worker-preflight-selftest.mjs",
-      "line": 148,
+      "line": 193,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22462,7 +22510,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 14,
+      "line": 16,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22471,7 +22519,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 17,
+      "line": 19,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22480,7 +22528,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 100,
+      "line": 160,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22813,7 +22861,52 @@
     },
     {
       "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
-      "line": 54,
+      "line": 61,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 68,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 75,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 82,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 87,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "assert.throws(() => execFileSync('node', [",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/cli-selftest.mjs",
+      "line": 93,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22849,7 +22942,7 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 9,
+      "line": 10,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22858,7 +22951,7 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 466,
+      "line": 518,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22867,11 +22960,29 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 491,
+      "line": 629,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
       "reference": "rmSync(root, { recursive: true, force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
+      "line": 11,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-prod-effects-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/production-effects-selftest.mjs",
+      "line": 183,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(root, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {
@@ -23236,7 +23347,7 @@
     },
     {
       "file": "scripts/trusted-case-discovery-selftest.mjs",
-      "line": 54,
+      "line": 67,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
