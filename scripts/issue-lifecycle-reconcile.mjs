@@ -27,6 +27,9 @@ import { readFullFailureIntake, readClassifierReplay } from './evidence/full-fai
 import { agentProofPolicy } from './evidence/agent-proof-policy.mjs';
 import { invalidatedChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
 
+import { selectIssueClosureE2E } from './issue-e2e-gate.mjs';
+import { readIssueClosureE2E } from './acceptance-e2e-lineage.mjs';
+
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
@@ -64,6 +67,8 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
     return { action: 'pending', reason: 'canonical closure validation: ' +
       (accepted.result?.errors || []).join('; ') };
   }
+  const e2e = selectIssueClosureE2E(issue.body);
+  if (e2e.kind === 'pending') return {action: 'pending', reason: e2e.reason};
   // #4137: the historically disproven #4059 SC-02 Pass (green Waker + BLOCKED
   // converge, skipped writer) is immutable history, not acceptance. Refuse
   // closure until a real authenticated convergence-writer receipt replaces it;
@@ -1101,6 +1106,21 @@ export async function qualifyIssuePrSourceForClosure(issue, prs, readQuality,
   return {qualified:true, sources:[...heads], verified_successors:[...successorHeads]};
 }
 
+async function qualifyIssueE2EClosure(repository, issue, prs, token, request) {
+  const selected = selectIssueClosureE2E(issue.body);
+  if (selected.kind === 'not-required') return {qualified: true};
+  if (selected.kind === 'pending') return {qualified: false, reason: selected.reason};
+  const sources = prs.filter(pr => pr.merged_at && pr.head?.sha === selected.source.sha);
+  if (sources.length !== 1)
+    return {qualified: false, reason: 'selected E2E lacks one exact merged implementing PR head'};
+  try {
+    await readIssueClosureE2E(repository, issue, selected, sources[0], path => request(path, {token}));
+    return {qualified: true};
+  } catch (error) {
+    return {qualified: false, reason: 'selected E2E readback: ' + error.message};
+  }
+}
+
 // Native GitHub PR closing keywords can close an Issue outside our trusted
 // reconcileIssue path. The issues:closed guard must consume the SAME merged
 // implementation+exact-HEAD Quality policy rather than checked rows alone.
@@ -1126,6 +1146,10 @@ export async function assessNativeCompletedIssueSource(repository, number, token
     const quality=await qualifyIssuePrSourceForClosure(issue,[original],
       qualityReader??(sha=>collectPrRequiredQualityAsync(sha,
         path=>request(path,{token}))));
+    if (quality.qualified) {
+      const e2e = await qualifyIssueE2EClosure(repository, issue, [original], token, request);
+      if (!e2e.qualified) return e2e;
+    }
     return quality.qualified
       ? {qualified:true,reason:'authenticated orphan GHCR source + historical PR Quality'}
       : {qualified:false,reason:'toolchains SC-01 Quality: '+quality.reason};
@@ -1156,6 +1180,8 @@ export async function assessNativeCompletedIssueSource(repository, number, token
   }
   const independent = await verifyIndependentAgentClosure(repository, issue, token, request);
   if (!independent.qualified) return {qualified:false,reason:independent.reason};
+  const e2e = await qualifyIssueE2EClosure(repository, issue, prs, token, request);
+  if (!e2e.qualified) return {qualified:false,reason:e2e.reason};
   const intake = await qualifyIntakeClosure(repository,issue,token,request);
   if (!intake.qualified) return {qualified:false,reason:intake.reason};
   return {qualified:true,reason:'merged source and Quality verified'};
@@ -1200,6 +1226,8 @@ async function reconcileIssue(repository, number, token, { includePr = null,
       qualityReader??(sha=>collectPrRequiredQualityAsync(sha,
         path=>request(path,{token}))));
     if(!qualified.qualified)return {action:'pending',reason:'historical SC-01 Quality: '+qualified.reason};
+    const e2e = await qualifyIssueE2EClosure(repository, issue, [sc01], token, request);
+    if (!e2e.qualified) return {action:'pending',reason:e2e.reason};
     const fresh=await request(prefix+'/issues/'+number,{token});
     if(fresh?.state!=='open'||fresh?.updated_at!==issue.updated_at)
       return {action:'pending',reason:'Issue changed during source reconciliation'};
@@ -1237,6 +1265,8 @@ async function reconcileIssue(repository, number, token, { includePr = null,
   const independent = await verifyIndependentAgentClosure(repository, issue, token, request);
   if (!independent.qualified)
     return {action:'pending',reason:independent.reason,prs:prs.map(pr=>pr.number)};
+  const e2e = await qualifyIssueE2EClosure(repository, issue, prs, token, request);
+  if (!e2e.qualified) return {action:'pending',reason:e2e.reason,prs:prs.map(pr=>pr.number)};
   const intake = await qualifyIntakeClosure(repository,issue,token,request);
   if (!intake.qualified) return {action:'pending',reason:intake.reason,prs:prs.map(pr=>pr.number)};
   // Re-read before mutation: a later Issue edit or reopen must not be raced by
@@ -1957,6 +1987,20 @@ async function selfTest() {
     ...issue, body: body.replace('| SC-01 | Pass |', '| SC-01 | Pending |'),
   }, [pr, gitopsPr]).action, 'pending',
     'GitOps merge never substitutes for required SC Acceptance');
+  const pendingE2E = [
+    '## E2E Verification', '### New', '- none: no new runtime path',
+    '### Regression', '- terminal-attach', '## E2E Report',
+    '| ID | Type | Result | Evidence |', '|---|---|---|---|',
+    '| terminal-attach | Regression | Pending | - |',
+  ].join('\n');
+  const pendingE2EIssue = {...issue, body: issue.body + '\n\n' + pendingE2E};
+  assert.deepEqual(decideIssueClosure(pendingE2EIssue, [pr]), {
+    action: 'pending', reason: 'terminal-attach E2E result is Pending',
+  });
+  assert.deepEqual(await qualifyIssueE2EClosure('BestNathan/nession', pendingE2EIssue, [pr],
+    null, () => assert.fail('Pending E2E must not read external evidence')), {
+    qualified: false, reason: 'terminal-attach E2E result is Pending',
+  });
   // Regression #3491: a main merge with unchecked/unevaluated main-stage SC
   // must remain open for the merged-SHA Acceptance selector to discover it.
   const mainPendingBody = body.replace('- [x] SC-01', '- [ ] SC-01')

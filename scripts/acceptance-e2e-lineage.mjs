@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { createProjectionReceipt, trustedIssueE2EReplaySource, verifyArchivedProjectionReceipt } from './issue-e2e-projection-receipt.mjs';
 import { parseIssueE2E } from './issue-e2e-contract.mjs';
+import { selectIssueClosureE2E } from './issue-e2e-gate.mjs';
 import { planDigest } from './issue-e2e-plan.mjs';
 import { isNativeConvergencePr, isNativePromotionPr } from './staging-convergence-pr.mjs';
 
@@ -347,6 +348,45 @@ export async function collectAuthenticatedProjectionReceipts(repo,run,record,pla
       provenance:'authenticated main ingest + immutable post-PATCH Issue readback receipt'});
   }
   return proofs;
+}
+
+// Closure uses the precise receipt advertised by the current Issue, rather
+// than searching historical PRs or choosing a more favorable Run.
+export async function readIssueClosureE2E(repo, issue, selected, pull, get,
+  readPlan = readHistoricalPlanZip) {
+  const { source, declaration } = selected;
+  if (repo !== REPO || !pull?.merged_at || pull.head?.sha !== source.sha ||
+      pull.head?.repo?.full_name !== repo || pull.base?.repo?.full_name !== repo ||
+      !['main', 'staging'].includes(pull.base?.ref))
+    throw Error('E2E receipt is not for an exact merged implementation PR head');
+  const prefix = '/repos/' + repo;
+  const run = await get(prefix + '/actions/runs/' + source.run);
+  if (run?.id !== source.run || run.run_attempt !== source.attempt ||
+      run.head_sha !== source.sha || run.conclusion !== 'success' ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(String(run.created_at ?? '').slice(0, 10)))
+    throw Error('E2E source Run is failed, stale or unrelated');
+  const day = run.created_at.slice(0, 10);
+  const stored = await get(prefix + '/contents/runs/' + day + '/' + run.id +
+    '-' + run.run_attempt + '/test/issue-e2e.json?ref=acceptance-results');
+  const record = recordFromApi(stored);
+  const commitPulls = !run.pull_requests?.some(p => p.number === pull.number)
+    ? await get(prefix + '/commits/' + source.sha + '/pulls?per_page=100') : [];
+  if (!Array.isArray(commitPulls) || commitPulls.length >= 100)
+    throw Error('incomplete E2E commit-to-PR association');
+  const verified = verifyHistoricalE2ERun(run, record, pull.number, commitPulls, pull.head.sha);
+  if (verified.plan_digest !== source.plan) throw Error('E2E source Plan mismatch');
+  const metadata = await get(prefix + '/actions/runs/' + run.id + '/artifacts?per_page=100');
+  const artifactId = verifyHistoricalArtifact(run, record, metadata);
+  const plan = await readPlan(repo, metadata.artifacts.find(item => item.id === artifactId));
+  verifyHistoricalPlan(run, record, plan, pull.number);
+  const projections = await collectAuthenticatedProjectionReceipts(repo, run, record,
+    {...plan, issues: plan.issues.filter(owner => owner.issue === issue.number)}, get);
+  const projection = projections.find(entry => entry.issue === issue.number);
+  if (projection?.declaration_digest !== declaration.digest ||
+      projection.rows.length !== declaration.selectedIds.length ||
+      !projection.rows.every(row => row.result === 'Pass' &&
+        declaration.rows.get(row.id)?.evidence === row.evidence))
+    throw Error('selected E2E lacks matching authenticated Issue projection');
 }
 
 // GitHub's pull-commit endpoint is paginated. On an integration PR with
@@ -1208,6 +1248,43 @@ async function selfTest() {
     fixtureSource,inputRecord,inputPlan,async url=>url.includes('projections/1702.json')
       ? {...envelope,content:Buffer.from(JSON.stringify({...receipt,body_sha256:'0'.repeat(64)})).toString('base64')}
       : projectionGet(url)),/stored historical read-back body hash mismatch/);
+
+  const closurePlan = {...inputPlan, schema_version: 1, kind: 'issue_e2e_selection',
+    base_sha: '0'.repeat(40)};
+  closurePlan.plan_digest = planDigest(closurePlan);
+  const closureRecord = {...inputRecord, plan_digest: closurePlan.plan_digest,
+    results: [{...inputRecord.results[0], result: 'Pass', passed: 1, failed: 0}]};
+  const closureIssue = {...after, body: after.body.replace('Fail |', 'Pass |')
+    .replace('tests 0/1', 'tests 1/1').replace(proofPlan, closurePlan.plan_digest)};
+  const closureReceipt = createProjectionReceipt({
+    record: closureRecord, plan: closurePlan, issue: issueNum, projected: closureIssue,
+    before: {body: 'old version'}, readback: closureIssue,
+    patch: {...patch, body: closureIssue.body}, outcome: 'applied', ingestRunId: 800, ingestAttempt: 1,
+  });
+  const closureRun = {...run(75, proofSha, 'success'), ...fixtureSource};
+  const closurePull = {...mergedPr, base: {...mergedPr.base, ref: 'main'},
+    head: {...mergedPr.head, sha: proofSha}};
+  const closureSelection = selectIssueClosureE2E(closureIssue.body);
+  const closureReader = (runChanges = {}, receiptChanges = {}) => async url => {
+    if (url.endsWith('/actions/runs/75')) return {...closureRun, ...runChanges};
+    if (url.includes('/test/issue-e2e.json')) return closureRecord;
+    if (url.endsWith('/actions/runs/75/artifacts?per_page=100'))
+      return {artifacts: [{id: 5, name: 'issue-e2e-verification', expired: false,
+        digest: closureRecord.artifact_digest, workflow_run: {id: 75, head_sha: proofSha}}]};
+    if (url.includes('/test/projections/1702.json'))
+      return {...envelope, content: Buffer.from(JSON.stringify({...closureReceipt, ...receiptChanges})).toString('base64')};
+    return projectionGet(url);
+  };
+  const readClosure = (pull, get) => readIssueClosureE2E(REPO, closureIssue,
+    closureSelection, pull, get, async () => closurePlan);
+  await readClosure(closurePull, closureReader());
+  await assert.rejects(() => readClosure({...closurePull, merged_at: null}, closureReader()),
+    /not for an exact merged implementation PR head/);
+  await assert.rejects(() => readClosure({...closurePull, head: {...closurePull.head, sha: b}}, closureReader()),
+    /not for an exact merged implementation PR head/);
+  await assert.rejects(() => readClosure(closurePull, closureReader({run_attempt: 2})), /failed, stale or unrelated/);
+  await assert.rejects(() => readClosure(closurePull, closureReader({conclusion: 'failure'})), /failed, stale or unrelated/);
+  await assert.rejects(() => readClosure(closurePull, closureReader({}, {issue: 1})), /Expected values/);
 
   // Ordinary main merge must not re-label a selected PR-head E2E
   // result as a merge-SHA run. Every parent, gate and ancestor is checked.
