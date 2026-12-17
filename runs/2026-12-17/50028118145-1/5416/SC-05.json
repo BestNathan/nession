@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "0345b6c978ce6a4fc59a38e066dc2c061c08a0cd3a909b4aaa5c65309001e3ed",
+  "run_id": 50028118145,
+  "run_attempt": 1,
+  "issue": 5416,
+  "criterion": "SC-05",
+  "criterion_text": "Real native Case on exact merged main proves manually launched AGY observation and re-discovery after service recreation, replacement fences, native Enter(new), exact authorized Resume (no new conversation on failure), safe Exit preserving shell/history; if native paths differ, explicitly document manual vs managed limits.",
+  "stage": "post-merge",
+  "target_sha": "cc5334abf6630ba9a7c54046a661584f4e33e66c",
+  "contract_sha256": "8a9a64394c32574c55be0b0e918ccdd396bb244f73de008a27e991afbee5cb1f",
+  "case_revision": "cc5334abf6630ba9a7c54046a661584f4e33e66c",
+  "case_tree_sha": "d4321000dbfe2f26e37dfc648abcc527194724c0",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-17T10:19:26.534Z",
+  "finished_at": "2026-12-17T10:20:53.082Z",
+  "duration_ms": 86561,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real installed AGY manual discovery, service recreation, replacement fencing, Enter(new), exact Resume refusal, and safe Exit verified in isolated disposable HOME.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "cc5334abf6630ba9a7c54046a661584f4e33e66c, darwin, 27.2.0, arm64, agy 1.5.32, binary SHA256 1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5, agy_session_host::tests::native_agy_manual_discovery_enter_resume_refusal_and_exit, native-process manual-discovered runtime_ref=12634060e9ebaf07dd0a618a3aa33302fb063121640b4a21301fd9ae97187786, native-process replacement-fenced runtime_ref=468cd59678e656933b5fa6ff39b5c0ed9863c6636567d30d95bbb3fe7f984c65, native-process entered-tui runtime_ref=b710f1fbbf842f06463682f4a95b3f486be923ac0a557576f327787864ca1aa6"
+        }
+      ],
+      "duration_ms": 78606,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50028118145,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "cc5334abf6630ba9a7c54046a661584f4e33e66c",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50028118145",
+    "record_path": "runs/2026-12-17/50028118145-1/5416/SC-05.json",
+    "source_result_sha256": "5bf516362f44c33ef47340df88503fba7e2d98ed05799845c3589c53a7211c4a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50028118145-1",
+    "sha256": "5bf516362f44c33ef47340df88503fba7e2d98ed05799845c3589c53a7211c4a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50028118145",
+    "durability": "time-limited; object archival not configured"
+  }
+}
