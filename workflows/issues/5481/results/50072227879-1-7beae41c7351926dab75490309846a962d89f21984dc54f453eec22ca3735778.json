@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "kind": "trusted_qwen_repair_publisher_write_ahead",
+  "repository": "BestNathan/nession",
+  "issue": 5481,
+  "action_id": "7beae41c7351926dab75490309846a962d89f21984dc54f453eec22ca3735778",
+  "worker_run_id": 50072227879,
+  "worker_run_attempt": 1,
+  "worker_sha": "36784e7427f23eac78c178cec550d3212afdeae5",
+  "source_sha": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+  "original_main_sha": "36784e7427f23eac78c178cec550d3212afdeae5",
+  "original_publisher_run_id": 50068379457,
+  "branch": "refs/heads/agent/5481/qwen-8c7491bc1a2ce449",
+  "checkpoint_version": 2,
+  "checkpoint_commit_sha": "5320a27ee497efc99399f8f35082cb061a012a36",
+  "checkpoint_ciphertext_sha256": "e7ce48e4e3c0524dd5af6dad7233b3991bf69e654c11dc5cb0b3bebd9c6be885",
+  "patch_sha256": "efa1619686864d31956825a0f26d00c1ac290fa34ce3e2f38726e3a2e9768934",
+  "file_manifest_sha256": "24f4d4b585a10eccb5c67ee9ba331fed4484767bbd2f0dc9ac4626f21c98300c",
+  "file_count": 1,
+  "publisher_run_id": 50072815751,
+  "publication": "not_yet_attested"
+}
