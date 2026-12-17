@@ -77,6 +77,7 @@ export const CATALOG = [
   ['ci-knowledge-ledger-audit', 'ci-knowledge-ledger-audit.yml', 'CI / Knowledge Ledger Audit', 'ci-knowledge-ledger-audit.yml', 'CI / Knowledge Ledger Audit', 'ci'],
   ['ci-run-store-fixture-evidence', 'ci-run-store-fixture-evidence.yml', 'CI / Run Store Fixture Evidence', 'ci-run-store-fixture-evidence.yml', 'CI / Run Store Fixture Evidence', 'ci'],
   ['ci-pages', 'ci-pages.yml', 'CI / Pages', 'ci-pages.yml', 'CI / Pages', 'ci'],
+  ['ci-chrome-linux-canary', 'ci-chrome-linux-canary.yml', 'CI / Chrome Linux Canary', 'ci-chrome-linux-canary.yml', 'CI / Chrome Linux Canary', 'ci'],
   ['deploy-pages', 'deploy-pages.yml', 'Deploy / Public Pages', 'deploy-pages.yml', 'Deploy / Public Pages', 'delivery'],
   ['metrics-agent-telemetry', 'metrics-ingest.yml', 'Metrics Ingest', 'metrics-agent-telemetry.yml', 'Metrics / Agent Telemetry Ingest', 'metrics'],
   ['metrics-replay-request', 'metrics-replay-request.yml', 'Metrics / Replay Request', 'metrics-replay-request.yml', 'Metrics / Replay Request', 'metrics'],

@@ -32,6 +32,13 @@ on:
         description: Check the public Staging MCP discovery and anonymous denial without credentials
         type: boolean
         default: false
+      authenticated_mcp_read:
+        description: Owner-only authenticated tools/list on the attested Staging application
+        type: boolean
+        default: false
+      expected_staging_source:
+        description: Exact deployed main source required for the authenticated Staging read
+        type: string
       issue_number:
         description: Original Issue number for an Issue-owned deployment
         type: string
@@ -589,7 +596,8 @@ jobs:
       github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
       github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
-      inputs.environment == 'staging' && inputs.application_preflight == true
+      inputs.environment == 'staging' && inputs.application_preflight == true &&
+      inputs.authenticated_mcp_read != true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -607,6 +615,48 @@ jobs:
           name: nession-deployment-attestation-staging
           path: ${{ runner.temp }}/identity
       - name: Check the registered public Staging route without credentials
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin gitops
+          node scripts/ci/site-registry/staging-application-preflight.mjs \
+            "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-application-preflight.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-application-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staging-application-preflight.json
+          if-no-files-found: error
+          retention-days: 90
+
+  authenticated-staging-read:
+    needs: attest
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+      inputs.environment == 'staging' && inputs.authenticated_mcp_read == true
+    environment: staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nession-deployment-attestation-staging
+          path: ${{ runner.temp }}/identity
+      - name: Read the approved Staging MCP catalog
+        env:
+          STAGING_MCP_AUTHENTICATED_READ: 'true'
+          EXPECTED_STAGING_SOURCE: ${{ inputs.expected_staging_source }}
+          STAGING_MCP_BEARER: ${{ secrets.NESSION_MCP_INBOUND_TOKEN }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin gitops

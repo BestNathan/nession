@@ -1,0 +1,58 @@
+name: CI / Chrome Linux Canary
+run-name: Chrome Linux canary ${{ inputs.candidate_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      policy_sha:
+        description: Reviewed exact main workflow policy SHA
+        required: true
+        type: string
+      candidate_sha:
+        description: Reviewed exact current head of Chrome runtime PR 5397
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: chrome-linux-canary
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: Chrome Linux sandbox canary
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Authenticate policy and exact current candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          POLICY_SHA: ${{ inputs.policy_sha }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$RUNNER_ARCH" == X64 ]] || exit 1
+          [[ "$POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$CANDIDATE_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          [[ "$POLICY_SHA" == "$GITHUB_SHA" && "$(git rev-parse HEAD)" == "$POLICY_SHA" ]] || exit 1
+          gh api repos/BestNathan/nession/pulls/5397 | jq -e --arg sha "$CANDIDATE_SHA" '
+            .state == "open" and .base.ref == "main" and
+            .base.repo.full_name == "BestNathan/nession" and
+            .head.repo.full_name == "BestNathan/nession" and
+            .head.sha == $sha
+          ' > /dev/null
+      - name: Execute the disposable sandboxed Chrome lifecycle fixture
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: bash scripts/ci/chrome-linux-canary/run.sh "$CANDIDATE_SHA"
