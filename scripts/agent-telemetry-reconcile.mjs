@@ -404,9 +404,19 @@ export async function inventoryHistoricalCoverage({runNumber,summaryCounts,listi
       'No full historical census or recovery is claimed.']};
 }
 export function validateInventoryContext(env,event){
-  if(env.GITHUB_REPOSITORY!==REPO||env.GITHUB_REF!=='refs/heads/main'||
-     env.GITHUB_EVENT_NAME!=='schedule'||event?.schedule!==INVENTORY_CRON)
+  if(env.GITHUB_REPOSITORY!==REPO||env.GITHUB_REF!=='refs/heads/main')
     fail('read-only inventory requires its protected main hourly schedule');
+  if(env.GITHUB_EVENT_NAME==='schedule'&&event?.schedule===INVENTORY_CRON)
+    return 'schedule';
+  if(env.GITHUB_EVENT_NAME==='repository_dispatch'&&
+     event?.action==='nession-scheduled-metrics-agent-hourly'&&
+     String(env?.GITHUB_ACTOR??'').toLowerCase()==='bestnathan'&&
+     String(event?.sender?.login??'').toLowerCase()==='bestnathan'&&
+     event?.repository?.full_name===REPO&&
+     event?.client_payload?.version===1&&
+     event?.client_payload?.schedule_id==='metrics-agent-hourly')
+    return 'aws-scheduled-hourly';
+  fail('read-only inventory requires its protected main hourly schedule');
 }
 async function inventory(store,output){
   const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
@@ -782,8 +792,25 @@ function selfTest(){
   const runs=new Map([[source.file,[{...run,id:322,created_at:'2026-10-14T01:00:00Z'},run]]]);
   return (async()=>{
     const inventoryEnv={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'schedule'};
-    validateInventoryContext(inventoryEnv,{schedule:INVENTORY_CRON});
+    assert.equal(validateInventoryContext(inventoryEnv,{schedule:INVENTORY_CRON}),'schedule');
     assert.throws(()=>validateInventoryContext(inventoryEnv,{schedule:'*/5 * * * *'}),/protected main hourly/);
+    const awsHourlyEnv={GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',
+      GITHUB_EVENT_NAME:'repository_dispatch',GITHUB_ACTOR:'BestNathan'};
+    const awsHourlyEvent={action:'nession-scheduled-metrics-agent-hourly',
+      sender:{login:'BestNathan'},repository:{full_name:REPO},
+      client_payload:{version:1,schedule_id:'metrics-agent-hourly'}};
+    assert.equal(validateInventoryContext(awsHourlyEnv,awsHourlyEvent),'aws-scheduled-hourly');
+    for(const [badEnv,badEvent] of [
+      [{...awsHourlyEnv,GITHUB_REPOSITORY:'attacker/fork'},awsHourlyEvent],
+      [{...awsHourlyEnv,GITHUB_REF:'refs/heads/feature'},awsHourlyEvent],
+      [{...awsHourlyEnv,GITHUB_EVENT_NAME:'workflow_dispatch'},awsHourlyEvent],
+      [{...awsHourlyEnv,GITHUB_ACTOR:'attacker'},awsHourlyEvent],
+      [awsHourlyEnv,{...awsHourlyEvent,sender:{login:'attacker'}}],
+      [awsHourlyEnv,{...awsHourlyEvent,repository:{full_name:'attacker/fork'}}],
+      [awsHourlyEnv,{...awsHourlyEvent,action:'nession-scheduled-metrics-agent-recovery'}],
+      [awsHourlyEnv,{...awsHourlyEvent,client_payload:{version:2,schedule_id:'metrics-agent-hourly'}}],
+      [awsHourlyEnv,{...awsHourlyEvent,client_payload:{version:1,schedule_id:'metrics-agent-recovery'}}],
+    ])assert.throws(()=>validateInventoryContext(badEnv,badEvent),/protected main hourly/);
     const coverage=await inventoryHistoricalCoverage({runNumber:1,summaryCounts:new Map(),
       listing:async()=>({total_count:0,workflow_runs:[]}),artifacts:async()=>{throw Error('unexpected Artifact query');}});
     assert.equal(coverage.source_count,SOURCES.length);

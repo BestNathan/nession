@@ -470,3 +470,29 @@ test('public Staging probe refuses false discovery, open access, and redirect fo
     /authorization metadata binding differs/);
   await assert.rejects(probeStagingApplication(route, responses({status: 200})), /unauthenticated MCP response/);
 });
+
+test('authorized Staging catalog read sends a fixed stateless request and returns only assertions', async () => {
+  const {probeAuthenticatedStagingCatalog} = await import('./staging-application-preflight.mjs');
+  const site = registry.sites.find(entry => entry.id === 'staging-mcp');
+  const route = {site: site.id, origin: 'https://' + site.fqdn, resourcePath: '/mcp'};
+  const bearer = 'fixture-only-staging-token';
+  const request = async (url, options) => {
+    assert.equal(url, route.origin + '/mcp');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers.authorization, 'Bearer ' + bearer);
+    assert.equal(JSON.parse(options.body).method, 'tools/list');
+    return Response.json({jsonrpc: '2.0', id: 2, result: {
+      tools: [{name: 'nession_server_list_agents', description: 'do not retain'}],
+    }});
+  };
+  assert.deepEqual(await probeAuthenticatedStagingCatalog(route, bearer, request), {
+    authenticated_tools_list: 200, expected_read_tool_present: true, client_credentials_used: true,
+  });
+  const never = () => assert.fail('unexpected request');
+  await assert.rejects(probeAuthenticatedStagingCatalog({...route, origin: 'https://example.test'}, bearer, never),
+    /not approved Staging MCP/);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, '', never), /credential binding unavailable/);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, bearer, async () =>
+    Response.json({jsonrpc: '2.0', id: 3, result: {tools: []}})), /missing its expected read capability/);
+});
