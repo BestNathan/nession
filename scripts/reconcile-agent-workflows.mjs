@@ -27,6 +27,11 @@ import { rotationSeed, scanLifecycleCandidates } from './lib/agent/workflow/scan
 import {
   assertSafeDiagnosticPayload, projectReconcileDiagnostic,
 } from './lib/agent/workflow/diagnostic.mjs';
+import {
+  createProductionApplyComposition, createRemoteStorePort,
+} from './lib/agent/workflow/apply.mjs';
+import { createProductionEffects } from './lib/agent/workflow/production-effects.mjs';
+import { deriveDispatchKey } from './lib/agent/orchestration/controller-dispatch.mjs';
 
 const REPO = 'BestNathan/nession';
 const REF = 'agent-store';
@@ -124,16 +129,117 @@ function argValue(argv, name) {
   return value;
 }
 
-async function realMain(argv) {
-  if (argv.includes('--apply')) {
-    fail('--apply is the separately authorized SC-06 canary, not this entrypoint');
+function parseAllowedIssues(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return new Set();
+  const parsed = new Set();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!/^[1-9][0-9]*$/.test(trimmed)) fail('invalid AGENT_RECONCILE_V2_ALLOWED_ISSUES entry');
+    parsed.add(Number(trimmed));
   }
-  if (!argv.includes('--plan')) {
+  return parsed;
+}
+
+function requireApplyActivation(hint) {
+  if (process.env.AGENT_RECONCILE_V2_ENABLED !== 'true' ||
+      process.env.AGENT_RECONCILE_V2_APPLY_ENABLED !== 'true') {
+    fail('--apply is not activated (separately authorized SC-06 canary required)');
+  }
+  if (hint == null) {
+    fail('--apply requires an explicit single --issue N selection');
+  }
+  const allowed = parseAllowedIssues(process.env.AGENT_RECONCILE_V2_ALLOWED_ISSUES ?? '');
+  if (!allowed.has(hint)) {
+    fail('--apply refused: Issue #' + hint + ' is not in AGENT_RECONCILE_V2_ALLOWED_ISSUES');
+  }
+  return { enabled: true, apply: true, explicitSelection: true };
+}
+
+async function runGatedApply({ hint, wake, now }) {
+  const activation = requireApplyActivation(hint);
+  const remote = process.env.AGENT_STORE_CONTROLLER_REMOTE;
+  const actionsToken = process.env.ACTIONS_DISPATCH_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
+  const readToken = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? actionsToken;
+  const privateKey = process.env.STORE_WRITER_PRIVATE_KEY;
+  const issuerRunId = Number(process.env.GITHUB_RUN_ID ?? 0);
+  if (!remote) fail('trusted Store remote required for --apply');
+  if (!actionsToken || actionsToken.length < 8) fail('scoped Actions token required for --apply');
+  if (typeof privateKey !== 'string' || !privateKey.trim()) {
+    fail('STORE_WRITER_PRIVATE_KEY required for --apply');
+  }
+  if (!Number.isSafeInteger(issuerRunId) || issuerRunId < 1) {
+    fail('positive GITHUB_RUN_ID required for --apply');
+  }
+  const registry = JSON.parse(fs.readFileSync('automation/agents/registry.json', 'utf8'));
+  const signingKey = deriveDispatchKey(privateKey);
+  const store = createRemoteStorePort({ remote });
+  try {
+    const loaded = await store.load(hint);
+    if (loaded.state == null) fail('Issue has no durable lifecycle state');
+    const fetchGitHub = githubFetcher(readToken, { repository: REPO });
+    const factObserver = createFactObserver({
+      ports: createProductionObserverPorts({ token: readToken, storeRoot: store.checkoutPath }),
+      now,
+    });
+    const observer = {
+      async observe({ issue, state, wake: activeWake }) {
+        const observation = await factObserver.observe({ issue, state, wake: activeWake });
+        observation.ci = await collectCi({ fetchGitHub, state, now });
+        return observation;
+      },
+      async legacyPr({ issue, state }) {
+        return factObserver.legacyPr({ issue, state });
+      },
+    };
+    const effects = createProductionEffects({
+      actionsToken, signingKey, issuerRunId, registry, storeRoot: store.checkoutPath, now,
+    });
+    const runtime = createProductionApplyComposition({
+      store, effects, observer, registry, activation,
+    });
+    const summary = await runtime.reconcile({ issue: hint, wake, apply: true });
+    const after = await store.load(hint);
+    const result = projectReconcileDiagnostic({ summary, state: after.state ?? loaded.state });
+    const telemetryState = after.state?.schema_version === 2 ? after.state : null;
+    const telemetry = telemetryState == null ? [] : [buildReconcileTelemetry({
+      summary, state: telemetryState, now: now(),
+    })];
+    const output = {
+      schema_version: 1,
+      kind: 'agent_workflow_v2_reconcile_plan',
+      mode: 'apply',
+      wake: { source: wake.source, reason: wake.reason },
+      cursor: { requested: null, next: null },
+      processes: 1,
+      results: [result],
+      telemetry,
+    };
+    assertSafeDiagnosticPayload(output);
+    console.log(JSON.stringify(output, null, 2));
+  } finally {
+    signingKey.fill(0);
+    await store.close();
+  }
+}
+
+async function realMain(argv) {
+  const applyMode = argv.includes('--apply');
+  const planMode = argv.includes('--plan');
+  if (applyMode && planMode) fail('choose either --plan or --apply');
+  if (!applyMode && !planMode) {
     fail('usage: --plan [--issue N] [--cursor N] [--max-issues N] [--wake-source SOURCE]');
   }
   const hintValue = argValue(argv, '--issue');
   const hint = hintValue == null ? null : Number(hintValue);
   if (hint != null && (!Number.isSafeInteger(hint) || hint < 1)) fail('invalid Issue hint');
+  const source = argValue(argv, '--wake-source') ?? 'manual';
+  const reason = argValue(argv, '--reason') ?? (applyMode ? 'authorized_apply' : 'operator_plan');
+  const wake = normalizeReconcileWake({ source, reason, correlation_id: null });
+  const now = () => Date.now();
+  if (applyMode) {
+    await runGatedApply({ hint, wake, now });
+    return;
+  }
   const cursorValue = argValue(argv, '--cursor');
   const cursor = cursorValue == null ? null : Number(cursorValue);
   if (cursor != null && (!Number.isSafeInteger(cursor) || cursor < 0)) {
@@ -144,9 +250,6 @@ async function realMain(argv) {
   if (!Number.isSafeInteger(maxIssues) || maxIssues < 1 || maxIssues > 100) {
     fail('invalid max-issues');
   }
-  const source = argValue(argv, '--wake-source') ?? 'manual';
-  const reason = argValue(argv, '--reason') ?? 'operator_plan';
-  const wake = normalizeReconcileWake({ source, reason, correlation_id: null });
   const storeRootArg = argValue(argv, '--store-root');
   const storeRoot = storeRootArg == null ? null : path.resolve(storeRootArg);
   let checkout = null;
@@ -157,7 +260,6 @@ async function realMain(argv) {
   }
   const token = process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN;
   if (!token) fail('read-only GitHub token required');
-  const now = () => Date.now();
   try {
     const store = storePort(root);
     const seed = cursor ?? rotationSeed(process.env.GITHUB_RUN_ID ?? 0);

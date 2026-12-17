@@ -6,6 +6,8 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {startDevelopment,recordDispatchIntent,recordDispatch} from './outbox.mjs';
+import {createLifecycleState} from '../workflow/contract.mjs';
+import {updateExecutionState} from '../workflow/lifecycle.mjs';
 import {planGitHubDispatch} from './github-dispatch.mjs';
 import {readIssueWorkflowState,writeIssueWorkflowState} from './state-store.mjs';
 import {authorizeWorkerFromStore} from './worker-preflight.mjs';
@@ -141,6 +143,49 @@ try{
     runId:qRunId+1}),/no exact authenticated/);
   assert.throws(()=>bindQwenDeveloper(allowed,registry,qEnvironment,
     {cliVersion:'2.1.34'}),/mismatch/);
+
+  // #4482 V2 schema compatibility: Worker preflight authenticates a schema_version: 2
+  // Qwen Developer dispatch with committed write-ahead Ticket and Run binding,
+  // and rejects pre-ACK, wrong Run ID, or tampered Ticket.
+  const v2Issue=44820,v2RunId=44821,v2Sha='c'.repeat(40);
+  const v2State=createLifecycleState({
+    registry,issue:v2Issue,base_sha:v2Sha,developer_sha:v2Sha,
+    developer:'dev-qwen-01',reviewer:'review-qwen-01',acceptor:'accept-qwen-01',
+    authority:identity,now:signer.now,
+  });
+  const v2Action=v2State.outbox[0];
+  const v2Dispatch=planGitHubDispatch(v2State,v2Action.id,registry,signer);
+  const v2Prepared=updateExecutionState(v2State,v2Action.id,{
+    status:'dispatching',
+    receipt:{
+      status:'prepared',dispatch_id:v2Action.id,issuer_run_id:902,
+      ticket_sha256:createHash('sha256').update(v2Dispatch.inputs.dispatch_ticket).digest('hex'),
+    },
+    attempts:1,
+  },signer.now+1000);
+  const v2Ack=updateExecutionState(v2Prepared,v2Action.id,{
+    status:'dispatched',
+    run:{id:v2RunId,attempt:1,verified:true},
+  },signer.now+2000);
+  const v2Opts={remote,registry,role:'developer',runId:v2RunId,input:v2Dispatch.inputs};
+  save(1,v2State,0);
+  assert.throws(()=>authorizeWorkerFromStore(v2Opts),/no exact authenticated/);
+  save(2,v2Prepared,1);
+  assert.throws(()=>authorizeWorkerFromStore(v2Opts),/no exact authenticated/);
+  save(3,v2Ack,2);
+  const v2Admission=authorizeWorkerFromStore(v2Opts);
+  assert.equal(v2Admission.authorized,true);
+  assert.equal(v2Admission.issue,v2Issue);
+  assert.equal(v2Admission.action_id,v2Action.id);
+  assert.equal(v2Admission.agent_id,'dev-qwen-01');
+  assert.equal(v2Admission.provider,'claude-code');
+  assert.equal(v2Admission.input_sha,v2Sha);
+  assert.equal(v2Admission.state_version,3);
+  assert.throws(()=>authorizeWorkerFromStore({...v2Opts,runId:v2RunId+1}),
+    /no exact authenticated/);
+  assert.throws(()=>authorizeWorkerFromStore({...v2Opts,input:{
+    ...v2Dispatch.inputs,dispatch_ticket:v2Dispatch.inputs.dispatch_ticket.slice(0,-2)+'AA'}}),
+    /conflicting historic Ticket|no immutable committed write-ahead|invalid native Dispatch Ticket/);
   console.log('Qwen Developer signed Store ACK -> provider/Environment/model plan; pre-ACK, impersonation, missing secret, and legacy Cursor substitution rejected');
   console.log('Worker read-only preflight: real Git Store Run/ACK, committed Ticket SHA, registered role and forged/early execution negatives passed');
 }finally{
