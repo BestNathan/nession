@@ -210,9 +210,10 @@ function validateAuthority(authority) {
 
 // A new lifecycle starts ONLY from a verified owner-authorized command. Scanning
 // arbitrary open Issues/PRs must never call this function.
-export function createLifecycleState({
+function initialLifecycleState({
   registry, issue, base_sha, developer, reviewer, acceptor,
   developer_sha, authority, now = Date.now(),
+  adoption = null, head_sha = null,
 }) {
   validateRegistry(registry);
   validateAuthority(authority);
@@ -235,25 +236,27 @@ export function createLifecycleState({
     schema_version: 2,
     issue,
     version: 1,
-    phase: 'authorized',
-    substate: 'idle',
+    phase: adoption ? 'ci_checking' : 'authorized',
+    substate: adoption ? 'ci_pending' : 'idle',
     thread: {
       id: thread_id,
       attempt: 1,
       base_sha,
-      head_sha: null,
+      head_sha,
       merged_sha: null,
       fencing_generation: 1,
       checkpoint: null,
     },
     assignments,
-    pr: null,
+    pr: adoption ? { number: adoption.pull_number, head_sha, base_sha, state: 'open', merged_sha: null } : null,
     ci: null,
     review: null,
     feedback: null,
     budgets: { infrastructure_retries: 0, model_retries: 0, repair_rounds: 0 },
-    transitions: [],
-    outbox: [{
+    transitions: adoption ? [adoptionTransition({
+      issue, head_sha, adoption, authority, version: 1,
+    })] : [],
+    outbox: adoption ? [] : [{
       id: action_id,
       role: 'developer',
       action: 'implement',
@@ -275,14 +278,59 @@ export function createLifecycleState({
     start: { authority_run_id: authority.run_id, authorized_at: now },
     wake: null,
     updated_at: now,
+    ...(adoption ? { adoption } : {}),
   };
   return validateLifecycleState(state);
+}
+
+export function createLifecycleState(input) {
+  return initialLifecycleState({ ...input, adoption: null, head_sha: null });
+}
+
+function adoptionTransition({ issue, head_sha, adoption, authority, version }) {
+  const event = {
+    issue, kind: 'adoption', run_id: authority.run_id, attempt: adoption.run_attempt,
+    target_sha: head_sha, outcome: 'adopted', evidence_generation: adoption.operation_id,
+  };
+  return {
+    key: transitionKey(event), kind: event.kind, outcome: event.outcome, action_id: null,
+    run_id: event.run_id, attempt: event.attempt, target_sha: event.target_sha,
+    evidence_generation: event.evidence_generation, recorded_version: version,
+  };
+}
+
+export function createAdoptedLifecycleState(input, previous = null) {
+  const candidate = initialLifecycleState({
+    ...input,
+    developer: 'dev-qwen-01', reviewer: 'review-qwen-01', acceptor: 'accept-qwen-01',
+    developer_sha: input.base_sha,
+  });
+  if (previous == null) return candidate;
+  validateLifecycleState(previous);
+  if (previous.issue !== input.issue || previous.phase !== 'blocked' ||
+      previous.blocker?.reason !== 'adopted_pr_binding_changed' ||
+      previous.adoption?.repository_id !== candidate.adoption.repository_id ||
+      previous.adoption?.author_id !== candidate.adoption.author_id ||
+      previous.pr?.number !== candidate.pr.number || activeAction(previous) != null) {
+    reject('cannot supersede the existing lifecycle');
+  }
+  const version = previous.version + 1;
+  return validateLifecycleState({
+    ...candidate, version, outbox: previous.outbox,
+    budgets: previous.budgets,
+    thread: { ...candidate.thread, id: previous.thread.id,
+      fencing_generation: previous.thread.fencing_generation + 1 },
+    transitions: [...previous.transitions, adoptionTransition({ ...input, version })],
+  });
 }
 
 function validateAction(action, state, seen) {
   onlyKeys(action, ['id', 'role', 'action', 'sha', 'evidence_generation', 'agent_id',
     'feedback_sha256', 'resume', 'gate', 'status', 'attempts', 'run', 'receipt',
-    'predecessor', 'created_version'], 'v2 outbox action');
+    'predecessor', 'created_version', 'adopted_dispatch_sha256'], 'v2 outbox action');
+  if (action.adopted_dispatch_sha256 != null &&
+      (!state.adoption || action.role !== 'reviewer' ||
+       !HEX64.test(action.adopted_dispatch_sha256))) reject('invalid adopted dispatch digest');
   if (!HEX64.test(action.id ?? '') || seen.has(action.id)) reject('invalid/duplicate v2 action');
   seen.add(action.id);
   sha(action.sha, 'action SHA');
@@ -486,10 +534,22 @@ function validateFeedback(feedback, state) {
   }
 }
 
+export function validateAdoptedGitHubReview(review, state) {
+  onlyKeys(review, ['id', 'reviewer_id', 'head_sha', 'base_sha', 'policy_sha',
+    'submitted_at'], 'independent GitHub review');
+  if (state.adoption == null || !positive(review.id) || !positive(review.reviewer_id) ||
+      review.reviewer_id === state.adoption.author_id || !positive(review.submitted_at) ||
+      review.submitted_at < state.start.authorized_at || review.head_sha !== state.pr.head_sha ||
+      review.base_sha !== state.pr.base_sha || review.policy_sha !== state.adoption.policy_sha) {
+    reject('independent GitHub review does not match the adoption');
+  }
+  return review;
+}
+
 export function validateLifecycleState(state) {
   onlyKeys(state, ['schema_version', 'issue', 'version', 'phase', 'substate', 'thread',
     'assignments', 'pr', 'ci', 'review', 'feedback', 'budgets', 'transitions', 'outbox',
-    'blocker', 'cancellation', 'migration', 'start', 'wake', 'updated_at'], 'v2 state');
+    'blocker', 'cancellation', 'migration', 'start', 'wake', 'updated_at', 'adoption', 'github_review'], 'v2 state');
   if (state.schema_version !== 2 || !positive(state.issue) || !positive(state.version) ||
       !BUSINESS_PHASES.includes(state.phase) ||
       !(state.substate == null ||
@@ -521,6 +581,24 @@ export function validateLifecycleState(state) {
     if (state.thread.head_sha !== state.pr.head_sha) reject('Thread/PR HEAD mismatch');
   } else if (state.thread.head_sha != null) {
     reject('Thread HEAD without PR binding');
+  }
+  if (state.adoption != null) {
+    const a = state.adoption;
+    onlyKeys(a, ['repository_id', 'pull_number', 'author_id', 'requester_id',
+      'policy_sha', 'operation_id', 'run_attempt'], 'PR adoption');
+    if (![a.repository_id, a.author_id, a.requester_id, a.run_attempt].every(positive) ||
+        state.pr == null || a.pull_number !== state.pr.number ||
+        a.policy_sha !== state.pr.base_sha || !SHA40.test(a.policy_sha ?? '') ||
+        a.operation_id !== stableDigest([a.repository_id, state.issue, a.pull_number,
+          state.pr.head_sha, state.pr.base_sha, a.policy_sha]) || state.migration != null ||
+        !['ci_checking', 'reviewing', 'evaluating', 'blocked', 'cancelled'].includes(state.phase) ||
+        !Array.isArray(state.outbox) || state.outbox.some((action) =>
+          action.role != null && action.role !== 'reviewer')) reject('invalid PR adoption binding');
+  }
+  if (state.github_review != null) {
+    validateAdoptedGitHubReview(state.github_review, state);
+    if (state.phase !== 'evaluating' || state.review?.outcome !== 'approved' ||
+        state.ci?.status !== 'pass') reject('GitHub review requires the adopted CI/Review aggregate');
   }
   validateCi(state.ci, state);
   validateReview(state.review, state);

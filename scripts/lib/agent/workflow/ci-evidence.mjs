@@ -65,7 +65,7 @@ function stepsDigest(steps) {
 }
 
 async function authenticateRun({
-  fetchGitHub, repository, declaration, checkRun, head_sha, maxJobPages,
+  fetchGitHub, repository, declaration, checkRun, head_sha, maxJobPages, pull,
 }) {
   const parsed = parseDetailsUrl(checkRun.details_url, repository);
   if (parsed == null) return { conclusion: 'unknown', evidence_ref: null };
@@ -74,6 +74,13 @@ async function authenticateRun({
       run.head_sha !== head_sha || run.status !== 'completed' ||
       !CHECK_CONCLUSIONS.has(run.conclusion) ||
       !positive(run.run_attempt) || !PR_EVENTS.has(run.event)) {
+    return { conclusion: 'unknown', evidence_ref: null };
+  }
+  if (pull != null && (!Array.isArray(run.pull_requests) ||
+      run.pull_requests.filter(pr => pr.number === pull.number &&
+        pr.head?.sha === head_sha && pr.base?.sha === pull.base_sha &&
+        pr.head?.repo?.id === pull.repository_id &&
+        pr.base?.repo?.id === pull.repository_id).length !== 1)) {
     return { conclusion: 'unknown', evidence_ref: null };
   }
   if (declaration.run_path != null && run.path !== declaration.run_path) {
@@ -113,7 +120,7 @@ function conclusionOf(checkRun) {
 // PR binding; a mismatch is stale evidence, never a smaller observation.
 export async function collectExactCheckEvidence({
   fetchGitHub, repository, obligation, head_sha, base_sha = null,
-  observed_at, maxCheckRunPages = 3, maxJobPages = 3,
+  observed_at, maxCheckRunPages = 3, maxJobPages = 3, pull = null,
 }) {
   if (typeof fetchGitHub !== 'function') reject('GitHub reader required');
   if (!REPO.test(repository ?? '')) reject('invalid repository');
@@ -124,6 +131,10 @@ export async function collectExactCheckEvidence({
   if (obligation.head_sha !== head_sha) reject('obligation HEAD mismatch');
   if (base_sha != null && obligation.base_sha != null && obligation.base_sha !== base_sha) {
     reject('stale obligation base');
+  }
+  if (pull != null && (!positive(pull.number) || !positive(pull.repository_id) ||
+      !SHA40.test(pull.base_sha ?? '') || pull.base_sha !== obligation.base_sha)) {
+    reject('invalid PR evidence binding');
   }
   if (!positive(observed_at)) reject('invalid observation time');
   if (!Number.isSafeInteger(maxCheckRunPages) || maxCheckRunPages < 1 ||
@@ -164,7 +175,7 @@ export async function collectExactCheckEvidence({
       continue;
     }
     const proof = await authenticateRun({
-      fetchGitHub, repository, declaration, checkRun: current, head_sha, maxJobPages,
+      fetchGitHub, repository, declaration, checkRun: current, head_sha, maxJobPages, pull,
     });
     results.push({
       name: declaration.name, workflow: declaration.workflow,

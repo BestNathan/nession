@@ -115,6 +115,19 @@ export function createRemoteStorePort({
       const current = readIssueWorkflowState(checkout, state.issue);
       if (current.version !== expectedVersion) return { conflict: true };
       if (state.version !== expectedVersion + 1) reject('non-contiguous apply write');
+      const claimingPr = state.adoption != null && expectedVersion === 0;
+      if (claimingPr) {
+        const issues = path.join(checkout, 'workflows/issues');
+        if (fs.existsSync(issues)) {
+          for (const entry of fs.readdirSync(issues)) {
+            if (!/^[1-9][0-9]*$/.test(entry) || Number(entry) === state.issue) continue;
+            const { state: other } = readIssueWorkflowState(checkout, Number(entry));
+            if (other?.pr?.number === state.pr.number) {
+              reject('PR already belongs to Issue ' + entry);
+            }
+          }
+        }
+      }
       writeIssueWorkflowState(checkout, state, expectedVersion);
       git(checkout, ['add', '-A']);
       const audit = auditStagedRunStore(checkout, REF);
@@ -128,7 +141,9 @@ export function createRemoteStorePort({
         onCandidate({ checkout, state });
       }
       try {
-        const published = publishGitCAS(REF, checkout, maxAttempts);
+        const published = publishGitCAS(REF, checkout, maxAttempts, undefined, {
+          requireUnchangedBase: claimingPr,
+        });
         if (typeof published?.commit_sha !== 'string' ||
             !/^[a-f0-9]{40}$/.test(published.commit_sha)) {
           reject('unverifiable Store commit');

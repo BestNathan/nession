@@ -99,6 +99,7 @@ jobs:
           REVIEWER: ${{ steps.identity.outputs.reviewer }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           REVIEW_ACTION_ID: ${{ inputs.action_id }}
+          REVIEW_DISPATCH_TICKET: ${{ inputs.dispatch_ticket }}
         shell: bash
         run: |
           set -euo pipefail

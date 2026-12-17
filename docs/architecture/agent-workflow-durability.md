@@ -439,3 +439,76 @@ authorization or self-approval is inferred from this document or from fixtures.
 * Cursor SDK TypeScript: https://cursor.com/docs/sdk/typescript (local Jsonl store and `Agent.resume`; configuration must be supplied again on resume).
 * Claude Code CLI reference: https://docs.anthropic.com/en/docs/claude-code/cli-usage (specified-session `--resume`).
 * [#1690](https://github.com/BestNathan/nession/issues/1690) retains deferred security-hardening requirements, without their Pending status being rewritten as Pass.
+
+### Existing ordinary PR adoption
+
+[#5484](https://github.com/BestNathan/nession/issues/5484) adds
+`authorized_adopt` to the existing main-owned **Acceptance / Agent Reconcile**
+workflow. Ordinary PR creation and discovery carry no lifecycle authority.
+The owner dispatch supplies the Issue, PR number and expected exact head and
+base. The controller verifies the original and triggering GitHub actors by
+immutable ID against the Actions Run/Attempt, and reads the PR, Issue and
+current protected main directly from GitHub. The initial scope is a ready,
+open, same-repository human PR with one explicit linked Issue and a head based
+on that exact protected main. Managed branches and GitHub App-authored PRs
+continue through the Publisher contract.
+
+Adoption atomically commits the PR binding and adoption event to the existing
+Issue lifecycle. The operation ID derives from repository, Issue, PR,
+head, base and policy SHA. The Store checks repository-wide PR ownership
+against the same Store ref used for the non-force write. A competing write
+forces a fresh ownership check, and an identical operation returns the
+committed lifecycle. The initial state waits for exact-head CI. The existing
+CI transition commits the first Reviewer Outbox action in the same write as
+the CI evidence and review phase. Existing write-ahead dispatch, Run readback,
+result ingest and bounded recovery own subsequent steps. The only historical
+receipt at entry is the authenticated adoption event.
+
+The adopted Reviewer admission binds the persisted signed dispatch intent
+and CI generation to exact GitHub files and Issue criteria. It uses the
+existing read-only Qwen Worker and current bounded file contract (up to eight
+supported regular-file modifications). The Worker and its result have no
+GitHub approval authority. Reconcile fences the active action on head, base,
+policy or eligibility drift. A closed or externally merged PR leaves the
+old operation blocked. A fresh owner dispatch may rebind that lifecycle to
+the same PR after reopening or refreshing it. The old actions remain fenced
+and the new generation must collect fresh evidence. Missing
+or unavailable observations carry no review/merge authority.
+
+After a passing CI and hosted Review aggregate, Reconcile can observe a native
+GitHub approval from a separately qualified human. A repository administrator
+sets `AGENT_ADOPTION_REVIEWER_ID` only after approving the independent account
+for this purpose. Reconcile requires current repository write access, a
+different immutable user ID from the PR author, an effective approval after
+adoption and the exact adopted head. The native review ID and base/policy
+binding are recorded as observations. Dismissal or policy/evidence drift
+invalidates the current projection. Existing protected merge, Acceptance and
+Issue closure paths remain the authorities for their own results.
+
+#### Bootstrap and controlled proof
+
+Deploy the implementation through its normal protected main PR first. For an
+explicit, owner-approved proof, activate `AGENT_RECONCILE_V2_ADOPT_ENABLED`
+and include the selected Issue in the existing Reconcile V2 write allowlist.
+Dispatch adoption at the refreshed head/base, then use the existing authorized
+apply path to drain the Outbox. Confirm the independent review principal and
+repository grant before selecting an account. The former Publisher and Store
+App roles do not qualify by virtue of their names or existing tokens.
+
+During the #5484 audit the local credential and both candidate PR authors
+were `BestNathan`. The collaborator listing returned that account alone.
+Classic main protection required strict Actions checks, with zero required
+approvals, and the branch rules API returned no active main rules. The hosted
+Reviewer used a read-only pull-request token. The Store App ruleset permitted
+the Store Writer integration, and the Publisher workflow requested separate
+publication permissions. Live installation grants could not be verified with
+the available credential. Qualifying any proposed reviewer App would require
+separate owner approval, a repository-scoped installation with Pull requests
+write, and a controlled record of GitHub accepting the review on the exact head
+and recognizing it under the applicable protection. A successful model
+verdict or repository permission setting alone cannot establish that proof.
+
+Review #5476 first and follow the existing #5454 dependency on the landed,
+reviewed extraction-script blob. Both recorded PR heads were behind protected
+main during the audit. #5454 also exceeds the current bounded Reviewer file
+scope. The remaining #5411 Canary is a separate authorization and proof.

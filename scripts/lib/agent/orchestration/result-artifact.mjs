@@ -265,7 +265,7 @@ export function assertMetricsAgreement({metrics,run,pending,result,pr_number,
   return metrics;
 }
 export async function ingestAgentResult({state,action_id,reader,artifactReader,registry,
-  keyring,dispatch_ticket,pr_number,verified_main_sha,metrics,now=Date.now()}) {
+  keyring,dispatch_ticket,pr_number,verified_main_sha,metrics,now=Date.now(),adoptedState=null}) {
   validateDevelopmentState(state);
   const pending=state.outbox.find(x=>x.id===action_id && x.status==='dispatched');
   if(!pending||pending.receipt?.status!=='verified'||!positive(pending.receipt.source_run_id)) {
@@ -282,7 +282,7 @@ export async function ingestAgentResult({state,action_id,reader,artifactReader,r
     result.task_id!==action_id||result.issue!==state.issue||
     result.kind!==pending.task.role)fail('Artifact not bound to expected Run/Issue/Agent task');
   const source=await attestAgentOutcome({
-    state,result,dispatch_ticket,pr_number,registry,reader,keyring,now,verified_main_sha});
+    state,result,dispatch_ticket,pr_number,registry,reader,keyring,now,verified_main_sha,adoptedState});
   assertMetricsAgreement({metrics,run,pending,result,pr_number,registry,
     action_id,state});
   // The PR number comes from the trusted ingester's argument, and has already

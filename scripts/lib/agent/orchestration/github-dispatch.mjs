@@ -1,6 +1,7 @@
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { resolveIdentity } from '../harness/contract.mjs';
 import { validateDevelopmentState,recordSliceYield,recordDispatchIntent } from './outbox.mjs';
+import { assertAdoptedPull } from '../workflow/adoption.mjs';
 import { validateLifecycleState } from '../workflow/contract.mjs';
 import { verifyCommittedCheckpoint } from '../store/remote.mjs';
 
@@ -557,7 +558,7 @@ export function planControlledReviewerRecovery(state,actionId,registry,signer){
 // this Outbox action BEFORE the worker's result can be consumed.
 export async function attestAgentOutcome({
   state,result,dispatch_ticket,pr_number,registry,reader,keyring,now=Date.now(),
-  verified_main_sha,
+  verified_main_sha, adoptedState = null,
 }) {
   validateDevelopmentState(state);
   if (!own(result,RESULT_FIELDS) || Object.keys(result).length!==RESULT_FIELDS.length ||
@@ -593,7 +594,19 @@ export async function attestAgentOutcome({
   if (run.head_sha!==verified_main_sha) reject('worker did not execute trusted main SHA');
   if (!positive(pr_number)) reject('missing trusted publisher PR identity');
   const pr=await reader.getPullRequest(pr_number);
-  if (pr.base?.repo?.full_name!==REPOSITORY || pr.head?.repo?.full_name!==REPOSITORY ||
+  if (adoptedState != null) {
+    validateLifecycleState(adoptedState);
+    const action = adoptedState.outbox.find(entry => entry.id === body.action_id);
+    if (adoptedState.adoption?.policy_sha !== verified_main_sha ||
+        adoptedState.phase !== 'reviewing' || adoptedState.issue !== body.issue ||
+        pr_number !== adoptedState.pr.number || body.role !== 'reviewer' ||
+        run.actor?.login !== 'github-actions[bot]' || action?.run?.id !== run.id ||
+        action.run.attempt !== run.run_attempt ||
+        action.adopted_dispatch_sha256 !== createHash('sha256').update(dispatch_ticket).digest('hex')) {
+      reject('Reviewer result lacks a current adoption dispatch binding');
+    }
+    assertAdoptedPull(pr, adoptedState);
+  } else if (pr.base?.repo?.full_name!==REPOSITORY || pr.head?.repo?.full_name!==REPOSITORY ||
       pr.state!=='open' || pr.head?.sha!==result.target_sha ||
       pr.number!==pr_number || !reviewerPublishedPrBinding(state,pr)) {
     reject('PR head/branch does not confirm signed Agent output SHA');

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2162,
-    "references": 1352,
+    "entries": 2163,
+    "references": 1356,
     "unresolved": 0
   },
   "crates": [
@@ -9148,6 +9148,11 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/adoption-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -22763,6 +22768,42 @@
       "effect": "delete",
       "disposition": "tooling-owned-root",
       "reference": "rmSync(tmp, { recursive: true, force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/adoption-selftest.mjs",
+      "line": 4,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "import { mkdtempSync, readFileSync, rmSync } from 'node:fs';",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/adoption-selftest.mjs",
+      "line": 51,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "const root = mkdtempSync(path.join(os.tmpdir(), 'nession-adoption-'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/adoption-selftest.mjs",
+      "line": 52,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/lib/agent/workflow/adoption-selftest.mjs",
+      "line": 190,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "rmSync(root, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {

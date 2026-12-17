@@ -19,6 +19,11 @@ const ADMISSION_FIELDS=['schema_version','kind','status','repository','issue',
   'publisher_intent_sha256','publisher_branch','original_worker_run_id',
   'native_checkpoint_commit_sha','expected_files','base_files',
   'issue_criteria','issue_criteria_sha256'];
+const PUBLISHER_FIELDS=['publisher_run_id','publisher_attempt','publisher_intent_sha256',
+  'publisher_branch','original_worker_run_id','native_checkpoint_commit_sha'];
+export const ADOPTED_REVIEW_KIND='authenticated_adopted_pr_reviewer_admission_only';
+const ADOPTED_FIELDS=[...ADMISSION_FIELDS.filter(key=>!PUBLISHER_FIELDS.includes(key)),
+  'adoption_operation_id'];
 const FILE_FIELDS=['path','blob_sha','mode'];
 const BASE_FILE_FIELDS=['path','content'];
 const CRITERION_FIELDS=['id','text'];
@@ -122,20 +127,22 @@ export function attestedQwenInitialPublisherRecovery({
 }
 
 export function assertQwenReviewerAdmission(a,identity={agent_id:'review-qwen-01'}){
-  if(!exact(a,ADMISSION_FIELDS)||a.schema_version!==1||
-      a.kind!=='authenticated_qwen_reviewer_admission_only'||
+  const adopted=a?.kind===ADOPTED_REVIEW_KIND;
+  if(!exact(a,adopted?ADOPTED_FIELDS:ADMISSION_FIELDS)||a.schema_version!==1||
+      (!adopted&&a.kind!=='authenticated_qwen_reviewer_admission_only')||
       a.status!=='await_native_reviewer'||a.repository!==REPO||
       !Number.isSafeInteger(a.issue)||a.issue<1||a.role!=='reviewer'||
       a.agent_id!=='review-qwen-01'||identity?.agent_id!==a.agent_id||
       a.task!=='review'||!HEX.test(a.review_action_id??'')||
       !Number.isSafeInteger(a.pr_number)||a.pr_number<1||
       !SHA.test(a.target_sha??'')||!SHA.test(a.base_sha_at_publication??'')||
-      !Number.isSafeInteger(a.publisher_run_id)||a.publisher_run_id<1||
+      (adopted?!HEX.test(a.adoption_operation_id??''):
+      (!Number.isSafeInteger(a.publisher_run_id)||a.publisher_run_id<1||
       a.publisher_attempt!==1||!HEX.test(a.publisher_intent_sha256??'')||
       typeof a.publisher_branch!=='string'||
       !Number.isSafeInteger(a.original_worker_run_id)||
       a.original_worker_run_id<1||
-      !SHA.test(a.native_checkpoint_commit_sha??'')||
+      !SHA.test(a.native_checkpoint_commit_sha??'')))||
       !Array.isArray(a.expected_files)||a.expected_files.length<1||
       a.expected_files.length>8||
       a.expected_files.some(f=>!exact(f,FILE_FIELDS)||!BLOB.test(f.blob_sha??'')||
@@ -165,8 +172,8 @@ export function assertQwenReviewerAdmission(a,identity={agent_id:'review-qwen-01
     deny('invalid source-bound Reviewer admission');
   // The branch name is produced by a committed Publisher Intent, never a
   // Reviewer-supplied action or a model-supplied PR target.
-  if(!/^agent\/[1-9]\d*\/qwen-[a-f0-9]{16}$/.test(a.publisher_branch)||
-     !a.publisher_branch.startsWith('agent/'+a.issue+'/qwen-'))
+  if(!adopted&&(!/^agent\/[1-9]\d*\/qwen-[a-f0-9]{16}$/.test(a.publisher_branch)||
+     !a.publisher_branch.startsWith('agent/'+a.issue+'/qwen-')))
     deny('unbound published branch');
   return a;
 }
@@ -174,7 +181,7 @@ function isAllowedFile(path){
   try{validPublisherFile(path);return true;}catch{return false;}
 }
 
-function expectedReviewFiles(files,tree){
+export function expectedReviewFiles(files,tree){
   if(!Array.isArray(files)||files.length<1||files.length>8||
       !Array.isArray(tree?.tree)||
       new Set(files.map(f=>f.filename)).size!==files.length)

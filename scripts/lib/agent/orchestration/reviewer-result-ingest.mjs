@@ -208,7 +208,7 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
   const metrics=findReviewerMetrics(metricsRoot,run);
   const pr=metrics.task?.pr; // unprivileged candidate; attestAgentOutcome checks REST.
   if(!positive(pr))fail('canonical Reviewer Metrics lack reviewed PR number');
-  if(state.assignments?.developer==='dev-qwen-01'){
+  if(!state.adoption&&state.assignments?.developer==='dev-qwen-01'){
     // A Qwen Publisher's branch is an immutable Store Intent, never an
     // unprivileged model/metrics choice or an arbitrary issue-scoped PR.
     const published=qwenReviewerPublishedSource({storeRoot,issue:body.issue,
@@ -246,7 +246,7 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
   const receipt=await ingestAgentResult({
     state:attestationState,action_id:actionId,reader,artifactReader,registry,keyring,
     dispatch_ticket:claim.dispatch_ticket,pr_number:pr,
-    verified_main_sha:run.head_sha,metrics,now,
+    verified_main_sha:run.head_sha,metrics,now,adoptedState:state.adoption?state:null,
   });
   const verdict=await readAuthenticatedReviewerVerdict({
     artifactReader,run,receipt});

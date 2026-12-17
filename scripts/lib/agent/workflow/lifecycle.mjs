@@ -10,7 +10,7 @@ import {
   BUSINESS_PHASES, DEFAULT_CONFIG, FAILURE_CATEGORIES, REVIEW_OUTCOMES,
   REVIEWER_FAILURES, WAKE_SOURCES, activeAction, actionIdFor, assertExecutionTransition,
   blocked, checkpointBinding, evidenceGenerationFor, nextActionOrdinal, stableDigest,
-  transitionKey, validateLifecycleState,
+  transitionKey, validateLifecycleState, validateAdoptedGitHubReview,
 } from './contract.mjs';
 import { buildFeedbackBundle } from './feedback.mjs';
 
@@ -318,8 +318,8 @@ function normalizeMerge(raw) {
 
 export function normalizeObservation(observation, state) {
   onlyKeys(observation, ['issue', 'state_version', 'observed_at', 'wake', 'pr',
-    'fencing_generation',
-    'developer', 'publisher', 'ci', 'reviewer', 'acceptance', 'merge'], 'observation');
+    'fencing_generation', 'adoption_invalid',
+    'developer', 'publisher', 'ci', 'reviewer', 'acceptance', 'merge', 'github_review'], 'observation');
   if (!positive(observation.issue) || observation.issue !== state.issue ||
       !positive(observation.state_version) || !positive(observation.observed_at) ||
       observation.state_version !== state.version || observation.wake == null) {
@@ -343,6 +343,9 @@ export function normalizeObservation(observation, state) {
     reviewer: normalizeReviewer(observation.reviewer),
     acceptance: normalizeAcceptance(observation.acceptance),
     merge: normalizeMerge(observation.merge),
+    adoption_invalid: observation.adoption_invalid === true,
+    github_review: observation.github_review == null ? null :
+      validateAdoptedGitHubReview(observation.github_review, state),
   };
 }
 
@@ -1005,6 +1008,9 @@ function decideCi(state, observation, config, now) {
       patch: { ci, ...invalidateEvidence(state) },
     }), []);
   }
+  if (state.adoption && !['pass', 'pending'].includes(ci.status)) {
+    return wait(state, 'adopted_pr_requires_passing_ci', 'ci_pending');
+  }
   if (ci.status === 'pending') {
     if (state.ci != null &&
         state.ci.obligation_sha256 === ci.obligation_sha256 &&
@@ -1049,7 +1055,7 @@ function decideCi(state, observation, config, now) {
     });
     const transition = transitionFor(state, {
       kind: 'ci', outcome: ci.status, target_sha: head,
-      evidence_generation: generation,
+      action: state.adoption ? reviewAction : null, evidence_generation: generation,
     });
     return {
       decision: 'advance',
@@ -1291,6 +1297,18 @@ function decideReviewer(state, observation, config, now) {
 }
 
 function decideEvaluation(state, observation, config, now) {
+  if (state.adoption != null) {
+    const githubReview = state.review?.outcome === 'approved' ? observation.github_review : null;
+    const substate = githubReview ? 'independently_reviewed' : 'aggregate_pending';
+    const reason = githubReview ? 'adopted_pr_independent_review_observed' :
+      'adopted_pr_requires_independent_github_review';
+    if ((githubReview?.id ?? null) === (state.github_review?.id ?? null)) {
+      return wait(state, reason, substate);
+    }
+    return { decision: 'advance', reason, substate, intents: [],
+      nextState: commit(state, { now, substate, patch: { github_review: githubReview } }) };
+
+  }
   if (state.pr == null || state.thread.head_sha == null) {
     return invalid(state, 'evaluation without a published PR');
   }
@@ -1765,6 +1783,30 @@ export function decideLifecycle(state, observation, config = {}) {
   const obs = normalizeObservation(observation, state);
   if (TERMINAL_PHASES.has(state.phase)) return ignore(state, 'terminal');
   if (state.phase === 'blocked') return ignore(state, 'blocked');
+  if (state.adoption != null) {
+    if (obs.pr == null) return wait(state, 'await_adopted_pr_readback', state.substate);
+    if (obs.adoption_invalid || obs.pr.state !== 'open' || obs.pr.number !== state.pr.number ||
+        obs.pr.head_sha !== state.pr.head_sha ||
+        obs.pr.base_sha !== state.pr.base_sha) {
+      const reason = 'adopted_pr_binding_changed';
+      return { decision: 'block', reason, substate: 'blocked',
+        nextState: blockState(state, reason, {
+          now, action: activeAction(state), patch: { ci: null, review: null, feedback: null, github_review: null },
+        }),
+        intents: [] };
+    }
+    if (['reviewing', 'evaluating'].includes(state.phase) &&
+        (obs.ci == null || obs.ci.status !== 'pass' || obs.ci.digest !== state.ci?.digest)) {
+      const action = activeAction(state);
+      const reason = 'adopted_pr_ci_evidence_changed';
+      if (obs.ci == null) return wait(state, 'await_adopted_pr_ci_readback', state.substate);
+      return recover(state, reason, commit(state, {
+        phase: 'ci_checking', substate: 'ci_pending', now,
+        updates: fence(state, reason, action),
+        patch: { ci: null, review: null, feedback: null, github_review: null },
+      }), []);
+    }
+  }
   const replayGuard = globalReplay(state, obs);
   if (replayGuard?.conflict) return invalid(state, 'conflicting_replay');
   if (replayGuard?.replay) return replay(state, 'result_already_committed');
@@ -1848,6 +1890,7 @@ export function cancelLifecycle(state, reason, now) {
     ...state,
     version: state.version + 1,
     phase: 'cancelled',
+    ...(state.adoption ? { github_review: null } : {}),
     substate: 'cancelled',
     updated_at: now,
     cancellation: {

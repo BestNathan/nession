@@ -179,6 +179,7 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
   const message=git(root,['log','-1','--format=%B']);
   for(let attempt=0;attempt<maxAttempts;attempt++){
     const remote=remoteHead(root,store);
+    if(options.requireUnchangedBase===true&&remote!==base)fail('Store changed since ownership check');
     requireLinearAdvance(root,base,remote,store);
     let effective=changed;
     if(metricsReconcile){

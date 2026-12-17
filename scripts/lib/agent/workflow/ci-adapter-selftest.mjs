@@ -178,10 +178,10 @@ function jobResponse({ id, name, attempt = 1, head = HEAD, conclusion = 'success
     status: 'completed', conclusion, steps,
   };
 }
-async function observe(obligation, github, { base = BASE } = {}) {
+async function observe(obligation, github, { base = BASE, pull = null } = {}) {
   return collectExactCheckEvidence({
     fetchGitHub: github.fetchGitHub, repository: REPO, obligation,
-    head_sha: HEAD, base_sha: base, observed_at: 5000,
+    head_sha: HEAD, base_sha: base, observed_at: 5000, pull,
   });
 }
 
@@ -207,6 +207,23 @@ function declaration(name, patch = {}) {
   assert.deepEqual(ci.checks.map((check) => [check.name, check.conclusion]),
     [['web-check', 'missing']]);
   assert.equal(ci.checks[0].evidence_ref, null);
+}
+
+// An exact-head check from an older base cannot admit an adopted PR.
+{
+  const obligation = obligationOf([declaration('web-check')]);
+  const repo = { id: 1282055512 };
+  const pull = { number: 42, base_sha: BASE, repository_id: repo.id };
+  for (const [observedBase, expected] of [[BASE, 'pass'], [OTHER, 'missing']]) {
+    const github = fakeGitHub({
+      checkPages: [[checkRun({ id: 31, name: 'web-check', run: 32, job: 33 })]],
+      runs: { 32: { ...runResponse({ id: 32 }), pull_requests: [{
+        number: 42, base: { sha: observedBase, repo }, head: { sha: HEAD, repo },
+      }] } },
+      jobs: { '32:1': [jobResponse({ id: 33, name: 'web-check' })] },
+    });
+    assert.equal((await observe(obligation, github, { pull })).status, expected);
+  }
 }
 
 // ── pagination, exact HEAD, Run/attempt/Job/step evidence ────────────────

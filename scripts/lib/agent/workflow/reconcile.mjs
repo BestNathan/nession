@@ -103,6 +103,7 @@ async function executeDispatch({ state, intent, effects, store, now }) {
   const dispatching = updateExecutionState(state, action.id, {
     status: 'dispatching',
     receipt: preparedReceipt(action, prepared, now),
+    ...(state.adoption ? { adopted_dispatch_sha256: prepared.ticket_sha256 } : {}),
     attempts: action.attempts + 1,
   }, now);
   // The write-ahead intent must be durable BEFORE the external POST. A CAS

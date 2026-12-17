@@ -1,6 +1,7 @@
 // #2245: trusted preparation of the Reviewer admission. The host fetches the
 // real #2176 source facts and reads the immutable Publisher Store intent; the
 // model never supplies the identity, target, file or intent.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,8 +14,12 @@ import {readIssueWorkflowState} from '../orchestration/state-store.mjs';
 import {extractSection,parseSuccessCriteria} from '../../../requirement-acceptance.mjs';
 import {qwenCommittedReviewIntent}
   from '../orchestration/qwen-reviewer-source.mjs';
-import {admitQwenPublishedReview,admitQwenRepairPublishedReview}
+import {ADOPTED_REVIEW_KIND, assertQwenReviewerAdmission, expectedReviewFiles,
+  admitQwenPublishedReview,admitQwenRepairPublishedReview}
   from './qwen-pr-admission.mjs';
+
+import {assertAdoptedPull} from '../workflow/adoption.mjs';
+import {activeAction, evidenceGenerationFor} from '../workflow/contract.mjs';
 
 const PUBLISH_RUN=39609600546;
 const OWNER_COMMENT=6317468284;
@@ -112,11 +117,49 @@ export function boundedQwenIssueCriteria(record,issue){
   return criteria;
 }
 
+async function prepareAdoptedReview({state, actionId, fetcher, dispatch}) {
+  const action=activeAction(state);
+  if (state.phase!=='reviewing'||action?.id!==actionId||action.role!=='reviewer'||
+      action.sha!==state.pr.head_sha||state.ci?.status!=='pass'||
+      action.evidence_generation!==evidenceGenerationFor({
+        head_sha:state.pr.head_sha,ci_digest:state.ci.digest,
+      })||dispatch?.policySha!==state.adoption.policy_sha||
+      dispatch?.actor!=='github-actions[bot]'||dispatch.attempt!==1||!dispatch.ticket||
+      action.adopted_dispatch_sha256!==createHash('sha256').update(dispatch.ticket).digest('hex')||
+      !['dispatching','dispatched','ambiguous'].includes(action.status)||
+      (action.run!=null&&action.run.id!==dispatch.runId)) {
+    fail('adopted PR has no matching CI-bound Reviewer dispatch');
+  }
+  const checkPull=async()=>assertAdoptedPull(await fetcher('pulls/'+state.pr.number),state);
+  const pr=await checkPull();
+  const head=await fetcher('commits/'+state.pr.head_sha);
+  const treeSha=head?.commit?.tree?.sha;
+  if(head.sha!==state.pr.head_sha||!HEX40.test(treeSha??''))fail('missing exact head tree');
+  const tree=await fetcher('git/trees/'+treeSha+'?recursive=1');
+  const files=await fetcher('pulls/'+pr.number+'/files?per_page=100');
+  if(tree.sha!==treeSha||tree.truncated!==false||files.length!==pr.changed_files)
+    fail('incomplete adopted PR diff');
+  const expected_files=expectedReviewFiles(files,tree);
+  const issue_criteria=boundedQwenIssueCriteria(await fetcher('issues/'+state.issue),state.issue);
+  const base_files=await boundedQwenReviewBaseFiles({
+    files,baseSha:state.pr.base_sha,fetcher,
+  });
+  await checkPull();
+  return assertQwenReviewerAdmission({
+    schema_version:1,kind:ADOPTED_REVIEW_KIND,status:'await_native_reviewer',
+    repository:'BestNathan/nession',issue:state.issue,role:'reviewer',agent_id:action.agent_id,
+    task:'review',review_action_id:action.id,pr_number:pr.number,target_sha:state.pr.head_sha,
+    base_sha_at_publication:state.pr.base_sha,adoption_operation_id:state.adoption.operation_id,
+    expected_files,base_files,issue_criteria,
+    issue_criteria_sha256:createHash('sha256').update(JSON.stringify({issue:state.issue,criteria:issue_criteria})).digest('hex'),
+  });
+}
+
 // The generic Qwen path reads the same orphan Store and the real Publisher PR
 // independently. No Issue text, model output, or workflow input may select a
 // different PR/SHA after the signed Outbox Reviewer action is committed.
 export async function prepareQwenReviewAdmission({
-  storeRoot,issue,actionId,reviewerAgentId='review-qwen-01',fetcher,
+  storeRoot,issue,actionId,reviewerAgentId='review-qwen-01',fetcher,dispatch=null,
 }){
   if(!Number.isSafeInteger(issue)||issue<1||
       !/^[a-f0-9]{64}$/.test(actionId??'')||
@@ -124,6 +167,7 @@ export async function prepareQwenReviewAdmission({
       typeof storeRoot!=='string'||!storeRoot)
     fail('invalid Qwen Reviewer source request');
   const {state}=readIssueWorkflowState(storeRoot,issue);
+  if(state?.adoption) return prepareAdoptedReview({state,actionId,fetcher,dispatch});
   const isV2=state?.schema_version===2;
   const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
   const validPhase=isV2?state?.phase==='reviewing':state?.phase==='review';
@@ -192,7 +236,11 @@ async function main(){
   const fetcher=githubFetcher(process.env.GH_TOKEN||process.env.GITHUB_TOKEN);
   const admission=issue
     ?await prepareQwenReviewAdmission({storeRoot,issue:Number(issue),
-       actionId:action,reviewerAgentId:reviewer,fetcher})
+       actionId:action,reviewerAgentId:reviewer,fetcher,dispatch:{
+         actor:process.env.GITHUB_ACTOR,runId:Number(process.env.GITHUB_RUN_ID),
+         policySha:process.env.GITHUB_SHA,ticket:process.env.REVIEW_DISPATCH_TICKET,
+         attempt:Number(process.env.GITHUB_RUN_ATTEMPT),
+       }})
     :await prepareReviewAdmission({reviewerAgentId:reviewer,storeRoot,fetcher});
   fs.writeFileSync(out,JSON.stringify(admission,null,2)+'\n',{flag:'wx',mode:0o600});
   console.log('Reviewer admission prepared for '+admission.agent_id+' at '+admission.target_sha);

@@ -109,6 +109,13 @@ export function projectReconcileDiagnostic({ summary, state }) {
       diagnostic.blocked_reason = state.blocker == null ? null :
         token(state.blocker.reason, 'blocked reason');
       diagnostic.migration = safeMigration(state.migration);
+      if (state.adoption != null) {
+        diagnostic.adoption = {
+          pr_number: state.pr.number, head_sha: state.pr.head_sha, base_sha: state.pr.base_sha,
+          operation_id: state.adoption.operation_id,
+          github_review_id: state.github_review?.id ?? null,
+        };
+      }
       diagnostic.counts = {
         pending_actions: state.outbox.filter((action) =>
           !['retired', 'failed', 'cancelled', 'yielded', 'committed']

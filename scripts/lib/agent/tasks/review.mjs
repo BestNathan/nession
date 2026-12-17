@@ -39,7 +39,7 @@ export function reviewModelView(admission,identity){
     target_sha: admission.target_sha,
     base_sha_at_publication: admission.base_sha_at_publication,
   };
-  if(admission.kind==='authenticated_qwen_reviewer_admission_only')
+  if(Array.isArray(admission.expected_files))
     return Object.freeze({...common,expected_files:admission.expected_files,
       // Source/Issue-bound canonical SC text (untrusted task data, no authority).
       issue_criteria:admission.issue_criteria,
@@ -54,7 +54,7 @@ export function reviewModelView(admission,identity){
 export function renderReviewPrompt(admission,identity){
   const view=reviewModelView(admission,identity);
   return renderAgentPrompt({
-    id:'review',version:admission.kind==='authenticated_qwen_reviewer_admission_only'
+    id:'review',version:Array.isArray(admission.expected_files)
       ?'v3':'v2',
     context:{contextJson:JSON.stringify(view,null,2)},
   });
@@ -67,7 +67,7 @@ export function reviewModelResult(admission,raw,identity){
   const view=reviewModelView(admission,identity);
   const parsed=parseModelJson(raw,'Reviewer Agent');
   const {outcome,summary,findings}=validateReviewDetails(parsed);
-  if(admission.kind==='authenticated_qwen_reviewer_admission_only'&&
+  if(Array.isArray(admission.expected_files)&&
      findings.some(f=>!admission.expected_files.some(file=>file.path===f.path)))
     fail('finding is outside the authenticated Qwen PR diff');
   return Object.freeze({

@@ -30,6 +30,7 @@ import {
 import {
   createAuthorizedStart, createProductionApplyComposition, createRemoteStorePort,
 } from './lib/agent/workflow/apply.mjs';
+import { AdoptionRejected, adoptOrdinaryPull, assertAdoptedPull, observeIndependentReview } from './lib/agent/workflow/adoption.mjs';
 import { createProductionEffects } from './lib/agent/workflow/production-effects.mjs';
 import { deriveDispatchKey } from './lib/agent/orchestration/controller-dispatch.mjs';
 
@@ -117,6 +118,10 @@ async function collectCi({ fetchGitHub, state, now }) {
     fetchGitHub, repository: REPO, obligation,
     head_sha: state.thread.head_sha, base_sha: state.pr.base_sha,
     observed_at: now(),
+    pull: state.adoption == null ? null : {
+      number: state.pr.number, base_sha: state.pr.base_sha,
+      repository_id: state.adoption.repository_id,
+    },
   });
   return { verified: true, ...ci };
 }
@@ -153,6 +158,55 @@ function requireApplyActivation(hint) {
     fail('--apply refused: Issue #' + hint + ' is not in AGENT_RECONCILE_V2_ALLOWED_ISSUES');
   }
   return { enabled: true, apply: true, explicitSelection: true };
+}
+
+async function runGatedAdoption({ argv, hint, now }) {
+  requireApplyActivation(hint);
+  if (process.env.AGENT_RECONCILE_V2_ADOPT_ENABLED !== 'true' ||
+      process.env.GITHUB_REPOSITORY !== REPO || process.env.GITHUB_REF !== 'refs/heads/main' ||
+      process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch') fail('adoption is not activated');
+  const store = createRemoteStorePort({ remote: process.env.AGENT_STORE_CONTROLLER_REMOTE });
+  try {
+    const result = await adoptOrdinaryPull({
+      fetchGitHub: githubFetcher(process.env.GH_TOKEN, { repository: REPO }),
+      store, registry: JSON.parse(fs.readFileSync('automation/agents/registry.json', 'utf8')),
+      issue: hint, pull: Number(argValue(argv, '--pull')),
+      head: argValue(argv, '--head-sha'), base: argValue(argv, '--base-sha'),
+      runId: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+      policySha: process.env.GITHUB_SHA, now: now(),
+    });
+    console.log(JSON.stringify(result, null, 2));
+  } finally {
+    await store.close();
+  }
+}
+
+async function observeCi({ observation, fetchGitHub, state, now }) {
+  if (state.adoption != null) {
+    if (observation.pr?.state !== 'open' || observation.pr.head_sha !== state.pr.head_sha ||
+        observation.pr.base_sha !== state.pr.base_sha) return { ...observation, ci: null };
+
+    const main = await fetchGitHub('branches/main');
+    if (main?.protected !== true || main.commit?.sha !== state.adoption.policy_sha) {
+      return { ...observation, adoption_invalid: true, ci: null };
+    }
+    try {
+      assertAdoptedPull(await fetchGitHub('pulls/' + state.pr.number), state);
+    } catch (error) {
+      if (!(error instanceof AdoptionRejected)) throw error;
+      return { ...observation, adoption_invalid: true, ci: null };
+    }
+  }
+  const ci = await collectCi({ fetchGitHub, state, now });
+  const result = { ...observation, ci };
+  if (state.adoption != null && state.phase === 'evaluating' &&
+      observation.pr?.state === 'open' && ci?.status === 'pass' &&
+      ci.digest === state.ci?.digest && state.review?.outcome === 'approved') {
+    result.github_review = await observeIndependentReview({
+      fetchGitHub, state, approvedId: Number(process.env.AGENT_ADOPTION_REVIEWER_ID),
+    });
+  }
+  return result;
 }
 
 async function runGatedStart({ hint, baseSha, now }) {
@@ -237,8 +291,7 @@ async function runGatedApply({ hint, wake, maxRepairRounds, now }) {
     const observer = {
       async observe({ issue, state, wake: activeWake }) {
         const observation = await factObserver.observe({ issue, state, wake: activeWake });
-        observation.ci = await collectCi({ fetchGitHub, state, now });
-        return observation;
+        return observeCi({ observation, fetchGitHub, state, now });
       },
       async legacyPr({ issue, state }) {
         return factObserver.legacyPr({ issue, state });
@@ -277,12 +330,13 @@ async function runGatedApply({ hint, wake, maxRepairRounds, now }) {
 }
 
 async function realMain(argv) {
+  const adoptMode = argv.includes('--adopt');
   const startMode = argv.includes('--start');
   const applyMode = argv.includes('--apply');
   const planMode = argv.includes('--plan');
-  const modes = [startMode, applyMode, planMode].filter(Boolean).length;
+  const modes = [adoptMode, startMode, applyMode, planMode].filter(Boolean).length;
   if (modes !== 1) {
-    fail('usage: --plan|--apply|--start [--issue N] [--cursor N] [--max-issues N] [--wake-source SOURCE]');
+    fail('usage: --plan|--apply|--start|--adopt [--issue N] [--cursor N] [--max-issues N] [--wake-source SOURCE]');
   }
   const hintValue = argValue(argv, '--issue');
   const hint = hintValue == null ? null : Number(hintValue);
@@ -291,6 +345,7 @@ async function realMain(argv) {
   const reason = argValue(argv, '--reason') ?? (applyMode ? 'authorized_apply' : 'operator_plan');
   const wake = normalizeReconcileWake({ source, reason, correlation_id: null });
   const now = () => Date.now();
+  if (adoptMode) return runGatedAdoption({ argv, hint, now });
   if (startMode) {
     const baseSha = argValue(argv, '--base-sha');
     await runGatedStart({ hint, baseSha, now });
@@ -350,8 +405,7 @@ async function realMain(argv) {
         const observation = await factObserver.observe({
           issue, state, wake: activeWake,
         });
-        observation.ci = await collectCi({ fetchGitHub, state, now });
-        return observation;
+        return observeCi({ observation, fetchGitHub, state, now });
       },
       async legacyPr({ issue, state }) {
         return factObserver.legacyPr({ issue, state });
