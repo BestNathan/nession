@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "kind": "authenticated_agent_task_result",
+  "issue": 5481,
+  "action_id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c",
+  "result": {
+    "kind": "developer",
+    "issue": 5481,
+    "run_id": 50067859263,
+    "run_attempt": 1,
+    "target_sha": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+    "outcome": "implementation_ready",
+    "task_id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c"
+  },
+  "source": {
+    "repository": "BestNathan/nession",
+    "path": ".github/workflows/agent-develop.yml",
+    "name": "Agent / Development",
+    "run_id": 50067859263,
+    "attempt": 1,
+    "event": "workflow_dispatch",
+    "ref": "refs/heads/main",
+    "issue": 5481,
+    "task_id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c",
+    "agent_id": "dev-qwen-01",
+    "input_sha": "36784e7427f23eac78c178cec550d3212afdeae5",
+    "output_sha": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+    "verified": true
+  },
+  "artifact": {
+    "id": 17124420526,
+    "digest": "sha256:cc0c39787ca2edb7a46587c5bf6c8550cf270c12f1abe717c6df00b272038b2e",
+    "json_sha256": "532d5ba37cdbf810d317866d92dac5935878c3e2e78c5c3ad8629b6324477d64",
+    "source_run_id": 50067859263,
+    "source_run_attempt": 1
+  },
+  "acceptance_result": null,
+  "implementing_pr": {
+    "repository": "BestNathan/nession",
+    "number": 5483,
+    "head_sha_at_attestation": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+    "relation": "trusted_pr_head_at_result_attestation"
+  }
+}
