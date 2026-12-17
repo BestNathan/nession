@@ -3,7 +3,9 @@ import path from 'node:path';
 
 export const CASE_SCHEMA_VERSION = 1;
 export const CASE_STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy manifest read
-export const CASE_RUNTIMES = new Set(['full-stack-local']);
+export const REMOTE_STAGING_PROFILE = 'remote-staging';
+export const STAGING_MCP_CATALOG_ASSERTION = 'mcp-catalog';
+export const CASE_RUNTIMES = new Set(['full-stack-local', REMOTE_STAGING_PROFILE]);
 // The OS whose native capability the Case observes. A macOS-only Case must
 // never be executed on the Linux runner (it would report Pending at best);
 // the trusted selector routes each platform to its own job. Defaults to linux
@@ -136,6 +138,15 @@ function readCaseHostMetadata(caseDir) {
   return String(raw.host ?? '').trim().toLowerCase();
 }
 
+// Remote Case input is a declarative assertion. The protected executor owns
+// the route, credentials and protocol implementation.
+export function validateRemoteStagingAssertion(raw) {
+  if (!raw || Object.keys(raw).length !== 1 || raw.operation !== STAGING_MCP_CATALOG_ASSERTION) {
+    throw new Error('unsupported remote Staging assertion');
+  }
+  return raw.operation;
+}
+
 export function validateCaseManifest(raw, caseDir) {
   const allowed = new Set([
     'schema_version',
@@ -211,6 +222,19 @@ export function validateCaseManifest(raw, caseDir) {
     }
     return { type, entry };
   });
+
+  if (runtime === REMOTE_STAGING_PROFILE) {
+    if (stage !== 'post-merge' || platform !== 'linux' || runner !== 'standard' ||
+        isolation !== 'isolated' || verifiers.length !== 1 ||
+        verifiers[0].type !== 'protocol' || verifiers[0].entry !== 'assertion.json') {
+      throw new Error('remote Staging Case requires one isolated post-merge protocol assertion');
+    }
+    if (caseDir) {
+      const assertion = path.join(caseDir, verifiers[0].entry);
+      if (fs.statSync(assertion).size > 1024) throw new Error('remote Staging assertion is too large');
+      validateRemoteStagingAssertion(JSON.parse(fs.readFileSync(assertion, 'utf8')));
+    }
+  }
 
   if (caseDir) {
     const criterionDir = path.basename(caseDir);
