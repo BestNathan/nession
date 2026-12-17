@@ -439,3 +439,9 @@ authorization or self-approval is inferred from this document or from fixtures.
 * Cursor SDK TypeScript: https://cursor.com/docs/sdk/typescript (local Jsonl store and `Agent.resume`; configuration must be supplied again on resume).
 * Claude Code CLI reference: https://docs.anthropic.com/en/docs/claude-code/cli-usage (specified-session `--resume`).
 * [#1690](https://github.com/BestNathan/nession/issues/1690) retains deferred security-hardening requirements, without their Pending status being rewritten as Pass.
+
+### 11.5 Disposable SC-06 Canary Probe
+
+Parent [#4482](https://github.com/BestNathan/nession/issues/4482), base SHA
+`36784e7427f23eac78c178cec550d3212afdeae5`. This subsection is a disposable
+SC-06 canary probe and must not be merged.
