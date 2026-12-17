@@ -13,6 +13,8 @@ import {
   verifyIssueStorageClaim, verifyIssueWorkloadCredential, verifyIssueWorkloadStorage,
 } from './issue-environment-contract.mjs';
 import { issueEnvironmentFeedback, readIssueEnvironmentFeedback, readIssueEnvironmentReallocation } from './issue-environment-feedback.mjs';
+import { environmentOverlayPaths } from './deployment-identity-policy.mjs';
+import { planAttestedStagingCase } from './issue-environment-demand-source.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { selectFreshDeploymentBinding } from './deployment-binding-lookup.mjs';
 import {
@@ -496,4 +498,78 @@ test('admission CLI exit policy accepts only pass and not_required', () => {
   assert.equal(admissionExitCode({}), 1);
   assert.equal(admissionExitCode(null), 1);
   assert.equal(admissionExitCode(undefined), 1);
+});
+
+
+test('protected Staging Case demand reuses an attested descendant and refuses stale or competing work', async () => {
+  const source = 'b'.repeat(40);
+  const implementingSha = 'c'.repeat(40);
+  const built = buildIdentity(source, '96', '14');
+  const receipt = proofFixture(source).receipt;
+  receipt.environment_id = 'staging';
+  receipt.namespace = 'nession';
+  delete receipt.issue_deployment;
+  delete receipt.remote_observation;
+  const stagingRoles = ['agent', 'server', 'ui', 'mcp'];
+  receipt.role_contract = {schema_version: 1, roles: stagingRoles, overlays: environmentOverlayPaths('staging')};
+  receipt.images = stagingRoles.map(role => ({...receipt.images[0], role, tag: snapshotTag(role, built)}));
+  receipt.workloads = stagingRoles.map(role => ({...receipt.workloads[0], role,
+    name: 'nession-' + role + '-staging', namespace: 'nession', uid: 'fixture-' + role,
+    image: registry + ':' + snapshotTag(role, built) + '@' + pinned}));
+  const issue = {number: 42, state: 'open', labels: ['requirement'], body: [
+    '## Success Criteria', '- [ ] SC-06 Read Staging catalog', '', '## Acceptance Plan', '```yaml', 'acceptance:',
+    '  SC-06:', '    when: deployed', '    environment: staging', '    method: case', '```', '',
+    '## Acceptance Report', '| Criterion | Result | Evidence |', '|---|---|---|', '| SC-06 | Pending | - |',
+  ].join('\n')};
+  const {buildAcceptanceContext} = await import('./acceptance-executor.mjs');
+  const context = buildAcceptanceContext(issue, 'post-merge', {targetRef: source, runId, method: 'case',
+    deploymentBinding: {environment_id: 'staging', attested: true}});
+  const binding = {issue: issue.number, criterion: 'SC-06', target_sha: source,
+    case_tree_sha: 'a'.repeat(40), contract_sha256: context.contract_sha256};
+  const site = {id: 'fixture', environment: 'staging', service: 'mcp', enabled: true, visibility: 'public',
+    fqdn: 'fixture.example.invalid', route: {path: '/mcp', pathType: 'Exact'},
+    gitops: {kustomization: 'kustomization.yaml', path: 'ingress.yaml', ingress: 'fixture'},
+    backend: {service: 'mcp', port: 3000}};
+  const ingress = [
+    'kind: Ingress', 'metadata:', '  name: fixture', 'spec:', '  rules:',
+    '    - host: fixture.example.invalid', '      http:', '        paths:',
+    ...['/mcp', '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server']
+      .flatMap(path => ['          - path: ' + path, '            pathType: Exact',
+        '            backend:', '              service:', '                name: mcp',
+        '                port:', '                  number: 3000']),
+  ].join('\n');
+  const readback = {
+    'git/ref/heads/gitops': {object: {sha: gitopsRevision}},
+    'branches/main': {name: 'main', protected: true, commit: {sha: source}},
+    ['commits/' + implementingSha + '/pulls?per_page=100']: [{merge_commit_sha: implementingSha,
+      body: 'Refs #42', merged_at: '2026-12-08', base: {ref: 'main', repo: {full_name: repository}},
+      head: {repo: {full_name: repository}}}],
+    ['compare/' + implementingSha + '...' + source]: {
+      status: 'ahead', ahead_by: 1, behind_by: 0,
+      base_commit: {sha: implementingSha}, merge_base_commit: {sha: implementingSha}},
+    'actions/workflows/deploy-identity.yml/runs?branch=main&event=workflow_dispatch&status=in_progress&per_page=100':
+      {total_count: 1, workflow_runs: [{id: runId, display_title: 'Deploy / Identity (staging)'}]},
+  };
+  const verify = (changes = {}) => planAttestedStagingCase({issue, binding, implementingSha,
+    attestation: receipt, start: {run_id: runId, run_attempt: attempt},
+    routeRegistry: {sites: [site], publicAllowlist: [site.id]},
+    readGitOps: (_revision, file) => file === 'ingress.yaml' ? ingress : 'resources:\n  - ingress.yaml\n',
+    get: async path => {
+      const key = path.replace('/repos/' + repository + '/', '');
+      assert.ok(readback[key], 'unknown fixture read ' + key);
+      return changes[key] ?? readback[key];
+    },
+  });
+  const plan = await verify();
+  assert.equal(plan.kind, 'case');
+  assert.equal(plan.implementing_sha, implementingSha);
+  assert.equal(plan.target_sha, source);
+  assert.equal(plan.case_tree_sha, binding.case_tree_sha);
+  assert.match(plan.key, /^case:[a-f0-9]{64}$/);
+  await assert.rejects(verify({'git/ref/heads/gitops': {object: {sha: gitopsHead}}}),
+    /deployment is stale/);
+  await assert.rejects(verify({
+    'actions/workflows/deploy-identity.yml/runs?branch=main&event=workflow_dispatch&status=in_progress&per_page=100':
+      {total_count: 2, workflow_runs: [{id: runId}, {id: runId + 1, display_title: 'Deploy / Identity (staging)'}]},
+  }), /in-flight inventory is unknown/);
 });
