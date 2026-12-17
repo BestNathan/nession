@@ -1,0 +1,5 @@
+abi <abi/4.0>,
+
+profile nession-ci-chrome /opt/nession-ci/chrome-151.0.7922.34/chrome flags=(unconfined) {
+  userns,
+}
