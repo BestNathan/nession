@@ -1247,4 +1247,253 @@ mod tests {
 
         let _ = host.tmux.kill_session(&sess_name).await;
     }
+
+    /// Real native AGY lifecycle test (#5416 SC-05).
+    ///
+    /// Runs against an actual installed `agy` binary (`NESSION_TEST_AGY_BIN`) in
+    /// an isolated disposable `HOME` and private tmux socket (no personal OAuth
+    /// credentials). Proves:
+    /// 1. Manually launched `agy` is observed via real OS process identity.
+    /// 2. Surviving process is re-discovered with identical opaque `runtime_ref`
+    ///    after `AgyProvider` / `AgySessionHost` recreation.
+    /// 3. Process replacement produces a new `runtime_ref` (fencing).
+    /// 4. Native `Enter(new)` (default TUI mode) launches an owned tmux window.
+    /// 5. Exact `Enter(resume)` with missing conversation fails closed without
+    ///    creating a new conversation.
+    /// 6. Safe `Exit` closes only the owned TUI window and preserves the shell.
+    #[tokio::test]
+    #[ignore = "requires real installed agy binary (invoked by SC-05 native Case)"]
+    async fn native_agy_manual_discovery_enter_resume_refusal_and_exit() {
+        use nession_coding_agent::{
+            ConversationRef, Discovery, EnterMode, EnterOutcome, ExitOutcome, GuardedRuntime,
+            ProcessPresence,
+        };
+        use std::time::Duration;
+
+        let agy_bin = PathBuf::from(
+            std::env::var("NESSION_TEST_AGY_BIN").expect("NESSION_TEST_AGY_BIN must be set"),
+        );
+        assert!(agy_bin.is_file(), "NESSION_TEST_AGY_BIN must exist");
+        let bin_dir = agy_bin
+            .parent()
+            .expect("agy binary parent dir")
+            .to_path_buf();
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_dir = dir.path().join("work");
+        let home_dir = dir.path().join("home");
+        std::fs::create_dir_all(&work_dir).expect("mkdir work");
+        std::fs::create_dir_all(&home_dir).expect("mkdir home");
+
+        let (host1, key_path) = make_host(dir.path());
+        let tmux = Arc::clone(&host1.tmux);
+        let agy_ext = Arc::clone(&host1.agy_extension);
+        let host1 = Arc::new(host1);
+        let provider1 = AgyProvider::new(host1.clone());
+
+        let sess_name = format!(
+            "agy-native-sc05-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        let path_val = format!(
+            "{}:{}",
+            bin_dir.to_string_lossy(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
+        );
+        tmux.create_session(
+            &sess_name,
+            100,
+            30,
+            &work_dir.to_string_lossy(),
+            &[
+                ("HOME".to_string(), home_dir.to_string_lossy().to_string()),
+                ("PATH".to_string(), path_val),
+            ],
+        )
+        .await
+        .expect("create isolated tmux session");
+
+        let session_ref = SessionRef {
+            agent_id: "agent-1".to_string(),
+            session: sess_name.clone(),
+        };
+
+        // 1. Manually launch real `agy` in a dedicated window of the Session.
+        let manual_win = tmux
+            .tmux_dep()
+            .ops()
+            .new_window(&NewWindow {
+                session_name: sess_name.clone(),
+                name: "manual-agy".to_string(),
+                working_dir: work_dir.to_string_lossy().to_string(),
+                env: Vec::new(),
+                command: vec![agy_bin.to_string_lossy().to_string()],
+            })
+            .await
+            .expect("launch manual agy window");
+
+        let mut manual_ref = None;
+        for _ in 0..40 {
+            if let Ok(Discovery::Present { observation }) = provider1.status(&session_ref).await {
+                if observation.process == ProcessPresence::Running {
+                    manual_ref = Some(observation.runtime_ref);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let manual_ref = manual_ref.expect("manual real agy process must be discovered");
+        println!(
+            "native-process manual-discovered runtime_ref={}",
+            manual_ref.runtime_instance_id
+        );
+
+        // 2. Service recreation: fresh AgySessionHost + AgyProvider re-discovers identical runtime_ref.
+        let key2 = load_or_create_scope_key(&key_path).expect("reload scope key");
+        let host2 = Arc::new(AgySessionHost::new(
+            Arc::clone(&tmux),
+            Arc::clone(&agy_ext),
+            Some(key2),
+        ));
+        let provider2 = AgyProvider::new(host2.clone());
+        match provider2
+            .status(&session_ref)
+            .await
+            .expect("status after recreation")
+        {
+            Discovery::Present { observation } => {
+                assert_eq!(
+                    observation.runtime_ref, manual_ref,
+                    "surviving manual agy must keep identical opaque runtime_ref across service recreation"
+                );
+            }
+            other => panic!("expected Present after recreation, got {other:?}"),
+        }
+
+        // 3. Replacement fence: close manual window and launch a fresh manual `agy` -> new runtime_ref.
+        tmux.tmux_dep()
+            .ops()
+            .kill_window(&manual_win.window_id)
+            .await
+            .expect("kill first manual window");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            provider2.status(&session_ref).await.expect("status absent"),
+            Discovery::Absent
+        );
+
+        let manual_win2 = tmux
+            .tmux_dep()
+            .ops()
+            .new_window(&NewWindow {
+                session_name: sess_name.clone(),
+                name: "manual-agy-2".to_string(),
+                working_dir: work_dir.to_string_lossy().to_string(),
+                env: Vec::new(),
+                command: vec![agy_bin.to_string_lossy().to_string()],
+            })
+            .await
+            .expect("launch second manual agy window");
+        let mut replaced_ref = None;
+        for _ in 0..40 {
+            if let Ok(Discovery::Present { observation }) = provider2.status(&session_ref).await {
+                if observation.process == ProcessPresence::Running {
+                    replaced_ref = Some(observation.runtime_ref);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let replaced_ref = replaced_ref.expect("replacement agy must be discovered");
+        assert_ne!(
+            replaced_ref, manual_ref,
+            "replaced agy process must produce a distinct runtime_ref"
+        );
+        println!(
+            "native-process replacement-fenced runtime_ref={}",
+            replaced_ref.runtime_instance_id
+        );
+        tmux.tmux_dep()
+            .ops()
+            .kill_window(&manual_win2.window_id)
+            .await
+            .expect("kill second manual window");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        // 4. Exact authorized Resume refusal: missing conversation fails closed without creating one.
+        let scope = host2
+            .resolve(
+                "agent-1",
+                AGY_PROVIDER_ID,
+                HistorySelector::Session(&session_ref),
+            )
+            .await
+            .expect("resolve session scope");
+        let instance_id = host2
+            .discover(&session_ref)
+            .await
+            .expect("discover")
+            .session_instance_id;
+        let resume_err = provider2
+            .enter(&EnterTarget {
+                session: session_ref.clone(),
+                expected_session_instance_id: instance_id.clone(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::Resume {
+                    conversation_ref: ConversationRef {
+                        scope,
+                        provider_conversation_id: "00000000-0000-0000-0000-000000000000"
+                            .to_string(),
+                    },
+                },
+            })
+            .await
+            .expect_err("nonexistent resume must fail closed");
+        assert_eq!(resume_err, Refusal::NotFound);
+        assert_eq!(
+            provider2
+                .status(&session_ref)
+                .await
+                .expect("still absent after refused resume"),
+            Discovery::Absent
+        );
+
+        // 5. Native Enter(New) in default TUI mode + safe Exit preserving original shell.
+        let entered = provider2
+            .enter(&EnterTarget {
+                session: session_ref.clone(),
+                expected_session_instance_id: instance_id,
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::New,
+            })
+            .await
+            .expect("native Enter(New)");
+        let entered_ref = match entered {
+            EnterOutcome::Entered { runtime_ref, .. } => *runtime_ref,
+            other => panic!("expected Entered, got {other:?}"),
+        };
+        println!(
+            "native-process entered-tui runtime_ref={}",
+            entered_ref.runtime_instance_id
+        );
+
+        let exit_out = provider2
+            .exit(&GuardedRuntime {
+                runtime_ref: entered_ref,
+                expected_conversation_ref: None,
+            })
+            .await
+            .expect("safe Exit");
+        assert_eq!(exit_out, ExitOutcome::Exited);
+
+        // Original Session shell is still alive after Exit!
+        let panes_after = tmux.list_panes().await.expect("list panes after exit");
+        assert!(
+            panes_after.iter().any(|p| p.session_name == sess_name),
+            "original Session shell must survive safe Exit"
+        );
+        let _ = tmux.kill_session(&sess_name).await;
+    }
 }
