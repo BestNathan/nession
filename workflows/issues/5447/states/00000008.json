@@ -1,0 +1,131 @@
+{
+  "schema_version": 2,
+  "issue": 5447,
+  "version": 8,
+  "phase": "ci_checking",
+  "substate": "ci_pending",
+  "thread": {
+    "id": "62ff11eff98e4a32d64696baecd69636b5b0e3b6ad0e2ab961f0b1d58199229a",
+    "attempt": 1,
+    "base_sha": "01dfc3b1432a4fead92167e598d03508840f826a",
+    "head_sha": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+    "merged_sha": null,
+    "fencing_generation": 1,
+    "checkpoint": {
+      "version": 1,
+      "commit_sha": "e5da53345812d79f0faadcb5368d10a3b882e9c0",
+      "ciphertext_sha256": "f283e9d1af3ffe7b6b715a85dd38317f0e1f255f613309acd65cd7dea94f50f8",
+      "native_session_id": null
+    }
+  },
+  "assignments": {
+    "developer": "dev-qwen-01",
+    "reviewer": "review-qwen-01",
+    "acceptor": "accept-qwen-01"
+  },
+  "pr": {
+    "number": 5463,
+    "head_sha": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+    "base_sha": "b27ef21d852ae5de94dabd2d9f66f0792bf5c1aa",
+    "state": "open",
+    "merged_sha": null
+  },
+  "ci": null,
+  "review": null,
+  "feedback": null,
+  "budgets": {
+    "infrastructure_retries": 0,
+    "model_retries": 0,
+    "repair_rounds": 0
+  },
+  "transitions": [
+    {
+      "key": "27623d2e7b0b53bca610fad5d5ec9a7b6ede62c47d2d169ffdf737e38817ebea",
+      "kind": "developer",
+      "outcome": "implementation_ready",
+      "action_id": "159991d5d26465d4bfd7463275563fa31ac6d68e8a3f4aa0df62ac1676cd0932",
+      "run_id": 50009263385,
+      "attempt": 1,
+      "target_sha": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+      "evidence_generation": null,
+      "recorded_version": 4
+    },
+    {
+      "key": "944401a9474995d4f49b6fbfcf9f4c36ee2aba7d178624a596f3bf6dc07b7b34",
+      "kind": "publisher",
+      "outcome": "published",
+      "action_id": "ab2a5f4b36635b8c4cbda8bf7cceea6440a4c1fccf916569ebf34ea1a9f08fc4",
+      "run_id": 50019798678,
+      "attempt": 1,
+      "target_sha": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+      "evidence_generation": null,
+      "recorded_version": 8
+    }
+  ],
+  "outbox": [
+    {
+      "id": "159991d5d26465d4bfd7463275563fa31ac6d68e8a3f4aa0df62ac1676cd0932",
+      "role": "developer",
+      "action": "implement",
+      "sha": "01dfc3b1432a4fead92167e598d03508840f826a",
+      "evidence_generation": null,
+      "agent_id": "dev-qwen-01",
+      "feedback_sha256": null,
+      "resume": false,
+      "status": "committed",
+      "attempts": 1,
+      "run": {
+        "id": 50009263385,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": {
+        "status": "available",
+        "dispatch_id": "159991d5d26465d4bfd7463275563fa31ac6d68e8a3f4aa0df62ac1676cd0932",
+        "source_run_id": 50009263385,
+        "source_attempt": 1,
+        "outcome": "implementation_ready",
+        "evidence_generation": null
+      },
+      "predecessor": null,
+      "created_version": 1
+    },
+    {
+      "id": "ab2a5f4b36635b8c4cbda8bf7cceea6440a4c1fccf916569ebf34ea1a9f08fc4",
+      "role": "publisher",
+      "action": "publish",
+      "sha": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+      "evidence_generation": null,
+      "agent_id": "trusted-publisher",
+      "feedback_sha256": null,
+      "resume": false,
+      "gate": null,
+      "status": "committed",
+      "attempts": 1,
+      "run": {
+        "id": 50019798678,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": {
+        "status": "available",
+        "dispatch_id": "ab2a5f4b36635b8c4cbda8bf7cceea6440a4c1fccf916569ebf34ea1a9f08fc4",
+        "source_run_id": 50019798678,
+        "source_attempt": 1,
+        "outcome": "published",
+        "evidence_generation": null
+      },
+      "predecessor": null,
+      "created_version": 4
+    }
+  ],
+  "blocker": null,
+  "cancellation": null,
+  "migration": null,
+  "start": {
+    "authority_run_id": 50008835373,
+    "authorized_at": 1797495657934
+  },
+  "wake": null,
+  "updated_at": 1797503569509
+}
