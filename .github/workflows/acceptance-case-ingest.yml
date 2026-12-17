@@ -26,7 +26,7 @@ concurrency:
 jobs:
   ingest:
     # Explicitly dispatched comment Runs have one canonical ingester.
-    # Native workflow_run remains for ordinary push/manual Case sources only.
+    # Native Case runs and authenticated Staging handoffs enter separately.
     if: >-
       github.repository == 'BestNathan/nession' &&
       (
@@ -39,7 +39,11 @@ jobs:
          github.event.client_payload.source_run_id != '') ||
         (github.event_name == 'workflow_run' &&
          (
-           (github.event.workflow_run.path == '.github/workflows/deploy-identity.yml' &&
+           (github.ref == 'refs/heads/main' &&
+            github.event.workflow_run.path == '.github/workflows/deploy-identity.yml' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.repository.full_name == github.repository &&
+            github.event.workflow_run.head_repository.full_name == github.repository &&
             github.event.workflow_run.display_title == 'Deploy / Identity (staging)' &&
             github.event.workflow_run.event == 'workflow_dispatch' &&
             github.event.workflow_run.actor.id == 26139217 &&
