@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { STAGING_MCP_CATALOG_ASSERTION } from '../../../e2e/acceptance/contract/cases.mjs';
 import { validateAttestation } from '../../deployment-identity-policy.mjs';
 import { parseYamlDocuments } from '../../gitops-storage-contract.mjs';
 import { loadRegistry } from './site-registry.mjs';
@@ -164,7 +165,7 @@ function git(args) {
 
 let phase = 'target and attestation validation';
 
-async function main(attestationFile, receiptFile) {
+async function main(attestationFile, receiptFile, caseBindingFile) {
   assert.ok(attestationFile && receiptFile, 'usage: staging-application-preflight ATTESTATION OUTPUT');
   const run = process.env.GITHUB_RUN_ID;
   const attempt = process.env.GITHUB_RUN_ATTEMPT;
@@ -188,6 +189,17 @@ async function main(attestationFile, receiptFile) {
   const workload = deployment.workloads.find(entry => entry.role === 'mcp');
   assert.ok(workload?.ready && workload.uid && workload.image_id, 'missing authenticated ready MCP workload');
   const authenticated = process.env.STAGING_MCP_AUTHENTICATED_READ === 'true';
+  const caseLocator = process.env.STAGING_MCP_CASE;
+  let caseBinding;
+  if (caseLocator) {
+    assert.ok(authenticated, 'deployed Case requires the protected authenticated job');
+    caseBinding = JSON.parse(fs.readFileSync(caseBindingFile, 'utf8'));
+    assert.match(caseBinding.case_tree_sha ?? '', SHA);
+    assert.match(caseBinding.contract_sha256 ?? '', /^[a-f0-9]{64}$/);
+    assert.equal(caseLocator, caseBinding.issue + '/' + caseBinding.criterion);
+    assert.equal(caseBinding.target_sha, deployment.source_sha);
+    assert.equal(caseBinding.operation, STAGING_MCP_CATALOG_ASSERTION);
+  }
   if (authenticated) {
     assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
     assert.equal(process.env.GITHUB_ACTOR_ID, '26139217');
@@ -212,6 +224,7 @@ async function main(attestationFile, receiptFile) {
     prior_attestation_sha256: createHash('sha256').update(bytes).digest('hex'),
     prior_mcp_workload_uid: workload.uid, prior_mcp_image_id: workload.image_id,
     checks, acceptance_verdict: null,
+    ...(caseBinding ? {case_binding: caseBinding} : {}),
   }, null, 2) + '\n', {flag: 'wx'});
 }
 
