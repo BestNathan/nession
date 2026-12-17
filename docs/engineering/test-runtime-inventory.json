@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 20,
-    "entries": 2159,
+    "entries": 2160,
     "references": 1344,
     "unresolved": 0
   },
@@ -8133,6 +8133,11 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-08/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5433/SC-01/verify.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
