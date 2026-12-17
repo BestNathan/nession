@@ -142,26 +142,59 @@ export function qwenRepairPublisherIntentPath(record){
 function confirmStore(root,record){
   const {state}=readIssueWorkflowState(root,record.issue);
   const action=state?.outbox.filter(x=>x.id===record.action_id);
-  if(state?.phase!=='repair'||state.target_sha!==record.source_sha||
-      state.assignments?.developer!=='dev-qwen-01'||
-      state.assignments?.reviewer!=='review-qwen-01'||
-      action?.length!==1||action[0].status!=='dispatched'||
-      action[0].task?.role!=='developer'||
-      action[0].task?.task!=='repair'||
-      action[0].task?.agent_id!=='dev-qwen-01'||
-      action[0].task.sha!==record.source_sha||
-      action[0].receipt?.status!=='verified'||
-      action[0].receipt.source_run_id!==record.worker_run_id||
-      action[0].receipt.dispatch_id!==record.action_id||
-      action[0].task.repair_checkpoint?.checkpoint_version!==
-        record.checkpoint_version-1)
-    fail('Repair Store no longer owns signed Action and native predecessor');
-  const latest=state.transitions.at(-1);
-  const published=state.transitions.filter(t=>t.kind==='publisher'&&
-    t.outcome==='published'&&t.target_sha===state.target_sha);
-  if(latest?.kind!=='reviewer'||latest.outcome!=='changes_requested'||
-      latest.target_sha!==record.source_sha||published.length!==1)
-    fail('Repair Store lacks latest Reviewer changes_requested for PR SHA A');
+  const isV2=state?.schema_version===2;
+  let published,origin;
+  if(isV2){
+    const cp=state.thread?.checkpoint;
+    const devTx=[...(state.transitions??[])].reverse().find(t=>
+      t.kind==='developer'&&positive(t.run_id));
+    if(!['developing','publishing'].includes(state.phase)||
+        state.thread?.head_sha!==record.source_sha||
+        state.assignments?.developer!=='dev-qwen-01'||
+        state.assignments?.reviewer!=='review-qwen-01'||
+        action?.length!==1||!['dispatched','committed'].includes(action[0].status)||
+        action[0].role!=='developer'||action[0].action!=='repair'||
+        action[0].agent_id!=='dev-qwen-01'||
+        action[0].sha!==record.source_sha||action[0].resume!==true||
+        action[0].run?.verified!==true||action[0].run?.id!==record.worker_run_id||
+        cp?.version!==record.checkpoint_version-1||!devTx)
+      fail('Repair Store no longer owns signed Action and native predecessor');
+    published=state.transitions.filter(t=>t.kind==='publisher'&&
+      t.outcome==='published'&&t.target_sha===state.thread.head_sha);
+    const hasRepairEval=state.transitions.some(t=>t.kind==='evaluation'&&
+      t.outcome==='repair'&&t.target_sha===record.source_sha);
+    if(!hasRepairEval||published.length!==1)
+      fail('Repair Store lacks latest Reviewer changes_requested for PR SHA A');
+    origin={
+      checkpoint_version:cp.version,
+      checkpoint_commit_sha:cp.commit_sha,
+      ciphertext_sha256:cp.ciphertext_sha256,
+      source_sha:state.thread.base_sha,
+      source_run_id:devTx.run_id,
+    };
+  }else{
+    if(state?.phase!=='repair'||state.target_sha!==record.source_sha||
+        state.assignments?.developer!=='dev-qwen-01'||
+        state.assignments?.reviewer!=='review-qwen-01'||
+        action?.length!==1||action[0].status!=='dispatched'||
+        action[0].task?.role!=='developer'||
+        action[0].task?.task!=='repair'||
+        action[0].task?.agent_id!=='dev-qwen-01'||
+        action[0].task.sha!==record.source_sha||
+        action[0].receipt?.status!=='verified'||
+        action[0].receipt.source_run_id!==record.worker_run_id||
+        action[0].receipt.dispatch_id!==record.action_id||
+        action[0].task.repair_checkpoint?.checkpoint_version!==
+          record.checkpoint_version-1)
+      fail('Repair Store no longer owns signed Action and native predecessor');
+    const latest=state.transitions.at(-1);
+    published=state.transitions.filter(t=>t.kind==='publisher'&&
+      t.outcome==='published'&&t.target_sha===state.target_sha);
+    if(latest?.kind!=='reviewer'||latest.outcome!=='changes_requested'||
+        latest.target_sha!==record.source_sha||published.length!==1)
+      fail('Repair Store lacks latest Reviewer changes_requested for PR SHA A');
+    origin=action[0].task.repair_checkpoint;
+  }
   // The current published SHA can belong to a later Repair Publisher.
   // Its predecessor native checkpoint is the exact signed vN origin; the
   // initial Publisher remains the sole PR branch/main identity owner.
@@ -170,7 +203,6 @@ function confirmStore(root,record){
   const precursor=current.record;
   const first=qwenCommittedPublisherIntent({storeRoot:root,issue:record.issue,
     publisherRunId:record.original_publisher_run_id});
-  const origin=action[0].task.repair_checkpoint;
   const sourceSha=current.repair?precursor.source_sha:precursor.worker_source_sha;
   if(first.branch!=='agent/'+record.issue+'/qwen-'+
       first.action_id.slice(0,16)||
