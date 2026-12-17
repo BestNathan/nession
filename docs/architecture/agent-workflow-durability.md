@@ -445,3 +445,4 @@ authorization or self-approval is inferred from this document or from fixtures.
 Parent [#4482](https://github.com/BestNathan/nession/issues/4482), base SHA
 `36784e7427f23eac78c178cec550d3212afdeae5`. This subsection is a disposable
 SC-06 canary probe and must not be merged.
+Canary-Scope: isolated-v2-reconcile-no-merge
