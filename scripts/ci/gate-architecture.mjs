@@ -1,0 +1,107 @@
+// The protected Quality planner imports this module from its own checkout.
+// Candidate routes and the exception's files are inspected as data.
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {repositoryGit} from '../../gates/lib/impact.mjs';
+
+const legacyChrome = {
+  entrypoint: '.github/workflows/ci-chrome-linux-canary.yml',
+  job: 'canary',
+  step: 'Execute the disposable sandboxed Chrome lifecycle fixture',
+  owner: 'CI / Chrome Linux Canary (#5411)',
+  issue: '#5451',
+  expires: '2027-02-01',
+  adapter: 'scripts/ci/chrome-linux-canary/run.sh',
+  files: {
+    '.github/workflows/ci-chrome-linux-canary.yml': '35bca432179ce1596b4c8c795c033416a5ed8187',
+    'scripts/ci/chrome-linux-canary/run.sh': '3fbe9f56635807e4e62a8ae5de6c6198b509e34f',
+    'scripts/ci/chrome-linux-canary/chrome.apparmor': '5630e2eb4e9bc65519e1daf85facc426ddd6a9b3',
+  },
+};
+
+const entrypointRoots = ['.github/workflows', '.github/actions', '.githooks', 'justfile'];
+const repair = 'Keep the reviewed #5411 route intact until #5451 has equivalent protected Gate evidence.';
+
+function blobId(body) {
+  return createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex');
+}
+
+function executionEntry(file) {
+  return /^\.github\/(?:workflows\/[^/]+|actions\/.+\/action)\.ya?ml$/.test(file) ||
+    file.startsWith('.githooks/') || file === 'justfile';
+}
+
+export function auditLegacyChrome(files, read, {now = new Date(), requireChrome = false} = {}) {
+  const contract = legacyChrome;
+  const problems = [];
+  const origin = `${contract.entrypoint} / ${contract.job} / ${contract.step} -> ${contract.adapter}`;
+  const report = (route, reason) => problems.push(
+    `${route}: ${reason}. Owner ${contract.owner}. Repair: ${repair}`,
+  );
+  // Historical or reduced source trees can predate #5413.
+  if (requireChrome || Object.keys(contract.files).some(file => files.has(file))) {
+    if (now.toISOString().slice(0, 10) >= contract.expires) {
+      report(origin, `${contract.issue} legacy execution contract expired on ${contract.expires}`);
+    }
+    for (const [file, expected] of Object.entries(contract.files)) {
+      const body = read(file);
+      if (!body || blobId(body) !== expected) {
+        report(origin, `reviewed execution contract changed at ${file}`);
+      }
+    }
+  }
+  for (const file of files) {
+    if (file === contract.entrypoint || !executionEntry(file)) continue;
+    if (read(file)?.includes(contract.adapter)) {
+      report(`${file} -> ${contract.adapter}`, 'legacy adapter referenced outside its reviewed entrypoint');
+    }
+  }
+  return problems;
+}
+
+function sourcePaths(root, revision) {
+  const args = revision ? ['ls-tree', '-rz', '--name-only', revision, '--'] : ['ls-files', '-z', '--'];
+  return new Set(repositoryGit(root, [...args, ...entrypointRoots, ...Object.keys(legacyChrome.files)])
+    .toString('utf8').split('\0').filter(Boolean));
+}
+
+export function hasProtectedChromeRoute(root, revision) {
+  return repositoryGit(root, ['ls-tree', revision, '--', legacyChrome.entrypoint]).length > 0;
+}
+
+export function auditGateArchitecture(root, revision, options) {
+  if (revision !== undefined && !/^[0-9a-f]{40}$/.test(revision)) {
+    throw Error('expected a full candidate commit SHA');
+  }
+  const files = sourcePaths(root, revision);
+  const read = file => {
+    if (!files.has(file)) return null;
+    if (revision) {
+      const row = repositoryGit(root, ['ls-tree', revision, '--', file]).toString('utf8');
+      if (!/^100(?:644|755) blob [a-f0-9]{40}\t/.test(row)) {
+        throw Error(`expected regular execution source at ${file}`);
+      }
+      return repositoryGit(root, ['show', `${revision}:${file}`]);
+    }
+    const absolute = path.join(root, file);
+    if (!fs.existsSync(absolute)) return null;
+    if (!fs.lstatSync(absolute).isFile()) throw Error(`expected regular execution source at ${file}`);
+    return fs.readFileSync(absolute);
+  };
+  return auditLegacyChrome(files, read, options);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const problems = auditGateArchitecture(process.cwd());
+    if (problems.length) {
+      console.error(problems.join('\n'));
+      process.exitCode = 1;
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 2;
+  }
+}

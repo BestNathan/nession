@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {comparePolicies,loadQualityPolicy,workflow} from './quality-impact.mjs';
 
+import {auditGateArchitecture,hasProtectedChromeRoute} from './gate-architecture.mjs';
 import {planOutputs} from './quality-plan-outputs.mjs';
 
 const components = {
@@ -92,6 +93,11 @@ export function compareBundles(root,baselineSha,candidateSha) {
     if (gate.mode!==next.mode) blockers.push({id:gate.id,reason:'changed-match-mode'});
     const removed=gate.inputs.filter(input=>!next.inputs.includes(input));
     if (removed.length) blockers.push({id:gate.id,reason:'removed-declared-input',removed});
+  }
+  for (const problem of auditGateArchitecture(root, candidateSha, {
+    requireChrome: hasProtectedChromeRoute(root, baselineSha),
+  })) {
+    blockers.push({id:'gate-architecture',reason:problem});
   }
   return {schemaVersion:1,baseline,candidate,blockers};
 }

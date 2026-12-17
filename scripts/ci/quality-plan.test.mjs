@@ -92,6 +92,18 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
 });
 
+test('protected architecture rejects a candidate shadow route even with a replacement checker',t=>{
+  const {plan,commit,write}=fixture(t);
+  const checker='scripts/ci/gate-architecture.mjs';
+  write(checker,'process.exit(0);');
+  commit();
+  assert.ok(plan().selectedIds.includes('gate-architecture'));
+  write('.github/actions/shadow/action.yml',
+    'runs:\n  using: composite\n  steps:\n    - run: bash scripts/ci/chrome-linux-canary/run.sh\n      shell: bash\n');
+  commit();
+  assert.throws(()=>plan(),/legacy adapter referenced outside its reviewed entrypoint/);
+});
+
 test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
   const {trusted,plan,commit,write}=fixture(t);
   const hook='gates/checks/dev-workspace-push.sh';
@@ -281,6 +293,10 @@ test('independent preflight binds component modes, output producers and obligati
   assert.equal(bundle.revision,baseline);
   assert.match(bundle.manifestDigest,/^[a-f0-9]{64}$/);
   assert.deepEqual(compareBundles(source,baseline,baseline).blockers,[]);
+  const shadow='.github/actions/shadow/action.yml';
+  write(shadow,'run: bash scripts/ci/chrome-linux-canary/run.sh\n');
+  assert.ok(compareBundles(source,baseline,commit()).blockers.some(blocker=>blocker.id==='gate-architecture'));
+  fs.unlinkSync(path.join(source,shadow));
   assert.throws(()=>inspectBundle(source,'HEAD'),/full policy commit/);
   assert.throws(()=>inspectBundle(source,bundle.tree),/must be a commit/);
 
