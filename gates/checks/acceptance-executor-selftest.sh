@@ -28,6 +28,7 @@ GATE_INPUTS=(
   'scripts/acceptance-pr-web-quality-receipt.mjs'
   'scripts/acceptance-result-contract.mjs'
   'scripts/acceptance-sources.mjs'
+  'scripts/evidence/agent-proof-policy.mjs'
   'scripts/evidence/full-failure-intake.mjs'
   'scripts/evidence/index.mjs'
   'scripts/issue-lifecycle-reconcile.mjs'
