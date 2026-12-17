@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-review",
+    "github_workflow": "Agent / Review",
+    "github_run_id": 50036547988,
+    "github_run_attempt": 1,
+    "job": "reviewer",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "50036547988-1-issue-5447-review"
+  },
+  "task": {
+    "id": "issue-5447-review",
+    "type": "review",
+    "issue": 5447,
+    "pr": 5463,
+    "target_ref": "da602d20703e4e44337ba6050c5c5f66f18e0de1",
+    "action_id": "2f885c655097fe9d1eaa6764f32f32c107ab92690dc667c95bddd8f23c9e49a3",
+    "native_session_id": "32b32d35-7423-484f-8a2e-e603b70700b9",
+    "native_resumed": false
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "review-qwen-01",
+    "role": "reviewer",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus"
+    },
+    "run_id": null,
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "review",
+      "version": "v3",
+      "sha256": "cad362212c53d734de65bbe553de159aed20524ade0a814a4d45ff8daf2d49ac"
+    }
+  },
+  "execution": {
+    "turns": 4,
+    "model_requests": null,
+    "tools": {
+      "observed": true,
+      "total": 3,
+      "unique": 2,
+      "by_name": {
+        "Grep": 2,
+        "Read": 1
+      }
+    }
+  },
+  "tokens": {
+    "input": 18,
+    "output": 1428,
+    "cache_read": 17415,
+    "cache_write": 14151,
+    "reasoning": null,
+    "total": 33012
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-17T10:57:40.355Z",
+    "finished_at": "2026-12-17T10:57:40.355Z",
+    "agent_duration_ms": null,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "review-changes-requested"
+  }
+}
