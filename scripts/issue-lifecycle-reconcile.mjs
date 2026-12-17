@@ -91,7 +91,9 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
   for (const [criterion, entry] of plan ?? []) {
     if (entry.when !== 'deployed' || entry.method !== 'case') continue;
     const blocker = deployedApplicationCaseBlocker(entry.environment);
-    if (blocker) return {action: 'pending', reason: criterion + ' ' + blocker};
+    if (blocker && !options.verifiedDeployedCriteria?.has(criterion)) {
+      return {action: 'pending', reason: criterion + ' ' + blocker};
+    }
   }
   if ([...activeReport.rows].some(([criterion, row]) =>
     invalidatedChromeRuntimeRow(issue.number, criterion, row.evidence))) {
@@ -1164,6 +1166,41 @@ async function qualifyIssueE2EClosure(repository, issue, prs, token, request) {
   }
 }
 
+async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, request, manualReopened}) {
+  const baseline = decideIssueClosure(issue, prs, {manualReopened});
+  if (baseline.action !== 'pending' ||
+      completedIssueAcceptanceDecision(issue).kind !== 'accepted') return baseline;
+  const report = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
+  const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
+  const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), report.rows);
+  const stagingCases = [...(plan ?? [])].filter(([, entry]) =>
+    entry.when === 'deployed' && entry.method === 'case' && entry.environment === 'staging');
+  if (!stagingCases.some(([criterion]) =>
+    baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker('staging'))) return baseline;
+  const verifiedDeployedCriteria = new Set();
+  for (const [criterion] of stagingCases) {
+    try {
+      const {verifyStagingMcpCaseForClosure} = await import('./acceptance-case-ingest.mjs');
+      const target = await verifyStagingMcpCaseForClosure(issue.number, criterion,
+        report.rows.get(criterion), {repository, token, request});
+      let related = false;
+      for (const pr of prs) {
+        const merge = pr.merge_commit_sha;
+        if (!pr.merged_at || pr.base?.ref !== 'main' || pr.base?.repo?.full_name !== repository ||
+            !SHA.test(merge ?? '')) continue;
+        if (merge === target) { related = true; break; }
+        const proof = await request(repoParts(repository).prefix + '/compare/' + merge + '...' + target, {token});
+        if (isMainMergeAncestorOfStaging(merge, target, proof)) { related = true; break; }
+      }
+      if (!related) return {action:'pending', reason: criterion + ' deployed Case lacks related merged main ancestry'};
+      verifiedDeployedCriteria.add(criterion);
+    } catch {
+      return {action:'pending', reason: criterion + ' deployed Case immutable proof could not be verified'};
+    }
+  }
+  return decideIssueClosure(issue, prs, {manualReopened, verifiedDeployedCriteria});
+}
+
 // Native GitHub PR closing keywords can close an Issue outside our trusted
 // reconcileIssue path. The issues:closed guard must consume the SAME merged
 // implementation+exact-HEAD Quality policy rather than checked rows alone.
@@ -1198,7 +1235,7 @@ export async function assessNativeCompletedIssueSource(repository, number, token
       : {qualified:false,reason:'toolchains SC-01 Quality: '+quality.reason};
   }
   const prs = await relatedPulls(repository, number, token, null, request);
-  const decision = decideIssueClosure({...issue,state:'open'},prs);
+  const decision = await decideAuthenticatedIssueClosure(repository, {...issue,state:'open'}, prs, {token, request});
   if (decision.action !== 'close')
     return {qualified:false,reason:'canonical Issue lifecycle: '+decision.reason};
   try {
@@ -1281,7 +1318,7 @@ async function reconcileIssue(repository, number, token, { includePr = null,
   }
   const prs = await relatedPulls(repository, number, token, includePr, request);
   const manualReopened = await humanReopened(repository, number, token, request);
-  const decision = decideIssueClosure(issue, prs, { manualReopened });
+  const decision = await decideAuthenticatedIssueClosure(repository, issue, prs, {token, request, manualReopened});
   if (decision.action !== 'close') return { ...decision, prs: prs.map(pr => pr.number) };
   try {
     await verifyQualityLifecycleClosure(issue,path=>request(path,{token}));
