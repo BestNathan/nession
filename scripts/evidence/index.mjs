@@ -26,6 +26,7 @@ export * from './reader.mjs';
 export * from './registry.mjs';
 export * from './projections.mjs';
 export * from './bindings.mjs';
+export { readPinnedCiActionBindings } from './providers/ci-actions.mjs';
 export {
   COLLECTOR_MIGRATION_LEDGER,
   LEGACY_COLLECTOR_INVENTORY,
