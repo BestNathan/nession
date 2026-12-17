@@ -407,3 +407,66 @@ test('canonical JSON hashing is key-order independent', () => {
     canonicalJson({ a: { c: [3, 4], d: 2 }, b: 1 }));
   assert.notEqual(sha256Hex(canonicalJson({ a: 1 })), sha256Hex(canonicalJson({ a: 2 })));
 });
+
+test('credential-free Staging preflight selects the active exact MCP paths only', async () => {
+  const {discoverStagingApplication} = await import('./staging-application-preflight.mjs');
+  const site = registry.sites.find(entry => entry.id === 'staging-mcp');
+  const paths = ['/mcp', '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server'];
+  const documents = {
+    [site.gitops.kustomization]: 'kind: Kustomization\nresources:\n- ingress.yaml\n',
+    [site.gitops.path]: [
+      'kind: Ingress', 'metadata:', '  name: ' + site.gitops.ingress,
+      'spec:', '  rules:', '    - host: ' + site.fqdn, '      http:', '        paths:',
+      ...paths.flatMap(path => [
+        '          - path: ' + path, '            pathType: Exact',
+        '            backend:', '              service:',
+        '                name: ' + site.backend.service, '                port:',
+        '                  number: ' + site.backend.port,
+      ]),
+    ].join('\n'),
+  };
+  const discover = (input = documents, config = registry) =>
+    discoverStagingApplication({registry: config, readGitOpsFile: file => input[file]});
+  assert.deepEqual(discover(), {site: site.id, origin: 'https://' + site.fqdn, resourcePath: '/mcp'});
+  assert.throws(() => discover({...documents, [site.gitops.kustomization]: 'kind: Kustomization\nresources:\n- deployment.yaml\n'}), /dormant/);
+  assert.throws(() => discover({...documents, [site.gitops.path]: documents[site.gitops.path]
+    .replace('pathType: Exact', 'pathType: Prefix')}));
+  assert.throws(() => discover({...documents, [site.gitops.path]: documents[site.gitops.path]
+    .replace('name: nession-mcp-staging', 'name: unexpected')}));
+  assert.throws(() => discover(documents, {...registry, publicAllowlist: ['production-mcp']}), /approved public Staging/);
+});
+
+test('public Staging probe refuses false discovery, open access, and redirect following', async () => {
+  const {probeStagingApplication} = await import('./staging-application-preflight.mjs');
+  const site = registry.sites.find(entry => entry.id === 'staging-mcp');
+  const origin = 'https://' + site.fqdn;
+  const route = {site: site.id, origin, resourcePath: '/mcp'};
+  const protectedResource = '/.well-known/oauth-protected-resource/mcp';
+  const metadata = {
+    resource: origin + '/mcp', authorization_servers: [origin],
+    bearer_methods_supported: ['header'], scopes_supported: ['nession:mcp'],
+  };
+  const responses = (overrides = {}) => async (url, options) => {
+    assert.equal(new URL(url).origin, origin);
+    assert.equal(options.redirect, 'error');
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.ok(!('authorization' in (options.headers ?? {})));
+    if (url.endsWith(protectedResource)) return Response.json({...metadata, ...overrides.metadata});
+    if (url.endsWith('/.well-known/oauth-authorization-server')) return Response.json({
+      issuer: origin, authorization_endpoint: origin + '/oauth/authorize',
+      token_endpoint: origin + '/oauth/token', code_challenge_methods_supported: ['S256'],
+      scopes_supported: ['nession:mcp'], ...overrides.issuer,
+    });
+    assert.equal(url, origin + '/mcp');
+    assert.equal(options.method, 'POST');
+    assert.equal(JSON.parse(options.body).method, 'tools/list');
+    return new Response(null, {status: overrides.status ?? 401,
+      headers: {'www-authenticate': 'Bearer resource_metadata="' + origin + protectedResource + '"'}});
+  };
+  assert.equal((await probeStagingApplication(route, responses())).unauthenticated_tools_list, 401);
+  await assert.rejects(probeStagingApplication(route, responses({metadata: {resource: 'https://other.test/mcp'}})),
+    /resource metadata binding differs/);
+  await assert.rejects(probeStagingApplication(route, responses({issuer: {code_challenge_methods_supported: ['plain']}})),
+    /authorization metadata binding differs/);
+  await assert.rejects(probeStagingApplication(route, responses({status: 200})), /unauthenticated MCP response/);
+});

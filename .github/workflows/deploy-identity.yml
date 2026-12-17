@@ -28,6 +28,10 @@ on:
         description: Exact GitOps revision emitted by the manual snapshot writer
         required: false
         type: string
+      application_preflight:
+        description: Check the public Staging MCP discovery and anonymous denial without credentials
+        type: boolean
+        default: false
       issue_number:
         description: Original Issue number for an Issue-owned deployment
         type: string
@@ -578,3 +582,39 @@ jobs:
         if: always()
         shell: bash
         run: bash scripts/ci/deploy-identity-tunnel.sh cleanup
+
+  application-preflight:
+    needs: attest
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+      inputs.environment == 'staging' && inputs.application_preflight == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: nession-deployment-attestation-staging
+          path: ${{ runner.temp }}/identity
+      - name: Check the registered public Staging route without credentials
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin gitops
+          node scripts/ci/site-registry/staging-application-preflight.mjs \
+            "$RUNNER_TEMP/identity/deployment-attestation.json" "$RUNNER_TEMP/staging-application-preflight.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staging-application-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staging-application-preflight.json
+          if-no-files-found: error
+          retention-days: 90
