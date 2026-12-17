@@ -13,7 +13,7 @@ import { extractSection, isAcceptanceIssue, parseAcceptanceReport, parsePreMerge
 import { artifactEvidence, validateArtifactEvidence } from './run-record-artifact-evidence.mjs';
 import { makeRunIndex } from './run-record-index-contract.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
-import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { deployedApplicationCaseBlocker, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
 const RESULTS = new Set(['Pass', 'Fail', 'Pending', 'Error']);
 const STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy record reads only
@@ -770,6 +770,14 @@ export async function attestManualStagingSource(record, source, {
   return { ...source, dispatch_binding: matches[0] };
 }
 
+// A rollout attestation proves identity and readiness. Current Case execution
+// profiles run an isolated local stack, which cannot observe the deployed
+// application. Keep historical record validation available for readback.
+function requireDeployedApplicationEvidence(item) {
+  const blocker = deployedApplicationCaseBlocker(item.deployment?.environment_id);
+  if (blocker) throw new Error(blocker);
+}
+
 async function attestCaseRecord(record, {
   event, repository, token, request = githubRequest, deploymentRecords = null,
 }) {
@@ -781,6 +789,7 @@ async function attestCaseRecord(record, {
   const item = candidate.deployment
     ? assertDeployedSourceRecord(candidate, source, deploymentRecords)
     : assertSourceBoundRecord(candidate, source);
+  requireDeployedApplicationEvidence(item);
   const [owner, repo] = repository.split('/');
   const commit = await request('/repos/' + owner + '/' + repo + '/git/commits/' + item.target_sha, { token });
   const tree = await request('/repos/' + owner + '/' + repo + '/git/trees/' + commit.tree.sha + '?recursive=1', { token });
@@ -1045,6 +1054,7 @@ export function verifyDeployedProof(item, deploymentRecords) {
 
 export async function applyCaseRecord(record, { repository, token, request = githubRequest, deploymentRecords = null }) {
   const item = validateCaseRecord(record);
+  requireDeployedApplicationEvidence(item);
   const [owner, name] = String(repository ?? '').split('/');
   if (!owner || !name) throw new Error('repository must be owner/name');
 
@@ -1956,22 +1966,13 @@ async function selfTest() {
     contract_sha256: deployContext.contract_sha256,
     deployment: deployBinding,
   });
-  let deployedBody = deployedIssue.body;
-  let deployedPatched = 0;
-  const deployedApi = async (apiPath, options = {}) => {
-    if (apiPath.endsWith('/issues/1799')) {
-      if (options.method === 'PATCH') { deployedBody = options.body.body; deployedPatched += 1; }
-      return { ...deployedIssue, body: deployedBody };
-    }
-    throw Error('unmocked deployed ingest source: ' + apiPath);
-  };
-  const deployedProjection = await applyCaseRecord(deployedRecord, {
-    repository: 'BestNathan/nession', token: 'offline-proof', request: deployedApi,
-    deploymentRecords: [{ path: 'runs/2026-10-25/700-1/deployment/staging-01.json', record: deployAttestation }],
-  });
-  assert.deepEqual(deployedProjection, { projected: true, changed: true });
-  assert.match(deployedBody, /- \[x\] SC-07/);
-  assert.equal(deployedPatched, 1);
+  for (const runtimeProfile of ['full-stack-local', 'claimed-remote-staging']) {
+    await assert.rejects(() => applyCaseRecord({...deployedRecord, runtime_profile: runtimeProfile}, {
+      repository: 'BestNathan/nession', token: 'offline-proof',
+      request: () => assert.fail('local or caller-claimed runtime must not access the Issue writer'),
+      deploymentRecords: [{path: 'runs/2026-10-25/700-1/deployment/staging-01.json', record: deployAttestation}],
+    }), /requires an authorized remote application runtime/);
+  }
   assert.throws(() => verifyDeployedProof(deployedRecord, null),
     /requires trusted deployment records/);
   assert.throws(() => verifyDeployedProof({
@@ -1981,6 +1982,15 @@ async function selfTest() {
     ...deployedRecord, deployment: { ...deployBinding,
       image_digests: { ...deployBinding.image_digests, agent: 'sha256:' + '9'.repeat(64) } },
   }, [{ path: 'x', record: deployAttestation }]), /agent deployed Case digest disagrees/);
+
+  assert.throws(() => verifyDeployedProof(deployedRecord,
+    [{path: 'first', record: deployAttestation}, {path: 'ambiguous', record: deployAttestation}]),
+  /missing or ambiguous/);
+  assert.throws(() => verifyDeployedProof({...deployedRecord, target_sha: 'f'.repeat(40)},
+    [{path: 'first', record: deployAttestation}]), /target SHA disagrees/);
+  assert.throws(() => verifyDeployedProof({...deployedRecord, deployment: {
+    ...deployedRecord.deployment, gitops_revision: 'e'.repeat(40),
+  }}, [{path: 'first', record: deployAttestation}]), /GitOps revision disagrees/);
 
   // #2614: a `workflow_dispatch` run reports the ref tip as
   // workflow_run.head_sha, not the deployed SHA. The attested deployment

@@ -4,7 +4,8 @@ import { appendFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { buildIdentity, readReuse, stageAuthenticatedComponents, stageAuthenticatedSnapshot } from './ci/snapshot-provenance.mjs';
-import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, waitIssueWorkflowRun } from './issue-environment-command.mjs';
+import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, issueEnvironmentGitHub, waitIssueWorkflowRun } from './issue-environment-command.mjs';
+import { snapshotDemand, snapshotDemandKey } from './issue-environment-demand.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
 const snapshot = 'release-snapshot.yml';
@@ -16,6 +17,27 @@ export function verifyIssueSnapshotTarget(run, title, workflowName = 'Release / 
   if (run?.display_title === title) return;
   if (run?.status !== 'completed' && run?.display_title === workflowName) return;
   throw new Error('snapshot Run does not bind the exact Issue request');
+}
+
+export async function findActiveSnapshot(sourceSha, read = issueEnvironmentGitHub) {
+  if (!/^[a-f0-9]{40}$/.test(sourceSha)) throw Error('exact snapshot source SHA required');
+  const prefix = '/repos/' + ISSUE_ENVIRONMENT_REPO + '/actions/workflows/' + snapshot + '/runs?branch=main&event=workflow_dispatch&per_page=100';
+  const statuses = ['in_progress', 'queued', 'pending', 'waiting', 'requested'];
+  const lists = await Promise.all(statuses.map(status => read(prefix + '&status=' + status)));
+  const title = new RegExp('^Snapshot ' + sourceSha + '(?: issue-(?:comment:[1-9]\\d*|publisher:[1-9]\\d*:[1-9]\\d*))?$');
+  for (const result of lists) {
+    if (!Array.isArray(result.workflow_runs) || result.total_count !== result.workflow_runs.length ||
+        result.total_count >= 100) throw Error('incomplete in-flight snapshot inventory');
+    const matching = result.workflow_runs.filter(run => title.test(run.display_title) &&
+      statuses.includes(run.status) && run.run_attempt === 1 && run.event === 'workflow_dispatch' &&
+      run.path === '.github/workflows/' + snapshot && run.head_branch === 'main' &&
+      run.repository?.full_name === ISSUE_ENVIRONMENT_REPO &&
+      run.head_repository?.full_name === ISSUE_ENVIRONMENT_REPO &&
+      run.actor?.id === 41898282 && run.triggering_actor?.id === 41898282 &&
+      Number.isSafeInteger(run.id) && run.id > 0);
+    if (matching.length) return matching.sort((a, b) => a.id - b.id)[0];
+  }
+  return null;
 }
 
 async function main() {
@@ -50,11 +72,14 @@ async function main() {
   const identity = buildIdentity(sha, process.env.TERMINAL_COLS, process.env.TERMINAL_FONT);
   let build = readReuse(identity);
   if (!build) {
-    const id = await dispatchIssueWorkflow(snapshot, {
-      ...sourceInputs(plan), source_sha: sha,
+    const existing = await findActiveSnapshot(sha);
+    const decision = snapshotDemand(identity, existing
+      ? [{...existing, key: snapshotDemandKey(identity)}] : []);
+    const id = decision.active?.id ?? await dispatchIssueWorkflow(snapshot, {
+      ...sourceInputs(plan), ...decision.inputs,
     });
-    const title = 'Snapshot ' + sha + ' issue-' +
-      (plan.comment_id ? 'comment:' + plan.comment_id : 'publisher:' + plan.source_publisher);
+    const title = decision.active?.display_title ?? ('Snapshot ' + sha + ' issue-' +
+      (plan.comment_id ? 'comment:' + plan.comment_id : 'publisher:' + plan.source_publisher));
     for (let attempt = 0; attempt < 210; attempt++) {
       const run = await waitIssueWorkflowRun(snapshot, id);
       verifyIssueSnapshotTarget(run, title);

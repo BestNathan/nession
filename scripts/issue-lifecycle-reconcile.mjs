@@ -29,6 +29,7 @@ import { invalidatedChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
 
 import { selectIssueClosureE2E } from './issue-e2e-gate.mjs';
 import { readIssueClosureE2E } from './acceptance-e2e-lineage.mjs';
+import { deployedApplicationCaseBlocker } from './deployment-identity-policy.mjs';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -85,6 +86,13 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
     }
   }
   const activeReport = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
+  const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
+  const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), activeReport.rows);
+  for (const [criterion, entry] of plan ?? []) {
+    if (entry.when !== 'deployed' || entry.method !== 'case') continue;
+    const blocker = deployedApplicationCaseBlocker(entry.environment);
+    if (blocker) return {action: 'pending', reason: criterion + ' ' + blocker};
+  }
   if ([...activeReport.rows].some(([criterion, row]) =>
     invalidatedChromeRuntimeRow(issue.number, criterion, row.evidence))) {
     return { action: 'pending', reason: 'native Chrome Pass was retracted by its source-bound evidence audit (#5408)' };
@@ -2022,6 +2030,13 @@ async function selfTest() {
     ...issue, body: body.replace('| SC-01 | Pass |', '| SC-01 | Pending |'),
   }, [pr, gitopsPr]).action, 'pending',
     'GitOps merge never substitutes for required SC Acceptance');
+  const localDeployedCase = {...issue, body: body.replace(
+    'when: pr\n    method: agent',
+    'when: deployed\n    environment: staging\n    method: case')};
+  assert.deepEqual(decideIssueClosure(localDeployedCase, [pr]), {
+    action: 'pending',
+    reason: 'SC-01 deployed Case requires an authorized remote application runtime; current Case execution is local',
+  });
   const pendingE2E = [
     '## E2E Verification', '### New', '- none: no new runtime path',
     '### Regression', '- terminal-attach', '## E2E Report',
