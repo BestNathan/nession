@@ -615,10 +615,13 @@ export function liveIndependentReplacement(issue, targetRef, commentId,
   const branch = read(base+'/branches/'+replacement.base.ref);
   const merge = read(base+'/commits/'+replacement.merge_commit_sha);
   if (!SHA.test(String(branch?.commit?.sha || ''))) return null;
+  const headCommit = Array.isArray(merge?.parents) && merge.parents.length === 1
+    ? read(base+'/commits/'+targetRef)
+    : null;
   const compare = read(base+'/compare/'+replacement.merge_commit_sha+
     '...'+branch.commit.sha);
   return independentReplacementSourceEvidence(proof,replacement,
-    associated,branch,merge,compare,repo) ? proof : null;
+    associated,branch,merge,compare,repo,headCommit) ? proof : null;
 }
 
 function priorAcceptedPrRefs(body, normalized) {
@@ -1710,6 +1713,75 @@ async function selfTest() {
     targetRef:newPrSha,runId:207,method:'agent',
     skipAcceptedPrCriteria:true}).criteria.length,0,
     'normal acceptance never overwrites accepted sources without explicit recovery');
+
+  // #5419: liveIndependentReplacement verifies closed-unmerged superseded PR +
+  // tree-verified 1-parent squash-merged successor and fails closed on tree mismatch.
+  const prevRepoEnv = process.env.GITHUB_REPOSITORY;
+  process.env.GITHUB_REPOSITORY = 'BestNathan/nession';
+  try {
+    const repRepo = { full_name: 'BestNathan/nession' };
+    const squashTree = '7'.repeat(40);
+    const liveComment = {
+      id: 501,
+      body: '/accept replace 31 32',
+      user: { login: 'BestNathan', type: 'User' },
+      author_association: 'OWNER',
+      created_at: '2026-11-19T08:00:00Z',
+      updated_at: '2026-11-19T08:00:00Z',
+      issue_url: 'https://api.github.com/repos/BestNathan/nession/issues/19',
+    };
+    const liveOldPr = {
+      number: 31, state: 'closed', merged_at: null,
+      closed_at: '2026-11-18T10:00:00Z',
+      body: 'Refs #19.', title: 'superseded',
+      head: { sha: oldPrSha, repo: repRepo },
+      base: { ref: 'main', repo: repRepo }, merge_commit_sha: null,
+    };
+    const liveNewPr = {
+      number: 32, state: 'closed', merged_at: '2026-11-19T07:00:00Z',
+      body: 'Implements #19.', title: 'replacement',
+      head: { sha: newPrSha, repo: repRepo },
+      base: { ref: 'main', repo: repRepo }, merge_commit_sha: 'f'.repeat(40),
+    };
+    const liveRead = (p) => {
+      if (p.endsWith('/issues/comments/501')) return liveComment;
+      if (p.endsWith('/pulls/31')) return liveOldPr;
+      if (p.endsWith('/pulls/32')) return liveNewPr;
+      if (p.endsWith('/commits/' + newPrSha + '/pulls?per_page=100')) {
+        return [{ number: 32, merged_at: liveNewPr.merged_at, head: liveNewPr.head, base: liveNewPr.base }];
+      }
+      if (p.endsWith('/branches/main')) return { commit: { sha: 'c'.repeat(40) } };
+      if (p.endsWith('/commits/' + liveNewPr.merge_commit_sha)) {
+        return { sha: liveNewPr.merge_commit_sha, commit: { tree: { sha: squashTree } }, parents: [{ sha: '1'.repeat(40) }] };
+      }
+      if (p.endsWith('/commits/' + newPrSha)) {
+        return { sha: newPrSha, commit: { tree: { sha: squashTree } } };
+      }
+      if (p.includes('/compare/')) {
+        return { status: 'ahead', behind_by: 0, ahead_by: 1, base_commit: { sha: liveNewPr.merge_commit_sha }, merge_base_commit: { sha: liveNewPr.merge_commit_sha } };
+      }
+      throw new Error('unexpected liveIndependentReplacement read: ' + p);
+    };
+    const liveProof = liveIndependentReplacement(
+      { number: 19, state: 'open', labels: [{ name: 'requirement' }], body: replacementBody },
+      newPrSha, '501', liveRead,
+    );
+    assert.deepEqual(liveProof, replacementProof);
+    assert.equal(
+      liveIndependentReplacement(
+        { number: 19, state: 'open', labels: [{ name: 'requirement' }], body: replacementBody },
+        newPrSha, '501',
+        (p) => p.endsWith('/commits/' + newPrSha)
+          ? { sha: newPrSha, commit: { tree: { sha: '8'.repeat(40) } } }
+          : liveRead(p),
+      ),
+      null,
+      'squash commit with mismatched tree fails closed in liveIndependentReplacement',
+    );
+  } finally {
+    if (prevRepoEnv === undefined) delete process.env.GITHUB_REPOSITORY;
+    else process.env.GITHUB_REPOSITORY = prevRepoEnv;
+  }
 
   // #3857: a later PR addressing only a pending post-merge criterion
   // must not redispatch already accepted PR-head SCs on a foreign SHA.
