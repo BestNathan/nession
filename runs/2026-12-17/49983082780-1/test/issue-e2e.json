@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "3ba507758dcfd7cddcf787cf8c97660bb5f262a7",
+  "run_id": 49983082780,
+  "run_attempt": 1,
+  "plan_digest": "cce1cad669d8bddf09a5cfd36cdf3f1971a6ac64604975d4da6e23947325bd92",
+  "artifact_digest": "sha256:0fbe5f8fb08265dc0b5a829ddebc397b06abc86b7031d62881d7ea57beb02a3c",
+  "results": [
+    {
+      "id": "login",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 2
+    }
+  ]
+}
