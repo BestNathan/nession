@@ -3,7 +3,7 @@ name: ci-knowledge-ledger-audit
 description: Periodic read-only knowledge ledger integrity audit on main
 enabled: true
 schedule:
-  cron: "8/15 * * * *"
+  cron: "41 */6 * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

@@ -3,7 +3,7 @@ name: deploy-configure-site
 description: Hourly read-only site configuration plan and drift audit
 enabled: true
 schedule:
-  cron: "12/15 * * * *"
+  cron: "17 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

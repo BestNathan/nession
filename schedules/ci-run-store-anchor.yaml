@@ -3,7 +3,7 @@ name: ci-run-store-anchor
 description: Weekly signed Run Store checkpoint anchor on main
 enabled: true
 schedule:
-  cron: "11/15 * * * *"
+  cron: "17 5 * * 0"
   timezone: UTC
 target:
   type: repository_dispatch
