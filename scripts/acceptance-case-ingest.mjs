@@ -858,7 +858,8 @@ async function readStagingMcpCase(raw, {repository, token, request = githubReque
   const observation = readStagingMcpObservation(input.observation_run, input.end_run, input.target_sha, binding);
   const source = {...observation.source, source_kind: stagingMcpCaseKind, remote_mcp_inputs: input,
     assertion_artifact: observation.assertion_artifact, start_record: observation.start_record,
-    end_record: observation.end_record};
+    end_record: observation.end_record,
+    ...(observation.deployment_demand ? {deployment_demand: observation.deployment_demand} : {})};
   const record = {
     schema_version: 1, kind: 'acceptance_case_result',
     issue: binding.issue, criterion: binding.criterion, criterion_text: binding.criterion_text,

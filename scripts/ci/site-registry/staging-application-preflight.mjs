@@ -165,7 +165,7 @@ function git(args) {
 
 let phase = 'target and attestation validation';
 
-async function main(attestationFile, receiptFile, caseBindingFile) {
+async function main(attestationFile, receiptFile, caseBindingFile, demandFile) {
   assert.ok(attestationFile && receiptFile, 'usage: staging-application-preflight ATTESTATION OUTPUT');
   const run = process.env.GITHUB_RUN_ID;
   const attempt = process.env.GITHUB_RUN_ATTEMPT;
@@ -191,6 +191,7 @@ async function main(attestationFile, receiptFile, caseBindingFile) {
   const authenticated = process.env.STAGING_MCP_AUTHENTICATED_READ === 'true';
   const caseLocator = process.env.STAGING_MCP_CASE;
   let caseBinding;
+  let demand;
   if (caseLocator) {
     assert.ok(authenticated, 'deployed Case requires the protected authenticated job');
     caseBinding = JSON.parse(fs.readFileSync(caseBindingFile, 'utf8'));
@@ -199,6 +200,15 @@ async function main(attestationFile, receiptFile, caseBindingFile) {
     assert.equal(caseLocator, caseBinding.issue + '/' + caseBinding.criterion);
     assert.equal(caseBinding.target_sha, deployment.source_sha);
     assert.equal(caseBinding.operation, STAGING_MCP_CATALOG_ASSERTION);
+    demand = JSON.parse(fs.readFileSync(demandFile, 'utf8'));
+    assert.equal(demand.kind, 'case');
+    assert.equal(demand.environment, 'staging');
+    assert.equal(demand.issue, caseBinding.issue);
+    assert.equal(demand.criterion, caseBinding.criterion);
+    assert.equal(demand.target_sha, caseBinding.target_sha);
+    assert.equal(demand.case_tree_sha, caseBinding.case_tree_sha);
+    assert.equal(demand.contract_sha256, caseBinding.contract_sha256);
+    assert.equal(demand.deployment_revision, revision);
   }
   if (authenticated) {
     assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
@@ -224,7 +234,7 @@ async function main(attestationFile, receiptFile, caseBindingFile) {
     prior_attestation_sha256: createHash('sha256').update(bytes).digest('hex'),
     prior_mcp_workload_uid: workload.uid, prior_mcp_image_id: workload.image_id,
     checks, acceptance_verdict: null,
-    ...(caseBinding ? {case_binding: caseBinding} : {}),
+    ...(caseBinding ? {case_binding: caseBinding, deployment_demand: demand} : {}),
   }, null, 2) + '\n', {flag: 'wx'});
 }
 
