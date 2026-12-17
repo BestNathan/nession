@@ -6,7 +6,7 @@ on:
   workflow_run:
     # Native push and owner-manual Cases keep the static source name.
     # GITHUB_TOKEN comment Cases are explicitly woken by their source Run job.
-    workflows: ["Acceptance / Cases", "Acceptance / Case Smoke"]
+    workflows: ["Acceptance / Cases", "Acceptance / Case Smoke", "Deploy / Identity"]
     types: [completed]
 
 permissions:
@@ -38,8 +38,16 @@ jobs:
          github.run_attempt == 1 &&
          github.event.client_payload.source_run_id != '') ||
         (github.event_name == 'workflow_run' &&
-         !startsWith(github.event.workflow_run.name, 'Comment Case #') &&
-         !startsWith(github.event.workflow_run.display_title, 'Comment Case #'))
+         (
+           (github.event.workflow_run.path == '.github/workflows/deploy-identity.yml' &&
+            github.event.workflow_run.display_title == 'Deploy / Identity (staging)' &&
+            github.event.workflow_run.event == 'workflow_dispatch' &&
+            github.event.workflow_run.actor.id == 26139217 &&
+            github.event.workflow_run.conclusion == 'success') ||
+           (github.event.workflow_run.path != '.github/workflows/deploy-identity.yml' &&
+            !startsWith(github.event.workflow_run.name, 'Comment Case #') &&
+            !startsWith(github.event.workflow_run.display_title, 'Comment Case #'))
+         ))
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -61,9 +69,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          node trusted/scripts/acceptance-case-ingest.mjs prepare-event \
-            "$GITHUB_EVENT_PATH" "${RUNNER_TEMP}/case-source-event.json" \
-            > "${RUNNER_TEMP}/case-source-metadata.json"
+          if jq -e '.workflow_run.path == ".github/workflows/deploy-identity.yml"' "$GITHUB_EVENT_PATH" >/dev/null; then
+            mkdir -p incoming
+            node trusted/scripts/acceptance-case-ingest.mjs prepare-deployed \
+              "$GITHUB_EVENT_PATH" "${RUNNER_TEMP}/case-source-event.json" incoming/staging-mcp.case.json \
+              > "${RUNNER_TEMP}/case-source-metadata.json"
+          else
+            node trusted/scripts/acceptance-case-ingest.mjs prepare-event \
+              "$GITHUB_EVENT_PATH" "${RUNNER_TEMP}/case-source-event.json" \
+              > "${RUNNER_TEMP}/case-source-metadata.json"
+          fi
           for field in run_id run_attempt source_url source_conclusion source_kind; do
             echo "${field}=$(jq -er ".${field}" "${RUNNER_TEMP}/case-source-metadata.json")" >> "$GITHUB_OUTPUT"
           done
@@ -74,7 +89,7 @@ jobs:
           ./gates/run requirement-acceptance-selftest acceptance-executor-selftest acceptance-case-ingest-selftest
 
       - name: Download merged branch Case results
-        if: steps.source.outputs.source_kind != 'pr-smoke'
+        if: steps.source.outputs.source_kind == 'merged-case'
         uses: actions/download-artifact@v4
         with:
           # The Linux and macOS jobs publish separate artifacts in one run.

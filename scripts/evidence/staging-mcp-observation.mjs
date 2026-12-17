@@ -36,7 +36,7 @@ function workloadIdentity(attestation) {
   })).sort((left, right) => roleKey(left).localeCompare(roleKey(right)));
 }
 
-export function verifyStagingMcpObservation({before, after, runBefore, runAfter, probe, rawBefore, target}) {
+export function verifyStagingMcpObservation({before, after, runBefore, runAfter, probe, rawBefore, target, expectedCase = null}) {
   assert.match(target, sha);
   assert.equal(before.environment_id, 'staging');
   assert.equal(after.environment_id, before.environment_id);
@@ -71,6 +71,9 @@ export function verifyStagingMcpObservation({before, after, runBefore, runAfter,
   assert.equal(probe.checks.expected_read_tool_present, true);
   assert.equal(probe.checks.client_credentials_used, true);
   assert.equal(probe.checks.unauthenticated_tools_list, 401);
+  if (expectedCase) {
+    assert.deepEqual(probe.case_binding, expectedCase, 'probe Case tree or Issue contract was not verified before execution');
+  }
 
   const first = time(before.remote_observation.samples.at(-1).at);
   const start = time(probe.started_at);
@@ -140,22 +143,37 @@ function readIdentity(attempt) {
   return {raw, item, path, blob: file.sha};
 }
 
-export function readStagingMcpObservation(initial, ending, target) {
+export function readStagingMcpObservation(initial, ending, target, expectedCase = null) {
   const before = readAttempt(initial);
   const after = readAttempt(ending);
   const jobs = read('actions/runs/' + before.run.id + '/attempts/' + before.run.run_attempt + '/jobs?per_page=100');
   assert.ok(jobs.total_count === jobs.jobs.length && jobs.total_count < 100);
   const job = only(jobs.jobs.filter(candidate => candidate.name === 'authenticated-staging-read'), 'trusted MCP read job');
   successfulJob(job, before.run);
-  completedStep(job, 'Read the approved Staging MCP catalog');
+  const probeStep = completedStep(job, 'Read the approved Staging MCP catalog');
+  if (expectedCase) {
+    const bindingStep = completedStep(job, 'Bind the deployed Case to its exact source and Issue contract');
+    assert.ok(bindingStep.number < probeStep.number, 'Case contract was checked after credentialed execution');
+  }
   const probe = readArtifact(before, 'staging-application-preflight-' + before.run.id + '-' + before.run.run_attempt,
     'staging-application-preflight.json');
   const begin = readIdentity(before);
   const end = readIdentity(after);
   const observation = verifyStagingMcpObservation({before: begin.item.item, after: end.item.item, runBefore: before.run,
-    runAfter: after.run, probe: probe.value, rawBefore: begin.raw.bytes, target});
+    runAfter: after.run, probe: probe.value, rawBefore: begin.raw.bytes, target, expectedCase});
   return {...observation, assertion_artifact: {id: probe.artifact.id, digest: probe.artifact.digest},
-    start_record: {path: begin.path, blob: begin.blob}, end_record: {path: end.path, blob: end.blob}};
+    start_record: {path: begin.path, blob: begin.blob}, end_record: {path: end.path, blob: end.blob},
+    ...(expectedCase ? {case_binding: expectedCase, started_at: probe.value.started_at,
+      completed_at: probe.value.completed_at, source: before.source,
+      deployment: {
+        environment_id: observation.environment, deployed_source_sha: target,
+        gitops_revision: observation.gitops_revision,
+        attestation_execution_id: begin.item.execution_id,
+        identity_schema: 2, roles: begin.item.item.role_contract.roles,
+        image_digests: Object.fromEntries(begin.item.item.images.map(image =>
+          [image.role, image.pinned_digest ?? image.digest])),
+      },
+    } : {})};
 }
 
 export function selfTestStagingMcpObservation() {
@@ -181,6 +199,14 @@ export function selfTestStagingMcpObservation() {
       client_credentials_used: true, expected_read_tool_present: true}};
   const input = {before, after, runBefore, runAfter, probe, rawBefore, target};
   assert.equal(verifyStagingMcpObservation(input).end_run, 2);
+  const expectedCase = {issue: 5383, criterion: 'SC-06', target_sha: target,
+    case_tree_sha: 'd'.repeat(40), contract_sha256: 'e'.repeat(64), operation: 'mcp-catalog'};
+  assert.throws(() => verifyStagingMcpObservation({...input, expectedCase}), /Case tree or Issue contract/);
+  assert.throws(() => verifyStagingMcpObservation({...input, expectedCase, probe: {...probe,
+    case_binding: {...expectedCase, contract_sha256: 'f'.repeat(64)}}}), /Case tree or Issue contract/);
+  assert.equal(verifyStagingMcpObservation({...input, expectedCase,
+    probe: {...probe, case_binding: expectedCase}}).end_run, 2);
+
   assert.throws(() => verifyStagingMcpObservation({...input, after: {...after,
     workloads: [{...mcp, uid: 'replaced'}]}}), /workload identity changed/);
   assert.throws(() => verifyStagingMcpObservation({...input, after: {...after, observed_at: at}}),
