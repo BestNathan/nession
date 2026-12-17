@@ -220,8 +220,31 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
        actual.base?.ref!=='main'||actual.base?.repo?.full_name!==REPO)
       fail('Reviewer source PR differs from committed Qwen Publisher Intent');
   }
+  const attestationState=isV2?{
+    schema_version:1,
+    issue:state.issue,
+    version:state.version,
+    phase:'review',
+    target_sha:state.thread.head_sha,
+    repair_attempts:state.budgets?.repair_rounds??0,
+    assignments:{...state.assignments},
+    merged_sha:state.thread.merged_sha??null,
+    transitions:state.transitions
+      .filter(t=>t.kind==='publisher'&&t.outcome==='published'&&t.target_sha===state.thread.head_sha)
+      .map(t=>({
+        key:t.key,kind:'publisher',outcome:'published',
+        run_id:t.run_id,attempt:t.attempt,target_sha:t.target_sha,
+        version:t.recorded_version,
+      })),
+    outbox:[{
+      id:action.id,status:'dispatched',attempts:action.attempts,
+      task:{type:'dispatch',role:'reviewer',task:'review',
+        agent_id:action.agent_id,sha:action.sha,resume:false},
+      receipt:{status:'verified',dispatch_id:action.id,source_run_id:action.run.id},
+    }],
+  }:state;
   const receipt=await ingestAgentResult({
-    state,action_id:actionId,reader,artifactReader,registry,keyring,
+    state:attestationState,action_id:actionId,reader,artifactReader,registry,keyring,
     dispatch_ticket:claim.dispatch_ticket,pr_number:pr,
     verified_main_sha:run.head_sha,metrics,now,
   });

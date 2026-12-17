@@ -42,7 +42,7 @@ jobs:
          github.actor == 'github-actions[bot]' &&
          github.event.sender.login == 'github-actions[bot]') ||
         (github.event_name == 'workflow_dispatch' &&
-         github.actor == 'BestNathan') ||
+         (github.actor == 'BestNathan' || github.actor == 'github-actions[bot]')) ||
         (github.event_name == 'issue_comment' &&
          github.actor == 'BestNathan' &&
          github.event.sender.login == 'BestNathan' &&
