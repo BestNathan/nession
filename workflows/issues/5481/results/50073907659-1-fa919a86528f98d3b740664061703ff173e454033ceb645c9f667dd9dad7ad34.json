@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "kind": "authenticated_agent_task_result",
+  "issue": 5481,
+  "action_id": "fa919a86528f98d3b740664061703ff173e454033ceb645c9f667dd9dad7ad34",
+  "result": {
+    "kind": "reviewer",
+    "issue": 5481,
+    "run_id": 50073907659,
+    "run_attempt": 1,
+    "target_sha": "1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b",
+    "outcome": "approved",
+    "task_id": "fa919a86528f98d3b740664061703ff173e454033ceb645c9f667dd9dad7ad34"
+  },
+  "source": {
+    "repository": "BestNathan/nession",
+    "path": ".github/workflows/agent-review.yml",
+    "name": "Agent / Review",
+    "run_id": 50073907659,
+    "attempt": 1,
+    "event": "workflow_dispatch",
+    "ref": "refs/heads/main",
+    "issue": 5481,
+    "task_id": "fa919a86528f98d3b740664061703ff173e454033ceb645c9f667dd9dad7ad34",
+    "agent_id": "review-qwen-01",
+    "input_sha": "1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b",
+    "output_sha": "1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b",
+    "verified": true
+  },
+  "artifact": {
+    "id": 17126526258,
+    "digest": "sha256:5d798c3834ba725c2de0018857f12678b9f31a7b12d98510b4d3e8ca2e9eedb7",
+    "json_sha256": "d0859ff0797b3efb02dc2d4a21d8e23bd5372e3ed1002d021058d282ade2cf6b",
+    "source_run_id": 50073907659,
+    "source_run_attempt": 1
+  },
+  "acceptance_result": null,
+  "implementing_pr": {
+    "repository": "BestNathan/nession",
+    "number": 5483,
+    "head_sha_at_attestation": "1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b",
+    "relation": "trusted_pr_head_at_result_attestation"
+  }
+}
