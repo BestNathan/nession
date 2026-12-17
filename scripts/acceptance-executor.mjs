@@ -30,6 +30,7 @@ import {
   collectCanonicalEvidence,
   formatCollectionDiagnostics,
 } from './evidence/index.mjs';
+import { agentProofDigest, agentProofPolicy, enforceAgentProofPolicy, selfTestIndependentAgentProof } from './evidence/agent-proof-policy.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
 import {qualifyQualityLifecycleResult,readQualityLifecycle} from './acceptance-quality-lifecycle.mjs';
 import { chromeRuntimeReceipt, enforceChromeRuntimeProof, needsChromeRuntimeReceipt,
@@ -865,8 +866,11 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
       }
     }
   }
+  const protectedResult = enforceAgentProofPolicy({
+    ...normalized, criteria: normalized.criteria.map(normalizeCriterion),
+  }, options.agentProofEvidence, { projection: true });
   const resultMap = new Map();
-  for (const raw of normalized.criteria) {
+  for (const raw of protectedResult.criteria) {
     const result = normalizeCriterion(raw);
     if (resultMap.has(result.criterion)) throw new Error('duplicate criterion ' + result.criterion);
     const row = contract.rows.get(result.criterion);
@@ -1232,7 +1236,7 @@ async function normalizeCommand(contextFile, rawFile, outFile, source) {
       ? {pr_source_replacement: context.pr_source_replacement} : {}),
   };
   const qualified = await qualifyQualityLifecycleResult(frozen, target=>readQualityLifecycle(target,githubGet));
-  fs.writeFileSync(outFile, JSON.stringify(qualified, null, 2) + '\n');
+  fs.writeFileSync(outFile, JSON.stringify(enforceAgentProofPolicy(qualified, context.evidence_collection), null, 2) + '\n');
 }
 
 function isSupersededRunError(error) {
@@ -1315,6 +1319,40 @@ function verifyZeroPendingCommand(issueNumber, resultFile) {
   return verdict;
 }
 
+export async function qualifyIndependentAgentClosure(repository, issue, {
+  requestJson = githubGet, requestText = githubJobLog,
+} = {}) {
+  const policy = agentProofPolicy(issue.number);
+  if (!policy) return {qualified: true};
+  const contract = parseContract(issue.body);
+  const candidate = { issue: issue.number, contract_sha256: contractDigest(contract) };
+  const collections = new Map();
+  for (const [id, rule] of Object.entries(policy.criteria)) {
+    const row = contract.rows.get(id);
+    const marker = /^run [1-9]\d*; ref ([a-f0-9]{40}); source agent(?:-[a-z0-9-]+)?; verified-proof: ([a-f0-9]{64});/.exec(row?.evidence ?? '');
+    if (row?.result !== 'Pass' || !marker || candidate.contract_sha256 !== policy.contract ||
+        repository !== policy.repository || planStageForProof(contract, id) !== rule.stage)
+      return {qualified: false, reason: id + ' lacks a current independent proof bundle'};
+    const [, target_ref, expected] = marker;
+    const key = rule.stage + ':' + target_ref;
+    if (!collections.has(key)) {
+      const { collection } = await collectCanonicalEvidence({
+        repository, issue_number: issue.number, target_sha: target_ref, stage: rule.stage,
+      }, {requestJson, requestText});
+      collections.set(key, collection);
+    }
+    if (agentProofDigest({...candidate, target_ref, stage: rule.stage}, id, collections.get(key)) !== expected)
+      return {qualified: false, reason: id + ' independent proof could not be re-authenticated'};
+  }
+  return {qualified: true};
+}
+
+function planStageForProof(contract, id) {
+  const entry = contract.plan?.get(id);
+  const stage = canonicalAcceptanceStage(contract.rows.get(id)?.stage);
+  return isProofEligible(entry, stage, 'agent') ? stage : null;
+}
+
 async function applyCommand(issueNumber, resultFile) {
   const issue = fetchIssue(issueNumber);
   // A prepared Acceptance result is not authority to rewrite an Issue that
@@ -1326,7 +1364,22 @@ async function applyCommand(issueNumber, resultFile) {
   if (!isAcceptanceIssue(issue)) throw new Error('issue #' + issueNumber + ' must be labeled bug or requirement');
   const candidate = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
   if (Number(candidate.issue) !== Number(issueNumber)) throw new Error('result targets issue #' + candidate.issue + ', not #' + issueNumber);
-  const normalized = await qualifyQualityLifecycleResult(candidate, target=>readQualityLifecycle(target,githubGet));
+  let normalized = await qualifyQualityLifecycleResult(candidate, target=>readQualityLifecycle(target,githubGet));
+  const policy = agentProofPolicy(issueNumber);
+  let agentProofEvidence;
+  if (policy && normalized.criteria?.some(item =>
+      policy.criteria[item.criterion] && item.result === 'Pass' &&
+      item.evidence?.some?.(entry => entry.type === 'verified-proof')) &&
+      FULL_SHA_PATTERN.test(normalized.target_ref ?? '')) {
+    const { collection } = await collectCanonicalEvidence({
+      repository: process.env.GITHUB_REPOSITORY, issue_number: issueNumber,
+      target_sha: normalized.target_ref, stage: stageOf(normalized.stage),
+    }, {requestJson: githubGet, requestText: githubJobLog});
+    agentProofEvidence = collection;
+  }
+  normalized = enforceAgentProofPolicy({
+    ...normalized, criteria: normalized.criteria.map(normalizeCriterion),
+  }, agentProofEvidence, {projection: true});
   if (!mayProjectConvergenceWriter4059(normalized))
     throw new Error('Convergence workflow-writer Pass lacks authenticated operation-level proof (#4137)');
   if (!mayProjectNativeConvergenceAdmission4477(normalized))
@@ -1452,7 +1505,7 @@ async function applyCommand(issueNumber, resultFile) {
       : null;
     updated = applyAcceptanceResultToBody(issue.body, normalized,
       { prSourceSupersession: proof,
-        prSourceReplacement: replacementReadback, intakeReadbacks });
+        prSourceReplacement: replacementReadback, intakeReadbacks, agentProofEvidence });
   } catch (error) {
     if (isSupersededRunError(error)) {
       console.log('superseded acceptance run ' + normalized.run_id + ' for requirement #' + issueNumber + '; newer Issue evidence preserved');
@@ -1549,6 +1602,25 @@ function selfTestClosedIssueGuard() {
 }
 
 async function selfTest() {
+  selfTestIndependentAgentProof();
+  const guardedBody = fixtureBody().replaceAll('SC-02', 'SC-03').replaceAll('staging', 'post-merge');
+  const guardedIssue = {number: 5383, body: guardedBody};
+  const guarded = buildAcceptanceContext(guardedIssue, 'post-merge', {
+    targetRef: '1'.repeat(40), runId: 49855481301,
+  });
+  const claims = normalizeAcceptanceResult(guarded, {criteria: guarded.criteria.map(({criterion}) => ({
+    criterion, result: 'Pass', evidence: [{type: 'workflow', value: 'successful adjacent CI'}],
+  }))}, 'agent-qwen');
+  const guardedProjection = applyAcceptanceResultToBody(guardedBody, claims);
+  assert.doesNotMatch(guardedProjection, /- \[x\] SC-/);
+  assert.doesNotMatch(guardedProjection, /\| Pass \|/);
+  const claimedClose = {...guardedIssue, body: guardedBody.replaceAll('Pending', 'Pass')
+    .replaceAll('- [ ] SC-', '- [x] SC-')};
+  const guardedClosure = await qualifyIndependentAgentClosure('BestNathan/nession', claimedClose, {
+    requestJson: () => assert.fail('unbound rows must be denied before network readback'),
+  });
+  assert.equal(guardedClosure.qualified, false);
+
   await selfTestChromeCanary();
   await selfTestFullFailureIntakeProof();
   // Exercise the actual projector and closure gate, not just the predicate.

@@ -20,6 +20,7 @@ GATE_INPUTS=(
   'scripts/acceptance-pr-web-quality-receipt.mjs'
   'scripts/acceptance-toolchain-4241-evidence.mjs'
   'scripts/agent-evidence-waker.mjs'
+  'scripts/evidence/agent-proof-policy.mjs'
   'scripts/evidence/full-failure-intake.mjs'
   'scripts/github-comment-command.mjs'
   'scripts/issue-lifecycle-reconcile.mjs'

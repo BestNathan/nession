@@ -24,6 +24,7 @@ import {invalidatedConvergenceWriter4059Row,collectConvergenceWriter4059,
 
 import { intakePredicate, protectIntakeProjection } from './acceptance-intake-predicates.mjs';
 import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
+import { agentProofPolicy } from './evidence/agent-proof-policy.mjs';
 import { invalidatedChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
 
 const SHA = /^[0-9a-f]{40}$/i;
@@ -1153,9 +1154,23 @@ export async function assessNativeCompletedIssueSource(repository, number, token
       return {qualified:false,reason:'convergence writer: '+writer.reason};
     }
   }
+  const independent = await verifyIndependentAgentClosure(repository, issue, token, request);
+  if (!independent.qualified) return {qualified:false,reason:independent.reason};
   const intake = await qualifyIntakeClosure(repository,issue,token,request);
   if (!intake.qualified) return {qualified:false,reason:intake.reason};
   return {qualified:true,reason:'merged source and Quality verified'};
+}
+
+async function verifyIndependentAgentClosure(repository, issue, token, request) {
+  if (!agentProofPolicy(issue.number)) return {qualified:true};
+  const { qualifyIndependentAgentClosure } = await import('./acceptance-executor.mjs');
+  try {
+    return await qualifyIndependentAgentClosure(repository, issue, {
+      requestJson: path => request(path, {token}),
+    });
+  } catch (error) {
+    return {qualified:false,reason:'Independent Agent proof readback: ' + error.message};
+  }
 }
 
 async function reconcileIssue(repository, number, token, { includePr = null,
@@ -1219,6 +1234,9 @@ async function reconcileIssue(repository, number, token, { includePr = null,
         prs:prs.map(pr => pr.number)};
     }
   }
+  const independent = await verifyIndependentAgentClosure(repository, issue, token, request);
+  if (!independent.qualified)
+    return {action:'pending',reason:independent.reason,prs:prs.map(pr=>pr.number)};
   const intake = await qualifyIntakeClosure(repository,issue,token,request);
   if (!intake.qualified) return {action:'pending',reason:intake.reason,prs:prs.map(pr=>pr.number)};
   // Re-read before mutation: a later Issue edit or reopen must not be raced by
