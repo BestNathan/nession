@@ -1623,6 +1623,72 @@ export const SOURCE_BINDINGS = Object.freeze([
       artifact: {id: 17070808875, digest: 'sha256:9a44d8664b83c49c4854a83d6a030f685a02f69b1a26f631b58f97204bd8d572'},
     },
   }),
+  // #5378 SC-05 live AWS EventBridge Scheduler reconcile & 20/20 scheduled
+  // delivery readback in ap-southeast-2 (scheduler@f8592525a3, Run 49998895961).
+  issueBinding({
+    id: 'scheduler-delivery-5378',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/scheduler-delivery.mjs',
+    stages: POST,
+    issues: [5378],
+    codec: 'scheduler-delivery',
+    field: 'verified_scheduler_delivery_5378',
+    observation: {
+      repository: 'BestNathan/nession',
+      schedulerBranch: 'scheduler',
+      expectedScheduleCount: 20,
+      reconcile: {
+        runId: 49998895961,
+        attempt: 1,
+        workflowPath: '.github/workflows/automation-scheduler-reconcile.yml',
+        event: 'push',
+        headBranch: 'scheduler',
+        headSha: 'f8592525a3c5207ca87806c661f06f05cf1de36a',
+        artifactName: 'scheduler-reconcile-receipt-49998895961-1',
+        region: 'ap-southeast-2',
+        requiredJobs: [
+          {
+            name: 'validate',
+            requiredSteps: [
+              'Run deterministic scheduler unit tests',
+              'Validate scheduler config, cron compilation, and main targets',
+            ],
+          },
+          {
+            name: 'reconcile',
+            requiredSteps: [
+              'Configure AWS credentials (OIDC preferred)',
+              'Reconcile full scheduler state and write redacted receipt',
+              'Upload redacted reconciliation receipt',
+            ],
+          },
+        ],
+      },
+      deliveries: [
+        { scheduleId: 'metrics-repository', workflow: 'metrics-repository.yml', event: 'repository_dispatch', runId: 49974530219, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'metrics-repository-analytics', workflow: 'metrics-repository-analytics.yml', event: 'repository_dispatch', runId: 49972407424, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'ci-knowledge-ledger-audit', workflow: 'ci-knowledge-ledger-audit.yml', event: 'workflow_dispatch', runId: 49985323882, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'store-governance-audit', workflow: 'store-governance-audit.yml', event: 'workflow_dispatch', runId: 49985375045, attempt: 1, allowedConclusions: ['success', 'failure'], upstreamIssue: 5449 },
+        { scheduleId: 'ci-run-store-integrity-audit', workflow: 'ci-run-store-integrity-audit.yml', event: 'repository_dispatch', runId: 49985574933, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'ci-run-store-anchor', workflow: 'ci-run-store-anchor.yml', event: 'repository_dispatch', runId: 49985713135, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'deploy-configure-site', workflow: 'deploy-configure-site.yml', event: 'workflow_dispatch', runId: 49985802206, attempt: 1, allowedConclusions: ['success', 'failure'], upstreamIssue: 5448 },
+        { scheduleId: 'deploy-pages', workflow: 'deploy-pages.yml', event: 'workflow_dispatch', runId: 49985988618, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'metrics-agent-hourly', workflow: 'metrics-agent-telemetry.yml', event: 'repository_dispatch', runId: 49990874899, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'metrics-agent-recovery', workflow: 'metrics-agent-telemetry.yml', event: 'repository_dispatch', runId: 49995406209, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'acceptance-agent-reconcile', workflow: 'acceptance-agent-reconcile.yml', event: 'workflow_dispatch', runId: 49995506112, attempt: 1, allowedConclusions: ['success', 'skipped'] },
+        { scheduleId: 'acceptance-quota-recovery', workflow: 'acceptance-quota-recovery.yml', event: 'workflow_dispatch', runId: 49995685036, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'store-agent-dispatch-reconcile', workflow: 'store-agent-dispatch-reconcile.yml', event: 'workflow_dispatch', runId: 49995862826, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'deploy-identity-ingest', workflow: 'deploy-identity-ingest.yml', event: 'repository_dispatch', runId: 49995914078, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'acceptance-e2e-failure-bug', workflow: 'acceptance-e2e-failure-bug.yml', event: 'repository_dispatch', runId: 49996134990, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'e2e-staging-lanes', workflow: 'e2e-staging-lanes.yml', event: 'workflow_dispatch', runId: 49998633555, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'e2e-full-admission', workflow: 'e2e-full-regression.yml', event: 'workflow_dispatch', runId: 49997448662, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'deploy-issue-environment', workflow: 'deploy-issue-environment.yml', event: 'workflow_dispatch', runId: 49997491723, attempt: 1, allowedConclusions: ['success'] },
+        { scheduleId: 'e2e-failure-replay', workflow: 'e2e-failure-replay.yml', event: 'workflow_dispatch', runId: 49997745044, attempt: 1, allowedConclusions: ['success', 'failure'], upstreamIssue: 5458 },
+        { scheduleId: 'acceptance-case-smoke', workflow: 'acceptance-case-smoke.yml', event: 'workflow_dispatch', runId: 49997859715, attempt: 1, allowedConclusions: ['success'] },
+      ],
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {

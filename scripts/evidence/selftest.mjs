@@ -42,6 +42,7 @@ import { selfTestStagingMcpObservation } from './staging-mcp-observation.mjs';
 import { selfTestDeployedCaseReadback } from './deployed-case-readback.mjs';
 import { selfTestProtectedAdmissionReadback } from './protected-admission-readback.mjs';
 import { selfTestClosureCanaryReadback } from './closure-canary-readback.mjs';
+import { runSchedulerDeliverySelfTest } from './scheduler-delivery.mjs';
 import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
 import { caseReceiptEvidence, e2eReceiptEvidence }
@@ -1525,4 +1526,5 @@ await selfTestProtectedAdmissionReadback();
   await selfTestDeployedCaseReadback();
   selfTestStagingMcpObservation();
 selfTestClosureCanaryReadback();
+await runSchedulerDeliverySelfTest();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
