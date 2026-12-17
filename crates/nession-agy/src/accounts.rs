@@ -35,8 +35,21 @@ use sha2::{Digest, Sha256};
 
 use crate::compat::{parse_version_output, PROBE_MAX_OUTPUT_BYTES, PROBE_TIMEOUT};
 
-/// Known native Antigravity CLI file-backed OAuth token filename (observed on 1.5.x).
+/// Known native Antigravity CLI file-backed OAuth token filename (legacy 1.5.x).
 pub const NATIVE_OAUTH_TOKEN_FILENAME: &str = "antigravity-oauth-token";
+
+/// Known native Antigravity CLI unified file-backed OAuth token filename (observed on 1.5.32+).
+pub const NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME: &str = "antigravity-oauth-token-unified";
+
+/// Companion zero-byte session marker required by `agy 1.5.32+` alongside
+/// [`NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME`] for file-backed OAuth sign-in.
+pub const NATIVE_OAUTH_UNIFIED_SESSION_FILENAME: &str = "antigravity-oauth-token-unified-session";
+
+/// Supported native file-backed OAuth token filenames in preference order.
+pub const NATIVE_OAUTH_TOKEN_FILENAMES: &[&str] = &[
+    NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME,
+    NATIVE_OAUTH_TOKEN_FILENAME,
+];
 
 /// Candidate native Antigravity CLI app data directory override variable.
 ///
@@ -528,6 +541,30 @@ fn atomic_write_private_file(
     Ok(())
 }
 
+fn resolve_source_token_file(
+    authorized_source_root: &Path,
+) -> Result<Option<(&'static str, PathBuf)>, AccountStoreError> {
+    for &filename in NATIVE_OAUTH_TOKEN_FILENAMES {
+        let candidate = authorized_source_root.join(filename);
+        match fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(AccountStoreError::StorageError(format!(
+                    "source token stat failed: {}",
+                    e.kind()
+                )));
+            }
+            Ok(smeta) => {
+                if smeta.file_type().is_symlink() {
+                    return Err(AccountStoreError::SymlinkDenied);
+                }
+                return Ok(Some((filename, candidate)));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -738,30 +775,17 @@ impl AgyAccountStore {
 
         let canonical_source_root =
             verify_existing_dir_no_follow(authorized_source_root, self.expected_uid)?;
-        let source_token_path = authorized_source_root.join(NATIVE_OAUTH_TOKEN_FILENAME);
-
-        match fs::symlink_metadata(&source_token_path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                // Logout is distinct from explicit account deletion.
-                if meta.state == AccountState::Authenticated {
-                    meta.state = AccountState::LoggedOut;
-                    meta.updated_at = Utc::now().to_rfc3339();
-                    self.write_metadata(&account_dir, &meta)?;
-                }
-                return Ok(meta.to_summary(false));
+        let Some((token_filename, source_token_path)) =
+            resolve_source_token_file(authorized_source_root)?
+        else {
+            // Logout is distinct from explicit account deletion.
+            if meta.state == AccountState::Authenticated {
+                meta.state = AccountState::LoggedOut;
+                meta.updated_at = Utc::now().to_rfc3339();
+                self.write_metadata(&account_dir, &meta)?;
             }
-            Err(e) => {
-                return Err(AccountStoreError::StorageError(format!(
-                    "source token stat failed: {}",
-                    e.kind()
-                )));
-            }
-            Ok(smeta) => {
-                if smeta.file_type().is_symlink() {
-                    return Err(AccountStoreError::SymlinkDenied);
-                }
-            }
-        }
+            return Ok(meta.to_summary(false));
+        };
 
         let canonical_source_token =
             fs::canonicalize(&source_token_path).map_err(|_| AccountStoreError::SymlinkDenied)?;
@@ -784,7 +808,8 @@ impl AgyAccountStore {
             return Err(AccountStoreError::SymlinkDenied);
         }
 
-        let changed = meta.credential_fingerprint_sha256.as_deref() != Some(fingerprint.as_str());
+        let changed = meta.credential_fingerprint_sha256.as_deref() != Some(fingerprint.as_str())
+            || meta.native_token_relpath.as_deref() != Some(token_filename);
         if changed {
             // Do not allow an older/obsolete token file to overwrite a newer
             // persisted generation.
@@ -795,13 +820,13 @@ impl AgyAccountStore {
                 }
             }
 
-            let target_token_path = native_dir.join(NATIVE_OAUTH_TOKEN_FILENAME);
+            let target_token_path = native_dir.join(token_filename);
             let same_file = fs::canonicalize(&target_token_path)
                 .ok()
                 .is_some_and(|p| p == canonical_source_token);
 
             if !same_file {
-                atomic_write_private_file(&native_dir, NATIVE_OAUTH_TOKEN_FILENAME, &token_bytes)?;
+                atomic_write_private_file(&native_dir, token_filename, &token_bytes)?;
             } else {
                 #[cfg(unix)]
                 {
@@ -810,11 +835,14 @@ impl AgyAccountStore {
                         fs::set_permissions(&target_token_path, fs::Permissions::from_mode(0o600));
                 }
             }
+            if token_filename == NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME {
+                atomic_write_private_file(&native_dir, NATIVE_OAUTH_UNIFIED_SESSION_FILENAME, b"")?;
+            }
 
             meta.credential_generation = meta.credential_generation.saturating_add(1);
             meta.credential_fingerprint_sha256 = Some(fingerprint);
             meta.credential_mtime_unix_ms = source_mtime_ms;
-            meta.native_token_relpath = Some(NATIVE_OAUTH_TOKEN_FILENAME.to_string());
+            meta.native_token_relpath = Some(token_filename.to_string());
         }
 
         if meta.state != AccountState::Revoked {
@@ -939,6 +967,57 @@ impl AgyAccountStore {
             return Err(AccountStoreError::SymlinkDenied);
         }
         Ok(canonical_native)
+    }
+
+    /// Stage an enrolled `Authenticated` account's persisted native OAuth token
+    /// into an isolated private (`0700`) runtime directory (`0600` file) with
+    /// full owner-UID, no-symlink (`O_NOFOLLOW`), and canonical containment
+    /// verification.
+    ///
+    /// Fails closed if the account is unknown, revoked, logged out, pending
+    /// login, or missing a valid persisted token. Never exposes raw token bytes
+    /// in return values or errors.
+    pub fn stage_verified_token_into_isolated_dir(
+        &self,
+        alias: &str,
+        target_dir: &Path,
+    ) -> Result<&'static str, AccountStoreError> {
+        let alias = validate_account_alias(alias)?;
+        let account_dir = self.verified_account_dir(&alias)?;
+        let meta = self.read_metadata(&account_dir)?;
+        if meta.state == AccountState::Revoked {
+            return Err(AccountStoreError::AccountRevoked);
+        }
+        if meta.state != AccountState::Authenticated {
+            return Err(AccountStoreError::TransientOrMalformedCredential);
+        }
+        let native_dir = self.account_native_dir(&alias)?;
+        let Some((token_filename, source_token_path)) = resolve_source_token_file(&native_dir)?
+        else {
+            return Err(AccountStoreError::NotFound);
+        };
+        let canonical_source_token =
+            fs::canonicalize(&source_token_path).map_err(|_| AccountStoreError::SymlinkDenied)?;
+        if canonical_source_token.parent() != Some(native_dir.as_path()) {
+            return Err(AccountStoreError::SymlinkDenied);
+        }
+        let (token_bytes, _) = read_regular_file_no_follow(
+            &source_token_path,
+            self.expected_uid,
+            MAX_CREDENTIAL_FILE_BYTES,
+            true,
+        )?;
+        ensure_private_owned_dir(target_dir, self.expected_uid)?;
+        let canonical_target = verify_existing_dir_no_follow(target_dir, self.expected_uid)?;
+        atomic_write_private_file(&canonical_target, token_filename, &token_bytes)?;
+        if token_filename == NATIVE_OAUTH_UNIFIED_TOKEN_FILENAME {
+            atomic_write_private_file(
+                &canonical_target,
+                NATIVE_OAUTH_UNIFIED_SESSION_FILENAME,
+                b"",
+            )?;
+        }
+        Ok(token_filename)
     }
 
     /// Explicitly remove an enrolled account.
