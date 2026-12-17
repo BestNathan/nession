@@ -15,7 +15,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.9,
+        "hours": 1,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -67,7 +67,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 0.9,
+        "hours": 1,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -246,7 +246,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 9.9,
+        "hours": 10,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -298,7 +298,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 9.9,
+        "hours": 10,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -350,7 +350,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 133.3,
+        "hours": 133.4,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -403,7 +403,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 34.5,
+        "hours": 34.6,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -444,7 +444,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "4fd7b35aa1866ecbae9480bb29fc03622b42f5dd",
-  "generated_at": "2026-12-17T03:57:53.598Z",
+  "generated_at": "2026-12-17T04:02:22.586Z",
   "repository": {
     "source": {
       "loc": 1062021,
@@ -815,8 +815,8 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-10T03:57:53.598Z",
-    "window_30d_start": "2026-11-17T03:57:53.598Z",
+    "window_start": "2026-12-10T04:02:22.586Z",
+    "window_30d_start": "2026-11-17T04:02:22.586Z",
     "source_churn": {
       "additions": 73306,
       "deletions": 8812,
@@ -849,9 +849,9 @@
       "merged_30d": 1157
     },
     "workflow_runs": {
-      "total": 240421,
-      "last_7d": 19094,
-      "last_30d": 113720
+      "total": 240424,
+      "last_7d": 19097,
+      "last_30d": 113723
     }
   }
 }
