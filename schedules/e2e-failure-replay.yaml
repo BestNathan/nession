@@ -1,9 +1,9 @@
 version: 1
 name: e2e-failure-replay
 description: Daily E2E failure replay on main
-enabled: false
+enabled: true
 schedule:
-  cron: "23 2 * * *"
+  cron: "6/20 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

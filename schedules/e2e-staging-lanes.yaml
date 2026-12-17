@@ -1,9 +1,9 @@
 version: 1
 name: e2e-staging-lanes
 description: Periodic staging lanes E2E admission check on main
-enabled: false
+enabled: true
 schedule:
-  cron: "23,53 * * * *"
+  cron: "3/20 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

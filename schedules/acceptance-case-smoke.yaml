@@ -1,9 +1,9 @@
 version: 1
 name: acceptance-case-smoke
 description: Weekly representative infrastructure acceptance case smoke on main
-enabled: false
+enabled: true
 schedule:
-  cron: "23 5 * * 1"
+  cron: "7/20 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

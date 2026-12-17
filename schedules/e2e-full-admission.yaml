@@ -1,9 +1,9 @@
 version: 1
 name: e2e-full-admission
 description: Periodic Main E2E full regression admission check
-enabled: false
+enabled: true
 schedule:
-  cron: "7,37 * * * *"
+  cron: "4/20 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch
