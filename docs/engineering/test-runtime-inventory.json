@@ -18476,7 +18476,7 @@
     },
     {
       "file": "e2e/acceptance/cases/1828/SC-01/verify.js",
-      "line": 94,
+      "line": 100,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "read-only-tooling",

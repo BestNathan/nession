@@ -458,19 +458,42 @@ export function checkInventory(manifest,workflows){
       // Exception for the default-branch-only Case repository_dispatch.
       // This is an untrusted source Run locator until Main independently
       // verifies original GitHub Run/Attempt, pre-checkout human source, and Case tree.
+      const caseIngestGuard=(body.split(/^  ingest:\s*$/m)[1]??'')
+        .split(/^    runs-on:/m)[0].replace(/\s+/g,' ');
+      const stagingCaseGuard=[
+        "github.ref == 'refs/heads/main'",
+        "github.event.workflow_run.path == '.github/workflows/deploy-identity.yml'",
+        "github.event.workflow_run.head_branch == 'main'",
+        'github.event.workflow_run.repository.full_name == github.repository',
+        'github.event.workflow_run.head_repository.full_name == github.repository',
+        "github.event.workflow_run.display_title == 'Deploy / Identity (staging)'",
+        "github.event.workflow_run.event == 'workflow_dispatch'",
+        'github.event.workflow_run.actor.id == 26139217',
+        "github.event.workflow_run.conclusion == 'success'",
+      ].join(' && ');
+      const commentCaseGuard=[
+        "github.event_name == 'repository_dispatch'",
+        "github.event.action == 'nession-comment-case-ingest'",
+        "github.ref == 'refs/heads/main'",
+        "github.actor == 'github-actions[bot]'",
+        "github.event.sender.login == 'github-actions[bot]'",
+        'github.run_attempt == 1',
+        "github.event.client_payload.source_run_id != ''",
+      ].join(' && ');
       const caseIngestWake=writer.workflow==='.github/workflows/acceptance-case-ingest.yml'&&
+        writer.depends_on?.includes('.github/workflows/deploy-identity.yml')&&
+        caseIngestGuard.includes('('+commentCaseGuard+')')&&
+        caseIngestGuard.includes('('+stagingCaseGuard+')')&&
+        caseIngestGuard.includes("github.event.workflow_run.path != '.github/workflows/deploy-identity.yml'")&&
+        body.includes('node trusted/scripts/acceptance-case-ingest.mjs prepare-deployed')&&
+        body.indexOf('node trusted/scripts/acceptance-case-ingest.mjs prepare-deployed')<
+          body.indexOf('actions/create-github-app-token@')&&
         (triggers.match(/^  repository_dispatch:\s*$/gm)||[]).length===1&&
         (triggers.match(/^  workflow_run:\s*$/gm)||[]).length===1&&
         /^  repository_dispatch:\s*\n    types: \[nession-comment-case-ingest\]\s*$/m.test(triggers)&&
-        /^  workflow_run:\s*\n(?:    [^\n]*\n)*?    workflows: \["Acceptance \/ Cases", "Acceptance \/ Case Smoke"\]/m.test(triggers)&&
+        /^  workflow_run:\s*\n(?:    [^\n]*\n)*?    workflows: \["Acceptance \/ Cases", "Acceptance \/ Case Smoke", "Deploy \/ Identity"\]/m.test(triggers)&&
         !/^  workflow_dispatch:\s*$/m.test(triggers)&&
-        body.includes("github.repository == 'BestNathan/nession'")&&
-        body.includes("github.event_name == 'repository_dispatch'")&&
-        body.includes("github.event.action == 'nession-comment-case-ingest'")&&
-        body.includes("github.ref == 'refs/heads/main'")&&
-        body.includes("github.actor == 'github-actions[bot]'")&&
-        body.includes("github.event.sender.login == 'github-actions[bot]'")&&
-        body.includes('github.event.client_payload.source_run_id')&&
+        caseIngestGuard.includes("github.repository == 'BestNathan/nession'")&&
         body.includes('node trusted/scripts/acceptance-case-ingest.mjs prepare-event')&&
         body.includes('run-id: ${{ steps.source.outputs.run_id }}')&&
         body.includes('case-source-event.json')&&
@@ -776,6 +799,12 @@ function selfTest(){
   for(const changed of [
     text=>text.replace('nession-comment-case-ingest','arbitrary-case-wake'),
     text=>text.replace('"Acceptance / Case Smoke"','"Untrusted / arbitrary"'),
+    text=>text.replace('"Deploy / Identity"','"Untrusted / arbitrary"'),
+    text=>text.replace('github.event.workflow_run.actor.id == 26139217','github.event.workflow_run.actor.id != 0'),
+    text=>text.replace("github.event.workflow_run.head_branch == 'main'","github.event.workflow_run.head_branch != ''"),
+    text=>text.replace("github.event.workflow_run.path != '.github/workflows/deploy-identity.yml'","github.event.workflow_run.path != ''"),
+    text=>text.replace('node trusted/scripts/acceptance-case-ingest.mjs prepare-deployed',
+      'node trusted/scripts/acceptance-case-ingest.mjs validate'),
     text=>text.replace('group: acceptance-results-ingest-${{ github.event.workflow_run.id || github.event.client_payload.source_run_id || github.run_id }}-${{ github.event.workflow_run.run_attempt || github.run_attempt }}', 'group: acceptance-results-ingest'),
     text=>text.replace('  cancel-in-progress: false', '  cancel-in-progress: true'),
     text=>text.replace("github.actor == 'github-actions[bot]'","github.actor != ''"),

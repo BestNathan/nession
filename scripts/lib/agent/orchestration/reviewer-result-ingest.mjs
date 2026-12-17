@@ -180,22 +180,30 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
       artifactReader,run,receipt:prior});
     return {replayed:true,record,receipt:prior,intermediate:null,next:null,verdict};
   }
+  const isV2=record.state.schema_version===2;
   const action=record.state.outbox.find(x=>x.id===actionId&&
-    x.status==='dispatched'&&x.task.role==='reviewer'&&x.task.type==='dispatch');
-  if(!action||action.task.agent_id!==body.agent_id||
-     action.task.sha!==body.input_sha||
+    x.status==='dispatched'&&(isV2?x.role==='reviewer':(x.task.role==='reviewer'&&x.task.type==='dispatch')));
+  const actionAgent=isV2?action?.agent_id:action?.task?.agent_id;
+  const actionSha=isV2?action?.sha:action?.task?.sha;
+  const stateSha=isV2?record.state.thread?.head_sha:record.state.target_sha;
+  const actionRunId=isV2?(action?.run?.verified===true?action.run.id:null):action?.receipt?.source_run_id;
+  if(!action||actionAgent!==body.agent_id||
+     actionSha!==body.input_sha||
      record.state.assignments.reviewer!==body.agent_id||
-     record.state.phase!=='review'||record.state.target_sha!==body.input_sha)
+     (isV2?record.state.phase!=='reviewing':record.state.phase!=='review')||
+     stateSha!==body.input_sha)
     fail('Result has no bound outstanding Reviewer action');
   let state=record.state,intermediate=null;
-  if(action.receipt?.source_run_id!==run.id){
+  if(!isV2&&actionRunId!==run.id){
     const proof=await attestSkippedDispatchRebinding({
-      state,action_id:actionId,skipped_run_id:action.receipt?.source_run_id,
+      state,action_id:actionId,skipped_run_id:actionRunId,
       replacement_run_id:run.id,reader,artifactReader,keyring,
       verified_main_sha:run.head_sha,now,
     });
     intermediate=recordReboundDispatch(state,state.version,actionId,proof);
     state=intermediate; // Both versions publish in one Git CAS below.
+  }else if(isV2&&actionRunId!==run.id){
+    fail('V2 Reviewer Run ID does not match committed Store dispatch');
   }
   const metrics=findReviewerMetrics(metricsRoot,run);
   const pr=metrics.task?.pr; // unprivileged candidate; attestAgentOutcome checks REST.
@@ -219,6 +227,10 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
   });
   const verdict=await readAuthenticatedReviewerVerdict({
     artifactReader,run,receipt});
+  if(isV2){
+    // V2: Reconcile alone owns state transitions; ingest commits immutable receipt only.
+    return {replayed:false,v2_receipt_only:true,record,receipt,intermediate:null,next:null,verdict};
+  }
   const next=acceptTaskResult(state,state.version,
     receipt.result,receipt.source,registry);
   if(!['quality','repair','blocked'].includes(next.phase)||
@@ -235,6 +247,12 @@ export function stageVerifiedReviewerStore({storeRoot,verified}) {
   if(!current.state||current.version!==record.version||
      current.digest!==record.digest)
     fail('Store state changed since trusted Reviewer verification');
+  if(verified.v2_receipt_only){
+    const result=appendAuthenticatedResult(storeRoot,receipt);
+    if(!result.changed)fail('Result path was already committed');
+    return {changed:true,version:record.version,phase:record.state.phase,
+      outcome:receipt.result.outcome,action_id:receipt.action_id};
+  }
   if(intermediate)writeIssueWorkflowState(storeRoot,intermediate,record.version);
   writeIssueWorkflowState(storeRoot,next,intermediate?.version??record.version);
   const result=appendAuthenticatedResult(storeRoot,receipt);

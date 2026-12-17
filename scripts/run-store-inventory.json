@@ -11,10 +11,11 @@
         {
           "workflow": ".github/workflows/acceptance-case-ingest.yml",
           "source": "github-actions GITHUB_TOKEN (legacy) or scoped GitHub App installation token (app rollout)",
-          "execution": "main-owned completed Cases/PR Smoke workflow_run plus bot/main source-attested comment Case repository_dispatch",
+          "execution": "main-owned completed Cases/PR Smoke and owner-authenticated Staging Identity handoffs plus bot/main source-attested comment Case repository_dispatch",
           "depends_on": [
             ".github/workflows/acceptance-cases.yml",
-            ".github/workflows/acceptance-case-smoke.yml"
+            ".github/workflows/acceptance-case-smoke.yml",
+            ".github/workflows/deploy-identity.yml"
           ],
           "permissions": [
             "contents: write",
