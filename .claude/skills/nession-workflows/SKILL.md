@@ -10,6 +10,7 @@ This Skill owns **workflow taxonomy, naming, orchestration boundaries, cross-wor
 Load this before modifying `.github/workflows/` or introducing a new workflow family. Also load:
 
 - `nession-cicd`: branch/PR policy, CI, release, staging and deploy behavior.
+- `nession-scheduler`: periodic trigger design, AWS EventBridge Scheduler orphan branch (`scheduler`) lifecycle, and zero-native-cron `main` receiving contracts (`workflow_dispatch` / `repository_dispatch`).
 - `nession-toolchain-release`: the scoped **Release / Toolchains** shell-recipe → EROFS OCI → GHCR publish/readback contract; retain its Delivery naming and credential boundaries when modifying that workflow.
 - `nession-acceptance`: **currently implemented** Issue/SC acceptance contracts and results.
 - `nession-agent-workflow-metrics`: mandatory telemetry and trusted ingestion for real model invocations.
