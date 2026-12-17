@@ -3,7 +3,7 @@ name: metrics-agent-hourly
 description: Hourly isolated read-only Agent telemetry history inventory on main
 enabled: true
 schedule:
-  cron: "3/15 * * * *"
+  cron: "47 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch
