@@ -1842,6 +1842,68 @@ export const SOURCE_BINDINGS = Object.freeze([
       ],
     },
   }),
+  // #4482 SC-06 (consolidating #4445/#4012/#3885): read-only re-authentication
+  // of the already-committed disposable Qwen V2 canary (#5481 / unmerged PR
+  // #5483) and omitted-wake fenced-successor probe (#5444) on trusted main
+  // 36784e7427f23eac78c178cec550d3212afdeae5, without re-running the canary.
+  issueBinding({
+    id: 'agent-v2-lifecycle-readback-4482',
+    family: 'store.records',
+    provider: 'store.records',
+    owner: 'scripts/evidence/v2-lifecycle-readback.mjs',
+    stages: POST,
+    issues: [4482],
+    codec: 'agent-v2-lifecycle-readback',
+    field: 'verified_agent_v2_lifecycle_readback',
+    observation: {
+      repository: 'BestNathan/nession',
+      canary: {
+        issue: 5481,
+        prNumber: 5483,
+        threadId: '28f285c073128b5c5cd613496998394d4d659606704f6ed5b87108115c38869d',
+        baseSha: '36784e7427f23eac78c178cec550d3212afdeae5',
+        headA: 'b3b505c6601db6e79d1888d30825de4df2d3de5f',
+        headB: '1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b',
+        storeCommit: 'd56cf12e9cb079285d4ca5cd72a8ea8fa26d9e9b',
+        versions: { repairDispatch: 15, postRepairReview: 23, waitingMerge: 29 },
+        checkpoints: {
+          v1Commit: '1ddb1ccca8d45fc487c7ce9f7eccc80917f86500',
+          v2Commit: '5320a27ee497efc99399f8f35082cb061a012a36',
+        },
+      },
+      workflowRuns: [
+        { label: 'authorized_start', runId: 50067525234, workflowPath: '.github/workflows/acceptance-agent-reconcile.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'developer_implement', runId: 50067859263, workflowPath: '.github/workflows/agent-develop.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'ingest_cp_v1', runId: 50068268553, workflowPath: '.github/workflows/store-agent-development-ingest.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'publisher_head_a', runId: 50068379457, workflowPath: '.github/workflows/store-qwen-publisher.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'review_round_1', runId: 50071010765, workflowPath: '.github/workflows/agent-review.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'review_ingest_1', runId: 50071719420, workflowPath: '.github/workflows/store-agent-review-result-ingest.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'reconcile_unified_feedback', runId: 50072098023, workflowPath: '.github/workflows/acceptance-agent-reconcile.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'developer_repair_resume', runId: 50072227879, workflowPath: '.github/workflows/agent-develop.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'ingest_cp_v2', runId: 50072642428, workflowPath: '.github/workflows/store-agent-development-ingest.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'publisher_head_b', runId: 50072815751, workflowPath: '.github/workflows/store-qwen-publisher.yml', headSha: '36784e7427f23eac78c178cec550d3212afdeae5' },
+        { label: 'ci_quality_head_b', runId: 50073012486, workflowPath: '.github/workflows/ci-quality.yml', headSha: '1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b' },
+        { label: 'ci_e2e_head_b', runId: 50073012499, workflowPath: '.github/workflows/e2e-tests.yml', headSha: '1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b' },
+        { label: 'ci_case_smoke_head_b', runId: 50073012228, workflowPath: '.github/workflows/acceptance-case-smoke.yml', headSha: '1e79dc35a2008ad0e7f9f3cffa5786647ffaef5b' },
+        { label: 'reconcile_post_repair', runId: 50073690257, workflowPath: '.github/workflows/acceptance-agent-reconcile.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+        { label: 'review_round_2', runId: 50073907659, workflowPath: '.github/workflows/agent-review.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+        { label: 'review_ingest_2', runId: 50074657144, workflowPath: '.github/workflows/store-agent-review-result-ingest.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+        { label: 'reconcile_acceptance_dispatch', runId: 50074998289, workflowPath: '.github/workflows/acceptance-agent-reconcile.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+        { label: 'independent_acceptance_pr', runId: 50075119055, workflowPath: '.github/workflows/agent-sc-acceptance.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+        { label: 'reconcile_waiting_merge', runId: 50076180151, workflowPath: '.github/workflows/acceptance-agent-reconcile.yml', headSha: '75aceb098c362ffe375a2cb23b749b49add562c0' },
+      ],
+      jobChecks: [
+        { label: 'publisher_head_a_ci_before_review', runId: 50068379457, jobs: [{ name: 'publish', conclusion: 'success' }, { name: 'wake-reviewer', conclusion: 'skipped' }] },
+        { label: 'repair_native_checkpoint_restore', runId: 50072227879, jobs: [{ name: 'qwen-restore', conclusion: 'success' }, { name: 'qwen-developer', conclusion: 'success' }] },
+        { label: 'publisher_head_b_ci_before_review', runId: 50072815751, jobs: [{ name: 'publish', conclusion: 'success' }, { name: 'wake-reviewer', conclusion: 'skipped' }] },
+      ],
+      omittedWakeProbe: {
+        issue: 5444,
+        version: 6,
+        storeCommit: '1cadadb64344d53f6ab232aca7902451b582ad56',
+      },
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {

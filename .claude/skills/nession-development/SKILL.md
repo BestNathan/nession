@@ -89,10 +89,24 @@ independent orphan branch. Release and GitOps exceptions belong to
 Re-read the live Issue and confirm scope and ownership before commit, push or
 PR creation. Run `git diff --check`, inspect status, and use a Conventional
 Commit subject. Publish an English PR to main with `Refs #<issue_number>`,
-the change, relevant checks and evidence gaps. Review the exact HEAD with
-[nession-code-review](../nession-code-review/SKILL.md). Follow
-[nession-cicd](../nession-cicd/SKILL.md) for protected admission and merge
-method. Keep real failures actionable.
+the change, relevant checks and evidence gaps.
+
+Follow the 2026-12-17 ordinary-vs-managed PR boundary:
+- **Ordinary Session PRs** (owner-dispatched interactive development) require
+  all applicable protected quality/security gates passing and a conflict-free,
+  up-to-date `main` head to merge normally (`gh pr merge <N> --squash
+  --match-head-commit <sha>`). They do **not** require `Agent / Review`, PR
+  Adoption, or a separate GitHub account; optional code review via
+  [nession-code-review](../nession-code-review/SKILL.md) remains available when
+  requested.
+- **Automated managed Agent Workflow PRs** (identified by trusted
+  `nession-publisher[bot]` authorship and/or durable `agent-store` lifecycle
+  ownership) retain independent Reviewer, unified feedback-to-Developer repair,
+  and latest-HEAD review approval before merge; a managed PR must never be
+  downgraded to ordinary to bypass review.
+
+Follow [nession-cicd](../nession-cicd/SKILL.md) for protected admission and
+merge method. Keep real failures actionable.
 
 ## 5. Reconcile after integration
 

@@ -189,3 +189,9 @@ Stop claiming completion when:
 - a Gate failure remains unexplained.
 
 Review is read-only unless the user also asks for fixes; hand implementation to `nession-development`.
+
+Per the 2026-12-17 owner decision, independent Reviewer approval is required
+for **automated managed Agent Workflow PRs** (trusted `nession-publisher[bot]`
+/ `agent-store` ownership; never downgradable to ordinary), whereas **ordinary
+owner-dispatched Session PRs** merge on applicable protected gates without
+requiring Reviewer, Adoption, or a separate GitHub account.

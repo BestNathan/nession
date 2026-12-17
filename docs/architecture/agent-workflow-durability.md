@@ -433,6 +433,17 @@ independently authenticated Run/Attempt/Artifact and Store receipts; it remains
 Pending until the owner authorizes that execution. No production canary, merge
 authorization or self-approval is inferred from this document or from fixtures.
 
+### 11.5 Ordinary Session PR vs Automated Managed Agent Workflow PR boundary (2026-12-17 owner decision)
+
+Nession strictly separates **owner/user-dispatched ordinary Session PRs** from **automated managed Agent Workflow PRs** using trusted sources only:
+
+- **Ordinary Session PR (`ordinary`):**
+  - Opened and driven directly by the owner or an owner-dispatched interactive Session outside the automated `Agent / Development` -> `Store / Qwen Publisher` lifecycle.
+  - **Merge admission:** requires only all applicable protected Quality/security gates (`rust-check`, `web-check`, `nession/convergence-qualification`) passing on a conflict-free, up-to-date `main` head. It does **not** require `Agent / Review`, PR Adoption into `agent-store`, or a second GitHub user account.
+- **Automated Managed Agent Workflow PR (`managed`):**
+  - Identified exclusively by **trusted sources**: PR author `nession-publisher[bot]` (Publisher GitHub App identity) and/or an active durable `agent-store` lifecycle binding for the PR/Issue. Untrusted PR body text, labels, comments, or head branch names never confer or revoke `managed` classification.
+  - **Merge admission & anti-downgrade:** retains the full V2 lifecycle: exact-head applicable CI -> independent read-only `Agent / Review` -> unified CI+Review feedback-to-Developer repair loop -> latest-HEAD Reviewer `approved` + independent `Agent / SC Acceptance` before `waiting_merge`. A `managed` PR can **never** downgrade itself to `ordinary` to bypass independent review.
+
 ### References
 
 * Current local contracts: `scripts/lib/agent/workflow/*.mjs`, `scripts/lib/agent/store/{checkpoint,ingest}.mjs`, `orchestration/{outbox,state-store,transition,github-dispatch,result-artifact,issue-thread}.mjs`, `providers/{cursor,claude-code}.mjs`.

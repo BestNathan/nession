@@ -5,6 +5,7 @@ import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob,readWorkflowJobLogs} from './workflow-job.mjs';
 import {readClosureReadback} from './closure-readback.mjs';
 import {readSchedulerDeliveryEvidence} from './scheduler-delivery.mjs';
+import {readV2LifecycleReadback} from './v2-lifecycle-readback.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
 import { readDeployedCaseRejections, readDeploymentReceiptReplay, readDeploymentDemandControls, readDeployedCaseDemandReuse } from './deployed-case-readback.mjs';
@@ -641,6 +642,8 @@ const CODECS = new Map([
   })],
 
   ['scheduler-delivery', async (ctx) => readSchedulerDeliveryEvidence(ctx)],
+
+  ['agent-v2-lifecycle-readback', async (ctx) => readV2LifecycleReadback(ctx)],
 ]);
 
 export function getCodec(name) {
