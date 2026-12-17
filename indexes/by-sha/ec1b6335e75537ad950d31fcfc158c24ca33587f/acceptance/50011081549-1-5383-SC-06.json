@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 50011081549,
+    "run_attempt": 1,
+    "workflow_id": 395306893,
+    "event": "workflow_dispatch",
+    "head_sha": "01dfc3b1432a4fead92167e598d03508840f826a",
+    "head_branch": "main",
+    "run_environment": "staging",
+    "source_kind": "remote-staging-mcp",
+    "remote_mcp_inputs": {
+      "observation_run": "50011081549/1",
+      "end_run": "50011588835/1",
+      "target_sha": "ec1b6335e75537ad950d31fcfc158c24ca33587f",
+      "issue_criterion": "5383/SC-06"
+    },
+    "assertion_artifact": {
+      "id": 17096426328,
+      "digest": "sha256:83994ae4c164cfb0fc7a21c0d3d4b603f9357a1ec1410eac66c4f3ddcd4042fb"
+    },
+    "start_record": {
+      "path": "runs/2026-12-17/50011081549-1/deployment/staging.json",
+      "blob": "dc9753cf0e0bb166a42735ce70079b141a0844f8"
+    },
+    "end_record": {
+      "path": "runs/2026-12-17/50011588835-1/deployment/staging.json",
+      "blob": "6118d0a9816954b73c8b7a3ba3688ea1c18c962d"
+    },
+    "deployment_demand": {
+      "kind": "case",
+      "key": "case:d7e3d24c10f83ba30182b5cfc1c5ddda6da82ce85af1c1c90a3037f960bee62d",
+      "implementing_sha": "4b94051ef4beeaa28b9730072fcc31ff8fcf45bd",
+      "deployment_revision": "42350a0ea8986fbf572d0dff80d1def1ba3cea4d",
+      "issue": 5383,
+      "criterion": "SC-06",
+      "target_sha": "ec1b6335e75537ad950d31fcfc158c24ca33587f",
+      "environment": "staging",
+      "attestation": "34f99f9b9d0bdcd191124b035676d13bf5f3a3c2f3642b394f32050498c23d85",
+      "contract_sha256": "9051ee11247eff5bf75f95b2d5a2ed02aa8dd80d5be6d59d15e85ee5f34352bf",
+      "case_tree_sha": "13a4fd42db060b66a3cdd2ef1e6eb6e67694fe8c"
+    }
+  },
+  "record": "runs/2026-12-17/50011081549-1/5383/SC-06.json",
+  "execution_id": "367ffa69d0b842378934c6799d3d5d8066553d0fa940b7b76ad18203d0ee5c13",
+  "target_sha": "ec1b6335e75537ad950d31fcfc158c24ca33587f",
+  "issue": 5383,
+  "criterion": "SC-06",
+  "stage": "post-merge",
+  "case_tree_sha": "13a4fd42db060b66a3cdd2ef1e6eb6e67694fe8c",
+  "contract_sha256": "9051ee11247eff5bf75f95b2d5a2ed02aa8dd80d5be6d59d15e85ee5f34352bf",
+  "deployment": {
+    "environment_id": "staging",
+    "source_sha": "ec1b6335e75537ad950d31fcfc158c24ca33587f",
+    "gitops_revision": "42350a0ea8986fbf572d0dff80d1def1ba3cea4d",
+    "attestation_execution_id": "34f99f9b9d0bdcd191124b035676d13bf5f3a3c2f3642b394f32050498c23d85"
+  }
+}
