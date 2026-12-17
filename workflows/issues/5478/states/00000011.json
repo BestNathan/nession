@@ -1,0 +1,192 @@
+{
+  "schema_version": 2,
+  "issue": 5478,
+  "version": 11,
+  "phase": "reviewing",
+  "substate": "review_pending",
+  "thread": {
+    "id": "07eb9e1cc50dffa4a2c48da593c9b4a1ce527a7a97732e7ec858a4ded640686f",
+    "attempt": 1,
+    "base_sha": "fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11",
+    "head_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+    "merged_sha": null,
+    "fencing_generation": 1,
+    "checkpoint": {
+      "version": 1,
+      "commit_sha": "970be0fbb1b360320f2431bbc4316e0c1ff135c8",
+      "ciphertext_sha256": "0f21c646c72969ea2e7de9783eb58f6386ff10e5a4ac8e708d15a4bdf3d78f01",
+      "native_session_id": null
+    }
+  },
+  "assignments": {
+    "developer": "dev-qwen-01",
+    "reviewer": "review-qwen-01",
+    "acceptor": "accept-qwen-01"
+  },
+  "pr": {
+    "number": 5479,
+    "head_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+    "base_sha": "fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11",
+    "state": "open",
+    "merged_sha": null
+  },
+  "ci": {
+    "head_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+    "obligation_sha256": "51584e8aa4109ff12dcef28e01029f4d9c21cb84bc6be9a824964db3c3c968b8",
+    "status": "pass",
+    "digest": "0b1252afb79ead88cf4e4c14033f5b2b74d9967f2aa6daead631ed2a9b17bfd7",
+    "checks": [
+      {
+        "name": "case-smoke",
+        "workflow": "acceptance-case-smoke.yml",
+        "conclusion": "success",
+        "applicability": "unknown",
+        "evidence_ref": "run:50060856836/attempt:1/job:154330978858/steps:ff0f1da07cefbb827107d3c3"
+      },
+      {
+        "name": "web-check",
+        "workflow": "ci-quality.yml",
+        "conclusion": "success",
+        "applicability": "applicable",
+        "evidence_ref": "run:50060856757/attempt:1/job:154332699912/steps:25e309f168b43dd87f0caecc"
+      },
+      {
+        "name": "e2e",
+        "workflow": "e2e-tests.yml",
+        "conclusion": "success",
+        "applicability": "unknown",
+        "evidence_ref": "run:50060856710/attempt:1/job:154330979259/steps:c11bec21dabc88a8a9875c11"
+      }
+    ],
+    "observed_at": 1797513602990
+  },
+  "review": null,
+  "feedback": null,
+  "budgets": {
+    "infrastructure_retries": 0,
+    "model_retries": 0,
+    "repair_rounds": 0
+  },
+  "transitions": [
+    {
+      "key": "3b87dfd071349420c5dbd6d8223d6de4554f1f50aed2fd12ef786c8ac24913f3",
+      "kind": "developer",
+      "outcome": "implementation_ready",
+      "action_id": "8624b2d4e885b0b8c15a32f9cc063725eb7b906e67541329186de2c7911a9ea2",
+      "run_id": 50060316015,
+      "attempt": 1,
+      "target_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+      "evidence_generation": null,
+      "recorded_version": 4
+    },
+    {
+      "key": "5fe751bcf2bb77ff3b34d238538c4c5647cf22661df4d8c03895d339cbed6d88",
+      "kind": "publisher",
+      "outcome": "published",
+      "action_id": "b6c6881d763e8fe7d706738de504e113fc710677fe6b158e2254dd57def8726b",
+      "run_id": 50060675510,
+      "attempt": 1,
+      "target_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+      "evidence_generation": null,
+      "recorded_version": 8
+    },
+    {
+      "key": "7a43bc5cbb51e856fd54e6f087109032f1315299f651205f3d040eb980c5e764",
+      "kind": "ci",
+      "outcome": "pass",
+      "action_id": null,
+      "run_id": null,
+      "attempt": null,
+      "target_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+      "evidence_generation": "dcea76e2f972a1650a65ab884adf79d96b2a84b4ea742705f76f0df532d949f7",
+      "recorded_version": 9
+    }
+  ],
+  "outbox": [
+    {
+      "id": "8624b2d4e885b0b8c15a32f9cc063725eb7b906e67541329186de2c7911a9ea2",
+      "role": "developer",
+      "action": "implement",
+      "sha": "fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11",
+      "evidence_generation": null,
+      "agent_id": "dev-qwen-01",
+      "feedback_sha256": null,
+      "resume": false,
+      "status": "committed",
+      "attempts": 1,
+      "run": {
+        "id": 50060316015,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": {
+        "status": "available",
+        "dispatch_id": "8624b2d4e885b0b8c15a32f9cc063725eb7b906e67541329186de2c7911a9ea2",
+        "source_run_id": 50060316015,
+        "source_attempt": 1,
+        "outcome": "implementation_ready",
+        "evidence_generation": null
+      },
+      "predecessor": null,
+      "created_version": 1
+    },
+    {
+      "id": "b6c6881d763e8fe7d706738de504e113fc710677fe6b158e2254dd57def8726b",
+      "role": "publisher",
+      "action": "publish",
+      "sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+      "evidence_generation": null,
+      "agent_id": "trusted-publisher",
+      "feedback_sha256": null,
+      "resume": false,
+      "gate": null,
+      "status": "committed",
+      "attempts": 1,
+      "run": {
+        "id": 50060675510,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": {
+        "status": "available",
+        "dispatch_id": "b6c6881d763e8fe7d706738de504e113fc710677fe6b158e2254dd57def8726b",
+        "source_run_id": 50060675510,
+        "source_attempt": 1,
+        "outcome": "published",
+        "evidence_generation": null
+      },
+      "predecessor": null,
+      "created_version": 4
+    },
+    {
+      "id": "ce98cd4fade739302e6b413db6a838c4ea2eed89f62a7ab53cab28f273f00f1c",
+      "role": "reviewer",
+      "action": "review",
+      "sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+      "evidence_generation": "dcea76e2f972a1650a65ab884adf79d96b2a84b4ea742705f76f0df532d949f7",
+      "agent_id": "review-qwen-01",
+      "feedback_sha256": null,
+      "resume": false,
+      "gate": null,
+      "status": "dispatched",
+      "attempts": 1,
+      "run": {
+        "id": 50062421819,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": null,
+      "predecessor": null,
+      "created_version": 9
+    }
+  ],
+  "blocker": null,
+  "cancellation": null,
+  "migration": null,
+  "start": {
+    "authority_run_id": 50060013060,
+    "authorized_at": 1797512862332
+  },
+  "wake": null,
+  "updated_at": 1797513585581
+}
