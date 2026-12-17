@@ -121,7 +121,8 @@ export async function selfTestChromeCanary() {
       now: () => new Date(0),
     });
   }
-  assert.equal((await observe()).evidence[0].payload.receipt.job_id, 32);
+  const [fact] = (await observe()).evidence;
+  assert.equal(fact.payload.receipt.job_id, 32);
   assert.equal((await observe({ source: { ...run, triggering_actor: { login: 'other' } } })).evidence.length, 0);
   assert.equal((await observe({ execution: { ...job, steps: [] } })).evidence.length, 0);
   for (const output of [
@@ -132,4 +133,5 @@ export async function selfTestChromeCanary() {
     { ...marker, teardown: false },
   ]) assert.equal((await observe({ output })).evidence.length, 0);
   assert.equal((await observe({ log: 'Job succeeded; fixture source was present' })).evidence.length, 0);
+  return { query, fact };
 }
