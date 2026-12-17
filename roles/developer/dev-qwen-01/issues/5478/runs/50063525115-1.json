@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "kind": "agent_checkpoint_run",
+  "role": "developer",
+  "agent_id": "dev-qwen-01",
+  "issue": 5478,
+  "run_id": 50063525115,
+  "attempt": 1,
+  "source_sha": "e3178f1a81eb0868c27a34218b4305353be56b26",
+  "workflow_sha": "fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11",
+  "workflow": ".github/workflows/agent-develop.yml",
+  "checkpoint_path": "roles/developer/dev-qwen-01/issues/5478/checkpoints/00000002.json",
+  "version": 2,
+  "ciphertext_sha256": "1d522a69798eb7869a0f0a3bb18b63737d52a5e6d5f0513c9980ea3381e7849e",
+  "harness_digest": "9b6bc1866b5c0893091883839d7654c74a87614ee606b14c60e5a9949cf07bfc"
+}
