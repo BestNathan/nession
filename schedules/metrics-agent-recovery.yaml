@@ -1,9 +1,9 @@
 version: 1
 name: metrics-agent-recovery
 description: Periodic 5-minute Agent telemetry recovery sweep on main
-enabled: false
+enabled: true
 schedule:
-  cron: "*/5 * * * *"
+  cron: "5/15 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch
