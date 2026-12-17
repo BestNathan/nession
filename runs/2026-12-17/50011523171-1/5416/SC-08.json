@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e0f8206251bc26b22ac7bf9adae0aa98a8ae4e5446890c5b57d17d86af63d681",
+  "run_id": 50011523171,
+  "run_attempt": 1,
+  "issue": 5416,
+  "criterion": "SC-08",
+  "criterion_text": "Exact-head protocol integrity/codegen/consumer/native AGY/Codex regression gates pass; authenticated common MCP/WS route parity demonstrated on merged main Case (direct/relayed and embedded/standalone routes as applicable), canonical docs, product Skill and Knowledge published/read back. No duplicate tools/runtime/storage owner, unrelated provider migrations or fake success.",
+  "stage": "post-merge",
+  "target_sha": "a36a3651053df474338407b6b40689033dca9f8d",
+  "contract_sha256": "8a9a64394c32574c55be0b0e918ccdd396bb244f73de008a27e991afbee5cb1f",
+  "case_revision": "a36a3651053df474338407b6b40689033dca9f8d",
+  "case_tree_sha": "12740301331e8ad44aab41f05d609bd375355ede",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-17T08:38:47.835Z",
+  "finished_at": "2026-12-17T08:41:41.265Z",
+  "duration_ms": 173430,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Authenticated common MCP/WS route parity and AGY provider composition verified on merged main.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Exact merged SHA a36a3651053df474338407b6b40689033dca9f8d verified authenticated common Coding Agent MCP/WS route parity, static agy provider contract, and provider-keyed HistoryScopeResolver alongside Codex."
+        }
+      ],
+      "duration_ms": 167520,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50011523171,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "a36a3651053df474338407b6b40689033dca9f8d",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50011523171",
+    "record_path": "runs/2026-12-17/50011523171-1/5416/SC-08.json",
+    "source_result_sha256": "b866ea253e6877c4e895d5e89d450f777a6f0d4f05f0156600f199d3d065c63c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50011523171-1",
+    "sha256": "b866ea253e6877c4e895d5e89d450f777a6f0d4f05f0156600f199d3d065c63c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50011523171",
+    "durability": "time-limited; object archival not configured"
+  }
+}
