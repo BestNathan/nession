@@ -14,6 +14,7 @@ import {
 } from '../orchestration/result-artifact.mjs';
 import { readWorkerZipMember } from '../orchestration/worker-zip.mjs';
 import { validateQwenPublisherIntent } from '../publisher/store-intent.mjs';
+import { validateQwenRepairPublisherIntent } from '../publisher/qwen-repair-intent.mjs';
 
 const REPO = 'BestNathan/nession';
 const SHA40 = /^[a-f0-9]{40}$/;
@@ -195,22 +196,34 @@ export function createProductionEffects({
       });
     },
 
-    async readbackPublish({ state }) {
+    async readbackPublish({ state, action }) {
       const receipts = listReceipts(storeRoot, state.issue);
+      const devTx = [...(state.transitions ?? [])].reverse().find((t) =>
+        t.kind === 'developer' && t.outcome === 'implementation_ready' && positive(t.run_id));
       for (const receipt of receipts) {
-        if (receipt?.kind !== 'trusted_qwen_publisher_write_ahead_intent') continue;
-        let intent;
-        try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+        let intent = null;
+        let branch = null;
+        if (receipt?.kind === 'trusted_qwen_publisher_write_ahead_intent') {
+          try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch;
+        } else if (receipt?.kind === 'trusted_qwen_repair_publisher_write_ahead') {
+          try { intent = validateQwenRepairPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch.replace(/^refs\/heads\//, '');
+        } else {
+          continue;
+        }
         if (intent.issue !== state.issue || !positive(intent.publisher_run_id)) continue;
+        if (devTx != null && intent.worker_run_id !== devTx.run_id) continue;
         const pullsRes = await requestJson(
           'pulls?state=all&per_page=10&head=' +
-          encodeURIComponent('BestNathan:' + intent.branch));
+          encodeURIComponent('BestNathan:' + branch));
         if (!pullsRes.ok || !Array.isArray(pullsRes.json) || pullsRes.json.length !== 1) {
           continue;
         }
         const pull = pullsRes.json[0];
         if (!positive(pull?.number) || !SHA40.test(pull?.head?.sha ?? '') ||
             !SHA40.test(pull?.base?.sha ?? '')) continue;
+        if (action?.sha && pull.head.sha !== action.sha) continue;
         return {
           status: 'found',
           run_id: intent.publisher_run_id,
