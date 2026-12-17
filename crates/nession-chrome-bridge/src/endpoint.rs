@@ -459,14 +459,81 @@ mod tests {
             request(&mut first, inventory).await,
             Reply::Ack {}
         ));
-        assert_eq!(manager.list().await.first().unwrap().shared_tabs.len(), 1);
+        let first_instance = manager.list().await.pop().unwrap();
+        assert_eq!(first_instance.shared_tabs.len(), 1);
+
+        let mut other = local::connect(&socket).await.unwrap();
+        let other_profile = Uuid::new_v4();
+        let other_nonce = local::approve(&socket).await.unwrap();
+        let Reply::Paired {
+            credential: other_credential,
+        } = request(
+            &mut other,
+            Request::Pair {
+                profile_id: other_profile,
+                expected_agent_id: "fixture-agent".into(),
+                nonce: other_nonce,
+                alias: "Browser Two".into(),
+            },
+        )
+        .await
+        else {
+            panic!("second profile pairing failed")
+        };
+        let Reply::Attached {
+            generation: other_generation,
+        } = request(
+            &mut other,
+            Request::Attach {
+                profile_id: other_profile,
+                expected_agent_id: "fixture-agent".into(),
+                credential: other_credential,
+            },
+        )
+        .await
+        else {
+            panic!("second profile attachment failed")
+        };
+        assert_ne!(other_generation, old);
+        assert!(matches!(
+            request(
+                &mut other,
+                Request::Inventory {
+                    generation: other_generation,
+                    tabs: vec![SharedTab {
+                        local_id: Uuid::new_v4(),
+                        origin: "https://other.fixture.invalid".into(),
+                        access: Access::ReadOnly,
+                    }],
+                },
+            )
+            .await,
+            Reply::Ack {}
+        ));
+        let instances = manager.list().await;
+        assert_eq!(instances.len(), 2);
+        assert!(instances.contains(&first_instance));
+        let other_instance = instances
+            .into_iter()
+            .find(|instance| instance.chrome_id != first_instance.chrome_id)
+            .unwrap();
+        assert_eq!(other_instance.shared_tabs.len(), 1);
+        assert_eq!(
+            other_instance.shared_tabs[0].origin,
+            "https://other.fixture.invalid"
+        );
         let Reply::Attached { generation: new } =
             request(&mut second, attach(profile, "fixture-agent")).await
         else {
             panic!("replacement failed")
         };
         assert_ne!(old, new);
-        assert!(manager.list().await.first().unwrap().shared_tabs.is_empty());
+        assert!(manager
+            .status(&first_instance.chrome_id, None)
+            .await
+            .unwrap()
+            .shared_tabs
+            .is_empty());
         assert!(matches!(
             request(&mut first, Request::Unpair { generation: old }).await,
             Reply::Denied {}
@@ -479,7 +546,19 @@ mod tests {
             request(&mut first, attach(profile, "fixture-agent")).await,
             Reply::Denied {}
         ));
-        assert!(manager.list().await.first().unwrap().instance_id.is_none());
+        let revoked = manager
+            .status(&first_instance.chrome_id, None)
+            .await
+            .unwrap();
+        assert!(revoked.instance_id.is_none());
+        assert!(revoked.shared_tabs.is_empty());
+        assert_eq!(
+            manager
+                .status(&other_instance.chrome_id, None)
+                .await
+                .unwrap(),
+            other_instance
+        );
         endpoint.shutdown().await;
         assert!(!socket.exists());
     }
