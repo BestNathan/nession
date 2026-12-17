@@ -96,6 +96,9 @@ export function selectedCase(repoRoot, issue, criterion) {
       'expected exactly one Case for ' + issue + '/' + criterion + ', found ' + found.length,
     );
   }
+  if (found[0].manifest.runtime !== 'full-stack-local') {
+    throw new Error('local evaluator requires the full-stack-local Case profile');
+  }
   return found[0];
 }
 

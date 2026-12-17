@@ -100,6 +100,15 @@ from the same source run.
 
 Playwright is a verifier, not the runtime owner. Protocol and runtime verifiers use the same provisioned stack without launching a browser.
 
+A `remote-staging` Case declares a bounded protocol assertion as data. The
+`post-merge` stage is its compatibility stage. The Issue still declares
+`when: deployed, environment: staging, method: case`. A protected executor owns
+the route and executes the fixed operation from trusted main. The assertion
+cannot specify a URL, credential, command, or executable verifier. Local Case
+selection and Case Smoke exclude the profile. Only independently authenticated
+application evidence and matching start/end deployment identities can support a
+remote Case verdict.
+
 ## Verifier choice
 
 Use the narrowest evidence surface that proves the SC:
