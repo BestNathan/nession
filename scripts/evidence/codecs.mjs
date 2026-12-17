@@ -7,7 +7,8 @@ import {readClosureReadback} from './closure-readback.mjs';
 import {readSchedulerDeliveryEvidence} from './scheduler-delivery.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
-import { readDeployedCaseRejections, readDeploymentReceiptReplay } from './deployed-case-readback.mjs';
+import { readDeployedCaseRejections, readDeploymentReceiptReplay, readDeploymentDemandControls, readDeployedCaseDemandReuse } from './deployed-case-readback.mjs';
+import {readDeploymentWriteRecovery, readLifecycleControlsAndHistory} from './deployment-lifecycle-readback.mjs';
 import {downloadedResult} from '../acceptance-cross-issue-receipt.mjs';
 // Typed historical source codecs (#4892).
 //
@@ -162,6 +163,22 @@ const CODECS = new Map([
   ['protected-admission-controls', readProtectedAdmissionControls],
   ['deployed-case-rejections', readDeployedCaseRejections],
   ['deployment-receipt-replay', readDeploymentReceiptReplay],
+  ['deployment-demand-controls', readDeploymentDemandControls],
+  ['deployed-case-demand-reuse', readDeployedCaseDemandReuse],
+  ['deployment-lifecycle-recovery', async ctx => {
+    const {pending, stale, recovered} = ctx.binding.observation;
+    const [pendingReceipt, staleReceipt, recoveredReceipt] = await Promise.all([pending, stale, recovered]
+      .map(entry => readClosureReadback({...ctx, sha: entry.checkout, binding: {observation: entry}})));
+    return readDeploymentWriteRecovery(ctx, {pending: pendingReceipt, stale: staleReceipt, recovered: recoveredReceipt});
+  }],
+  ['lifecycle-controls-and-history', async ctx => {
+    const {controls, history} = ctx.binding.observation;
+    const [fixture, closure] = await Promise.all([
+      readDeployedCaseRejections({...ctx, sha: controls.quality.head, binding: {observation: controls}}),
+      readClosureReadback({...ctx, sha: history.checkout, binding: {observation: history.closure}}),
+    ]);
+    return readLifecycleControlsAndHistory(ctx, {fixture, closure});
+  }],
   ['non-deployed-closure-canary', async ctx => {
     const [pending, closed] = await Promise.all(['pending', 'closed'].map(phase =>
       readClosureReadback({...ctx, binding: {observation: ctx.binding.observation[phase]}})));
