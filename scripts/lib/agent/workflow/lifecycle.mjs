@@ -1681,6 +1681,17 @@ function guardObservedHead(state, observation, now) {
   }
   if (observation.pr.head_sha !== state.pr.head_sha) {
     const action = activeAction(state);
+    // When the trusted Publisher already published the authenticated repair
+    // Developer's exact target_sha before Reconcile transitioned developing ->
+    // publishing, allow the developing step to consume the receipt so the
+    // immediately following publishing step adopts the exact PR HEAD.
+    if (state.phase === 'developing' && action?.role === 'developer' &&
+        observation.developer?.status === 'completed' &&
+        observation.developer.action_id === action.id &&
+        observation.developer.outcome === 'implementation_ready' &&
+        observation.developer.target_sha === observation.pr.head_sha) {
+      return null;
+    }
     return {
       decision: 'block',
       reason: 'unauthorized_head_change',
