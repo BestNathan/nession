@@ -4,6 +4,7 @@
 // Attempt, source and HEAD. Unknown, stale, denied and un-ingested facts never
 // become a lifecycle observation.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -390,6 +391,57 @@ function basePorts(overrides = {}) {
   })).observe({ issue: 4525, state, wake: { source: 'manual', reason: 'x' } });
   assert.equal(changed.reviewer.outcome, 'changes_requested');
   assert.deepEqual(changed.reviewer.findings, [finding('R-1')]);
+
+  // Canonical real Reviewer verdict shape (`reviewer_verdict` with target_sha + path/evidence).
+  const canonical = await observer(basePorts({
+    readRun: async () => runRecord(103, {
+      path: '.github/workflows/agent-review.yml', name: 'Agent / Review',
+    }),
+    readResultReceipt: async () => changes,
+    readReviewVerdict: async () => ({
+      kind: 'reviewer_verdict', issue: 4525, action_id: action.id,
+      target_sha: CANDIDATE, outcome: 'changes_requested',
+      findings: [
+        { path: 'scripts/demo.mjs', evidence: 'SC-02 violated: missing error check' },
+        { path: 'scripts/other.mjs', evidence: 'Unhandled null branch' },
+      ],
+    }),
+  })).observe({ issue: 4525, state, wake: { source: 'manual', reason: 'x' } });
+  assert.equal(canonical.reviewer.outcome, 'changes_requested');
+  assert.equal(canonical.reviewer.findings.length, 2);
+  assert.match(canonical.reviewer.findings[0].id, /^RV-[a-f0-9]{12}$/);
+  assert.equal(canonical.reviewer.findings[0].severity, 'blocking');
+  assert.equal(canonical.reviewer.findings[0].file, 'scripts/demo.mjs');
+  assert.equal(canonical.reviewer.findings[0].sc, 'SC-02');
+  assert.equal(canonical.reviewer.findings[1].sc, null);
+  // Canonical projected findings must pass the strict lifecycle decision owner.
+  const decided = decideLifecycle(state, canonical);
+  assert.equal(decided.decision, 'advance');
+  assert.equal(decided.nextState.phase, 'evaluating');
+
+  // Negative: mismatched issue/action/target_sha/empty findings on canonical verdict fail closed.
+  for (const badVerdict of [
+    { kind: 'reviewer_verdict', issue: 9999, action_id: action.id, target_sha: CANDIDATE,
+      outcome: 'changes_requested', findings: [{ path: 'a.mjs', evidence: 'bug' }] },
+    { kind: 'reviewer_verdict', issue: 4525, action_id: '0'.repeat(64), target_sha: CANDIDATE,
+      outcome: 'changes_requested', findings: [{ path: 'a.mjs', evidence: 'bug' }] },
+    { kind: 'reviewer_verdict', issue: 4525, action_id: action.id, target_sha: '0'.repeat(40),
+      outcome: 'changes_requested', findings: [{ path: 'a.mjs', evidence: 'bug' }] },
+    { kind: 'reviewer_verdict', issue: 4525, action_id: action.id, target_sha: CANDIDATE,
+      outcome: 'changes_requested', findings: [] },
+    { kind: 'reviewer_verdict', issue: 4525, action_id: action.id, target_sha: CANDIDATE,
+      outcome: 'changes_requested', findings: [{ path: '', evidence: 'bug' }] },
+  ]) {
+    const bad = await observer(basePorts({
+      readRun: async () => runRecord(103, {
+        path: '.github/workflows/agent-review.yml', name: 'Agent / Review',
+      }),
+      readResultReceipt: async () => changes,
+      readReviewVerdict: async () => badVerdict,
+    })).inspect({ issue: 4525, state });
+    assert.equal(bad.reviewer.kind, 'denied');
+    assert.equal(bad.reviewer.reason, 'review_verdict_mismatch');
+  }
 }
 
 // ── publisher: publication readback is the effect receipt ─────────────
@@ -487,6 +539,92 @@ function basePorts(overrides = {}) {
       issue: 4525, actionId: '0'.repeat(64), runId: 101, attempt: 1,
     });
     assert.equal(wrong, null);
+
+    // Production readReviewVerdict composes the canonical single-member ZIP reader.
+    const crc32 = (buf) => {
+      let c = 0xffffffff;
+      for (const b of buf) { c ^= b; for (let i = 0; i < 8; i++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0); }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const makeStoredZip = (name, obj) => {
+      const raw = Buffer.from(JSON.stringify(obj));
+      const fname = Buffer.from(name);
+      const crc = crc32(raw);
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+      local.writeUInt32LE(crc, 14); local.writeUInt32LE(raw.length, 18);
+      local.writeUInt32LE(raw.length, 22); local.writeUInt16LE(fname.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE((3 << 8) | 20, 4);
+      central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16);
+      central.writeUInt32LE(raw.length, 20); central.writeUInt32LE(raw.length, 24);
+      central.writeUInt16LE(fname.length, 28); central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
+      const start = Buffer.concat([local, fname, raw]);
+      const index = Buffer.concat([central, fname]);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(index.length, 12); eocd.writeUInt32LE(start.length, 16);
+      return Buffer.concat([start, index, eocd]);
+    };
+    const rev = toReviewer();
+    const revReceipt = reviewerReceipt(rev.action, 103, 'changes_requested');
+    const revRun = {
+      ...runRecord(103, {
+        path: '.github/workflows/agent-review.yml', name: 'Agent / Review',
+      }),
+      run_started_at: '2026-12-17T00:00:00Z',
+      updated_at: '2026-12-17T00:05:00Z',
+    };
+    const verdictDoc = {
+      schema_version: 1, kind: 'reviewer_verdict',
+      issue: 4525, action_id: rev.action.id, target_sha: CANDIDATE,
+      outcome: 'changes_requested', summary: 'Found blocking issue',
+      findings: [{ path: 'scripts/demo.mjs', evidence: 'SC-02 missing guard' }],
+      prompt_template_sha256: 'e'.repeat(64),
+      native_agent_id: 'review-qwen-01', tool_calls: ['Read'],
+    };
+    const zipBytes = makeStoredZip('review-verdict.json', verdictDoc);
+    const zipSha = createHash('sha256').update(zipBytes).digest('hex');
+    const makeFetch = (digestHex) => async (url) => {
+      if (url.endsWith('/actions/runs/103/artifacts?per_page=100')) {
+        return {
+          ok: true,
+          json: async () => ({
+            total_count: 1,
+            artifacts: [{
+              id: 555, name: 'reviewer-slice-103-1', expired: false,
+              size_in_bytes: zipBytes.length, digest: 'sha256:' + digestHex,
+              created_at: '2026-12-17T00:04:00Z',
+              workflow_run: { id: 103, head_sha: revRun.head_sha },
+            }],
+          }),
+        };
+      }
+      if (url.endsWith('/actions/artifacts/555/zip')) {
+        return {
+          ok: true,
+          headers: new Map([['content-length', String(zipBytes.length)]]),
+          arrayBuffer: async () => zipBytes.buffer.slice(zipBytes.byteOffset, zipBytes.byteOffset + zipBytes.byteLength),
+        };
+      }
+      throw new Error('unexpected url: ' + url);
+    };
+    const prodPorts = createProductionObserverPorts({
+      token: 'test-read-token', storeRoot: root, fetchFn: makeFetch(zipSha),
+    });
+    const readVerdict = await prodPorts.readReviewVerdict({ run: revRun, receipt: revReceipt });
+    assert.equal(readVerdict.kind, 'reviewer_verdict');
+    assert.equal(readVerdict.outcome, 'changes_requested');
+    assert.equal(readVerdict.findings.length, 1);
+
+    // Negative: tampered ZIP digest fails closed.
+    const badProdPorts = createProductionObserverPorts({
+      token: 'test-read-token', storeRoot: root, fetchFn: makeFetch('0'.repeat(64)),
+    });
+    await assert.rejects(
+      badProdPorts.readReviewVerdict({ run: revRun, receipt: revReceipt }),
+      /digest mismatch/,
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
