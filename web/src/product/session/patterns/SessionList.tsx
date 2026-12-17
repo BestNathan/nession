@@ -124,6 +124,7 @@ export interface SessionListProps {
    * rows to group.
    */
   groups?: SessionGroup[];
+  compactRows?: boolean;
   /** Forwarded to every row. See `SessionItemProps['showRecency']`. */
   showRowRecency?: boolean;
   /**
@@ -226,6 +227,7 @@ function SessionListRows({
   onAssociateProject,
   groups,
   showRowRecency = true,
+  compactRows = false,
   relationshipMode = false,
   onToggleSessionExpanded,
   relationHints,
@@ -281,6 +283,7 @@ function SessionListRows({
         domain={domain}
         agentLabel={agent ? agentDisplayName(agent) : session.agent_id}
         selected={selectedId === session.session_id}
+        compact={compactRows}
         onSelect={onSelect}
         onConfigure={onConfigure}
         onKill={onKill}

@@ -34,8 +34,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::security::{
-    agy_conversation_logs_dir, is_full_conversation_id, redact_secrets, resolve_contained_path,
-    verify_contained_absolute_path,
+    agy_app_data_root, agy_conversation_logs_dir_in_root, is_full_conversation_id, redact_secrets,
+    resolve_contained_path, verify_contained_absolute_path,
 };
 
 /// Maximum records returned in one raw transcript page.
@@ -313,10 +313,10 @@ fn inspect_transcript_file(
 }
 
 /// Discover all transcript resources (`Standard`, `Full`, `Unknown`) for one
-/// `conversation_id` within the Session's authorized `HOME` (and optional
-/// Hook-verified `transcript_path`).
-pub fn discover_transcripts(
-    session_home: &Path,
+/// `conversation_id` within an authorized native AGY `app_data_root` (and
+/// optional Hook-verified `transcript_path`).
+pub fn discover_transcripts_in_root(
+    app_data_root: &Path,
     conversation_id: &str,
     hook_transcript_path: Option<&Path>,
 ) -> Result<Vec<ResolvedTranscript>, String> {
@@ -330,8 +330,7 @@ pub fn discover_transcripts(
     // 1. Prefer validated Hook transcriptPath when provided and contained within
     //    the authorized AGY root.
     if let Some(hook_path) = hook_transcript_path {
-        let agy_root = crate::security::agy_app_data_root(session_home);
-        if let Ok(canonical) = verify_contained_absolute_path(&agy_root, hook_path) {
+        if let Ok(canonical) = verify_contained_absolute_path(app_data_root, hook_path) {
             if let Some(file_name) = canonical.file_name().and_then(|n| n.to_str()) {
                 if let Ok(resolved) = inspect_transcript_file(
                     conversation_id,
@@ -348,7 +347,7 @@ pub fn discover_transcripts(
 
     // 2. Discover Standard (`transcript.jsonl`), Full (`transcript_full.jsonl`),
     //    and any other `*.jsonl` files under the conversation logs root.
-    let logs_dir = agy_conversation_logs_dir(session_home, conversation_id)?;
+    let logs_dir = agy_conversation_logs_dir_in_root(app_data_root, conversation_id)?;
     if logs_dir.is_dir() {
         if let Ok(entries) = std::fs::read_dir(&logs_dir) {
             let mut names: Vec<String> = entries
@@ -381,10 +380,25 @@ pub fn discover_transcripts(
     Ok(found)
 }
 
-/// Resolve one opaque `resource_id` strictly within the Session's authorized
-/// `HOME` and expected `conversation_id`.
-pub fn resolve_transcript_by_id(
+/// Discover all transcript resources (`Standard`, `Full`, `Unknown`) for one
+/// `conversation_id` within the Session's authorized `HOME` (and optional
+/// Hook-verified `transcript_path`).
+pub fn discover_transcripts(
     session_home: &Path,
+    conversation_id: &str,
+    hook_transcript_path: Option<&Path>,
+) -> Result<Vec<ResolvedTranscript>, String> {
+    discover_transcripts_in_root(
+        &agy_app_data_root(session_home),
+        conversation_id,
+        hook_transcript_path,
+    )
+}
+
+/// Resolve one opaque `resource_id` strictly within an authorized native AGY
+/// `app_data_root` and expected `conversation_id`.
+pub fn resolve_transcript_by_id_in_root(
+    app_data_root: &Path,
     expected_conversation_id: &str,
     resource_id: &str,
     hook_transcript_path: Option<&Path>,
@@ -396,8 +410,7 @@ pub fn resolve_transcript_by_id(
 
     // Check Hook path first if its basename matches.
     if let Some(hook_path) = hook_transcript_path {
-        let agy_root = crate::security::agy_app_data_root(session_home);
-        if let Ok(canonical) = verify_contained_absolute_path(&agy_root, hook_path) {
+        if let Ok(canonical) = verify_contained_absolute_path(app_data_root, hook_path) {
             if canonical.file_name().and_then(|n| n.to_str()) == Some(file_name.as_str()) {
                 return inspect_transcript_file(
                     expected_conversation_id,
@@ -409,13 +422,29 @@ pub fn resolve_transcript_by_id(
         }
     }
 
-    let logs_dir = agy_conversation_logs_dir(session_home, expected_conversation_id)?;
+    let logs_dir = agy_conversation_logs_dir_in_root(app_data_root, expected_conversation_id)?;
     let canonical = resolve_contained_path(&logs_dir, Path::new(&file_name))?;
     inspect_transcript_file(
         expected_conversation_id,
         &file_name,
         canonical,
         "session_logs_discovery",
+    )
+}
+
+/// Resolve one opaque `resource_id` strictly within the Session's authorized
+/// `HOME` and expected `conversation_id`.
+pub fn resolve_transcript_by_id(
+    session_home: &Path,
+    expected_conversation_id: &str,
+    resource_id: &str,
+    hook_transcript_path: Option<&Path>,
+) -> Result<ResolvedTranscript, String> {
+    resolve_transcript_by_id_in_root(
+        &agy_app_data_root(session_home),
+        expected_conversation_id,
+        resource_id,
+        hook_transcript_path,
     )
 }
 
@@ -738,6 +767,7 @@ fn encode_record_ref(token: &RecordRefToken) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::agy_conversation_logs_dir;
     use std::fs;
     use std::io::Write;
 

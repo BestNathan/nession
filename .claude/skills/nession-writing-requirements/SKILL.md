@@ -9,7 +9,7 @@ This Skill owns **issue structure and requirement capture**. It does not own imp
 
 **New Requirement authoring:** use `Success Criteria` for observable outcomes, `Acceptance Plan` for `when × branch/environment × method`, and a three-column `Acceptance Report` for `Result × Evidence`. **Do not duplicate Stage in new Reports.** Compatibility stages are derived from the Plan by `scripts/acceptance-plan.mjs`. Existing Issues without a Plan or with an explicit four-column Report remain unchanged. Production `when: deployed` requires separate authenticated deployment identity and is not inferred from a main merge.
 
-See `docs/architecture/acceptance-sc-format.md` for canonical examples and migration rules. Issue lifecycle ordering (**Development Complete → Main Promoted → Regression Qualified → Released**) and the rule that ordinary Issue completion never waits for Main Full Regression are defined there and in `scripts/acceptance-lifecycle.mjs`.
+See `docs/architecture/acceptance-sc-format.md` for canonical examples and migration rules. It owns proof timing and compatibility.
 
 - project knowledge impact -> [nession-knowledge](../nession-knowledge/SKILL.md); every new or materially revised Requirement records a `### Knowledge Impact` decision (`None | Read | Create | Update | Supersede`) with **Related knowledge**, **Reason**, **Owner and timing**, and **Evidence**. New Issues created from 2026-10-25 UTC are deterministically checked by `scripts/issue-contract.mjs`; historical Issues remain compatible. See `docs/engineering/knowledge-ledger.md`.
 - interactive prototype delivery -> [nession-prototype](../nession-prototype/SKILL.md)
@@ -44,42 +44,16 @@ The Issue Audit Agent should assess scope, touched components, trust/security im
 
 ## SC proof timing: earliest safe boundary (mandatory authoring review)
 
-Choose `when` from **where the invariant first becomes verifiable with authenticated
-evidence**, not from where today's Worker happens to run. Before writing each
-Acceptance Plan entry, ask what concrete observation proves the SC, whether it
-needs credentials/external services, and why an earlier isolated boundary
-cannot supply equivalent evidence.
-
-| Proof needed | Earliest safe `when` | Typical `method` |
-| --- | --- | --- |
-| Parsing, validation, type/identity policy, source-specific regression, local isolated behavior | `pr` (exact PR head) | `agent` for read-only code/CI evidence; `case` when execution assertions are needed |
-| Real cross-component, gateway, Store CAS, multi-Run recovery or failure injection requiring a trusted integration lane | `merged, branch: staging` (exact staging SHA) | `case` with an executed verifier and trustworthy receipts; `agent` only when assessing already-authenticated independent evidence suffices |
-| A property **specific to main's** trusted dispatch identity, branch protection, final merge integration or main-only permission boundary | `merged, branch: main` (exact main SHA) | minimal targeted `case` or authenticated `agent` evidence |
-| A behavior that depends on an actual deployed environment and revision | `deployed, environment: <lane>` | `case`, run explicitly through `Acceptance / Cases` `stage=deployed`; requires an authenticated deployment record for that environment and is never inferred from a main merge |
-
-**Main-proof exception:** For every new `when: merged, branch: main` SC,
-record in normal Requirement prose (not extra Acceptance Plan YAML keys):
-(1) the exact main-only property, (2) why PR/staging evidence cannot prove
-it, (3) the minimal Run/Artifact/SHA/Store observation needed, and (4) its
-rollback or `Pending` policy. “Current workflow is main-only”, “CI is slow”,
-“all suites green”, or “the implementation is not done yet” **are not reasons**.
-A main smoke should target only residual main-specific risk, never re-run
-every integration Case by default.
-
-**Staging safety is a prerequisite, not a shortcut:** production GitHub
-Environment secrets, signing keys, Store write credentials and privileged
-`pull_request_target` authority must never be handed to a PR head or an
-untrusted staging tree. Real provider/Store checks must use a trusted
-main-owned executor, isolated staging credentials and Store namespace,
-authenticated source Run/Attempt/SHA and a read-only result path; only the
-canonical trusted ingester/projector may record Acceptance. If that lane
-doesn't exist yet, declare the integration SC **Pending** with an explicit
-staging-runner prerequisite. Implement the safe lane before accepting or
-promoting the feature. Do not silently move the SC back to main or claim a
-read-only model assessment is a real runtime Case.
+Use the [canonical proof selection table](../../../docs/architecture/acceptance-sc-format.md#minimize-proof-latency-without-weakening-trust).
+Use fixtures for the behavior they actually exercise, isolated full-stack CI
+for genuine integrated assertions, and authenticated environment proof for
+deployed behavior. Describe why an earlier boundary cannot supply equivalent
+evidence for a merged or deployed SC. Keep missing approved capability
+Pending with its specific prerequisite. Choose the verification tier
+independently of proof timing and method.
 
 For large workflows, split distinct proof boundaries into distinct,
-stable SCs: e.g., PR fail-closed policy, staging real cross-Run recovery, and
+stable SCs: e.g., PR fail-closed policy, real cross-Run recovery in isolated CI, and
 minimal main dispatch receipt. Preserve existing SC IDs and historical
 failures/results when amending a live Issue; explain the contract/stage change
 in an Issue comment because its digest and prior evidence may no longer
@@ -159,8 +133,7 @@ acceptance:
     when: pr
     method: agent
   SC-02:
-    when: merged
-    branch: staging
+    when: pr
     method: case
 ```
 
@@ -169,7 +142,7 @@ acceptance:
 | Criterion | Result | Evidence |
 |---|---|---|
 | SC-01 | Pending | awaiting exact PR head SHA Agent proof |
-| SC-02 | Pending | awaiting merged staging SHA E2E Case proof |
+| SC-02 | Pending | awaiting exact PR SHA source-aligned Case proof |
 
 ## Product alignment
 
@@ -184,7 +157,10 @@ acceptance:
 
 Every `SC-xx` has a stable ID, exactly one Plan entry, and exactly one Report row. Define the timing and proof method **once in the Plan**. The Report and SC checkbox are trusted projections, not alternative sources of proof configuration.
 
-The Plan supports `when: pr | merged | deployed` and `method: agent | case`. **For new PR criteria choose `method: agent`** over authenticated exact-head CI/Gate/test evidence; PR Case Smoke is a CI evidence producer, not a distinct PR Acceptance verdict path. Existing historical PR Case contracts remain read-only compatible. `merged` requires `branch: staging | main`, while `deployed` requires `environment`. The runner stage derives from the Plan (`pr → pr`, merged staging → staging, merged main/deployed → post-merge), **but a main merge is never production deployment evidence**.
+Use the [canonical Acceptance Plan format](../../../docs/architecture/acceptance-sc-format.md).
+New merged plans target `main`. Existing merged staging plans and reports
+retain their original stage and evidence. Choose Agent or Case at PR head
+according to the assertion.
 
 Historical four-column Reports (`Criterion | Stage | Result | Evidence`) remain readable and must agree with a Plan if one is present. Historical three-column Reports without a Plan continue to mean `staging`; do not infer a new proof method for them. Do not rewrite old evidence merely to normalize Markdown.
 
@@ -217,8 +193,6 @@ Bad:
 - “refactor completed” without behavior;
 - duplicating the implementation plan as checkboxes;
 - ambiguous “works correctly”.
-
-Use `post-merge` only when the criterion genuinely cannot be proven before merge/deploy/observation.
 
 ## 5. Bug format
 
@@ -285,7 +259,7 @@ If criterion meaning changes materially, old evidence must not silently count as
 
 This Skill defines criteria and report structure.
 
-`nession-acceptance` executes stage-specific acceptance and updates evidence. The deterministic requirement-acceptance validator decides merge/closure eligibility.
+`nession-acceptance` executes stage-specific acceptance and updates evidence. The deterministic validator and trusted lifecycle reconciler decide Issue closure. See [nession-cicd](../nession-cicd/SKILL.md) for integration.
 
 Do not duplicate validator semantics here beyond the public table vocabulary.
 

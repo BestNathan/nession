@@ -61,8 +61,8 @@ import {
   type AgyTranscriptsRequest,
   type AgyTranscriptsResponse,
 } from '@/generated/protocol/agy/transcripts/v1';
-import { addressedPayload } from '@/platform/protocol';
-import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
+import { addressedPayload, resolveContract, type Resolution } from '@/platform/protocol';
+import type { ConnectionState, PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
 export type AddressedAgyRequest<T> = T & { agent_id: string };
 
@@ -90,15 +90,52 @@ export class AgyPlugin implements TransportPlugin {
 
   private connection: PluginSurface | null = null;
   private generation = 0;
+  private connectionListeners = new Set<(state: ConnectionState) => void>();
 
   install(connection: PluginSurface): () => void {
     const generation = ++this.generation;
     this.connection = connection;
+    const unsubState = connection.onConnectionStateChange((state) => {
+      if (this.generation === generation) {
+        this.emitConnectionState(state);
+      }
+    });
+    this.emitConnectionState(connection.connectionState);
     return () => {
+      unsubState();
       if (this.generation === generation && this.connection === connection) {
         this.connection = null;
+        this.emitConnectionState('disconnected');
       }
     };
+  }
+
+  getConnectionState(): ConnectionState {
+    return this.connection?.connectionState ?? 'disconnected';
+  }
+
+  onConnectionStateChange(handler: (state: ConnectionState) => void): () => void {
+    this.connectionListeners.add(handler);
+    return () => {
+      this.connectionListeners.delete(handler);
+    };
+  }
+
+  resolveAccountsContract(agentId: string): Resolution | null {
+    if (!this.connection) {
+      return null;
+    }
+    return resolveContract(
+      ACCOUNTS_PROTOCOL,
+      CONSUMER_REQUIREMENTS[ACCOUNTS_PROTOCOL],
+      this.connection.protocols.targetProtocols(agentId),
+    );
+  }
+
+  private emitConnectionState(state: ConnectionState): void {
+    for (const listener of this.connectionListeners) {
+      listener(state);
+    }
   }
 
   async status(req: AddressedAgyRequest<AgyStatusRequest>): Promise<AgyStatusResponse> {

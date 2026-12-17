@@ -502,11 +502,42 @@ pub async fn run(
         None
     };
 
+    // #5238 / #5416: allocate extension-owned durable data roots once at Agent
+    // composition (`$NESSION_HOME/agent/plugins/<identity>/`) and construct
+    // one shared `AgyAgentExtension` instance for `ExtensionRegistry`,
+    // `AgyToolProvider`, and the common Coding Agent `AgyProvider` (never
+    // duplicate AGY instances).
+    let mut ext_data_allocator = nession_common::paths::ExtensionDataRootAllocator::for_agent()
+        .context("resolve durable Agent extension plugins root")?;
+    let agy_ext_context = ext_data_allocator
+        .allocate("agy")
+        .context("allocate durable data root for AGY extension")?;
+    let agy_extension = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(crate::agy_session_context::TmuxAgySessionContext::new(
+            Arc::clone(&tmux_for_client),
+        )),
+        agy_ext_context,
+    ));
+
     #[cfg(unix)]
-    let (coding_agent_providers, history_scopes) = {
-        let (provider, scopes) =
+    let (coding_agent_providers, history_scopes): (
+        Vec<Arc<dyn nession_coding_agent::Provider>>,
+        Arc<dyn nession_coding_agent::HistoryScopeResolver>,
+    ) = {
+        let (codex_provider, codex_scopes) =
             crate::codex_session_host::integration(Arc::clone(&tmux_for_client));
-        (vec![provider], scopes)
+        let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&agy_extension),
+        );
+        let routed_scopes = Arc::new(crate::coding_agent::RoutedHistoryScopeResolver::new([
+            ("codex".to_string(), codex_scopes),
+            (
+                nession_agy::provider::AGY_PROVIDER_ID.to_string(),
+                agy_scopes,
+            ),
+        ]));
+        (vec![codex_provider, agy_provider], routed_scopes)
     };
     #[cfg(not(unix))]
     let (coding_agent_providers, history_scopes) = (
@@ -559,21 +590,6 @@ pub async fn run(
         )),
     );
     agent_server = agent_server.with_session_created_hook(Arc::clone(&session_created));
-    // #5238: allocate extension-owned durable data roots once at Agent
-    // composition (`$NESSION_HOME/agent/plugins/<identity>/`) and construct
-    // one shared `AgyAgentExtension` instance for both `ExtensionRegistry` and
-    // `AgyToolProvider` (never duplicate AGY instances).
-    let mut ext_data_allocator = nession_common::paths::ExtensionDataRootAllocator::for_agent()
-        .context("resolve durable Agent extension plugins root")?;
-    let agy_ext_context = ext_data_allocator
-        .allocate("agy")
-        .context("allocate durable data root for AGY extension")?;
-    let agy_extension = Arc::new(AgyAgentExtension::with_extension_context(
-        Arc::new(crate::agy_session_context::TmuxAgySessionContext::new(
-            Arc::clone(&tmux_for_client),
-        )),
-        agy_ext_context,
-    ));
 
     // One Claude Activity adapter instance (#4664 D6): shared by MCP tools,
     // the coordinator, and the Claude session context.

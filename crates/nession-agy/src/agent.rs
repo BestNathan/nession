@@ -1234,13 +1234,24 @@ impl AgentExtension for AgyAgentExtension {
                         .to_string(),
                 required_prestart: true,
             }],
-            user_configs: vec![ExtensionUserEnvConfig {
-                key: AGY_ACCOUNT_ENV_KEY.to_string(),
-                value_type: ExtensionEnvValueType::OpaqueString,
-                sensitivity: ExtensionEnvSensitivity::NonSecret,
-                description: "Non-secret opaque AGY account alias/id selected for this Session"
-                    .to_string(),
-            }],
+            user_configs: vec![
+                ExtensionUserEnvConfig {
+                    key: AGY_ACCOUNT_ENV_KEY.to_string(),
+                    value_type: ExtensionEnvValueType::OpaqueString,
+                    sensitivity: ExtensionEnvSensitivity::NonSecret,
+                    description:
+                        "Non-secret opaque AGY account alias/id selected for this Session"
+                            .to_string(),
+                },
+                ExtensionUserEnvConfig {
+                    key: crate::provider::AGY_CONTROL_MODE_ENV_KEY.to_string(),
+                    value_type: ExtensionEnvValueType::OpaqueString,
+                    sensitivity: ExtensionEnvSensitivity::NonSecret,
+                    description:
+                        "Optional AGY launch control mode for Coding Agent Enter: tui (default manual TUI) or acp (explicit Nession-managed ACP)"
+                            .to_string(),
+                },
+            ],
         }
     }
 

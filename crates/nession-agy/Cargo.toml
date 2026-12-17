@@ -5,6 +5,7 @@ edition.workspace = true
 description = "Native Antigravity CLI (agy) Extension for Nession (#4873)"
 
 [dependencies]
+nession-coding-agent = { path = "../nession-coding-agent" }
 nession-common = { path = "../nession-common" }
 nession-protocol = { path = "../nession-protocol" }
 nession-mcp = { path = "../nession-mcp", default-features = false }

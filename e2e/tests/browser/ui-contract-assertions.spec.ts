@@ -582,6 +582,7 @@ for (const width of [1440, 1180, 1024]) {
 
       // An action-level failure uses the shared operation-error role.
       await page.keyboard.press('Escape');
+      await page.getByTestId('sidebar-projects-actions').click();
       await page.getByTestId('project-create').click();
       const create = page.getByTestId('create-project-dialog');
       await create.getByTestId('project-create-submit').click();
