@@ -250,8 +250,14 @@ export async function runTrustedQwenPublication({
           published.pull_request!==readback.pull_request||
           published.expected_tree_sha!==readback.expected_tree_sha))
         fail('authenticated Repair Publisher response diverged from independent PR-B readback');
+      const developerResult=composeQwenDeveloperResult({
+        receipt,worker,claim,originalResult,
+        resultJsonBytes:readWorkerZipMember(resultZip,'result.json'),
+        readback,publisherRunId:Number(env.GITHUB_RUN_ID),
+        signedSourceSha:intent.record.source_sha,
+      });
       const handoff=applyQwenRepairPublicationToRemote({
-        remote,readback,intent,registry,
+        remote,readback,intent,registry,developerResult,
         authenticated_run_id:Number(env.GITHUB_RUN_ID)});
       return {schema_version:1,kind:'trusted_qwen_publisher_handoff',
         issue:receipt.issue,action_id:receipt.action_id,
@@ -259,7 +265,11 @@ export async function runTrustedQwenPublication({
         pull_request:readback.pull_request,pr_head_sha:readback.head_sha,
         reviewer_action_id:handoff.reviewer_action_id??null,
         status:handoff.changed?'reviewer_pending':'replayed',
-        store_commit_sha:handoff.commit_sha??null};
+        store_commit_sha:handoff.commit_sha??null,
+        ...(handoff.producer_result_path?{
+          producer_result_path:handoff.producer_result_path,
+          producer_result_sha256:handoff.producer_result_sha256,
+        }:{})};
     }
     if(claim.inputs.task!=='implement')
       fail('only independently signed implement or repair is publishable');
