@@ -38,6 +38,7 @@ import {
   validWebQualityReceipt,
 } from '../acceptance-pr-web-quality-receipt.mjs';
 import { enforcePrCiTriad } from '../acceptance-pr-ci-triad.mjs';
+import { selfTestStagingMcpObservation } from './staging-mcp-observation.mjs';
 import { selfTestDeployedCaseReadback } from './deployed-case-readback.mjs';
 import { selfTestProtectedAdmissionReadback } from './protected-admission-readback.mjs';
 import { selfTestClosureCanaryReadback } from './closure-canary-readback.mjs';
@@ -1522,5 +1523,6 @@ selfTestQualityPolicyReadback();
 await selfTestQualityAssociationReadback();
 await selfTestProtectedAdmissionReadback();
   await selfTestDeployedCaseReadback();
+  selfTestStagingMcpObservation();
 selfTestClosureCanaryReadback();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
