@@ -363,10 +363,44 @@ export function composeQwenDeveloperResult({
 }){
   const validSha=x=>typeof x==='string'&&HEX40.test(x);
   const validDigest=x=>typeof x==='string'&&/^sha256:[a-f0-9]{64}$/.test(x);
+  const isRepair=claim?.inputs?.task==='repair';
+  const readbackOk=isRepair?(
+    readback?.kind==='authenticated_qwen_repair_pr_receipt'&&
+    readback.status==='same_pr_nonforce_update_readback_verified'&&
+    readback.issue===receipt.issue&&
+    readback.action_id===receipt.action_id&&
+    readback.worker_run_id===worker.id&&
+    positive(readback.publisher_run_id)&&
+    positive(publisherRunId)&&
+    positive(readback.pull_request)&&validSha(readback.head_sha)&&
+    validSha(readback.original_main_sha)&&
+    validSha(readback.intent_store_sha)&&
+    validSha(readback.checkpoint_commit_sha)&&
+    readback.checkpoint_commit_sha===receipt.checkpoint_commit_sha&&
+    typeof readback.branch==='string'&&
+    /^refs\/heads\/agent\/[1-9]\d*\/qwen-[a-f0-9]{16}$/.test(readback.branch)&&
+    readback.branch.startsWith('refs/heads/agent/'+receipt.issue+'/qwen-')
+  ):(
+    readback?.kind==='authenticated_qwen_publisher_pr_receipt'&&
+    readback.status==='published_verified_by_github'&&
+    readback.issue===receipt.issue&&
+    readback.action_id===receipt.action_id&&
+    readback.source_run_id===worker.id&&
+    readback.source_run_attempt===1&&
+    readback.publisher_run_id===publisherRunId&&
+    positive(publisherRunId)&&
+    positive(readback.pull_request)&&validSha(readback.head_sha)&&
+    validSha(readback.target_main_sha)&&
+    validSha(readback.publication_intent_store_sha)&&
+    validSha(readback.checkpoint_commit_sha)&&
+    readback.checkpoint_commit_sha===receipt.checkpoint_commit_sha&&
+    typeof readback.branch==='string'&&
+    readback.branch==='agent/'+receipt.issue+'/qwen-'+receipt.action_id.slice(0,16)
+  );
   if(receipt?.schema_version!==1||
      receipt.kind!=='authenticated_qwen_development_checkpoint_receipt'||
      !['committed','replayed'].includes(receipt.status)||
-     claim?.inputs?.task!=='implement'||
+     !['implement','repair'].includes(claim?.inputs?.task)||
      claim.inputs.agent_id!=='dev-qwen-01'||
      claim.inputs.action_id!==receipt.action_id||
      Number(claim.inputs.issue_number)!==receipt.issue||
@@ -395,21 +429,7 @@ export function composeQwenDeveloperResult({
      originalResult.expired!==false||
      !Buffer.isBuffer(resultJsonBytes)||resultJsonBytes.length<2||
      resultJsonBytes.length>MAX_JSON||
-     readback?.kind!=='authenticated_qwen_publisher_pr_receipt'||
-     readback.status!=='published_verified_by_github'||
-     readback.issue!==receipt.issue||
-     readback.action_id!==receipt.action_id||
-     readback.source_run_id!==worker.id||
-     readback.source_run_attempt!==1||
-     readback.publisher_run_id!==publisherRunId||
-     !positive(publisherRunId)||
-     !positive(readback.pull_request)||!validSha(readback.head_sha)||
-     !validSha(readback.target_main_sha)||
-     !validSha(readback.publication_intent_store_sha)||
-     !validSha(readback.checkpoint_commit_sha)||
-     readback.checkpoint_commit_sha!==receipt.checkpoint_commit_sha||
-     typeof readback.branch!=='string'||
-     readback.branch!=='agent/'+receipt.issue+'/qwen-'+receipt.action_id.slice(0,16))
+     !readbackOk)
     fail('Qwen Developer source or independently authenticated PR head mismatch');
   return validateAuthenticatedAgentReceipt({
     schema_version:2,kind:'authenticated_agent_task_result',
