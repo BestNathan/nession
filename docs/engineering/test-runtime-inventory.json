@@ -5,7 +5,7 @@
   "summary": {
     "crates": 20,
     "entries": 2162,
-    "references": 1351,
+    "references": 1352,
     "unresolved": 0
   },
   "crates": [
@@ -13236,7 +13236,7 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
-      "line": 151,
+      "line": 152,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13245,11 +13245,20 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
-      "line": 214,
+      "line": 215,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "fs::remove_file(&src_token).expect(\"remove src token\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "line": 522,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "fs::remove_file(&unified_src).expect(\"remove source unified token\");",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
