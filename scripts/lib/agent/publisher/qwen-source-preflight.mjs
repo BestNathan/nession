@@ -124,10 +124,14 @@ export function assertQwenRepairPublisherOrigin({
   const repaired=current.kind==='trusted_qwen_repair_publisher_write_ahead';
   const first=repaired?validateQwenPublisherIntent(initialIntent):current;
   const sourceSha=repaired?current.source_sha:current.worker_source_sha;
+  const isV2=state?.schema_version===2;
+  const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
+  const phaseOk=isV2?['developing','publishing'].includes(state?.phase):
+    state?.phase==='repair';
   if(!state||!Array.isArray(state.outbox)||
       !Array.isArray(state.transitions)||
-      state.issue!==admission?.issue||state.phase!=='repair'||
-      state.target_sha!==admission.input_sha||
+      state.issue!==admission?.issue||!phaseOk||
+      targetSha!==admission.input_sha||
       state.assignments?.developer!=='dev-qwen-01'||
       state.assignments?.reviewer!=='review-qwen-01'||
       admission.authorized!==true||
@@ -140,28 +144,43 @@ export function assertQwenRepairPublisherOrigin({
       !positive(admission.run_id))
     fail('Repair Publisher is not a signed same-Developer Review continuation');
   const actions=state.outbox.filter(x=>x.id===admission.action_id);
-  if(actions.length!==1||actions[0].status!=='dispatched'||
-      actions[0].task?.type!=='dispatch'||
-      actions[0].task.role!=='developer'||
-      actions[0].task.task!=='repair'||
-      actions[0].task.agent_id!==admission.agent_id||
-      actions[0].task.sha!==admission.input_sha||
-      actions[0].task.resume!==true||
-      actions[0].receipt?.status!=='verified'||
-      actions[0].receipt.dispatch_id!==admission.action_id||
-      actions[0].receipt.source_run_id!==admission.run_id||
-      JSON.stringify(actions[0].task.repair_checkpoint)!==
-        JSON.stringify(origin))
+  const actionOk=isV2?(
+    actions.length===1&&['dispatched','committed'].includes(actions[0].status)&&
+    actions[0].role==='developer'&&actions[0].action==='repair'&&
+    actions[0].agent_id===admission.agent_id&&
+    actions[0].sha===admission.input_sha&&actions[0].resume===true&&
+    actions[0].run?.verified===true&&actions[0].run?.id===admission.run_id&&
+    state.thread?.checkpoint?.version===origin?.checkpoint_version&&
+    state.thread?.checkpoint?.commit_sha===origin?.checkpoint_commit_sha&&
+    state.thread?.checkpoint?.ciphertext_sha256===origin?.ciphertext_sha256
+  ):(
+    actions.length===1&&actions[0].status==='dispatched'&&
+    actions[0].task?.type==='dispatch'&&
+    actions[0].task.role==='developer'&&
+    actions[0].task.task==='repair'&&
+    actions[0].task.agent_id===admission.agent_id&&
+    actions[0].task.sha===admission.input_sha&&
+    actions[0].task.resume===true&&
+    actions[0].receipt?.status==='verified'&&
+    actions[0].receipt.dispatch_id===admission.action_id&&
+    actions[0].receipt.source_run_id===admission.run_id&&
+    JSON.stringify(actions[0].task.repair_checkpoint)===
+      JSON.stringify(origin)
+  );
+  if(!actionOk)
     fail('Repair Publisher lacks the exact committed dispatched Outbox source');
-  const latest=state.transitions.at(-1);
+  const latest=isV2?
+    [...state.transitions].reverse().find(x=>
+      x.kind==='reviewer'&&x.outcome==='changes_requested'):
+    state.transitions.at(-1);
   const prior=state.transitions.filter(x=>x.kind==='publisher'&&
-    x.outcome==='published'&&x.target_sha===state.target_sha);
+    x.outcome==='published'&&x.target_sha===targetSha);
   const currentRunMatches=prior.length===1&&
     (prior[0].run_id===current.publisher_run_id||
       (repaired&&prior[0].write_ahead_publisher_run_id===
         current.publisher_run_id));
   if(latest?.kind!=='reviewer'||latest.outcome!=='changes_requested'||
-      latest.target_sha!==state.target_sha||!positive(latest.run_id)||
+      latest.target_sha!==targetSha||!positive(latest.run_id)||
       latest.attempt!==1||!currentRunMatches||
       prior[0].attempt!==1)
     fail('Repair Publisher lacks authentic last Review and current publication');
@@ -171,7 +190,7 @@ export function assertQwenRepairPublisherOrigin({
       !SHA.test(origin.source_sha??'')||!positive(origin.source_run_id)||
       first.issue!==state.issue||
       first.source_sha!==first.target_main_sha||
-      first.source_sha===state.target_sha||
+      first.source_sha===targetSha||
       first.branch!=='agent/'+state.issue+'/qwen-'+
         first.action_id.slice(0,16)||
       sourceSha!==origin.source_sha||
@@ -193,7 +212,7 @@ export function assertQwenRepairPublisherOrigin({
        current.original_publisher_run_id!==first.publisher_run_id||
        current.original_main_sha!==first.target_main_sha||
        current.branch!=='refs/heads/'+first.branch||
-       current.source_sha===state.target_sha||
+       current.source_sha===targetSha||
        current.checkpoint_version<=first.checkpoint_version||
        previous.length!==1||rejection.length!==1||
        state.transitions.indexOf(previous[0])>=
@@ -211,7 +230,7 @@ export function assertQwenRepairPublisherOrigin({
   if(published.length!==checkpoint.version-1||
      published[0]?.run_id!==first.publisher_run_id||
      published[0]?.attempt!==1||
-     published.at(-1)?.target_sha!==state.target_sha||
+     published.at(-1)?.target_sha!==targetSha||
      published.some(t=>!SHA.test(t.target_sha??'')||t.attempt!==1)||
      new Set(published.map(t=>t.target_sha)).size!==published.length||
      published.some((t,i)=>i>0&&
@@ -220,7 +239,7 @@ export function assertQwenRepairPublisherOrigin({
   const publishedHeads=Object.freeze(published.map(t=>t.target_sha));
   return Object.freeze({
     issue:state.issue,action_id:admission.action_id,
-    review_sha:state.target_sha,branch:'refs/heads/'+first.branch,
+    review_sha:targetSha,branch:'refs/heads/'+first.branch,
     original_main_sha:first.target_main_sha,
     original_publisher_run_id:first.publisher_run_id,
     published_head_shas:publishedHeads,
