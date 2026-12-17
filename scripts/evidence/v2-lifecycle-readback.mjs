@@ -29,7 +29,7 @@ function decodeStoreJson(payload) {
 
 async function readStoreState(get, repo, issue, version, ref) {
   const padded = String(version).padStart(8, '0');
-  const url = `repos/${repo}/contents/workflows/issues/${issue}/states/${padded}.json?ref=${ref}`;
+  const url = `/repos/${repo}/contents/workflows/issues/${issue}/states/${padded}.json?ref=${ref}`;
   const payload = await get(url);
   return decodeStoreJson(payload);
 }
@@ -187,7 +187,7 @@ export async function readV2LifecycleReadback({ binding, get, query }) {
   for (const spec of obs.workflowRuns ?? []) {
     let run = null;
     try {
-      run = await get(`repos/${repo}/actions/runs/${spec.runId}`);
+      run = await get(`/repos/${repo}/actions/runs/${spec.runId}`);
     } catch {
       return null;
     }
@@ -207,7 +207,7 @@ export async function readV2LifecycleReadback({ binding, get, query }) {
   for (const spec of obs.jobChecks ?? []) {
     let jobsPayload = null;
     try {
-      jobsPayload = await get(`repos/${repo}/actions/runs/${spec.runId}/jobs?per_page=100`);
+      jobsPayload = await get(`/repos/${repo}/actions/runs/${spec.runId}/jobs?per_page=100`);
     } catch {
       return null;
     }
@@ -368,12 +368,12 @@ export async function runV2LifecycleReadbackSelfTest() {
   };
 
   const fixtures = new Map([
-    [`repos/${repo}/contents/workflows/issues/9901/states/00000015.json?ref=${storeCommit}`, encode(state15)],
-    [`repos/${repo}/contents/workflows/issues/9901/states/00000023.json?ref=${storeCommit}`, encode(state23)],
-    [`repos/${repo}/contents/workflows/issues/9901/states/00000029.json?ref=${storeCommit}`, encode(state29)],
-    [`repos/${repo}/contents/workflows/issues/9900/states/00000006.json?ref=${probeCommit}`, encode(probe6)],
-    [`repos/${repo}/actions/runs/104`, { id: 104, run_attempt: 1, path: '.github/workflows/agent-development.yml', head_sha: baseSha, status: 'completed', conclusion: 'success', repository: { full_name: repo } }],
-    [`repos/${repo}/actions/runs/104/jobs?per_page=100`, { jobs: [{ id: 1, run_id: 104, name: 'qwen-restore', status: 'completed', conclusion: 'success' }, { id: 2, run_id: 104, name: 'qwen-developer', status: 'completed', conclusion: 'success' }] }],
+    [`/repos/${repo}/contents/workflows/issues/9901/states/00000015.json?ref=${storeCommit}`, encode(state15)],
+    [`/repos/${repo}/contents/workflows/issues/9901/states/00000023.json?ref=${storeCommit}`, encode(state23)],
+    [`/repos/${repo}/contents/workflows/issues/9901/states/00000029.json?ref=${storeCommit}`, encode(state29)],
+    [`/repos/${repo}/contents/workflows/issues/9900/states/00000006.json?ref=${probeCommit}`, encode(probe6)],
+    [`/repos/${repo}/actions/runs/104`, { id: 104, run_attempt: 1, path: '.github/workflows/agent-development.yml', head_sha: baseSha, status: 'completed', conclusion: 'success', repository: { full_name: repo } }],
+    [`/repos/${repo}/actions/runs/104/jobs?per_page=100`, { jobs: [{ id: 1, run_id: 104, name: 'qwen-restore', status: 'completed', conclusion: 'success' }, { id: 2, run_id: 104, name: 'qwen-developer', status: 'completed', conclusion: 'success' }] }],
   ]);
 
   const binding = {
@@ -401,7 +401,10 @@ export async function runV2LifecycleReadbackSelfTest() {
     },
   };
 
-  const get = async (url) => fixtures.get(url) ?? null;
+  const get = async (url) => {
+    assert.ok(url.startsWith('/repos/'), 'reader paths must start with /repos/: ' + url);
+    return fixtures.get(url) ?? null;
+  };
 
   // Positive case: full chain authenticates cleanly.
   const ok = await readV2LifecycleReadback({ binding, get, query: { repository: repo } });
@@ -412,19 +415,19 @@ export async function runV2LifecycleReadbackSelfTest() {
 
   // Negative case 1: wrong workflow run conclusion fails closed.
   const badRunFixtures = new Map(fixtures);
-  badRunFixtures.set(`repos/${repo}/actions/runs/104`, { ...fixtures.get(`repos/${repo}/actions/runs/104`), conclusion: 'failure' });
+  badRunFixtures.set(`/repos/${repo}/actions/runs/104`, { ...fixtures.get(`/repos/${repo}/actions/runs/104`), conclusion: 'failure' });
   assert.equal(await readV2LifecycleReadback({ binding, get: async (u) => badRunFixtures.get(u) ?? null, query: { repository: repo } }), null);
 
   // Negative case 2: duplicate checkpoint commit (v2 === v1) fails closed.
   const badCpFixtures = new Map(fixtures);
   badCpFixtures.set(
-    `repos/${repo}/contents/workflows/issues/9901/states/00000023.json?ref=${storeCommit}`,
+    `/repos/${repo}/contents/workflows/issues/9901/states/00000023.json?ref=${storeCommit}`,
     encode({ ...state23, thread: { ...state23.thread, checkpoint: { version: 2, commit_sha: cp1 } } }),
   );
   assert.equal(await readV2LifecycleReadback({ binding, get: async (u) => badCpFixtures.get(u) ?? null, query: { repository: repo } }), null);
 
   // Negative case 3: missing qwen-restore job fails closed.
   const badJobsFixtures = new Map(fixtures);
-  badJobsFixtures.set(`repos/${repo}/actions/runs/104/jobs?per_page=100`, { jobs: [{ id: 2, run_id: 104, name: 'qwen-developer', status: 'completed', conclusion: 'success' }] });
+  badJobsFixtures.set(`/repos/${repo}/actions/runs/104/jobs?per_page=100`, { jobs: [{ id: 2, run_id: 104, name: 'qwen-developer', status: 'completed', conclusion: 'success' }] });
   assert.equal(await readV2LifecycleReadback({ binding, get: async (u) => badJobsFixtures.get(u) ?? null, query: { repository: repo } }), null);
 }
