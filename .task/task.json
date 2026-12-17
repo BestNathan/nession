@@ -3,5 +3,6 @@
   "id": "chrome-5411-runner-paths",
   "runtime": "node24",
   "entry": "observe.mjs",
-  "timeout_minutes": 5
+  "timeout_minutes": 5,
+  "args": { "issue": 5411 }
 }
