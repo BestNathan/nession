@@ -91,8 +91,13 @@ export function CreateProjectDialog({
             <Button type="button" variant="outline" onClick={() => onClose()} disabled={form.busy}>
               Cancel
             </Button>
-            <Button type="submit" disabled={form.busy} data-testid="project-create-submit">
-              {form.busy ? 'Creating…' : 'Create Project'}
+            <Button
+              type="submit"
+              disabled={form.busy}
+              aria-label={form.busy ? 'Creating Project' : 'Create Project'}
+              data-testid="project-create-submit"
+            >
+              {form.busy ? 'Creating…' : 'Create'}
             </Button>
           </DialogFooter>
         </form>
