@@ -3,7 +3,7 @@ name: deploy-identity-ingest
 description: Periodic unattended deployment identity ingestion backlog sweep on main
 enabled: true
 schedule:
-  cron: "9/15 * * * *"
+  cron: "7,27,47 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch

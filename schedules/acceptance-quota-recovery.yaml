@@ -3,7 +3,7 @@ name: acceptance-quota-recovery
 description: Periodic acceptance quota recovery sweep on main
 enabled: true
 schedule:
-  cron: "7/15 * * * *"
+  cron: "7,22,37,52 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

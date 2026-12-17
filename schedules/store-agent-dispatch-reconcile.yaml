@@ -3,7 +3,7 @@ name: store-agent-dispatch-reconcile
 description: Periodic Agent dispatch reconciliation on main
 enabled: true
 schedule:
-  cron: "8/15 * * * *"
+  cron: "17,47 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

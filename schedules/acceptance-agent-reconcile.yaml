@@ -3,7 +3,7 @@ name: acceptance-agent-reconcile
 description: Periodic Agent Workflow V2 plan-only reconciliation scan on main
 enabled: true
 schedule:
-  cron: "6/15 * * * *"
+  cron: "*/15 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch

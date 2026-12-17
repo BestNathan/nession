@@ -3,7 +3,7 @@ name: acceptance-e2e-failure-bug
 description: Periodic E2E failure bug diagnosis recovery sweep on main
 enabled: true
 schedule:
-  cron: "10/15 * * * *"
+  cron: "13,43 * * * *"
   timezone: UTC
 target:
   type: repository_dispatch
