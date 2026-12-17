@@ -20,31 +20,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WORKFLOW_DIR = path.join(ROOT, '.github/workflows');
 
-// Temporary staged-migration allowlist (Issue #5378 Waves A-D).
-// Each entry maps a workflow filename to its exact baseline UTC cron list.
-// Remove each entry in Wave D once live AWS delivery evidence is verified;
-// delete the allowlist once empty.
-export const NATIVE_SCHEDULE_MIGRATION_ALLOWLIST = Object.freeze({
-  'acceptance-agent-reconcile.yml': Object.freeze(['*/15 * * * *']),
-  'acceptance-case-smoke.yml': Object.freeze(['23 5 * * 1']),
-  'acceptance-e2e-failure-bug.yml': Object.freeze(['13,43 * * * *']),
-  'acceptance-quota-recovery.yml': Object.freeze(['7,22,37,52 * * * *']),
-  'ci-knowledge-ledger-audit.yml': Object.freeze(['41 */6 * * *']),
-  'ci-run-store-anchor.yml': Object.freeze(['17 5 * * 0']),
-  'ci-run-store-integrity-audit.yml': Object.freeze(['23 5 * * *']),
-  'deploy-configure-site.yml': Object.freeze(['17 * * * *']),
-  'deploy-identity-ingest.yml': Object.freeze(['7,27,47 * * * *']),
-  'deploy-issue-environment.yml': Object.freeze(['37 * * * *']),
-  'deploy-pages.yml': Object.freeze(['43 */4 * * *']),
-  'e2e-failure-replay.yml': Object.freeze(['23 2 * * *']),
-  'e2e-full-regression.yml': Object.freeze(['7,37 * * * *']),
-  'e2e-staging-lanes.yml': Object.freeze(['23,53 * * * *']),
-  'metrics-agent-telemetry.yml': Object.freeze(['*/5 * * * *', '47 * * * *']),
-  'metrics-repository-analytics.yml': Object.freeze(['31 */4 * * *']),
-  'metrics-repository.yml': Object.freeze(['17 */4 * * *']),
-  'store-agent-dispatch-reconcile.yml': Object.freeze(['17,47 * * * *']),
-  'store-governance-audit.yml': Object.freeze(['43 3 * * *']),
-});
+// Wave D cutover complete (#5378): zero native GitHub `schedule:` triggers are
+// permitted on main. All scheduled execution is owned by the permanent
+// `scheduler` orphan branch + AWS EventBridge Scheduler.
+export const NATIVE_SCHEDULE_MIGRATION_ALLOWLIST = Object.freeze({});
 
 export const RETIRED_SCHEDULED_WORKFLOWS = Object.freeze([
   'release-staging-convergence.yml',
@@ -265,14 +244,14 @@ function selfTest() {
     const wfDir = path.join(tmp, 'workflows');
     fs.mkdirSync(wfDir, { recursive: true });
     fs.writeFileSync(path.join(wfDir, 'metrics-repository.yml'),
-      "name: Metrics\non:\n  schedule:\n    - cron: '17 */4 * * *'\n  repository_dispatch:\n    types: [nession-scheduled-metrics-repository]\n");
+      "name: Metrics\non:\n  repository_dispatch:\n    types: [nession-scheduled-metrics-repository]\n");
     fs.writeFileSync(path.join(wfDir, 'ok-wd.yml'),
       "name: OK WD\non:\n  workflow_dispatch:\n");
 
     const obs = checkNativeSchedules(wfDir);
-    assert.deepEqual(obs, { 'metrics-repository.yml': ['17 */4 * * *'] });
+    assert.deepEqual(obs, {});
 
-    // Reject unapproved new native cron
+    // Reject any native cron on main after Wave D cutover
     fs.writeFileSync(path.join(wfDir, 'new-cron.yml'),
       "name: New\non:\n  schedule:\n    - cron: '0 * * * *'\n");
     assert.throws(() => checkNativeSchedules(wfDir), /unapproved native schedule/);
@@ -284,12 +263,14 @@ function selfTest() {
     assert.throws(() => checkNativeSchedules(wfDir), /retired workflow/);
     fs.unlinkSync(path.join(wfDir, 'release-staging-convergence.yml'));
 
-    // Reject cron drift on allowlisted workflow
-    fs.writeFileSync(path.join(wfDir, 'metrics-repository.yml'),
-      "name: Metrics\non:\n  schedule:\n    - cron: '99 */4 * * *'\n  repository_dispatch:\n    types: [nession-scheduled-metrics-repository]\n");
-    assert.throws(() => checkNativeSchedules(wfDir), /unapproved native cron/);
-    fs.writeFileSync(path.join(wfDir, 'metrics-repository.yml'),
-      "name: Metrics\non:\n  schedule:\n    - cron: '17 */4 * * *'\n  repository_dispatch:\n    types: [nession-scheduled-metrics-repository]\n");
+    // Reject cron drift when an explicit temporary allowlist is passed
+    fs.writeFileSync(path.join(wfDir, 'drift.yml'),
+      "name: Drift\non:\n  schedule:\n    - cron: '99 */4 * * *'\n");
+    assert.throws(
+      () => checkNativeSchedules(wfDir, { 'drift.yml': ['17 */4 * * *'] }),
+      /unapproved native cron/,
+    );
+    fs.unlinkSync(path.join(wfDir, 'drift.yml'));
 
     // Cross-branch target validation: valid RD + WD
     const validChecked = checkCrossBranchTargets([

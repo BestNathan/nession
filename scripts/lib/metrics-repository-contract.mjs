@@ -12,7 +12,7 @@
 // drift apart.
 import assert from 'node:assert/strict';
 
-export const REPOSITORY_METRICS_ALLOWED_TRIGGERS=Object.freeze(['schedule','repository_dispatch','workflow_run']);
+export const REPOSITORY_METRICS_ALLOWED_TRIGGERS=Object.freeze(['repository_dispatch','workflow_run']);
 export const REPOSITORY_METRICS_ALLOWED_JOBS=Object.freeze(['authorize-replay','collect','publish']);
 export const REPOSITORY_METRICS_WRITER_JOB='publish';
 // The most the publisher may ever hold. Every declared entry must equal this
@@ -74,8 +74,7 @@ export function verifyRepositoryMetricsTrustedSource(workflow) {
     throw new Error('repository Metrics source must be scheduled or default-main attested-only: unexpected trigger '+
       (unexpectedTrigger??('count '+triggers.length)));
   // The trigger bodies themselves must still name the narrow scheduled dispatch and Replay Request workflow.
-  if(!/^  schedule:\s*$/m.test(triggerText) ||
-      !/^  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository\]\s*$/m.test(triggerText) ||
+  if(!/^  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository\]\s*$/m.test(triggerText) ||
       !/^  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]/m.test(triggerText)) {
     throw new Error('repository Metrics source must be scheduled or default-main attested-only: trigger body drift');
   }
