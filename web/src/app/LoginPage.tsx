@@ -49,76 +49,84 @@ export function LoginPage({
   const [remember, setRemember] = useState(getRememberPreference());
 
   return (
-    <div className="min-h-[100dvh] flex flex-col items-center justify-center p-4">
-      <h1 className={cn('mb-2', chromeSansRole('title'))}>Nession</h1>
-      <p className={cn('text-muted-foreground mb-8', chromeSansRole('secondary'))}>Distributed tmux Agent</p>
+    <div className="min-h-full flex flex-col items-center justify-center p-[var(--nession-shell-space-4)]">
+      <h1 className={cn('mb-[var(--nession-shell-space-2)]', chromeSansRole('title'))}>Nession</h1>
+      <p className={cn('text-muted-foreground mb-[calc(2*var(--nession-shell-space-4))]', chromeSansRole('secondary'))}>Distributed tmux Agent</p>
 
-      <Card className="w-full max-w-md mb-6">
+      <Card className="w-full max-w-md mb-[var(--nession-shell-space-5)]">
         <CardHeader>
           <CardTitle>Connect to Server</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          <LoginConnectionBadge status={connectionStatus} />
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!isConnecting) { onConnect(remember); }
+          }}
+        >
+          <CardContent className="flex flex-col gap-[var(--nession-shell-space-4)]">
+            <LoginConnectionBadge status={connectionStatus} />
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="serverUrl">Server URL</Label>
-            <Input
-              id="serverUrl"
-              type="text"
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.target.value)}
-              disabled={isConnecting}
-              placeholder="ws://localhost:19090/ws"
-            />
-          </div>
+            <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
+              <Label htmlFor="serverUrl">Server URL</Label>
+              <Input
+                id="serverUrl"
+                type="text"
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.target.value)}
+                disabled={isConnecting}
+                placeholder="ws://localhost:19090/ws"
+              />
+            </div>
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="authToken">Auth Token</Label>
-            <Input
-              id="authToken"
-              type="password"
-              value={authToken}
-              onChange={(e) => setAuthToken(e.target.value)}
-              disabled={isConnecting}
-              placeholder="Enter your auth token"
-            />
-          </div>
+            <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
+              <Label htmlFor="authToken">Auth Token</Label>
+              <Input
+                id="authToken"
+                type="password"
+                value={authToken}
+                onChange={(e) => setAuthToken(e.target.value)}
+                disabled={isConnecting}
+                placeholder="Enter your auth token"
+              />
+            </div>
 
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="remember"
-              checked={remember}
-              onCheckedChange={(checked) => {
-                const value = checked === true;
-                setRemember(value);
-                setRememberPreference(value);
-              }}
-              disabled={isConnecting}
-            />
-            <label
-              htmlFor="remember"
-              className={cn('text-muted-foreground cursor-pointer', chromeSansRole('body'))}
-            >
-              Remember me
-            </label>
-          </div>
+            <div className="flex items-center gap-[var(--nession-shell-space-2)]">
+              <Checkbox
+                id="remember"
+                checked={remember}
+                onCheckedChange={(checked) => {
+                  const value = checked === true;
+                  setRemember(value);
+                  setRememberPreference(value);
+                }}
+                disabled={isConnecting}
+              />
+              <label
+                htmlFor="remember"
+                className={cn('text-muted-foreground cursor-pointer', chromeSansRole('body'))}
+              >
+                Remember me
+              </label>
+            </div>
 
-          <div className="flex gap-2">
-            <Button onClick={() => onConnect(remember)} disabled={isConnecting} className="flex-1">
-              Connect
-            </Button>
-            <Button
-              onClick={onDisconnect}
-              disabled={connectionStatus === 'disconnected'}
-              variant="destructive"
-              className="flex-1"
-            >
-              Disconnect
-            </Button>
-          </div>
+            <div className="flex gap-[var(--nession-shell-space-2)]">
+              <Button type="submit" disabled={isConnecting} className="flex-1">
+                Connect
+              </Button>
+              <Button
+                type="button"
+                onClick={onDisconnect}
+                disabled={connectionStatus === 'disconnected'}
+                variant="destructive"
+                className="flex-1"
+              >
+                Disconnect
+              </Button>
+            </div>
 
-          <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>{HELPER_TEXT[connectionStatus]}</p>
-        </CardContent>
+            <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>{HELPER_TEXT[connectionStatus]}</p>
+          </CardContent>
+        </form>
       </Card>
 
       <Card data-testid="features-card" className="hidden md:block w-full max-w-md">
@@ -126,9 +134,9 @@ export function LoginPage({
           <CardTitle>Features</CardTitle>
         </CardHeader>
         <CardContent>
-          <ul className={cn('gap-2', chromeSansRole('body'))}>
+          <ul className={cn('gap-[var(--nession-shell-space-2)]', chromeSansRole('body'))}>
             {FEATURES.map((f) => (
-              <li key={f} className="flex items-start gap-2">
+              <li key={f} className="flex items-start gap-[var(--nession-shell-space-2)]">
                 <span className="text-muted-foreground flex-shrink-0">&#10003;</span>
                 {f}
               </li>
