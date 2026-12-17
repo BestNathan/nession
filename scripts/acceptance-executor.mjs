@@ -1086,6 +1086,23 @@ function fetchIssue(issueNumber) {
   return JSON.parse(raw);
 }
 
+// Apply and closure verification must give the same source providers the
+// same bounded read window as preparation. An unrelated short registry
+// default can drop otherwise reproducible proof before the Issue write.
+const ACCEPTANCE_EVIDENCE_LIMITS = Object.freeze({
+  provider_timeout_ms: 300000,
+  overall_budget_ms: 900000,
+  max_concurrency: 3,
+});
+
+async function readIndependentAgentEvidence(query, issue, requestJson, requestText) {
+  const {collection} = await collectCanonicalEvidence(query, {
+    requestJson, requestText, issue, issueBody: issue.body,
+    limits: ACCEPTANCE_EVIDENCE_LIMITS,
+  });
+  return collection;
+}
+
 // Single canonical evidence collection entrypoint for prepareCommand (#4859).
 // Collects normalized facts through the trusted-main registry using one shared
 // request-local reader, then derives read-only legacy compatibility views
@@ -1121,11 +1138,7 @@ export async function populateCanonicalEvidence(context, options = {}) {
     sourceManifest: context.source_manifest ?? null,
     acceptanceSources: context.acceptance_sources ?? null,
     visualTriad,
-    limits: {
-      provider_timeout_ms: 300000,
-      overall_budget_ms: 900000,
-      max_concurrency: 3,
-    },
+    limits: ACCEPTANCE_EVIDENCE_LIMITS,
     ...options,
   });
   context.evidence_collection = collection;
@@ -1339,9 +1352,9 @@ export async function qualifyIndependentAgentClosure(repository, issue, {
     const [, target_ref, expected] = marker;
     const key = rule.stage + ':' + target_ref;
     if (!collections.has(key)) {
-      const { collection } = await collectCanonicalEvidence({
+      const collection = await readIndependentAgentEvidence({
         repository, issue_number: issue.number, target_sha: target_ref, stage: rule.stage,
-      }, {requestJson, requestText});
+      }, issue, requestJson, requestText);
       collections.set(key, collection);
     }
     if (agentProofDigest({...candidate, target_ref, stage: rule.stage}, id, collections.get(key)) !== expected)
@@ -1374,11 +1387,11 @@ async function applyCommand(issueNumber, resultFile) {
       policy.criteria[item.criterion] && item.result === 'Pass' &&
       item.evidence?.some?.(entry => entry.type === 'verified-proof')) &&
       FULL_SHA_PATTERN.test(normalized.target_ref ?? '')) {
-    const { collection } = await collectCanonicalEvidence({
+    agentProofEvidence = await readIndependentAgentEvidence({
       repository: process.env.GITHUB_REPOSITORY, issue_number: issueNumber,
       target_sha: normalized.target_ref, stage: stageOf(normalized.stage),
-    }, {requestJson: githubGet, requestText: githubJobLog});
-    agentProofEvidence = collection;
+    }, issue, githubGet, githubJobLog);
+    console.log('Independent proof readback: ' + formatCollectionDiagnostics(agentProofEvidence));
   }
   normalized = enforceAgentProofPolicy({
     ...normalized, criteria: normalized.criteria.map(normalizeCriterion),
