@@ -35,9 +35,36 @@ function git(dir,...args){
 export function attestQwenRepairIssueReview({
   admission,state,comments,readReceipt,readCommitState,verdict,
 }){
-  const latest=state?.transitions?.at(-1);
+  const isV2=state?.schema_version===2;
+  const latest=isV2?
+    [...(state?.transitions??[])].reverse().find(t=>
+      t.kind==='reviewer'&&t.outcome==='changes_requested'):
+    state?.transitions?.at(-1);
   const actions=state?.outbox?.filter(x=>x.id===admission?.action_id);
   const action=actions?.length===1?actions[0]:null;
+  const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
+  const actionOk=isV2?(
+    state?.phase==='developing'&&
+    state.thread?.checkpoint!=null&&
+    state.transitions?.at(-1)?.kind==='evaluation'&&
+    state.transitions.at(-1).outcome==='repair'&&
+    state.transitions.at(-1).target_sha===admission?.input_sha&&
+    action?.status==='dispatched'&&
+    action.role==='developer'&&action.action==='repair'&&
+    action.agent_id==='dev-qwen-01'&&
+    action.sha===admission.input_sha&&action.resume===true&&
+    action.run?.verified===true&&action.run?.id===admission.run_id
+  ):(
+    state?.phase==='repair'&&
+    action?.status==='dispatched'&&
+    action.task?.role==='developer'&&action.task.task==='repair'&&
+    action.task.agent_id==='dev-qwen-01'&&
+    action.task.sha===admission.input_sha&&action.task.resume===true&&
+    action.task.repair_checkpoint!=null&&
+    action.receipt?.status==='verified'&&
+    action.receipt.dispatch_id===admission.action_id&&
+    action.receipt.source_run_id===admission.run_id
+  );
   if(admission?.authorized!==true||admission.role!=='developer'||
       admission.task!=='repair'||admission.agent_id!=='dev-qwen-01'||
       admission.provider!=='claude-code'||
@@ -45,20 +72,13 @@ export function attestQwenRepairIssueReview({
       !positive(admission.issue)||!positive(admission.run_id)||
       !HEX.test(admission.action_id??'')||
       !SHA.test(admission.input_sha??'')||
-      state?.issue!==admission.issue||state.phase!=='repair'||
-      state.target_sha!==admission.input_sha||
+      state?.issue!==admission.issue||
+      targetSha!==admission.input_sha||
       state.assignments?.developer!=='dev-qwen-01'||
       state.assignments?.reviewer!=='review-qwen-01'||
       latest?.kind!=='reviewer'||latest.outcome!=='changes_requested'||
       latest.target_sha!==admission.input_sha||!positive(latest.run_id)||
-      latest.attempt!==1||!action||action.status!=='dispatched'||
-      action.task?.role!=='developer'||action.task.task!=='repair'||
-      action.task.agent_id!=='dev-qwen-01'||
-      action.task.sha!==admission.input_sha||action.task.resume!==true||
-      action.task.repair_checkpoint==null||
-      action.receipt?.status!=='verified'||
-      action.receipt.dispatch_id!==admission.action_id||
-      action.receipt.source_run_id!==admission.run_id)
+      latest.attempt!==1||!actionOk)
     fail('no authenticated current same-Developer Repair dispatch');
   if(!Array.isArray(comments)||comments.length>2000||
       typeof readReceipt!=='function'||typeof readCommitState!=='function')
@@ -94,13 +114,22 @@ export function attestQwenRepairIssueReview({
   if(!source)fail('unattributed Reviewer Store commit');
   const storeSha=source[1],version=Number(source[2]);
   const historical=readCommitState(storeSha,version);
-  const signed=historical?.transitions?.at(-1);
-  if(historical?.phase!=='repair'||
-      historical.target_sha!==admission.input_sha||
-      signed?.kind!=='reviewer'||signed.outcome!=='changes_requested'||
-      signed.run_id!==latest.run_id||signed.attempt!==1||
-      signed.target_sha!==admission.input_sha)
-    fail('Review comment points to unrelated committed Store state');
+  const histV2=historical?.schema_version===2;
+  if(histV2){
+    const revOut=historical.outbox?.find(x=>x.id===actionId&&x.role==='reviewer');
+    if(historical.phase!=='reviewing'||
+        historical.thread?.head_sha!==admission.input_sha||
+        revOut?.run?.verified!==true||revOut.run.id!==latest.run_id)
+      fail('Review comment points to unrelated committed Store state');
+  }else{
+    const signed=historical?.transitions?.at(-1);
+    if(historical?.phase!=='repair'||
+        historical.target_sha!==admission.input_sha||
+        signed?.kind!=='reviewer'||signed.outcome!=='changes_requested'||
+        signed.run_id!==latest.run_id||signed.attempt!==1||
+        signed.target_sha!==admission.input_sha)
+      fail('Review comment points to unrelated committed Store state');
+  }
   if(comment.body!==formatReviewerIssueReceipt(receipt,storeSha,version,verdict))
     fail('Issue comment differs from canonical Reviewer receipt bytes');
   return Object.freeze({schema_version:1,
@@ -147,7 +176,10 @@ async function main(){
     };
     // The bot comment only selects a candidate; the committed Reviewer
     // result and independently authenticated original ZIP decide its meaning.
-    const latest=state?.transitions?.at(-1);
+    const latest=state?.schema_version===2?
+      [...(state?.transitions??[])].reverse().find(t=>
+        t.kind==='reviewer'&&t.outcome==='changes_requested'):
+      state?.transitions?.at(-1);
     const markerMatch=comments.filter(c=>
       c?.user?.login==='github-actions[bot]'&&
       typeof c.body==='string'&&
