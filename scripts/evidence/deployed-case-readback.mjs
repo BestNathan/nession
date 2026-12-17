@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { sourceRunIdentity, validateStoredRecord } from '../deployment-attestation-ingest.mjs';
 import { deployedApplicationCaseBlocker } from '../deployment-identity-policy.mjs';
+import { verifyDeployedProof } from '../deployment-binding-lookup.mjs';
 import { collectPrRequiredQualityAsync, validPrRequiredQualityReceipt } from '../acceptance-pr-web-quality-receipt.mjs';
 import { completedStep, only, successfulJob } from './quality-attempt.mjs';
 
@@ -123,7 +124,6 @@ export async function readDeploymentReceiptReplay({binding: {observation}, repos
       image_digests: Object.fromEntries(stored.item.images.map(image => [image.role, image.pinned_digest ?? image.digest])),
     },
   };
-  const {verifyDeployedProof} = await import('../acceptance-case-ingest.mjs');
   const verified = verifyDeployedProof(candidate, [{path: observation.record, record}]);
   assert.equal(verified.attestation_execution_id, observation.execution);
   assert.ok(deployedApplicationCaseBlocker(verified.environment_id), 'identity alone cannot authorize a Case result');
