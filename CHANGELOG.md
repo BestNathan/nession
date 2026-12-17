@@ -1660,3 +1660,17 @@
 - Categories: web, navigation, sidebar, interaction, ownership, responsive
 - Reason: Record on-demand search, icon view and filter controls, compact Session rows and the shared Projects and Agents header
 - Source: https://github.com/BestNathan/nession/issues/5406
+
+## 2026-12-17T08:20:00Z | create | AWS EventBridge Scheduler orphan branch and dispatch contract
+- Path: topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record the permanent scheduler orphan branch, AWS EventBridge Scheduler + shared Lambda dispatcher, and Wave D removal of all native GitHub crons on main
+- Source: https://github.com/BestNathan/nession/issues/5378
+
+## 2026-12-17T08:20:00Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Cross-link the AWS EventBridge Scheduler orphan branch and dispatch contract after Wave D cutover
+- Source: https://github.com/BestNathan/nession/issues/5378
