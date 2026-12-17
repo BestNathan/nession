@@ -1,8 +1,6 @@
 name: Metrics / Repository Health
 
 on:
-  schedule:
-    - cron: '17 */4 * * *'
   # Trusted default-branch-only scheduled wake from AWS EventBridge Scheduler (#5378).
   repository_dispatch:
     types: [nession-scheduled-metrics-repository]

@@ -35,8 +35,6 @@ on:
         type: string
   issues:
     types: [closed]
-  schedule:
-    - cron: '37 * * * *'
 
 permissions: {}
 

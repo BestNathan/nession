@@ -16,8 +16,6 @@ on:
         description: 'Owner-reviewed incident JSON (exact target, complete membership, evidence; no automatic Issue edits)'
         required: true
         type: string
-  schedule:
-    - cron: '13,43 * * * *'
   repository_dispatch:
     types: [nession-scheduled-e2e-failure-bug]
   push:

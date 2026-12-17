@@ -9,8 +9,6 @@ on:
       - 'scripts/e2e-failure-replay.mjs'
       - 'scripts/e2e-failure-replay-profile.mjs'
   workflow_dispatch:
-  schedule:
-    - cron: '23 2 * * *'
 permissions:
   contents: read
 concurrency:

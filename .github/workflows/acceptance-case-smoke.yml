@@ -12,8 +12,6 @@ on:
     # authenticated exact-HEAD checks. Trusted selectors scope actual work.
   workflow_dispatch:
   # Representative infrastructure smoke remains on main, not every PR.
-  schedule:
-    - cron: '23 5 * * 1'
 
 concurrency:
   group: acceptance-case-smoke-${{ github.event.pull_request.number || github.ref_name }}
