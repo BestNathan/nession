@@ -433,6 +433,12 @@ independently authenticated Run/Attempt/Artifact and Store receipts; it remains
 Pending until the owner authorizes that execution. No production canary, merge
 authorization or self-approval is inferred from this document or from fixtures.
 
+### 11.5 Disposable SC-06 Canary Probe
+
+This subsection is a disposable SC-06 canary probe for parent Issue
+[#4482](https://github.com/BestNathan/nession/issues/4482) at trusted-main base
+SHA `3777bf78bd26062467f028e7f659414977ddfdae`, and must not be merged.
+
 ### References
 
 * Current local contracts: `scripts/lib/agent/workflow/*.mjs`, `scripts/lib/agent/store/{checkpoint,ingest}.mjs`, `orchestration/{outbox,state-store,transition,github-dispatch,result-artifact,issue-thread}.mjs`, `providers/{cursor,claude-code}.mjs`.
