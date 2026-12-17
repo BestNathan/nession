@@ -240,14 +240,26 @@ export function qwenPublisherIntentPath(record){
 function confirmQwenSourceInStore(root,record){
   const current=readIssueWorkflowState(root,record.issue);
   const item=current.state?.outbox.filter(x=>x.id===record.action_id);
-  if(current.state?.phase!=='ready'||current.state.target_sha!=null||
-      current.state.assignments.developer!=='dev-qwen-01'||
-      item?.length!==1||item[0].status!=='dispatched'||
-      item[0].task?.role!=='developer'||item[0].task?.task!=='implement'||
-      item[0].task?.agent_id!=='dev-qwen-01'||
-      item[0].task?.sha!==record.worker_source_sha||
-      item[0].receipt?.status!=='verified'||
-      item[0].receipt.source_run_id!==record.worker_run_id)
+  const isV2=current.state?.schema_version===2;
+  const v1Ok=!isV2&&current.state?.phase==='ready'&&
+    current.state.target_sha==null&&
+    current.state.assignments.developer==='dev-qwen-01'&&
+    item?.length===1&&item[0].status==='dispatched'&&
+    item[0].task?.role==='developer'&&item[0].task?.task==='implement'&&
+    item[0].task?.agent_id==='dev-qwen-01'&&
+    item[0].task?.sha===record.worker_source_sha&&
+    item[0].receipt?.status==='verified'&&
+    item[0].receipt.source_run_id===record.worker_run_id;
+  const v2Ok=isV2&&
+    ['authorized','developing','publishing'].includes(current.state.phase)&&
+    current.state.thread?.head_sha==null&&
+    current.state.assignments?.developer==='dev-qwen-01'&&
+    item?.length===1&&['dispatched','committed'].includes(item[0].status)&&
+    item[0].role==='developer'&&item[0].action==='implement'&&
+    item[0].agent_id==='dev-qwen-01'&&
+    item[0].sha===record.worker_source_sha&&
+    item[0].run?.verified===true&&item[0].run?.id===record.worker_run_id;
+  if(!v1Ok&&!v2Ok)
     reject('Qwen Publisher missing exact authenticated Store Outbox');
   const prefix='roles/developer/dev-qwen-01/issues/'+record.issue;
   const saved=json(root,prefix+'/runs/'+record.worker_run_id+'-1.json');

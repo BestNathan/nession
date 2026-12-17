@@ -60,9 +60,11 @@ export function qwenCommittedReviewIntent({storeRoot,issue,publisherRunId}){
   // the earlier PR writer. Only the exact Store-persisted cross-Run link may
   // resolve that prior Intent; mutable Issue/PR content is not a source.
   const state=readIssueWorkflowState(storeRoot,issue).state;
+  const isV2=state?.schema_version===2;
+  const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
   const current=state?.transitions.filter(t=>t.kind==='publisher'&&
     t.outcome==='published'&&t.run_id===publisherRunId&&
-    t.target_sha===state.target_sha);
+    t.target_sha===targetSha);
   const transition=current?.length===1?current[0]:null;
   const priorWriter=transition?.write_ahead_publisher_run_id??null;
   if(priorWriter!==null&&(!Number.isSafeInteger(priorWriter)||
@@ -103,8 +105,11 @@ export function qwenCommittedReviewIntent({storeRoot,issue,publisherRunId}){
         const published=state?.transitions.filter(t=>t.kind==='publisher'&&
           t.outcome==='published')??[];
         const latest=published.at(-1),previous=published.at(-2);
-        if(!['review','repair'].includes(state?.phase)||
-           state.target_sha===valid.source_sha||
+        const validPhases=isV2?
+          ['reviewing','developing','publishing','evaluating']:
+          ['review','repair'];
+        if(!validPhases.includes(state?.phase)||
+           targetSha===valid.source_sha||
            first.branch!=='agent/'+issue+'/qwen-'+first.action_id.slice(0,16)||
            'refs/heads/'+first.branch!==valid.branch||
            first.target_main_sha!==valid.original_main_sha||
@@ -112,7 +117,7 @@ export function qwenCommittedReviewIntent({storeRoot,issue,publisherRunId}){
            published[0]?.run_id!==valid.original_publisher_run_id||
            previous?.target_sha!==valid.source_sha||
            latest?.run_id!==publisherRunId||
-           latest?.target_sha!==state.target_sha||
+           latest?.target_sha!==targetSha||
            latest?.write_ahead_publisher_run_id!==priorWriter||
            new Set(published.map(t=>t.run_id)).size!==published.length||
            new Set(published.map(t=>t.target_sha)).size!==published.length||
@@ -138,22 +143,37 @@ export function qwenReviewerPublishedSource({storeRoot,issue,actionId,sha}){
       !HEX.test(actionId??'')||!SHA.test(sha??''))
     fail('missing signed source-ref context');
   const {state}=readIssueWorkflowState(storeRoot,issue);
-  const reviewer=state?.outbox.filter(x=>x.id===actionId&&
-    x.task?.type==='dispatch'&&x.task.role==='reviewer');
+  const isV2=state?.schema_version===2;
+  const reviewer=isV2?
+    state?.outbox.filter(x=>x.id===actionId&&x.role==='reviewer'):
+    state?.outbox.filter(x=>x.id===actionId&&
+      x.task?.type==='dispatch'&&x.task.role==='reviewer');
   const publisher=state?.transitions.filter(x=>x.kind==='publisher'&&
     x.outcome==='published'&&x.target_sha===sha);
-  if(state?.phase!=='review'||state.issue!==issue||
-      state.target_sha!==sha||state.assignments?.developer!=='dev-qwen-01'||
-      state.assignments?.reviewer!=='review-qwen-01'||
-      reviewer?.length!==1||reviewer[0].task.agent_id!=='review-qwen-01'||
-      reviewer[0].task.task!=='review'||reviewer[0].task.sha!==sha||
-      !['pending','dispatched'].includes(reviewer[0].status)||
-      (reviewer[0].status==='dispatched'&&(
-        reviewer[0].receipt?.status!=='verified'||
-        reviewer[0].receipt?.dispatch_id!==actionId||
-        !Number.isSafeInteger(reviewer[0].receipt?.source_run_id)||
-        reviewer[0].receipt.source_run_id<1))||
-      publisher?.length!==1)
+  const v1Ok=!isV2&&state?.phase==='review'&&state.issue===issue&&
+    state.target_sha===sha&&state.assignments?.developer==='dev-qwen-01'&&
+    state.assignments?.reviewer==='review-qwen-01'&&
+    reviewer?.length===1&&reviewer[0].task.agent_id==='review-qwen-01'&&
+    reviewer[0].task.task==='review'&&reviewer[0].task.sha===sha&&
+    ['pending','dispatched'].includes(reviewer[0].status)&&
+    (reviewer[0].status!=='dispatched'||(
+      reviewer[0].receipt?.status==='verified'&&
+      reviewer[0].receipt?.dispatch_id===actionId&&
+      Number.isSafeInteger(reviewer[0].receipt?.source_run_id)&&
+      reviewer[0].receipt.source_run_id>=1))&&
+    publisher?.length===1;
+  const v2Ok=isV2&&state?.phase==='reviewing'&&state.issue===issue&&
+    state.thread?.head_sha===sha&&state.assignments?.developer==='dev-qwen-01'&&
+    state.assignments?.reviewer==='review-qwen-01'&&
+    reviewer?.length===1&&reviewer[0].agent_id==='review-qwen-01'&&
+    reviewer[0].action==='review'&&reviewer[0].sha===sha&&
+    ['pending','dispatching','dispatched'].includes(reviewer[0].status)&&
+    (reviewer[0].status!=='dispatched'||(
+      reviewer[0].run?.verified===true&&
+      Number.isSafeInteger(reviewer[0].run?.id)&&
+      reviewer[0].run.id>=1))&&
+    publisher?.length===1;
+  if(!v1Ok&&!v2Ok)
     fail('no exact outstanding authenticated Qwen Reviewer Outbox action');
   const committed=qwenCommittedReviewIntent({storeRoot,issue,
     publisherRunId:publisher[0].run_id});

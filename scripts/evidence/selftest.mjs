@@ -26,6 +26,7 @@ import {
   detectContradictions,
   formatCollectionDiagnostics,
   projectLegacyPrQualityViews,
+  readPinnedCiActionBindings,
   validateEvidence,
   validateEvidenceCollection,
   validateEvidenceQuery,
@@ -42,6 +43,7 @@ import { selfTestStagingMcpObservation } from './staging-mcp-observation.mjs';
 import { selfTestDeployedCaseReadback } from './deployed-case-readback.mjs';
 import { selfTestProtectedAdmissionReadback } from './protected-admission-readback.mjs';
 import { selfTestClosureCanaryReadback } from './closure-canary-readback.mjs';
+import { runSchedulerDeliverySelfTest } from './scheduler-delivery.mjs';
 import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
 import { caseReceiptEvidence, e2eReceiptEvidence }
@@ -109,6 +111,44 @@ async function collectJob(run, job) {
     getPublic: reader.getPublicActionsJson,
   }, [workflowBinding]);
 }
+// Scoped readback uses the same evidence identity and never reads the
+// general workflow/PR inventory, even if that inventory is unavailable.
+{
+  const id = 'cloudflare-staging-plan-4868';
+  const binding = SOURCE_BINDINGS.find(entry => entry.id === id);
+  const spec = binding.observation;
+  const query = {repository: spec.repository, stage: 'post-merge',
+    issue_number: 4868, target_sha: binding.anchor_sha};
+  const root = '/repos/' + spec.repository + '/actions/';
+  const runPath = root + 'runs/' + spec.runId + '/attempts/' + spec.attempt;
+  const jobPath = root + 'jobs/' + spec.jobId;
+  const run = {...workflowRun, id: spec.runId, run_attempt: spec.attempt,
+    head_sha: spec.headSha, event: spec.event, path: spec.workflowPath,
+    repository: {full_name: spec.repository}, head_repository: {full_name: spec.repository}};
+  const job = {...workflowJob, id: spec.jobId, run_id: spec.runId, run_attempt: spec.attempt,
+    head_sha: spec.headSha, name: spec.jobName, steps: spec.requiredSteps.map(name =>
+      ({name, status: 'completed', conclusion: 'success'}))};
+  const reader = createTrustedReadContext({requestJson: async apiPath => {
+    if (apiPath === runPath) return run;
+    if (apiPath === jobPath) return job;
+    throw Error('unrelated Actions inventory unavailable');
+  }});
+  const pinned = await readPinnedCiActionBindings(query, reader, new Set([id]));
+  assert.deepEqual(pinned.errors, []);
+  assert.equal(pinned.evidence.length, 1);
+  assert.equal(pinned.evidence[0].payload.binding_id, id);
+  assert.equal(pinned.evidence[0].relation.kind, 'exact_target');
+  assert.equal(reader.getStats().api_calls, 2);
+
+  const wrongTarget = await readPinnedCiActionBindings(
+    {...query, target_sha: '0'.repeat(40)}, reader, new Set([id]));
+  assert.deepEqual(wrongTarget.evidence, []);
+  const stale = await readPinnedCiActionBindings(query, createTrustedReadContext({
+    requestJson: async () => ({...run, run_attempt: spec.attempt + 1}),
+  }), new Set([id]));
+  assert.deepEqual(stale.evidence, []);
+}
+
 const workflowProof = await collectJob(workflowRun, workflowJob);
 assert.equal(workflowProof.fields.verified_job?.workflow_head_sha, 'a'.repeat(40));
 assert.equal(workflowProof.fields.verified_job?.run_conclusion, 'failure');
@@ -1525,4 +1565,5 @@ await selfTestProtectedAdmissionReadback();
   await selfTestDeployedCaseReadback();
   selfTestStagingMcpObservation();
 selfTestClosureCanaryReadback();
+await runSchedulerDeliverySelfTest();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');

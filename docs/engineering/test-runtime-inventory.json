@@ -20283,7 +20283,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
-      "line": 24,
+      "line": 27,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",
@@ -20292,7 +20292,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
-      "line": 35,
+      "line": 39,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",
@@ -21858,7 +21858,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/qwen-reviewer-source-selftest.mjs",
-      "line": 107,
+      "line": 142,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22488,7 +22488,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 14,
+      "line": 16,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22497,7 +22497,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 17,
+      "line": 19,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22506,7 +22506,7 @@
     },
     {
       "file": "scripts/lib/agent/publisher/store-intent-selftest.mjs",
-      "line": 100,
+      "line": 160,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

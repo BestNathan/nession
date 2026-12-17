@@ -251,24 +251,48 @@ function readQwenRepairPublisherAdmission({remote,registry,run,claim,signed}){
           GIT_NO_REPLACE_OBJECTS:'1'}});
     }catch{fail('Repair Publisher cannot read authenticated agent-store');}
     const state=readIssueWorkflowState(dir,signed.issue).state;
+    const isV2=state?.schema_version===2;
     const actions=state?.outbox?.filter(x=>x.id===signed.action_id);
     const action=actions?.length===1?actions[0]:null;
-    const origin=action?.task?.repair_checkpoint;
+    const devTx=isV2?[...(state.transitions??[])].reverse().find(t=>
+      t.kind==='developer'&&positive(t.run_id)):null;
+    const origin=isV2&&state.thread?.checkpoint&&devTx?{
+      checkpoint_version:state.thread.checkpoint.version,
+      checkpoint_commit_sha:state.thread.checkpoint.commit_sha,
+      ciphertext_sha256:state.thread.checkpoint.ciphertext_sha256,
+      source_sha:state.thread.base_sha,
+      source_run_id:devTx.run_id,
+    }:action?.task?.repair_checkpoint;
     const registered=registry?.instances?.[claim.inputs.agent_id];
     const canonical=x=>JSON.stringify(Object.fromEntries(
       Object.keys(x).sort().map(k=>[k,x[k]])));
-    if(state?.issue!==signed.issue||state.phase!=='repair'||
-        state.target_sha!==claim.inputs.input_sha||
-        state.assignments?.developer!=='dev-qwen-01'||
-        state.assignments?.reviewer!=='review-qwen-01'||
-        actions.length!==1||action.status!=='dispatched'||
-        action.task?.type!=='dispatch'||action.task.role!=='developer'||
-        action.task.task!=='repair'||action.task.agent_id!=='dev-qwen-01'||
-        action.task.sha!==claim.inputs.input_sha||
-        action.task.resume!==true||
-        action.receipt?.status!=='verified'||
-        action.receipt.dispatch_id!==signed.action_id||
-        action.receipt.source_run_id!==run.id||
+    const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
+    const storeActionOk=isV2?(
+      state?.issue===signed.issue&&
+      ['developing','publishing'].includes(state.phase)&&
+      targetSha===claim.inputs.input_sha&&
+      state.assignments?.developer==='dev-qwen-01'&&
+      state.assignments?.reviewer==='review-qwen-01'&&
+      actions?.length===1&&['dispatched','committed'].includes(action.status)&&
+      action.role==='developer'&&action.action==='repair'&&
+      action.agent_id==='dev-qwen-01'&&
+      action.sha===claim.inputs.input_sha&&action.resume===true&&
+      action.run?.verified===true&&action.run?.id===run.id
+    ):(
+      state?.issue===signed.issue&&state.phase==='repair'&&
+      targetSha===claim.inputs.input_sha&&
+      state.assignments?.developer==='dev-qwen-01'&&
+      state.assignments?.reviewer==='review-qwen-01'&&
+      actions?.length===1&&action.status==='dispatched'&&
+      action.task?.type==='dispatch'&&action.task.role==='developer'&&
+      action.task.task==='repair'&&action.task.agent_id==='dev-qwen-01'&&
+      action.task.sha===claim.inputs.input_sha&&
+      action.task.resume===true&&
+      action.receipt?.status==='verified'&&
+      action.receipt.dispatch_id===signed.action_id&&
+      action.receipt.source_run_id===run.id
+    );
+    if(!storeActionOk||
         claim.inputs.task!=='repair'||
         claim.inputs.agent_id!=='dev-qwen-01'||
         Number(claim.inputs.issue_number)!==signed.issue||
@@ -285,7 +309,7 @@ function readQwenRepairPublisherAdmission({remote,registry,run,claim,signed}){
         registered.environment!=='dev-claude-qwen')
       fail('post-commit Repair Publisher lacks authenticated signed Outbox');
     const published=state.transitions.filter(x=>x.kind==='publisher'&&
-      x.outcome==='published'&&x.target_sha===state.target_sha);
+      x.outcome==='published'&&x.target_sha===targetSha);
     if(published.length!==1||!positive(published[0].run_id))
       fail('Repair Publisher has no unique original GitHub publication');
     const committed=qwenCommittedReviewIntent({storeRoot:dir,
