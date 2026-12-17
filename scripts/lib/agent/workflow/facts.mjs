@@ -374,6 +374,21 @@ async function roleFact({ ports, state, action, facts, role, now }) {
 function mapFactToObservation(role, action, fact) {
   if (fact == null || action == null) return null;
   if (fact.kind === 'running') {
+    if (role === 'reviewer') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: fact.status, outcome: null, head_sha: null,
+        evidence_generation: null, digest: null, findings: [], verified: true,
+      };
+    }
+    if (role === 'publisher') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: fact.status, outcome: null, pr: null,
+        failure: null, readback: null, verified: true,
+      };
+    }
+    if (role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: fact.status, outcome: null, target_sha: null,
@@ -381,6 +396,26 @@ function mapFactToObservation(role, action, fact) {
     };
   }
   if (fact.kind === 'terminal_failure') {
+    if (role === 'reviewer') {
+      const outcome = ['runtime_failure', 'invalid_result', 'cancelled', 'timeout']
+        .includes(fact.outcome) ? fact.outcome : 'runtime_failure';
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: 'completed', outcome, head_sha: action.sha,
+        evidence_generation: action.evidence_generation,
+        digest: createHash('sha256').update(JSON.stringify([fact.category, fact.code])).digest('hex'),
+        findings: [], verified: true,
+      };
+    }
+    if (role === 'publisher') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: 'completed', outcome: 'failed', pr: null,
+        failure: { category: fact.category, code: fact.code },
+        readback: null, verified: true,
+      };
+    }
+    if (role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: 'completed', outcome: fact.outcome, target_sha: action.sha,
@@ -396,6 +431,7 @@ function mapFactToObservation(role, action, fact) {
         evidence_generation: null, digest: null, findings: [], verified: true,
       };
     }
+    if (role === 'publisher' || role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: 'completed', outcome: 'uningested', target_sha: null,
