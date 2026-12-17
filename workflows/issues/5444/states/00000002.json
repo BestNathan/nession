@@ -1,0 +1,63 @@
+{
+  "schema_version": 2,
+  "issue": 5444,
+  "version": 2,
+  "phase": "authorized",
+  "substate": "idle",
+  "thread": {
+    "id": "b12d1d0a1aa0aa5e7cafea6f9045949bd783ca0297e83bd964b5ead5474bdf9e",
+    "attempt": 1,
+    "base_sha": "504e144445367be6275420d8b5b109f99f91bc83",
+    "head_sha": null,
+    "merged_sha": null,
+    "fencing_generation": 1,
+    "checkpoint": null
+  },
+  "assignments": {
+    "developer": "dev-qwen-01",
+    "reviewer": "review-qwen-01",
+    "acceptor": "accept-qwen-01"
+  },
+  "pr": null,
+  "ci": null,
+  "review": null,
+  "feedback": null,
+  "budgets": {
+    "infrastructure_retries": 0,
+    "model_retries": 0,
+    "repair_rounds": 0
+  },
+  "transitions": [],
+  "outbox": [
+    {
+      "id": "0b4c25a7d1c8172d60e5a13e19485f3ab02cea4d7276d3180d72cbc82ee91aff",
+      "role": "developer",
+      "action": "implement",
+      "sha": "504e144445367be6275420d8b5b109f99f91bc83",
+      "evidence_generation": null,
+      "agent_id": "dev-qwen-01",
+      "feedback_sha256": null,
+      "resume": false,
+      "status": "dispatching",
+      "attempts": 1,
+      "run": null,
+      "receipt": {
+        "status": "prepared",
+        "dispatch_id": "0b4c25a7d1c8172d60e5a13e19485f3ab02cea4d7276d3180d72cbc82ee91aff",
+        "issuer_run_id": 49997112013,
+        "ticket_sha256": "21557840c2dd0c657d924d52b69431f55e31f6f8deb16b48a147bd1f2325763d"
+      },
+      "predecessor": null,
+      "created_version": 1
+    }
+  ],
+  "blocker": null,
+  "cancellation": null,
+  "migration": null,
+  "start": {
+    "authority_run_id": 49996837742,
+    "authorized_at": 1797490887389
+  },
+  "wake": null,
+  "updated_at": 1797490977589
+}
