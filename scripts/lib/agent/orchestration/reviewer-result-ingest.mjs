@@ -119,7 +119,7 @@ export function resolveReviewIngestSource({environment,event}){
      (dispatch&&(event.action!=='nession-review-metrics-ingested'||
        environment.GITHUB_ACTOR!=='github-actions[bot]'||
        event.sender?.login!=='github-actions[bot]'))||
-     (owner&&environment.GITHUB_ACTOR!=='BestNathan')||
+     (owner&&!['BestNathan','github-actions[bot]'].includes(environment.GITHUB_ACTOR))||
      (recovery&&(environment.GITHUB_ACTOR!=='BestNathan'||
        event.action!=='created'||event.sender?.login!=='BestNathan'||
        event.issue?.number!==1997||event.issue?.pull_request||
@@ -165,22 +165,22 @@ export async function verifyReviewerForStore({storeRoot,metricsRoot,run,reader,
     fail('signed Reviewer claim mismatches Result action');
   const record=readIssueWorkflowState(storeRoot,body.issue);
   if(!record.state)fail('missing committed Issue Outbox state');
+  const isV2=record.state.schema_version===2;
   const prior=existingResult(storeRoot,body.issue,run,actionId);
   const already=record.state.transitions.some(t=>t.kind==='reviewer'&&
     t.run_id===run.id&&t.attempt===run.run_attempt);
   if(already||prior){
-    if(!already||!prior||prior.source.agent_id!==body.agent_id||
+    if((!isV2&&!already)||!prior||prior.source.agent_id!==body.agent_id||
        prior.source.input_sha!==body.input_sha||
        prior.source.task_id!==body.action_id||
-       !record.state.transitions.some(t=>t.kind==='reviewer'&&
+       (already&&!record.state.transitions.some(t=>t.kind==='reviewer'&&
          t.run_id===run.id&&t.attempt===run.run_attempt&&
-         t.target_sha===prior.result.target_sha&&t.outcome===prior.result.outcome))
+         t.target_sha===prior.result.target_sha&&t.outcome===prior.result.outcome)))
       fail('partial or conflicting reviewer replay');
     const verdict=await readAuthenticatedReviewerVerdict({
       artifactReader,run,receipt:prior});
-    return {replayed:true,record,receipt:prior,intermediate:null,next:null,verdict};
+    return {replayed:true,v2_receipt_only:isV2,record,receipt:prior,intermediate:null,next:null,verdict};
   }
-  const isV2=record.state.schema_version===2;
   const action=record.state.outbox.find(x=>x.id===actionId&&
     x.status==='dispatched'&&(isV2?x.role==='reviewer':(x.task.role==='reviewer'&&x.task.type==='dispatch')));
   const actionAgent=isV2?action?.agent_id:action?.task?.agent_id;
@@ -401,7 +401,8 @@ async function main(){
     if(staged.changed){
       git(store,['add','-A']);
       const audited=auditStagedRunStore(store,'agent-store');
-      if(audited.checked_changes!==(verified.intermediate?4:3))
+      const expectedChanges=verified.v2_receipt_only?1:(verified.intermediate?4:3);
+      if(audited.checked_changes!==expectedChanges)
         fail('Reviewer CAS must add only Result, state versions, and head');
       git(store,['-c','user.name=nession-agent-controller',
         '-c','user.email=nession-agent-controller@users.noreply.github.com',
