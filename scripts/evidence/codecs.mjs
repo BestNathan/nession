@@ -6,6 +6,7 @@ import {readWorkflowJob,readWorkflowJobLogs} from './workflow-job.mjs';
 import {readClosureReadback} from './closure-readback.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
+import { readDeployedCaseRejections, readDeploymentReceiptReplay } from './deployed-case-readback.mjs';
 import {downloadedResult} from '../acceptance-cross-issue-receipt.mjs';
 // Typed historical source codecs (#4892).
 //
@@ -158,6 +159,8 @@ const CODECS = new Map([
     ...ctx, binding: {observation: ctx.binding.observation.pendingClosure},
   }))],
   ['protected-admission-controls', readProtectedAdmissionControls],
+  ['deployed-case-rejections', readDeployedCaseRejections],
+  ['deployment-receipt-replay', readDeploymentReceiptReplay],
   ['non-deployed-closure-canary', async ctx => {
     const [pending, closed] = await Promise.all(['pending', 'closed'].map(phase =>
       readClosureReadback({...ctx, binding: {observation: ctx.binding.observation[phase]}})));
