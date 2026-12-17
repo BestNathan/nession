@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { discoverCases, CASE_HOSTS, CASE_PLATFORMS, CASE_RUNNERS } from '../e2e/acceptance/contract/cases.mjs';
+import { discoverCases, CASE_HOSTS, CASE_PLATFORMS, CASE_RUNNERS, REMOTE_STAGING_PROFILE } from '../e2e/acceptance/contract/cases.mjs';
 import { buildAcceptanceContext } from './acceptance-executor.mjs';
 import { acceptancePlan, acceptancePlanSection, canonicalAcceptanceStage } from './acceptance-plan.mjs';
 import { validateCaseSelection } from './acceptance-case-selection-contract.mjs';
@@ -28,6 +28,7 @@ export function selectTrustedCases({
     manifests.map((item) => [item.issue + '/' + item.criterion, item]),
   );
   const selected = manifests
+    .filter((item) => item.runtime !== REMOTE_STAGING_PROFILE)
     .filter((item) => issueNumbers.includes(Number(item.issue)))
     .filter((item) => canonicalAcceptanceStage(item.stage) === canonicalAcceptanceStage(stage))
     .filter((item) => !requested || item.criterion === requested)
@@ -291,6 +292,13 @@ function selfTest() {
     assert.throws(() => selectTrustedCases({ ...postBase, issues: [deployedIssue],
       deploymentBinding: { environment_id: 'production', attested: true } }),
     /wrong-stage\/unknown|no source-aligned Cases/);
+    fs.writeFileSync(path.join(deployedDir, 'case.yaml'),
+      'schema_version: 1\nissue: 43\ncriterion: SC-01\nstage: post-merge\nruntime: remote-staging\nverifiers:\n  - type: protocol\n    entry: assertion.json\nresult_policy: all-pass\n');
+    fs.writeFileSync(path.join(deployedDir, 'assertion.json'), '{"operation":"mcp-catalog"}');
+    assert.equal(selectTrustedCases({ ...postBase, issues: [deployedIssue] }).selected.length, 0);
+    assert.throws(() => selectTrustedCases({ ...postBase, issues: [deployedIssue],
+      deploymentBinding: { environment_id: 'staging', attested: true } }),
+    /coverage missing|no source-aligned Cases/);
     console.log('trusted Acceptance Case selection: method separation, platform/runner/host routing, '
       + 'missing coverage, and deployed-binding negatives passed');
   } finally {
