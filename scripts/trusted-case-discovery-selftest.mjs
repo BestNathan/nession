@@ -49,6 +49,19 @@ try {
   expectRejected(() => discoverCases(root), /non-directory or symlink/);
   fs.rmSync(path.join(root, '7777'));
   assert.equal(discoverCases(root).length, 1);
+  const deployed = valid.replace('pre-merge', 'post-merge')
+    .replace('full-stack-local', 'remote-staging').replace('verify.js', 'assertion.json');
+  const assertion = path.join(caseDir, 'assertion.json');
+  fs.writeFileSync(manifest, deployed);
+  fs.writeFileSync(assertion, '{"operation":"mcp-catalog"}');
+  assert.equal(discoverCases(root)[0].manifest.runtime, 'remote-staging');
+  fs.writeFileSync(assertion, '{"operation":"mcp-catalog","endpoint":"https://unapproved.invalid"}');
+  expectRejected(() => discoverCases(root), /unsupported remote Staging assertion/);
+  fs.writeFileSync(assertion, '{"operation":"mcp-catalog"}');
+  fs.writeFileSync(manifest, deployed.replace('post-merge', 'pr'));
+  expectRejected(() => discoverCases(root), /requires one isolated post-merge protocol assertion/);
+  fs.writeFileSync(manifest, deployed.replace('assertion.json', 'verify.js'));
+  expectRejected(() => discoverCases(root), /requires one isolated post-merge protocol assertion/);
   console.log('trusted Case discovery: valid fixture + schema, stage, verifier, traversal and symlink negative tests passed');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
