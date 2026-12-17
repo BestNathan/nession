@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-develop",
+    "github_workflow": "Agent / Development",
+    "github_run_id": 50060316015,
+    "github_run_attempt": 1,
+    "job": "qwen-developer",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "50060316015-1-8624b2d4e885b0b8c15a32f9cc063725eb7b906e67541329186de2c7911a9ea2"
+  },
+  "task": {
+    "id": "8624b2d4e885b0b8c15a32f9cc063725eb7b906e67541329186de2c7911a9ea2",
+    "type": "develop",
+    "issue": 5478,
+    "target_ref": "fdb11b1ddfc6a52b9ff9336d4ea97c9629b5ca11"
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "dev-qwen-01",
+    "role": "developer",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus"
+    },
+    "run_id": "8a56e3a7-c334-43c1-84ef-e1919e4c8329",
+    "request_id": null,
+    "status": "finished",
+    "prompt": null
+  },
+  "execution": {
+    "turns": 3,
+    "model_requests": null,
+    "tools": {
+      "observed": true,
+      "total": 2,
+      "unique": 2,
+      "by_name": {
+        "Edit": 1,
+        "Read": 1
+      }
+    }
+  },
+  "tokens": {
+    "input": 18,
+    "output": 1424,
+    "cache_read": 18490,
+    "cache_write": 14858,
+    "reasoning": null,
+    "total": 34790
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-17T13:09:33.364Z",
+    "finished_at": "2026-12-17T13:10:04.554Z",
+    "agent_duration_ms": 31190,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "proposed_not_published"
+  }
+}
