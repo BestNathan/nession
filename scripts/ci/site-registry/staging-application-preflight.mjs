@@ -41,11 +41,24 @@ export function discoverStagingApplication({registry, readGitOpsFile}) {
   return {site: site.id, origin: 'https://' + site.fqdn, resourcePath: site.route.path};
 }
 
-async function readMetadata(response, label, limit = MAX_BODY) {
-  assert.equal(response.status, 200, label + ' HTTP status');
-  assert.match(response.headers.get('content-type') ?? '', /^application\/json(?:\s*;|$)/i, label + ' media type');
+class ProbeHttpStatus extends Error {
+  constructor(label, status) {
+    super(label + ' returned HTTP ' + status);
+  }
+}
+
+async function readMetadata(response, label, {limit = MAX_BODY, eventId = null} = {}) {
+  if (response.status !== 200) {
+    await response.body?.cancel();
+    throw new ProbeHttpStatus(label, response.status);
+  }
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const isEventStream = eventId !== null && contentType === 'text/event-stream';
+  assert.ok(isEventStream || contentType === 'application/json', label + ' media type');
   const reader = response.body.getReader();
   let size = 0;
+  let pending = '';
+  const decoder = new TextDecoder();
   const chunks = [];
   try {
     for (;;) {
@@ -53,16 +66,29 @@ async function readMetadata(response, label, limit = MAX_BODY) {
       if (done) break;
       size += value.byteLength;
       if (size > limit) throw Error(label + ' exceeds the response limit');
-      chunks.push(value);
+      if (!isEventStream) {
+        chunks.push(value);
+        continue;
+      }
+      pending += decoder.decode(value, {stream: true});
+      const frames = pending.split(/\r?\n\r?\n/);
+      pending = frames.pop();
+      for (const frame of frames) {
+        const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trimStart()).join('\n');
+        if (!data) continue;
+        let message;
+        try { message = JSON.parse(data); } catch { continue; }
+        if (message?.id === eventId) return message;
+      }
     }
   } finally {
     await reader.cancel();
   }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } catch {
-    throw Error(label + ' did not contain JSON');
+  if (!isEventStream) {
+    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { /* generic failure */ }
   }
+  throw Error(label + ' did not contain the expected JSON response');
 }
 
 export async function probeStagingApplication(route, request = fetch) {
@@ -113,7 +139,7 @@ export async function probeAuthenticatedStagingCatalog(route, bearer, request = 
   const response = await request(route.origin + route.resourcePath, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
     headers: {
-      authorization: 'Bearer ' + bearer, 'content-type': 'application/json', accept: 'application/json',
+      authorization: 'Bearer ' + bearer, 'content-type': 'application/json', accept: 'application/json, text/event-stream',
       'MCP-Protocol-Version': version, 'Mcp-Method': 'tools/list',
     },
     body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {_meta: {
@@ -122,7 +148,7 @@ export async function probeAuthenticatedStagingCatalog(route, bearer, request = 
       'io.modelcontextprotocol/clientCapabilities': {},
     }}}),
   });
-  const result = await readMetadata(response, 'authenticated MCP catalog', 1024 * 1024);
+  const result = await readMetadata(response, 'authenticated MCP catalog', {limit: 1024 * 1024, eventId: 2});
   assert.ok(result?.jsonrpc === '2.0' && result.id === 2 && !result.error &&
     Array.isArray(result.result?.tools) &&
     result.result.tools.some(entry => entry?.name === 'nession_server_list_agents'),
@@ -135,6 +161,8 @@ function git(args) {
     encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
 }
+
+let phase = 'target and attestation validation';
 
 async function main(attestationFile, receiptFile) {
   assert.ok(attestationFile && receiptFile, 'usage: staging-application-preflight ATTESTATION OUTPUT');
@@ -169,8 +197,13 @@ async function main(attestationFile, receiptFile) {
     git(['merge-base', '--is-ancestor', deployment.source_sha, 'HEAD']);
   }
   const startedAt = new Date().toISOString();
+  phase = 'public endpoint preflight';
   const checks = await probeStagingApplication(route);
-  if (authenticated) Object.assign(checks, await probeAuthenticatedStagingCatalog(route, process.env.STAGING_MCP_BEARER));
+  if (authenticated) {
+    phase = 'authenticated Staging MCP catalog';
+    Object.assign(checks, await probeAuthenticatedStagingCatalog(route, process.env.STAGING_MCP_BEARER));
+  }
+  phase = 'GitOps and receipt finalization';
   requirePinnedRevision();
   fs.writeFileSync(receiptFile, JSON.stringify({
     schema_version: 1, kind: 'staging_application_preflight', environment: 'staging',
@@ -184,8 +217,9 @@ async function main(attestationFile, receiptFile) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   // Report without exception values or stack/request data.
-  main(...process.argv.slice(2)).catch(() => {
-    console.error('Staging application preflight failed; verify the attestation, pinned GitOps and public OAuth contract.');
+  main(...process.argv.slice(2)).catch(error => {
+    const detail = error instanceof ProbeHttpStatus ? ' (' + error.message + ')' : '';
+    console.error('Staging application check failed during ' + phase + detail + '.');
     process.exitCode = 1;
   });
 }
