@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag } from './ci/snapshot-provenance.mjs';
 import {
-  attestDeployment, declaredImage, environmentOverlayPath, parseEnvironmentContract,
+  CORE_ROLES, attestDeployment, declaredImage, environmentOverlayPath, parseEnvironmentContract,
   snapshotEnvironmentOverlayPath,
 } from './deployment-identity-policy.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
@@ -21,6 +21,62 @@ const RECORD_PATH = /^runs\/\d{4}-\d{2}-\d{2}\/\d+-\d+\/deployment\/[a-z][a-z0-9
 
 function fail(message) {
   throw new Error(message);
+}
+
+// A deployed Case may project only against the exact attestation it was
+// executed under. The binding is re-derived from the trusted store record;
+// nothing in the Case result is trusted to name its own environment.
+export function verifyDeployedProof(item, deploymentRecords) {
+  if (!Array.isArray(deploymentRecords)) {
+    throw new Error('deployed Case projection requires trusted deployment records');
+  }
+  const matches = [];
+  for (const entry of deploymentRecords) {
+    if (!entry || typeof entry !== 'object') throw new Error('deployment record entry must be an object');
+    const stored = validateStoredRecord(entry.record);
+    if (stored.execution_id === item.deployment.attestation_execution_id) {
+      matches.push({ ...stored, path: String(entry.path ?? '') });
+    }
+  }
+  if (matches.length !== 1) {
+    throw new Error('deployed Case attestation is missing or ambiguous');
+  }
+  const { item: receipt } = matches[0];
+  if (receipt.environment_id !== item.deployment.environment_id) {
+    throw new Error('deployed Case environment disagrees with the attestation');
+  }
+  if (receipt.source_sha !== item.target_sha) {
+    throw new Error('deployed Case target SHA disagrees with the attestation');
+  }
+  if (receipt.gitops_revision !== item.deployment.gitops_revision) {
+    throw new Error('deployed Case GitOps revision disagrees with the attestation');
+  }
+  const roles = item.deployment.identity_schema === 2
+    ? item.deployment.roles : [...CORE_ROLES];
+  if (item.deployment.identity_schema === 2) {
+    const receiptRoles = receipt.role_contract?.roles;
+    if (!Array.isArray(receiptRoles) || receiptRoles.length !== roles.length ||
+        !roles.every((role) => receiptRoles.includes(role))) {
+      throw new Error('deployed Case role contract disagrees with the attestation');
+    }
+  } else if (receipt.role_contract !== undefined) {
+    throw new Error('deployed Case legacy binding cannot use a versioned role contract');
+  }
+  for (const role of roles) {
+    const image = receipt.images.find((entry) => entry.role === role);
+    if ((image?.pinned_digest ?? image?.digest) !== item.deployment.image_digests[role]) {
+      throw new Error(role + ' deployed Case digest disagrees with the attestation');
+    }
+  }
+  return {
+    environment_id: receipt.environment_id,
+    attested: true,
+    attestation_execution_id: matches[0].execution_id,
+    gitops_revision: receipt.gitops_revision,
+    ...(item.deployment.identity_schema === 2
+      ? { identity_schema: 2, roles: [...roles] } : {}),
+    image_digests: Object.fromEntries(receipt.images.map((image) => [image.role, image.digest])),
+  };
 }
 
 // Choose the newest authenticated attestation for exactly one environment and
