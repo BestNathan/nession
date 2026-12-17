@@ -44,8 +44,13 @@ export function SidebarAgentsEntry({
         open={open} onToggle={onToggle}
         actions={onRefresh && (
           <SidebarResourceMenu label="Agents actions" testId="sidebar-agents-actions">
-            <DropdownMenuItem onClick={onRefresh} disabled={refreshing}>
-              <RefreshCw />{refreshing ? 'Refreshing agents…' : 'Refresh agents'}
+            <DropdownMenuItem
+              aria-label={refreshing ? 'Refreshing agents' : 'Refresh agents'}
+              onClick={onRefresh}
+              disabled={refreshing}
+            >
+              <RefreshCw aria-hidden />
+              {refreshing ? 'Refreshing…' : 'Refresh'}
             </DropdownMenuItem>
           </SidebarResourceMenu>
         )}
