@@ -104,5 +104,40 @@ try{
     /published Qwen PR source ref unavailable or changed/);
   fs.writeFileSync(file,JSON.stringify({...intent,publisher_run_id:402}));
   assert.throws(()=>qwenReviewerPublishedSource(source),/unique Qwen review publication Intent/);
+  // #4482: V2 schema_version:2 reviewing state must also bind exact published PR source.
+  const v2Issue=3003;
+  const v2DevId='1'.repeat(64),v2RevId='2'.repeat(64);
+  const v2State={
+    schema_version:2,issue:v2Issue,version:1,phase:'reviewing',substate:'review_pending',
+    thread:{id:'3'.repeat(64),attempt:1,base_sha:A,head_sha:B,merged_sha:null,
+      fencing_generation:1,checkpoint:{version:1,commit_sha:C,ciphertext_sha256:HASH}},
+    assignments:{developer:'dev-qwen-01',reviewer:'review-qwen-01',acceptor:'accept-qwen-01'},
+    pr:{number:542,base_sha:A,head_sha:B,state:'open',merged_sha:null},
+    ci:null,
+    review:null,feedback:null,
+    budgets:{infrastructure_retries:0,model_retries:0,repair_rounds:0},
+    transitions:[{key:'4'.repeat(64),kind:'publisher',outcome:'published',
+      action_id:v2DevId,run_id:411,attempt:1,target_sha:B,
+      evidence_generation:null,recorded_version:1}],
+    outbox:[{id:v2RevId,role:'reviewer',action:'review',sha:B,evidence_generation:HASH,
+      agent_id:'review-qwen-01',feedback_sha256:null,resume:false,status:'dispatched',
+      attempts:1,run:{id:611,attempt:1,verified:true},receipt:null,predecessor:null,created_version:1}],
+    blocker:null,cancellation:null,migration:null,
+    start:{authority_run_id:101,authorized_at:1700000000000},wake:null,updated_at:1700000001000,
+  };
+  writeIssueWorkflowState(root,v2State,0);
+  const v2Folder=path.join(root,'workflows/issues',String(v2Issue),'results');
+  fs.mkdirSync(v2Folder,{recursive:true});
+  const v2Intent=validateQwenPublisherIntent({
+    ...intent,issue:v2Issue,action_id:v2DevId,
+    branch:'agent/'+v2Issue+'/qwen-'+v2DevId.slice(0,16),publisher_run_id:411,
+  });
+  fs.writeFileSync(path.join(v2Folder,'301-1-'+v2DevId+'.json'),JSON.stringify(v2Intent)+'\n');
+  const v2Verified=qwenReviewerPublishedSource({storeRoot:root,issue:v2Issue,actionId:v2RevId,sha:B});
+  assert.equal(v2Verified.branch,'refs/heads/'+v2Intent.branch);
+  assert.equal(v2Verified.base_sha,A);
+  assert.equal(v2Verified.review_sha,B);
+  assert.throws(()=>qwenReviewerPublishedSource({storeRoot:root,issue:v2Issue,actionId:v2RevId,sha:A}),
+    /Outbox/);
 }finally{fs.rmSync(root,{recursive:true,force:true});}
 console.log('Qwen signed Reviewer dispatch: one immutable Store branch, actual SHA fetch, two ancestry checks, untrusted source and replay negatives pass');
