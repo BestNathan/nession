@@ -12,7 +12,13 @@ import { createHash } from 'node:crypto';
 import {
   activeAction, validateLifecycleState,
 } from './contract.mjs';
-import { validateAuthenticatedAgentReceipt } from '../orchestration/result-artifact.mjs';
+import {
+  createGitHubResultArtifactReader,
+  decodeResultZip,
+  readAuthenticatedReviewerVerdict,
+  validateAuthenticatedAgentReceipt,
+} from '../orchestration/result-artifact.mjs';
+import { readWorkerZipMember } from '../orchestration/worker-zip.mjs';
 import { validateQwenPublisherIntent } from '../publisher/store-intent.mjs';
 
 const SHA40 = /^[a-f0-9]{40}$/;
@@ -105,6 +111,47 @@ async function readRejected(ports, method, args, facts, role) {
   }
 }
 
+function normalizeReviewVerdict(verdict, valid) {
+  if (verdict == null || typeof verdict !== 'object' || Array.isArray(verdict)) return null;
+  if (verdict.outcome !== valid.result.outcome || !Array.isArray(verdict.findings)) return null;
+  if (verdict.kind === 'agent_review_verdict') {
+    if (verdict.head_sha !== valid.result.target_sha) return null;
+    return { findings: verdict.findings };
+  }
+  if (verdict.kind === 'reviewer_verdict') {
+    if (verdict.issue !== valid.issue ||
+        verdict.action_id !== valid.action_id ||
+        verdict.target_sha !== valid.result.target_sha ||
+        verdict.findings.length > 256 ||
+        (valid.result.outcome === 'changes_requested' && verdict.findings.length === 0)) {
+      return null;
+    }
+    const findings = [];
+    for (let index = 0; index < verdict.findings.length; index++) {
+      const item = verdict.findings[index];
+      if (item == null || typeof item !== 'object' || Array.isArray(item) ||
+          typeof item.path !== 'string' || item.path.length < 1 || item.path.length > 500 ||
+          typeof item.evidence !== 'string' || item.evidence.length < 1 ||
+          item.evidence.length > 4000) {
+        return null;
+      }
+      const scMatch = /\b(SC-[0-9]{2})\b/.exec(item.evidence);
+      findings.push({
+        id: 'RV-' + createHash('sha256')
+          .update(JSON.stringify([valid.action_id, index, item.path, item.evidence]))
+          .digest('hex').slice(0, 12),
+        severity: 'blocking',
+        category: 'review',
+        message: item.evidence,
+        file: item.path,
+        sc: scMatch ? scMatch[1] : null,
+      });
+    }
+    return { findings };
+  }
+  return null;
+}
+
 async function roleFact({ ports, state, action, facts, role, now }) {
   const source = ROLE_SOURCES[role] ?? null;
   if (action == null || action.role !== role) return null;
@@ -135,14 +182,15 @@ async function roleFact({ ports, state, action, facts, role, now }) {
     let claim = null;
     if (typeof ports.readClaim === 'function') {
       const claimRead = await readRejected(ports, 'readClaim', {
-        runId: run.id, attempt: run.run_attempt, actionId: action.id,
+        runId: run.id, attempt: run.run_attempt, actionId: action.id, role, run,
       }, facts, role);
       if (!claimRead.error && claimRead.value != null) {
         claim = claimRead.value;
         if (claim.action_id !== action.id ||
             claim.run_id !== run.id ||
             claim.run_attempt !== run.run_attempt ||
-            claim.fencing_generation !== state.thread.fencing_generation) {
+            (claim.fencing_generation != null &&
+             claim.fencing_generation !== state.thread.fencing_generation)) {
           return denied(facts, role, 'claim_mismatch');
         }
       }
@@ -216,15 +264,11 @@ async function roleFact({ ports, state, action, facts, role, now }) {
     if (role === 'reviewer' && valid.result.outcome === 'changes_requested') {
       const verdictRead = await readRejected(ports, 'readReviewVerdict', {
         issue: state.issue, actionId: action.id,
-        runId: run.id, attempt: run.run_attempt, receipt,
+        runId: run.id, attempt: run.run_attempt, receipt, run,
       }, facts, role);
       if (verdictRead.error) return verdictRead.error;
-      verdict = verdictRead.value;
-      if (verdict == null ||
-          verdict.kind !== 'agent_review_verdict' ||
-          verdict.outcome !== valid.result.outcome ||
-          verdict.head_sha !== valid.result.target_sha ||
-          !Array.isArray(verdict.findings)) {
+      verdict = normalizeReviewVerdict(verdictRead.value, valid);
+      if (verdict == null) {
         return denied(facts, role, 'review_verdict_mismatch');
       }
     }
@@ -525,9 +569,9 @@ function safeJoin(root, relative) {
   if (!target.startsWith(base + path.sep)) reject('unsafe Store path');
   return target;
 }
-function listReceipts(root, issue) {
+function listReceipts(root, issue, namespaces = ['results', 'producer-results-v2']) {
   const receipts = [];
-  for (const namespace of ['results', 'producer-results-v2']) {
+  for (const namespace of namespaces) {
     const directory = safeJoin(root, 'workflows/issues/' + issue + '/' + namespace);
     if (!fs.existsSync(directory)) continue;
     const stat = fs.lstatSync(directory);
@@ -553,14 +597,15 @@ function listReceipts(root, issue) {
 }
 
 export function createProductionObserverPorts({
-  token, storeRoot, repository = REPO,
+  token, storeRoot, repository = REPO, fetchFn = fetch,
 }) {
   if (typeof token !== 'string' || token.length < 8) reject('read-only token required');
   if (typeof storeRoot !== 'string' || !fs.statSync(storeRoot).isDirectory()) {
     reject('trusted Store root required');
   }
+  if (typeof fetchFn !== 'function') reject('fetch function required');
   const fetchGitHub = async (endpoint) => {
-    const response = await fetch(
+    const response = await fetchFn(
       'https://api.github.com/repos/' + repository + '/' + endpoint, {
         headers: {
           Authorization: 'Bearer ' + token,
@@ -572,6 +617,7 @@ export function createProductionObserverPorts({
     if (!response.ok) throw new Error('GitHub read failed: ' + response.status);
     return response.json();
   };
+  const artifactReader = createGitHubResultArtifactReader(token, { fetchFn });
   return {
     async readPull({ number }) {
       const pull = await fetchGitHub('pulls/' + number);
@@ -590,9 +636,51 @@ export function createProductionObserverPorts({
       return fetchGitHub('actions/runs/' + runId + '/attempts/' + attempt +
         '/jobs?per_page=100');
     },
-    async readClaim() {
-      // Claim Artifact authentication is composed by the recovery slice.
-      throw new Error('claim reader not composed');
+    async readClaim({ runId, attempt, actionId, role }) {
+      const list = await artifactReader.listRunArtifacts(runId);
+      if (!Array.isArray(list?.artifacts) || list.total_count !== list.artifacts.length ||
+          list.artifacts.length > 100) reject('incomplete claim artifact listing');
+      const isReviewer = role === 'reviewer';
+      const expectedName = (isReviewer ? 'review-claim-' : 'development-worker-claim-') +
+        runId + '-' + attempt;
+      const expectedMember = isReviewer ? 'review-claim.json' : 'development-worker-claim.json';
+      const found = list.artifacts.filter((a) => a.name === expectedName);
+      if (found.length === 0) return null;
+      if (found.length !== 1) reject('duplicate claim artifact');
+      const art = found[0];
+      if (!positive(art.id) || art.expired !== false ||
+          !/^sha256:[a-f0-9]{64}$/.test(art.digest ?? '') ||
+          art.workflow_run?.id !== runId ||
+          !positive(art.size_in_bytes) || art.size_in_bytes > 256 * 1024) {
+        reject('untrusted claim artifact metadata');
+      }
+      const zip = await artifactReader.downloadZip(art.id);
+      if (!Buffer.isBuffer(zip) || zip.length !== art.size_in_bytes ||
+          createHash('sha256').update(zip).digest('hex') !== art.digest.slice(7)) {
+        reject('claim artifact ZIP digest mismatch');
+      }
+      const rawBytes = isReviewer ?
+        decodeResultZip(zip, expectedMember) :
+        readWorkerZipMember(zip, expectedMember);
+      const doc = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(rawBytes));
+      if (isReviewer) {
+        if (doc?.kind !== 'reviewer_dispatch_claim' || doc.action_id !== actionId) {
+          reject('reviewer claim mismatch');
+        }
+        return {
+          action_id: doc.action_id, run_id: runId, run_attempt: attempt,
+          fencing_generation: null,
+        };
+      }
+      if (doc?.kind !== 'agent_developer_claim' ||
+          doc.source?.run_id !== runId || doc.source?.attempt !== attempt ||
+          doc.inputs?.action_id !== actionId) {
+        reject('developer claim mismatch');
+      }
+      return {
+        action_id: doc.inputs.action_id, run_id: doc.source.run_id,
+        run_attempt: doc.source.attempt, fencing_generation: null,
+      };
     },
     async readResultReceipt({ issue, actionId, runId, attempt }) {
       const receipts = listReceipts(storeRoot, issue);
@@ -604,18 +692,81 @@ export function createProductionObserverPorts({
       }
       return null;
     },
-    async readReviewVerdict() {
-      // The verdict Artifact reader is owned by the existing Reviewer Result
-      // Ingest boundary; the composition slice wires it without re-implementing
-      // Artifact authentication here.
-      throw new Error('review verdict reader not composed');
+    async readReviewVerdict({ run, receipt }) {
+      if (run == null || receipt == null) reject('review verdict read requires authenticated run and receipt');
+      const decision = await readAuthenticatedReviewerVerdict({
+        artifactReader, run, receipt,
+      });
+      return {
+        kind: 'reviewer_verdict',
+        issue: receipt.issue,
+        action_id: receipt.action_id,
+        target_sha: receipt.result.target_sha,
+        outcome: decision.outcome,
+        findings: decision.findings,
+      };
     },
-    async readPublication() {
-      // Publication readback is wired by the trusted apply composition slice.
-      throw new Error('publication reader not composed');
+    async readPublication({ issue, actionId, runId, attempt }) {
+      const receipts = listReceipts(storeRoot, issue);
+      for (const receipt of receipts) {
+        if (receipt?.kind === 'agent_workflow_v2_publication_receipt' &&
+            receipt.issue === issue && receipt.action_id === actionId &&
+            receipt.run_id === runId && receipt.run_attempt === attempt &&
+            SHA40.test(receipt.head_sha ?? '') && receipt.pr != null) {
+          return receipt;
+        }
+        if (receipt?.kind !== 'trusted_qwen_publisher_write_ahead_intent') continue;
+        let intent;
+        try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+        if (intent.issue !== issue || intent.publisher_run_id !== runId) continue;
+        const pulls = await fetchGitHub(
+          'pulls?state=all&per_page=10&head=' +
+          encodeURIComponent('BestNathan:' + intent.branch));
+        if (!Array.isArray(pulls) || pulls.length !== 1) return null;
+        const pull = pulls[0];
+        if (pull?.head?.ref !== intent.branch || !SHA40.test(pull?.head?.sha ?? '') ||
+            !SHA40.test(pull?.base?.sha ?? '') || !positive(pull?.number) ||
+            pull?.base?.repo?.full_name !== repository ||
+            pull?.head?.repo?.full_name !== repository) return null;
+        return {
+          issue, action_id: actionId, run_id: runId, run_attempt: attempt,
+          head_sha: pull.head.sha,
+          pr: {
+            number: pull.number,
+            head_sha: pull.head.sha,
+            base_sha: pull.base.sha,
+            state: pull.merged === true ? 'merged' : pull.state,
+            merged_sha: pull.merged === true ? pull.merge_commit_sha : null,
+          },
+        };
+      }
+      return null;
     },
-    async readAcceptance() {
-      throw new Error('acceptance reader not composed');
+    async readAcceptance({ issue, actionId, runId, attempt }) {
+      const receipts = listReceipts(storeRoot, issue, ['verification-results']);
+      for (const receipt of receipts) {
+        if (receipt?.issue === issue && receipt?.action_id === actionId &&
+            receipt?.run_id === runId && receipt?.run_attempt === attempt &&
+            SHA40.test(receipt?.head_sha ?? '') &&
+            ['passed', 'failed', 'pending'].includes(receipt?.outcome) &&
+            HEX64.test(receipt?.digest ?? '')) {
+          return receipt;
+        }
+        if (receipt?.source?.issue === issue && receipt?.source?.task_id === actionId &&
+            receipt?.source?.run_id === runId && receipt?.source?.attempt === attempt &&
+            SHA40.test(receipt?.source?.output_sha ?? '') &&
+            HEX64.test(receipt?.contract_sha256 ?? '')) {
+          return {
+            issue, action_id: actionId, run_id: runId, run_attempt: attempt,
+            head_sha: receipt.source.output_sha,
+            outcome: receipt.outcome ?? 'passed',
+            digest: receipt.contract_sha256,
+            failed_criteria: Array.isArray(receipt.failed_criteria) ?
+              receipt.failed_criteria : [],
+          };
+        }
+      }
+      return null;
     },
     async readCheckpoint({ issue, role, agentId }) {
       const relativeHead = 'roles/' + role + '/' + agentId +

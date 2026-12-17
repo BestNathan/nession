@@ -97,6 +97,7 @@ export function createRemoteStorePort({
   };
   const port = {
     kind: 'agent_workflow_v2_remote_store',
+    checkoutPath: checkout,
     capabilities: { load: true, cas: true, remoteRefCas: true },
     async load(issue) {
       if (closed) reject('closed Store port');

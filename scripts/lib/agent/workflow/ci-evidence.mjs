@@ -72,6 +72,7 @@ async function authenticateRun({
   const run = await fetchGitHub('actions/runs/' + parsed.run_id);
   if (run == null || run.id !== parsed.run_id ||
       run.head_sha !== head_sha || run.status !== 'completed' ||
+      !CHECK_CONCLUSIONS.has(run.conclusion) ||
       !positive(run.run_attempt) || !PR_EVENTS.has(run.event)) {
     return { conclusion: 'unknown', evidence_ref: null };
   }
@@ -79,9 +80,6 @@ async function authenticateRun({
     return { conclusion: 'unknown', evidence_ref: null };
   }
   if (checkRun.status !== 'completed') return { conclusion: 'pending', evidence_ref: null };
-  if (run.conclusion !== checkRun.conclusion) {
-    return { conclusion: 'unknown', evidence_ref: null };
-  }
   const jobs = await readPaginated(
     fetchGitHub,
     'actions/runs/' + parsed.run_id + '/attempts/' + run.run_attempt +
@@ -90,7 +88,9 @@ async function authenticateRun({
   const job = parsed.job_id != null ?
     jobs.find((entry) => entry?.id === parsed.job_id) :
     jobs.find((entry) => entry?.name === declaration.name);
-  if (job == null || job.head_sha !== head_sha ||
+  if (job == null ||
+      (job.run_id != null && job.run_id !== parsed.run_id) ||
+      job.head_sha !== head_sha ||
       job.run_attempt !== run.run_attempt || job.status !== 'completed' ||
       job.conclusion !== checkRun.conclusion) {
     return { conclusion: 'unknown', evidence_ref: null };

@@ -409,6 +409,48 @@ function validateMissingBase(obligation) {
   assert.equal(pending.status, 'pending');
 }
 
+// ── multi-job workflow: passing job in a failed run stays authenticated ──
+{
+  const obligation = obligationOf([declaration('rust-check'), declaration('web-check')]);
+  const rustPass = checkRun({ id: 701, name: 'rust-check', run: 71, job: 1,
+    conclusion: 'success' });
+  const webFail = checkRun({ id: 702, name: 'web-check', run: 71, job: 2,
+    conclusion: 'failure' });
+  const ci = await observe(obligation, fakeGitHub({
+    checkPages: [[rustPass, webFail]],
+    runs: { 71: runResponse({ id: 71, conclusion: 'failure' }) },
+    jobs: {
+      '71:1': [
+        { ...jobResponse({ id: 1, name: 'rust-check', conclusion: 'success' }), run_id: 71 },
+        { ...jobResponse({ id: 2, name: 'web-check', conclusion: 'failure' }), run_id: 71 },
+      ],
+    },
+  }));
+  assert.equal(ci.status, 'actionable_fail',
+    'multi-job ci-quality run with rust-check pass + web-check fail is actionable_fail, not missing');
+  assert.deepEqual(ci.checks.map((check) => [check.name, check.conclusion]),
+    [['rust-check', 'success'], ['web-check', 'failure']]);
+  assert.ok(ci.checks.every((check) => check.evidence_ref != null));
+
+  // Negative: run without a valid terminal conclusion still fails closed as unknown/missing.
+  const badRun = await observe(obligationOf([declaration('web-check')]), fakeGitHub({
+    checkPages: [[checkRun({ id: 703, name: 'web-check', run: 72, job: 1 })]],
+    runs: { 72: runResponse({ id: 72, conclusion: null }) },
+    jobs: { '72:1': [jobResponse({ id: 1, name: 'web-check' })] },
+  }));
+  assert.equal(badRun.status, 'missing');
+  assert.equal(badRun.checks[0].conclusion, 'unknown');
+
+  // Negative: job belonging to another run_id fails closed as unknown/missing.
+  const wrongRunJob = await observe(obligationOf([declaration('web-check')]), fakeGitHub({
+    checkPages: [[checkRun({ id: 704, name: 'web-check', run: 73, job: 1 })]],
+    runs: { 73: runResponse({ id: 73, conclusion: 'success' }) },
+    jobs: { '73:1': [{ ...jobResponse({ id: 1, name: 'web-check' }), run_id: 999 }] },
+  }));
+  assert.equal(wrongRunJob.status, 'missing');
+  assert.equal(wrongRunJob.checks[0].conclusion, 'unknown');
+}
+
 // ── the Reviewer itself and downstream acceptance are outside the barrier ─
 {
   const obligation = obligationOf([declaration('web-check')]);
