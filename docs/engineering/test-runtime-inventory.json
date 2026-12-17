@@ -22779,7 +22779,7 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 9,
+      "line": 10,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22788,7 +22788,7 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 466,
+      "line": 518,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22797,7 +22797,7 @@
     },
     {
       "file": "scripts/lib/agent/workflow/facts-selftest.mjs",
-      "line": 491,
+      "line": 629,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

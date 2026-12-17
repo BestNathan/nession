@@ -12,7 +12,11 @@ import { createHash } from 'node:crypto';
 import {
   activeAction, validateLifecycleState,
 } from './contract.mjs';
-import { validateAuthenticatedAgentReceipt } from '../orchestration/result-artifact.mjs';
+import {
+  createGitHubResultArtifactReader,
+  readAuthenticatedReviewerVerdict,
+  validateAuthenticatedAgentReceipt,
+} from '../orchestration/result-artifact.mjs';
 import { validateQwenPublisherIntent } from '../publisher/store-intent.mjs';
 
 const SHA40 = /^[a-f0-9]{40}$/;
@@ -103,6 +107,47 @@ async function readRejected(ports, method, args, facts, role) {
   } catch {
     return { error: unavailable(facts, role, method + '_unavailable') };
   }
+}
+
+function normalizeReviewVerdict(verdict, valid) {
+  if (verdict == null || typeof verdict !== 'object' || Array.isArray(verdict)) return null;
+  if (verdict.outcome !== valid.result.outcome || !Array.isArray(verdict.findings)) return null;
+  if (verdict.kind === 'agent_review_verdict') {
+    if (verdict.head_sha !== valid.result.target_sha) return null;
+    return { findings: verdict.findings };
+  }
+  if (verdict.kind === 'reviewer_verdict') {
+    if (verdict.issue !== valid.issue ||
+        verdict.action_id !== valid.action_id ||
+        verdict.target_sha !== valid.result.target_sha ||
+        verdict.findings.length > 256 ||
+        (valid.result.outcome === 'changes_requested' && verdict.findings.length === 0)) {
+      return null;
+    }
+    const findings = [];
+    for (let index = 0; index < verdict.findings.length; index++) {
+      const item = verdict.findings[index];
+      if (item == null || typeof item !== 'object' || Array.isArray(item) ||
+          typeof item.path !== 'string' || item.path.length < 1 || item.path.length > 500 ||
+          typeof item.evidence !== 'string' || item.evidence.length < 1 ||
+          item.evidence.length > 4000) {
+        return null;
+      }
+      const scMatch = /\b(SC-[0-9]{2})\b/.exec(item.evidence);
+      findings.push({
+        id: 'RV-' + createHash('sha256')
+          .update(JSON.stringify([valid.action_id, index, item.path, item.evidence]))
+          .digest('hex').slice(0, 12),
+        severity: 'blocking',
+        category: 'review',
+        message: item.evidence,
+        file: item.path,
+        sc: scMatch ? scMatch[1] : null,
+      });
+    }
+    return { findings };
+  }
+  return null;
 }
 
 async function roleFact({ ports, state, action, facts, role, now }) {
@@ -216,15 +261,11 @@ async function roleFact({ ports, state, action, facts, role, now }) {
     if (role === 'reviewer' && valid.result.outcome === 'changes_requested') {
       const verdictRead = await readRejected(ports, 'readReviewVerdict', {
         issue: state.issue, actionId: action.id,
-        runId: run.id, attempt: run.run_attempt, receipt,
+        runId: run.id, attempt: run.run_attempt, receipt, run,
       }, facts, role);
       if (verdictRead.error) return verdictRead.error;
-      verdict = verdictRead.value;
-      if (verdict == null ||
-          verdict.kind !== 'agent_review_verdict' ||
-          verdict.outcome !== valid.result.outcome ||
-          verdict.head_sha !== valid.result.target_sha ||
-          !Array.isArray(verdict.findings)) {
+      verdict = normalizeReviewVerdict(verdictRead.value, valid);
+      if (verdict == null) {
         return denied(facts, role, 'review_verdict_mismatch');
       }
     }
@@ -553,14 +594,15 @@ function listReceipts(root, issue) {
 }
 
 export function createProductionObserverPorts({
-  token, storeRoot, repository = REPO,
+  token, storeRoot, repository = REPO, fetchFn = fetch,
 }) {
   if (typeof token !== 'string' || token.length < 8) reject('read-only token required');
   if (typeof storeRoot !== 'string' || !fs.statSync(storeRoot).isDirectory()) {
     reject('trusted Store root required');
   }
+  if (typeof fetchFn !== 'function') reject('fetch function required');
   const fetchGitHub = async (endpoint) => {
-    const response = await fetch(
+    const response = await fetchFn(
       'https://api.github.com/repos/' + repository + '/' + endpoint, {
         headers: {
           Authorization: 'Bearer ' + token,
@@ -572,6 +614,7 @@ export function createProductionObserverPorts({
     if (!response.ok) throw new Error('GitHub read failed: ' + response.status);
     return response.json();
   };
+  const artifactReader = createGitHubResultArtifactReader(token, { fetchFn });
   return {
     async readPull({ number }) {
       const pull = await fetchGitHub('pulls/' + number);
@@ -604,11 +647,19 @@ export function createProductionObserverPorts({
       }
       return null;
     },
-    async readReviewVerdict() {
-      // The verdict Artifact reader is owned by the existing Reviewer Result
-      // Ingest boundary; the composition slice wires it without re-implementing
-      // Artifact authentication here.
-      throw new Error('review verdict reader not composed');
+    async readReviewVerdict({ run, receipt }) {
+      if (run == null || receipt == null) reject('review verdict read requires authenticated run and receipt');
+      const decision = await readAuthenticatedReviewerVerdict({
+        artifactReader, run, receipt,
+      });
+      return {
+        kind: 'reviewer_verdict',
+        issue: receipt.issue,
+        action_id: receipt.action_id,
+        target_sha: receipt.result.target_sha,
+        outcome: decision.outcome,
+        findings: decision.findings,
+      };
     },
     async readPublication() {
       // Publication readback is wired by the trusted apply composition slice.

@@ -333,9 +333,11 @@ receipts, checkpoint metadata, PR readback and the Publisher publication
 receipt. Completed work without an ingested receipt is `completed_uningested`,
 not success; missing permission/API facts are `unavailable`; a mismatched
 Run/source/receipt is `denied`. Only a fully bound terminal fact becomes a
-lifecycle observation. The Publisher/Review-verdict/Acceptance readers remain
-typed `unavailable` until their composition slices wire them; the observer never
-guesses an effect from a job conclusion alone.
+lifecycle observation. The Publisher/Acceptance readers remain typed `unavailable` until their
+composition slices wire them; `readReviewVerdict` composes the canonical
+read-only Reviewer verdict artifact reader (`result-artifact.mjs`) and
+normalizes canonical `reviewer_verdict` findings deterministically. The
+observer never guesses an effect from a job conclusion alone.
 
 The active scan (`workflow/scan.mjs`) reads only existing durable states,
 excludes `done`/`cancelled` records without outstanding obligations, preserves
