@@ -52,16 +52,27 @@ export function readCommittedQwenRunReceipt(remote,identity,run,admissionAction,
       remote,dir);
     const record=readIssueWorkflowState(dir,identity.issue);
     const action=record.state?.outbox.find(item=>item.id===admissionAction);
+    const isV2=record.state?.schema_version===2;
+    const actionRole=isV2?action?.role:action?.task?.role;
+    const actionTask=isV2?action?.action:action?.task?.task;
+    const actionAgent=isV2?action?.agent_id:action?.task?.agent_id;
+    const actionSha=isV2?action?.sha:action?.task?.sha;
+    const actionRunId=isV2?(action?.run?.verified===true?action.run.id:null):
+      (action?.receipt?.dispatch_id===admissionAction?action.receipt.source_run_id:null);
+    const repairOk=isV2
+      ?(record.state?.phase==='developing'&&
+        record.state?.thread?.head_sha===admissionSource&&
+        action?.resume===true&&record.state?.thread?.checkpoint!=null)
+      :(record.state?.phase==='repair'&&
+        record.state?.target_sha===admissionSource&&
+        action?.task?.resume===true&&Boolean(action?.task?.repair_checkpoint));
     if(record.state?.assignments?.developer!==identity.agent_id||
        !action||!['dispatched','yielded'].includes(action.status)||
-       action.task?.role!=='developer'||action.task?.task!==task||
-       (task==='repair'&&(record.state.phase!=='repair'||
-         record.state.target_sha!==admissionSource||
-         action.task.resume!==true||!action.task.repair_checkpoint))||
-       action.task?.agent_id!==identity.agent_id||
-       action.task?.sha!==admissionSource||
-       action.receipt?.source_run_id!==run.id||
-       action.receipt?.dispatch_id!==admissionAction)
+       actionRole!=='developer'||actionTask!==task||
+       (task==='repair'&&!repairOk)||
+       actionAgent!==identity.agent_id||
+       actionSha!==admissionSource||
+       actionRunId!==run.id)
       fail('replayed Qwen checkpoint not bound to current Store Outbox');
     const prefix='roles/developer/'+identity.agent_id+'/issues/'+identity.issue;
     const location=prefix+'/runs/'+run.id+'-'+run.run_attempt+'.json';

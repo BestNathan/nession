@@ -57,7 +57,7 @@ function failedInfraRun(state) {
 }
 
 export function createProductionEffects({
-  actionsToken, signingKey, keyId = 'controller-v1', issuerRunId,
+  actionsToken, signingKey, keyId = 'main-controller', issuerRunId,
   registry, storeRoot, repository = REPO, fetchFn = fetch,
   now = () => Date.now(),
 }) {
