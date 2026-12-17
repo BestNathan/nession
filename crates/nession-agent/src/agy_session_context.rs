@@ -57,6 +57,85 @@ impl TmuxAgySessionContext {
             .filter_map(|line| parse_hook_payload(line.as_bytes(), instance_id, now_ms).ok())
             .collect()
     }
+
+    /// Observe real live `agy` processes in this Session's Panes via the
+    /// canonical OS process table (never synthesizes `pid: 0` and never reads
+    /// process `argv`/`environ`).
+    async fn observe_real_agy_processes(
+        &self,
+        session_name: &str,
+        effective_os_user: Option<&str>,
+        cwd: Option<&std::path::Path>,
+    ) -> Vec<ObservedAgyProcess> {
+        #[cfg(unix)]
+        {
+            use crate::session::process_discovery::{process_start, ProcessTable};
+            use std::ffi::OsStr;
+
+            let Ok(panes) = self.tmux.list_panes().await else {
+                return Vec::new();
+            };
+            let session_panes: Vec<_> = panes
+                .into_iter()
+                .filter(|p| p.session_name == session_name && !p.window_linked)
+                .collect();
+            let os_user = effective_os_user.map(str::to_string);
+            let cwd_str = cwd.map(|p| p.to_string_lossy().to_string());
+
+            tokio::task::spawn_blocking(move || {
+                let Some(table) = ProcessTable::observe() else {
+                    return Vec::new();
+                };
+                let mut found = Vec::new();
+                for pane in session_panes {
+                    let Some(pane_pid) = pane.pane_pid else {
+                        continue;
+                    };
+                    let Some(pane_start) = process_start(pane_pid) else {
+                        continue;
+                    };
+                    let Some(executables) = table.pane_executables(pane_pid) else {
+                        continue;
+                    };
+                    if process_start(pane_pid) != Some(pane_start) {
+                        continue;
+                    }
+                    for proc_exec in executables {
+                        let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
+                            continue;
+                        };
+                        if !is_agy_command(name) {
+                            continue;
+                        }
+                        let start_time_ms = Some(
+                            proc_exec
+                                .start
+                                .0
+                                .saturating_mul(1_000)
+                                .saturating_add(proc_exec.start.1 / 1_000_000),
+                        );
+                        found.push(ObservedAgyProcess {
+                            pid: proc_exec.pid,
+                            ppid: Some(pane_pid),
+                            start_time_ms,
+                            command_name: name.to_string(),
+                            os_user: os_user.clone(),
+                            cwd: cwd_str.clone(),
+                            is_foreground: pane.pane_active && pane.window_active,
+                        });
+                    }
+                }
+                found
+            })
+            .await
+            .unwrap_or_default()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (session_name, effective_os_user, cwd);
+            Vec::new()
+        }
+    }
 }
 
 #[async_trait]
@@ -94,21 +173,9 @@ impl AgySessionContext for TmuxAgySessionContext {
             Some(EnvProvenance::Unobservable)
         };
 
-        let mut observed_processes = Vec::new();
-        if let Ok(command) = self.tmux.get_session_command(&name).await {
-            let trimmed = command.trim();
-            if is_agy_command(trimmed) {
-                observed_processes.push(ObservedAgyProcess {
-                    pid: 0,
-                    ppid: None,
-                    start_time_ms: None,
-                    command_name: trimmed.to_string(),
-                    os_user: effective_os_user.clone(),
-                    cwd: cwd.as_ref().map(|p| p.to_string_lossy().to_string()),
-                    is_foreground: true,
-                });
-            }
-        }
+        let observed_processes = self
+            .observe_real_agy_processes(&name, effective_os_user.as_deref(), cwd.as_deref())
+            .await;
 
         let hook_events = hook_log_path
             .as_ref()

@@ -16,7 +16,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::security::{
-    agy_app_data_root, agy_conversation_brain_dir, is_forbidden_credential_path,
+    agy_app_data_root, agy_conversation_brain_dir_in_root, is_forbidden_credential_path,
     is_full_conversation_id, redact_secrets, resolve_contained_path,
     verify_contained_absolute_path,
 };
@@ -76,9 +76,10 @@ pub fn decode_artifact_id(artifact_id: &str) -> Result<(String, String), String>
     Ok((payload.conversation_id, payload.relative_path))
 }
 
-/// Resolve the authorized artifact root directory for `conversation_id`.
-pub fn resolve_artifact_root(
-    session_home: &Path,
+/// Resolve the authorized artifact root directory for `conversation_id` under
+/// an authorized native AGY `app_data_root`.
+pub fn resolve_artifact_root_in_root(
+    app_data_root: &Path,
     conversation_id: &str,
     hook_artifact_dir: Option<&Path>,
 ) -> Result<PathBuf, String> {
@@ -86,20 +87,32 @@ pub fn resolve_artifact_root(
         return Err("invalid_conversation_id".to_string());
     }
     if let Some(hook_dir) = hook_artifact_dir {
-        let agy_root = agy_app_data_root(session_home);
-        if let Ok(canonical) = verify_contained_absolute_path(&agy_root, hook_dir) {
+        if let Ok(canonical) = verify_contained_absolute_path(app_data_root, hook_dir) {
             if canonical.is_dir() {
                 return Ok(canonical);
             }
         }
     }
-    let default_dir = agy_conversation_brain_dir(session_home, conversation_id)?;
+    let default_dir = agy_conversation_brain_dir_in_root(app_data_root, conversation_id)?;
     let canonical =
         std::fs::canonicalize(&default_dir).map_err(|_| "artifact_root_not_found".to_string())?;
     if !canonical.is_dir() {
         return Err("artifact_root_not_found".to_string());
     }
     Ok(canonical)
+}
+
+/// Resolve the authorized artifact root directory for `conversation_id`.
+pub fn resolve_artifact_root(
+    session_home: &Path,
+    conversation_id: &str,
+    hook_artifact_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    resolve_artifact_root_in_root(
+        &agy_app_data_root(session_home),
+        conversation_id,
+        hook_artifact_dir,
+    )
 }
 
 /// List bounded artifacts under `artifact_root`, skipping `.system_generated`,
@@ -291,6 +304,7 @@ pub fn read_artifact_chunk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::security::agy_conversation_brain_dir;
     use std::fs;
 
     const CONV_ID: &str = "11111111-2222-3333-4444-555555555555";

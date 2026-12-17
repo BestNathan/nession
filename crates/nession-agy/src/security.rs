@@ -25,6 +25,7 @@ pub const MAX_SAFE_ERROR_LEN: usize = 512;
 /// Nession does not discover or read credentials; this list is defense-in-depth
 /// against symlink tricks or unexpected files inside a conversation directory.
 const FORBIDDEN_CREDENTIAL_FILENAMES: &[&str] = &[
+    "antigravity-oauth-token",
     "oauth_creds.json",
     "application_default_credentials.json",
     "credentials.json",
@@ -156,18 +157,69 @@ pub fn agy_app_data_root(session_home: &Path) -> PathBuf {
     session_home.join(".gemini").join("antigravity-cli")
 }
 
+/// Validate an effective native AGY app data root path.
+///
+/// Rejects relative paths, parent-directory traversal, forbidden credential
+/// paths, and symlinked root directories (when the root already exists).
+pub fn validate_app_data_root(app_data_root: &Path) -> Result<PathBuf, String> {
+    if !app_data_root.is_absolute() {
+        return Err("relative_root_denied".to_string());
+    }
+    if app_data_root
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("path_traversal_denied".to_string());
+    }
+    if is_forbidden_credential_path(app_data_root) {
+        return Err("credential_path_denied".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(app_data_root) {
+        if meta.file_type().is_symlink() {
+            return Err("symlink_root_denied".to_string());
+        }
+        let resolved = std::fs::canonicalize(app_data_root)
+            .map_err(|_| "authorized_root_unavailable".to_string())?;
+        if is_forbidden_credential_path(&resolved) {
+            return Err("credential_path_denied".to_string());
+        }
+        return Ok(resolved);
+    }
+    Ok(app_data_root.to_path_buf())
+}
+
+/// Derive the native AGY brain directory for `conversation_id` under an
+/// already-validated `app_data_root`.
+pub fn agy_conversation_brain_dir_in_root(
+    app_data_root: &Path,
+    conversation_id: &str,
+) -> Result<PathBuf, String> {
+    if !is_full_conversation_id(conversation_id) {
+        return Err("invalid_conversation_id".to_string());
+    }
+    Ok(app_data_root.join("brain").join(conversation_id))
+}
+
+/// Derive the native AGY transcript logs directory for `conversation_id` under
+/// an already-validated `app_data_root`.
+pub fn agy_conversation_logs_dir_in_root(
+    app_data_root: &Path,
+    conversation_id: &str,
+) -> Result<PathBuf, String> {
+    Ok(
+        agy_conversation_brain_dir_in_root(app_data_root, conversation_id)?
+            .join(".system_generated")
+            .join("logs"),
+    )
+}
+
 /// Derive the native AGY brain directory for `conversation_id` under
 /// `session_home`.
 pub fn agy_conversation_brain_dir(
     session_home: &Path,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {
-    if !is_full_conversation_id(conversation_id) {
-        return Err("invalid_conversation_id".to_string());
-    }
-    Ok(agy_app_data_root(session_home)
-        .join("brain")
-        .join(conversation_id))
+    agy_conversation_brain_dir_in_root(&agy_app_data_root(session_home), conversation_id)
 }
 
 /// Derive the native AGY transcript logs directory for `conversation_id`.
@@ -175,9 +227,7 @@ pub fn agy_conversation_logs_dir(
     session_home: &Path,
     conversation_id: &str,
 ) -> Result<PathBuf, String> {
-    Ok(agy_conversation_brain_dir(session_home, conversation_id)?
-        .join(".system_generated")
-        .join("logs"))
+    agy_conversation_logs_dir_in_root(&agy_app_data_root(session_home), conversation_id)
 }
 
 /// Redact secrets (bearer tokens, Google API keys, OAuth tokens, JWTs,

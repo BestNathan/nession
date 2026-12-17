@@ -1,0 +1,794 @@
+//! Bounded Nession-managed ACP (`agy acp --stdio`) JSON-RPC 2.0 client (#5416).
+//!
+//! ## Safety & protocol invariants
+//!
+//! - Strictly separates stdout JSON-RPC 2.0 frames from stderr diagnostics
+//!   (stderr is drained in a bounded redacted buffer).
+//! - Enforces bounded line sizes (4 MiB), bounded pending requests (32), and
+//!   bounded startup/shutdown timeouts.
+//! - Never auto-approves server-initiated permission requests (e.g.
+//!   `session/request_permission`); any permission request transitions the
+//!   runtime to [`RuntimeActivity::Waiting`] with `waiting_reason = Some("permission_required")`.
+//! - Distinguishes `Accepted` (native `session/update` or completion evidence)
+//!   from `InputDispatched` (proven write, pending RPC) and `Indeterminate`
+//!   (uncertain send/disconnect).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use nession_coding_agent::{
+    CancelOutcome, ConversationRef, Refusal, RuntimeActivity, SubmitOutcome,
+};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{oneshot, Mutex, Notify};
+
+use crate::acp::{parse_acp_initialize_response, AcpNegotiatedCapabilities};
+use crate::security::{is_full_conversation_id, redact_secrets};
+
+const MAX_JSONRPC_LINE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PENDING_REQUESTS: usize = 32;
+const MAX_STDERR_BYTES: usize = 16 * 1024;
+const RPC_INIT_TIMEOUT: Duration = Duration::from_secs(15);
+const RPC_SESSION_TIMEOUT: Duration = Duration::from_secs(15);
+const RPC_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROMPT_ACK_WAIT: Duration = Duration::from_millis(250);
+
+/// Environment specification for spawning a managed ACP child in the exact
+/// authorized Session execution context.
+#[derive(Debug, Clone)]
+pub struct AcpLaunchSpec {
+    pub binary: PathBuf,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub extra_args: Vec<String>,
+}
+
+/// Snapshot of a managed ACP child's live state.
+#[derive(Debug, Clone)]
+pub struct AcpLiveState {
+    pub alive: bool,
+    pub activity: RuntimeActivity,
+    pub waiting_reason: Option<String>,
+    pub native_turn_ref: Option<String>,
+    pub last_output_preview: Option<String>,
+}
+
+#[derive(Debug)]
+struct TurnState {
+    activity: RuntimeActivity,
+    waiting_reason: Option<String>,
+    native_turn_ref: Option<String>,
+    prompt_rpc_id: Option<u64>,
+    native_accepted: bool,
+    last_stop_reason: Option<String>,
+    last_output_preview: Option<String>,
+}
+
+impl Default for TurnState {
+    fn default() -> Self {
+        Self {
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            prompt_rpc_id: None,
+            native_accepted: false,
+            last_stop_reason: None,
+            last_output_preview: None,
+        }
+    }
+}
+
+/// Owned, bounded stdio JSON-RPC handle to one `agy acp --stdio` child process.
+pub struct AcpClient {
+    pid: u32,
+    caps: AcpNegotiatedCapabilities,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    turn: Arc<Mutex<TurnState>>,
+    turn_notify: Arc<Notify>,
+    alive: Arc<AtomicBool>,
+    next_id: AtomicU64,
+    child: Mutex<Child>,
+    _stderr_buf: Arc<Mutex<String>>,
+}
+
+impl AcpClient {
+    /// Spawn `agy acp --stdio` in the exact authorized context and complete
+    /// the ACP `initialize` handshake.
+    pub async fn spawn_and_initialize(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
+        let mut cmd = Command::new(&spec.binary);
+        cmd.arg("acp").arg("--stdio");
+        for arg in &spec.extra_args {
+            cmd.arg(arg);
+        }
+        cmd.current_dir(&spec.cwd)
+            .env_clear()
+            .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        let mut child = cmd.spawn().map_err(|_| Refusal::Unavailable)?;
+        let pid = child.id().ok_or(Refusal::Unavailable)?;
+        let stdin = child.stdin.take().ok_or(Refusal::BackendError)?;
+        let stdout = child.stdout.take().ok_or(Refusal::BackendError)?;
+        let stderr = child.stderr.take().ok_or(Refusal::BackendError)?;
+
+        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let turn = Arc::new(Mutex::new(TurnState::default()));
+        let turn_notify = Arc::new(Notify::new());
+        let alive = Arc::new(AtomicBool::new(true));
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+
+        // Drain stderr in a bounded, redacted background task so pipe never blocks.
+        {
+            let stderr_buf = Arc::clone(&stderr_buf);
+            tokio::spawn(async move {
+                let mut reader = stderr.take(MAX_STDERR_BYTES as u64);
+                let mut buf = Vec::new();
+                let _ = reader.read_to_end(&mut buf).await;
+                let text = redact_secrets(&String::from_utf8_lossy(&buf));
+                *stderr_buf.lock().await = text;
+            });
+        }
+
+        // Background stdout JSON-RPC dispatcher.
+        {
+            let pending = Arc::clone(&pending);
+            let turn = Arc::clone(&turn);
+            let turn_notify = Arc::clone(&turn_notify);
+            let alive = Arc::clone(&alive);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout);
+                let mut line_buf = Vec::new();
+                loop {
+                    line_buf.clear();
+                    let read_res = read_bounded_line(&mut reader, &mut line_buf).await;
+                    let Ok(n) = read_res else {
+                        break;
+                    };
+                    if n == 0 {
+                        break;
+                    }
+                    let Ok(line_str) = std::str::from_utf8(&line_buf) else {
+                        continue;
+                    };
+                    let trimmed = line_str.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                        continue;
+                    };
+                    handle_incoming_message(val, &pending, &turn, &turn_notify).await;
+                }
+                alive.store(false, Ordering::SeqCst);
+                let mut waiters = pending.lock().await;
+                waiters.clear();
+                let mut t = turn.lock().await;
+                if t.activity == RuntimeActivity::Busy || t.activity == RuntimeActivity::Waiting {
+                    t.activity = RuntimeActivity::Unknown;
+                    t.prompt_rpc_id = None;
+                }
+                turn_notify.notify_waiters();
+            });
+        }
+
+        let client = Self {
+            pid,
+            caps: AcpNegotiatedCapabilities {
+                protocol_version: 0,
+                server_name: None,
+                server_version: None,
+                load_session: false,
+                session_list: false,
+                session_load: false,
+                session_resume: false,
+                session_close: false,
+                prompt_image: false,
+                prompt_audio: false,
+                prompt_embedded_context: false,
+            },
+            stdin: Arc::new(Mutex::new(Some(stdin))),
+            pending,
+            turn,
+            turn_notify,
+            alive,
+            next_id: AtomicU64::new(1),
+            child: Mutex::new(child),
+            _stderr_buf: stderr_buf,
+        };
+
+        // Run ACP initialize handshake.
+        let init_resp = client
+            .call_rpc(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {},
+                    "clientInfo": {
+                        "name": "nession-agy",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    }
+                }),
+                RPC_INIT_TIMEOUT,
+            )
+            .await?;
+
+        let raw_line = serde_json::to_string(&init_resp).map_err(|_| Refusal::BackendError)?;
+        let caps = parse_acp_initialize_response(&raw_line).map_err(|_| Refusal::BackendError)?;
+
+        Ok(Self { caps, ..client })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn capabilities(&self) -> &AcpNegotiatedCapabilities {
+        &self.caps
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Snapshot current live activity/turn state.
+    pub async fn live_state(&self) -> AcpLiveState {
+        let alive = self.is_alive();
+        let t = self.turn.lock().await;
+        AcpLiveState {
+            alive,
+            activity: if alive {
+                t.activity
+            } else {
+                RuntimeActivity::Unknown
+            },
+            waiting_reason: t.waiting_reason.clone(),
+            native_turn_ref: t.native_turn_ref.clone(),
+            last_output_preview: t.last_output_preview.clone(),
+        }
+    }
+
+    /// Create a new native ACP conversation via `session/new`.
+    pub async fn session_new(&self, cwd: &Path) -> Result<String, Refusal> {
+        let resp = self
+            .call_rpc(
+                "session/new",
+                json!({
+                    "cwd": cwd.to_string_lossy(),
+                    "mcpServers": [],
+                }),
+                RPC_SESSION_TIMEOUT,
+            )
+            .await?;
+        extract_session_id(&resp)
+    }
+
+    /// Restore an exact existing conversation via `session/load` (or
+    /// `session/resume` if `session/load` is not advertised). Fails closed on
+    /// error and NEVER creates a new conversation.
+    pub async fn session_restore(
+        &self,
+        conversation_id: &str,
+        cwd: &Path,
+    ) -> Result<String, Refusal> {
+        if !is_full_conversation_id(conversation_id) {
+            return Err(Refusal::InvalidArgument);
+        }
+        let method = if self.caps.session_load || self.caps.load_session {
+            "session/load"
+        } else if self.caps.session_resume {
+            "session/resume"
+        } else {
+            return Err(Refusal::Unsupported);
+        };
+
+        let resp = self
+            .call_rpc(
+                method,
+                json!({
+                    "sessionId": conversation_id,
+                    "cwd": cwd.to_string_lossy(),
+                    "mcpServers": [],
+                }),
+                RPC_SESSION_TIMEOUT,
+            )
+            .await?;
+
+        if let Some(err) = resp.get("error") {
+            return Err(map_jsonrpc_error(err));
+        }
+
+        // `session/load` may return `{}` or `{ "sessionId": "..." }`.
+        // If a sessionId is returned, it MUST exactly match conversation_id.
+        if let Some(returned_id) = resp
+            .get("result")
+            .and_then(|r| r.get("sessionId"))
+            .and_then(Value::as_str)
+        {
+            if returned_id != conversation_id {
+                return Err(Refusal::Conflict);
+            }
+        }
+        Ok(conversation_id.to_string())
+    }
+
+    /// Dispatch a structured prompt over ACP `session/prompt`.
+    ///
+    /// Returns:
+    /// - `RefusedBeforeSend` if not idle, dead, or rejected before starting
+    /// - `Accepted` only when native ACP evidence (`session/update` or prompt
+    ///   completion result) confirms acceptance
+    /// - `InputDispatched` when the JSON-RPC write succeeded cleanly and the
+    ///   prompt is in-flight without native update evidence yet
+    /// - `Indeterminate` on uncertain write or transport drop mid-send
+    pub async fn submit_prompt(
+        &self,
+        conversation_ref: &ConversationRef,
+        prompt: &str,
+    ) -> SubmitOutcome {
+        if !self.is_alive() {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unavailable,
+            };
+        }
+
+        let rpc_id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let turn_ref = format!("acp-turn-{rpc_id}");
+
+        // Reserve the turn atomically before writing to stdin.
+        {
+            let mut t = self.turn.lock().await;
+            if t.activity != RuntimeActivity::Idle {
+                return SubmitOutcome::RefusedBeforeSend {
+                    reason: Refusal::Conflict,
+                };
+            }
+            t.activity = RuntimeActivity::Busy;
+            t.waiting_reason = None;
+            t.native_turn_ref = Some(turn_ref.clone());
+            t.prompt_rpc_id = Some(rpc_id);
+            t.native_accepted = false;
+            t.last_stop_reason = None;
+        }
+
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut pending = self.pending.lock().await;
+            if pending.len() >= MAX_PENDING_REQUESTS {
+                self.reset_idle_if_id(rpc_id).await;
+                return SubmitOutcome::RefusedBeforeSend {
+                    reason: Refusal::Unavailable,
+                };
+            }
+            pending.insert(rpc_id, tx);
+        }
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": conversation_ref.provider_conversation_id,
+                "prompt": [
+                    {
+                        "type": "text",
+                        "text": prompt,
+                    }
+                ],
+            }
+        });
+
+        if let Err(wrote_partial) = self.write_frame(&payload).await {
+            self.pending.lock().await.remove(&rpc_id);
+            self.reset_idle_if_id(rpc_id).await;
+            return if wrote_partial {
+                SubmitOutcome::Indeterminate
+            } else {
+                SubmitOutcome::RefusedBeforeSend {
+                    reason: Refusal::Unavailable,
+                }
+            };
+        }
+
+        // Wait bounded window for immediate rejection, native `session/update`
+        // acceptance, or fast completion. Never block indefinitely on long turns.
+        let deadline = tokio::time::Instant::now() + PROMPT_ACK_WAIT;
+        loop {
+            let notified = self.turn_notify.notified();
+            // Check if already accepted or completed.
+            {
+                let t = self.turn.lock().await;
+                if t.prompt_rpc_id == Some(rpc_id) && t.native_accepted {
+                    let turn_clone = Arc::clone(&self.turn);
+                    let notify_clone = Arc::clone(&self.turn_notify);
+                    tokio::spawn(async move {
+                        if let Ok(resp) = rx.await {
+                            finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone)
+                                .await;
+                        }
+                    });
+                    return SubmitOutcome::Accepted {
+                        conversation_ref: conversation_ref.clone(),
+                        native_turn_ref: Some(turn_ref),
+                    };
+                }
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                // Proven write to live ACP child, turn still in-flight without
+                // native update yet -> InputDispatched (NOT fake Accepted).
+                let turn_clone = Arc::clone(&self.turn);
+                let notify_clone = Arc::clone(&self.turn_notify);
+                tokio::spawn(async move {
+                    if let Ok(resp) = rx.await {
+                        finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone).await;
+                    }
+                });
+                return SubmitOutcome::InputDispatched;
+            }
+
+            tokio::select! {
+                res = &mut rx => {
+                    match res {
+                        Ok(resp) => {
+                            finalize_prompt_response(rpc_id, &resp, &self.turn, &self.turn_notify).await;
+                            if let Some(err) = resp.get("error") {
+                                return SubmitOutcome::RefusedBeforeSend {
+                                    reason: map_jsonrpc_error(err),
+                                };
+                            }
+                            return SubmitOutcome::Accepted {
+                                conversation_ref: conversation_ref.clone(),
+                                native_turn_ref: Some(turn_ref),
+                            };
+                        }
+                        Err(_) => {
+                            self.reset_idle_if_id(rpc_id).await;
+                            return SubmitOutcome::Indeterminate;
+                        }
+                    }
+                }
+                _ = notified => {
+                    // Loop and re-check native_accepted.
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    let turn_clone = Arc::clone(&self.turn);
+                    let notify_clone = Arc::clone(&self.turn_notify);
+                    tokio::spawn(async move {
+                        if let Ok(resp) = rx.await {
+                            finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone).await;
+                        }
+                    });
+                    return SubmitOutcome::InputDispatched;
+                }
+            }
+        }
+    }
+
+    /// Send native `session/cancel` for an active turn.
+    pub async fn cancel_turn(
+        &self,
+        conversation_id: &str,
+        expected_native_turn_ref: Option<&str>,
+    ) -> Result<CancelOutcome, Refusal> {
+        if !self.is_alive() {
+            return Err(Refusal::Unavailable);
+        }
+
+        {
+            let t = self.turn.lock().await;
+            if t.activity != RuntimeActivity::Busy && t.activity != RuntimeActivity::Waiting {
+                return Err(Refusal::Conflict);
+            }
+            if let Some(expected) = expected_native_turn_ref {
+                if t.native_turn_ref.as_deref() != Some(expected) {
+                    return Err(Refusal::Conflict);
+                }
+            }
+        }
+
+        let notification = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {
+                "sessionId": conversation_id,
+            }
+        });
+        if self.write_frame(&notification).await.is_err() {
+            return Ok(CancelOutcome::Indeterminate);
+        }
+
+        // Wait briefly to see if the server confirms cancellation immediately.
+        let _ = tokio::time::timeout(Duration::from_millis(200), self.turn_notify.notified()).await;
+        let t = self.turn.lock().await;
+        if t.activity == RuntimeActivity::Idle
+            && t.last_stop_reason.as_deref().is_some_and(|r| {
+                r.eq_ignore_ascii_case("cancelled") || r.eq_ignore_ascii_case("canceled")
+            })
+        {
+            Ok(CancelOutcome::Confirmed)
+        } else {
+            Ok(CancelOutcome::Requested)
+        }
+    }
+
+    /// Cleanly close the ACP session (when idle) and reap the child process.
+    pub async fn close_and_shutdown(&self, conversation_id: Option<&str>) -> Result<(), Refusal> {
+        {
+            let t = self.turn.lock().await;
+            if self.is_alive()
+                && (t.activity == RuntimeActivity::Busy || t.activity == RuntimeActivity::Waiting)
+            {
+                return Err(Refusal::Conflict);
+            }
+        }
+
+        if self.is_alive() && self.caps.session_close {
+            if let Some(conv_id) = conversation_id {
+                let _ = self
+                    .call_rpc(
+                        "session/close",
+                        json!({ "sessionId": conv_id }),
+                        RPC_CLOSE_TIMEOUT,
+                    )
+                    .await;
+            }
+        }
+
+        // Drop stdin so `agy acp --stdio` exits cleanly.
+        {
+            let mut guard = self.stdin.lock().await;
+            let _ = guard.take();
+        }
+
+        let mut child = self.child.lock().await;
+        if tokio::time::timeout(RPC_CLOSE_TIMEOUT, child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        self.alive.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn reset_idle_if_id(&self, rpc_id: u64) {
+        let mut t = self.turn.lock().await;
+        if t.prompt_rpc_id == Some(rpc_id) {
+            t.activity = RuntimeActivity::Idle;
+            t.waiting_reason = None;
+            t.prompt_rpc_id = None;
+            t.native_accepted = false;
+        }
+    }
+
+    async fn call_rpc(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, Refusal> {
+        if !self.is_alive() {
+            return Err(Refusal::Unavailable);
+        }
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = self.pending.lock().await;
+            if pending.len() >= MAX_PENDING_REQUESTS {
+                return Err(Refusal::Unavailable);
+            }
+            pending.insert(id, tx);
+        }
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+
+        if self.write_frame(&payload).await.is_err() {
+            self.pending.lock().await.remove(&id);
+            return Err(Refusal::Unavailable);
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(_)) => Err(Refusal::Unavailable),
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(Refusal::Unavailable)
+            }
+        }
+    }
+
+    /// Write one JSON-RPC line. `Err(false)` = failed before writing bytes;
+    /// `Err(true)` = failed during/after writing bytes (indeterminate).
+    async fn write_frame(&self, payload: &Value) -> Result<(), bool> {
+        let mut line = serde_json::to_string(payload).map_err(|_| false)?;
+        line.push('\n');
+        let mut guard = self.stdin.lock().await;
+        let Some(stdin) = guard.as_mut() else {
+            return Err(false);
+        };
+        if stdin.write_all(line.as_bytes()).await.is_err() {
+            return Err(true);
+        }
+        if stdin.flush().await.is_err() {
+            return Err(true);
+        }
+        Ok(())
+    }
+}
+
+async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    let mut total = 0usize;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if total + take <= MAX_JSONRPC_LINE_BYTES {
+                if let Some(slice) = available.get(..take) {
+                    buf.extend_from_slice(slice);
+                }
+            }
+            reader.consume(take);
+            return Ok(total + take);
+        }
+        let len = available.len();
+        if total + len <= MAX_JSONRPC_LINE_BYTES {
+            buf.extend_from_slice(available);
+        }
+        reader.consume(len);
+        total += len;
+        if total > MAX_JSONRPC_LINE_BYTES {
+            // Drain until newline to avoid desyncing framing, then return empty.
+            buf.clear();
+        }
+    }
+}
+
+async fn handle_incoming_message(
+    val: Value,
+    pending: &Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    turn: &Arc<Mutex<TurnState>>,
+    turn_notify: &Arc<Notify>,
+) {
+    let has_method = val.get("method").and_then(Value::as_str);
+    let has_id = val.get("id").and_then(Value::as_u64);
+
+    // 1. Response to a client-initiated RPC request.
+    if has_method.is_none() {
+        if let Some(id) = has_id {
+            let waiter = pending.lock().await.remove(&id);
+            if let Some(tx) = waiter {
+                if let Err(returned_val) = tx.send(val) {
+                    finalize_prompt_response(id, &returned_val, turn, turn_notify).await;
+                }
+            } else {
+                // Late response to an async prompt that already returned InputDispatched.
+                finalize_prompt_response(id, &val, turn, turn_notify).await;
+            }
+        }
+        return;
+    }
+
+    let method = has_method.unwrap_or_default();
+
+    // 2. Server-to-client request (has both `method` and `id`): e.g.
+    //    `session/request_permission`. NEVER auto-approve!
+    if has_id.is_some() {
+        let mut t = turn.lock().await;
+        t.activity = RuntimeActivity::Waiting;
+        t.waiting_reason = Some(if method.contains("permission") {
+            "permission_required".to_string()
+        } else {
+            format!("server_request:{}", redact_secrets(method))
+        });
+        t.native_accepted = true;
+        turn_notify.notify_waiters();
+        return;
+    }
+
+    // 3. Server-to-client notification (e.g. `session/update`).
+    if method == "session/update" {
+        let mut t = turn.lock().await;
+        t.native_accepted = true;
+        if let Some(preview) = extract_update_preview(&val) {
+            t.last_output_preview = Some(redact_secrets(&preview));
+        }
+        turn_notify.notify_waiters();
+    }
+}
+
+async fn finalize_prompt_response(
+    rpc_id: u64,
+    resp: &Value,
+    turn: &Arc<Mutex<TurnState>>,
+    turn_notify: &Arc<Notify>,
+) {
+    let mut t = turn.lock().await;
+    if t.prompt_rpc_id != Some(rpc_id) {
+        return;
+    }
+    t.prompt_rpc_id = None;
+    t.waiting_reason = None;
+    if resp.get("error").is_some() {
+        t.activity = RuntimeActivity::Idle;
+        t.last_stop_reason = Some("error".to_string());
+    } else {
+        t.native_accepted = true;
+        t.activity = RuntimeActivity::Idle;
+        t.last_stop_reason = resp
+            .get("result")
+            .and_then(|r| r.get("stopReason").or_else(|| r.get("stop_reason")))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
+    turn_notify.notify_waiters();
+}
+
+fn extract_session_id(resp: &Value) -> Result<String, Refusal> {
+    if let Some(err) = resp.get("error") {
+        return Err(map_jsonrpc_error(err));
+    }
+    let id = resp
+        .get("result")
+        .and_then(|r| r.get("sessionId").or_else(|| r.get("session_id")))
+        .and_then(Value::as_str)
+        .ok_or(Refusal::BackendError)?;
+    if !is_full_conversation_id(id) {
+        return Err(Refusal::BackendError);
+    }
+    Ok(id.to_string())
+}
+
+fn extract_update_preview(val: &Value) -> Option<String> {
+    let params = val.get("params")?;
+    let update = params.get("update").unwrap_or(params);
+    update
+        .get("content")
+        .and_then(|c| c.get("text").or(Some(c)))
+        .and_then(Value::as_str)
+        .or_else(|| update.get("text").and_then(Value::as_str))
+        .map(|s| s.chars().take(256).collect())
+}
+
+fn map_jsonrpc_error(err: &Value) -> Refusal {
+    let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
+    let msg = err
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if msg.contains("authentication required") || msg.contains("unauthorized") {
+        return Refusal::Forbidden;
+    }
+    if msg.contains("not found") {
+        return Refusal::NotFound;
+    }
+    match code {
+        -32601 => Refusal::Unsupported,
+        -32602 => Refusal::InvalidArgument,
+        _ => Refusal::BackendError,
+    }
+}
