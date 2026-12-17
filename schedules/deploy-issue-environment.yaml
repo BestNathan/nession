@@ -3,7 +3,7 @@ name: deploy-issue-environment
 description: Hourly scheduled Issue Environment cleanup and reconciliation
 enabled: true
 schedule:
-  cron: "5/20 * * * *"
+  cron: "37 * * * *"
   timezone: UTC
 target:
   type: workflow_dispatch
