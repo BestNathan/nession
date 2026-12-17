@@ -23,8 +23,6 @@ on:
       - .github/workflows/metrics-replay-request.yml
       - scripts/metrics-replay-source.mjs
   workflow_dispatch:
-  schedule:
-    - cron: '43 3 * * *'
 
 permissions:
   contents: read

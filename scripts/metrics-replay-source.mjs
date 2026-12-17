@@ -227,7 +227,7 @@ function selfTest(){
   // Negative fixtures: prove the shared contract is reached from THIS detector,
   // not only from the other Gate's fixtures.
   assert.throws(()=>verifyRepositoryMetricsTrustedSource(
-    writer.replace(/^  schedule:/m,'  push:\n  schedule:')),/attested-only/,
+    writer.replace(/^  repository_dispatch:/m,'  push:\n  repository_dispatch:')),/attested-only/,
   'an added push trigger must be rejected here too');
   assert.throws(()=>verifyRepositoryMetricsTrustedSource(
     writer.replace(/^  publish:\s*$/m,

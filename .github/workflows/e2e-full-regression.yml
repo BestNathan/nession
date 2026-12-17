@@ -52,8 +52,6 @@ on:
   # GitHub drops scheduled deliveries in this repository, so a second tick
   # halves the miss streak; an in-flight Full is detected from history and
   # reported as FULL_IN_FLIGHT, so the extra tick cannot double-run.
-  schedule:
-    - cron: '7,37 * * * *'
 
 permissions:
   contents: read
@@ -262,7 +260,7 @@ jobs:
             "$RUNNER_TEMP/full-regression-playwright.json" \
             "$RUNNER_TEMP/full-regression-assertions.json" "$TARGET_SHA"
       - name: Observe complete failed Full measurement
-        if: ${{ !cancelled() && failure() && github.event_name == 'schedule' && steps.pin.outputs.target_sha == github.sha }}
+        if: ${{ !cancelled() && failure() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'admission')) && steps.pin.outputs.target_sha == github.sha }}
         run: |
           node scripts/repository-health-e2e.mjs \
             "$RUNNER_TEMP/full-regression-playwright.json" \

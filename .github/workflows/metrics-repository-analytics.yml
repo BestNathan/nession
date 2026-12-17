@@ -8,8 +8,6 @@ name: Metrics / Repository Analytics
 # workflow_run payload, repository_dispatch or branch-selected dispatch is
 # admitted.
 on:
-  schedule:
-    - cron: '31 */4 * * *'
   repository_dispatch:
     types: [nession-scheduled-metrics-repository-analytics]
   workflow_run:

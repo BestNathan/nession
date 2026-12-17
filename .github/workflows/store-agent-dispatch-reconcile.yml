@@ -8,8 +8,6 @@ on:
     workflows: ["Agent / Development"]
     branches: [main]
     types: [completed]
-  schedule:
-    - cron: '17,47 * * * *'
   workflow_dispatch:
 
 permissions:

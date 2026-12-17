@@ -459,7 +459,8 @@ export function validateRecoveryRouting(workflow){
      /concurrency:|contents: write|secrets\.|git push|gh api --method POST/.test(inventoryJob)||
      /repository_dispatch/.test(inventorySteps))
     fail('inventory must remain isolated read-only main hourly job');
-  if(!/^  schedule:\s*\n    - cron: '\*\/5 \* \* \* \*'\n    - cron: '47 \* \* \* \*'\s*$/m.test(trigger) ||
+  if(/^  schedule:/m.test(trigger) ||
+     !/^  repository_dispatch:\s*\n    types: \[nession-agent-review-completed, nession-agent-metrics-history-recover, nession-scheduled-metrics-agent-recovery, nession-scheduled-metrics-agent-hourly\]\s*$/m.test(trigger) ||
      /^  workflow_dispatch:/m.test(trigger))
     fail('Metrics replay must remain main-owned; no arbitrary-ref dispatch');
   if(!job.includes("github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.event.schedule == '*/5 * * * *'")||
@@ -591,7 +592,10 @@ function selfTest(){
   ])assert.throws(()=>validateRecoveryRouting(weaker),
     /untrusted or recursive Metrics history bot wake|empty telemetry events/);
   assert.throws(()=>validateRecoveryRouting(
-    workflow.replace("  schedule:\n", "  workflow_dispatch:\n  schedule:\n")
+    workflow.replace("  repository_dispatch:\n", "  workflow_dispatch:\n  repository_dispatch:\n")
+  ),/main-owned/);
+  assert.throws(()=>validateRecoveryRouting(
+    workflow.replace("  repository_dispatch:\n", "  schedule:\n    - cron: '*/5 * * * *'\n  repository_dispatch:\n")
   ),/main-owned/);
   assert.throws(()=>validateRecoveryRouting(
     workflow.replace("github.event_name == 'schedule' && github.ref == 'refs/heads/main'",

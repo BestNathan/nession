@@ -21,8 +21,6 @@ on:
   # secret; never expose that secret to arbitrary-ref selected code.
   repository_dispatch:
     types: [nession-run-store-integrity-audit]
-  schedule:
-    - cron: '23 5 * * *'
 
 permissions:
   contents: read

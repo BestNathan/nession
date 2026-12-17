@@ -72,7 +72,8 @@ test('Case Smoke selects before build, no-case PR skips runtime, main runs gener
   assert.ok(y.includes("if: steps.select.outputs.has_cases == 'true'"));
   assert.ok(y.includes("if: steps.select.outputs.needs_browser == 'true'"));
   assert.ok(y.includes('Select representative Case verifier classes'));
-  assert.ok(y.includes('schedule:\n    - cron:'));
+  assert.ok(y.includes('workflow_dispatch:'));
+  assert.equal(y.includes('  schedule:'), false);
   assert.ok(y.includes('Not Required: no eligible source-aligned Cases'));
 });
 
