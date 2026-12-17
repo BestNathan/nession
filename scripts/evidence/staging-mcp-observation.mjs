@@ -73,6 +73,19 @@ export function verifyStagingMcpObservation({before, after, runBefore, runAfter,
   assert.equal(probe.checks.unauthenticated_tools_list, 401);
   if (expectedCase) {
     assert.deepEqual(probe.case_binding, expectedCase, 'probe Case tree or Issue contract was not verified before execution');
+    const demand = probe.deployment_demand;
+    if (demand) {
+      assert.equal(demand.kind, 'case');
+      assert.equal(demand.environment, 'staging');
+      assert.equal(demand.issue, expectedCase.issue);
+      assert.equal(demand.criterion, expectedCase.criterion);
+      assert.equal(demand.target_sha, target);
+      assert.equal(demand.case_tree_sha, expectedCase.case_tree_sha);
+      assert.equal(demand.contract_sha256, expectedCase.contract_sha256);
+      assert.equal(demand.deployment_revision, before.gitops_revision);
+      assert.match(demand.key ?? '', /^case:[a-f0-9]{64}$/);
+      assert.match(demand.implementing_sha ?? '', sha);
+    }
   }
 
   const first = time(before.remote_observation.samples.at(-1).at);
@@ -161,7 +174,13 @@ export function readStagingMcpObservation(initial, ending, target, expectedCase 
   const end = readIdentity(after);
   const observation = verifyStagingMcpObservation({before: begin.item.item, after: end.item.item, runBefore: before.run,
     runAfter: after.run, probe: probe.value, rawBefore: begin.raw.bytes, target, expectedCase});
-  return {...observation, assertion_artifact: {id: probe.artifact.id, digest: probe.artifact.digest},
+  const demand = expectedCase ? probe.value.deployment_demand : null;
+  if (demand) {
+    const planned = completedStep(job, 'Verify live demand for the attested Staging Case');
+    assert.ok(planned.number < probeStep.number, 'deployment demand was checked after execution');
+    assert.equal(demand.attestation, begin.item.execution_id);
+  }
+  return {...observation, ...(demand ? {deployment_demand: demand} : {}), assertion_artifact: {id: probe.artifact.id, digest: probe.artifact.digest},
     start_record: {path: begin.path, blob: begin.blob}, end_record: {path: end.path, blob: end.blob},
     ...(expectedCase ? {case_binding: expectedCase, started_at: probe.value.started_at,
       completed_at: probe.value.completed_at, source: before.source,

@@ -4,6 +4,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {auditLegacyChrome} from './gate-architecture.mjs';
+import {auditExecutionRoutes} from './gate-execution-routes.mjs';
 import {readCatalog} from '../../gates/lib/catalog.mjs';
 import {selectImpact} from '../../gates/lib/impact.mjs';
 
@@ -54,4 +55,81 @@ test('canonical impact selects entrypoint, adapter, and checker changes and excl
 
 test('an active protected exception cannot be removed by deleting the whole route', () => {
   assert.equal(auditLegacyChrome(new Set(), () => null, {now: beforeExpiry, requireChrome: true}).length, 3);
+});
+
+function auditRoutes(routes) {
+  const files = new Map(Object.entries(routes).map(([file, body]) => [file, Buffer.from(body)]));
+  return auditExecutionRoutes({
+    entries: new Set([...files.keys()].filter(file => !file.startsWith('scripts/'))),
+    read: file => files.get(file),
+    gates: [{id:'browser-test', command:'node scripts/browser.mjs self-test'}],
+    suites: ['quality-tooling'],
+    legacyEntrypoint: workflow,
+  });
+}
+
+const quality = '.github/workflows/ci-quality.yml';
+
+test('literal Gate selectors and a legitimate non-Quality execution pass', () => {
+  assert.deepEqual(auditRoutes({
+    [quality]: '        run: ./gates/run browser-test && ./gates/run --suite quality-tooling',
+    '.github/workflows/e2e-tests.yml': '        run: node scripts/browser.mjs self-test',
+  }), []);
+});
+
+test('unknown IDs and suites are rejected in workflows, hooks and Just recipes', () => {
+  const findings = auditRoutes({
+    [quality]: '        run: ./gates/run missing-gate',
+    'justfile': 'check:\n    ./gates/run --suite missing-suite',
+    '.githooks/pre-push': 'exec ./gates/run misspelled',
+  }).join('\n');
+  for (const fragment of ['missing-gate', 'missing-suite', 'misspelled']) {
+    assert.match(findings, new RegExp(fragment));
+  }
+});
+
+test('quality routes reject standalone checks, nested wrappers and unresolved commands', () => {
+  const findings = auditRoutes({
+    [quality]: '        run: |\n          bash scripts/wrapper.sh\n          "$COMMAND"\n          ./gates/run "$ID"',
+    'scripts/wrapper.sh': 'exec bash scripts/check.sh',
+    'scripts/check.sh': 'node scripts/browser.mjs self-test',
+  }).join('\n');
+  assert.match(findings, /ci-quality\.yml:2 -> scripts\/wrapper\.sh:1 -> scripts\/check\.sh:1: standalone reusable check/);
+  assert.match(findings, /unresolved or standalone quality execution route \$COMMAND/);
+  assert.match(findings, /unresolved Gate selector \$ID/);
+});
+
+test('a composite action inherits the protected Quality route contract', () => {
+  const findings = auditRoutes({
+    [quality]: '      - uses: ./.github/actions/fixture',
+    '.github/actions/fixture/action.yml': '    - run: bash "$WRAPPER"',
+  });
+  assert.match(findings.join('\n'), /action\.yml:1: unresolved/);
+});
+
+test('wrapper cycles and direct adapter calls are rejected', () => {
+  const findings = auditRoutes({
+    [quality]: '        run: bash scripts/a.sh',
+    'scripts/a.sh': 'bash scripts/b.sh',
+    'scripts/b.sh': 'bash scripts/a.sh\nbash gates/checks/browser-test.sh',
+  }).join('\n');
+  assert.match(findings, /cyclic quality execution route scripts\/a\.sh/);
+  assert.match(findings, /direct Gate adapter invocation gates\/checks\/browser-test\.sh/);
+});
+
+test('duplicate policy execution and a missing shell source are rejected', () => {
+  const findings = auditRoutes({
+    [quality]: '        run: bash ./missing.sh',
+    '.github/workflows/release-extra.yml': '        run: node scripts/ci/quality-plan.mjs',
+  }).join('\n');
+  assert.match(findings, /unresolved repository execution source missing\.sh/);
+  assert.match(findings, /duplicate Quality planner or receipt owner/);
+});
+
+test('quoted workflow commands and a new unregistered blocking test are classified', () => {
+  const findings = auditRoutes({
+    [quality]: "      - run: './gates/run unknown-id'\n      - run: node --test scripts/new-check.test.mjs",
+  }).join('\n');
+  assert.match(findings, /unknown Gate ID unknown-id/);
+  assert.match(findings, /standalone reusable check node --test scripts\/new-check.test.mjs/);
 });

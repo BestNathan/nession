@@ -4,9 +4,6 @@ on:
   # A cancelled pending workflow_run is not retried by GitHub automatically.
   # Scheduled-only recovery: empty producer events never fan out into six
   # historical Workflow Run scans.
-  schedule:
-    - cron: '*/5 * * * *'
-    - cron: '47 * * * *'
   workflow_run:
     workflows:
       - Agent / SC Acceptance

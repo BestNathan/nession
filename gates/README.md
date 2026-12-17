@@ -182,10 +182,19 @@ callers which consume applicability flags. New Gate input declarations belong
 beside the Gate. The [dependency audit](dependency-audit.md) records the
 post-cutover consumer inventory.
 
-### Legacy Chrome Linux Canary
+### Gate execution routes
 
-The `gate-architecture` Gate tracks the remaining standalone Chrome lifecycle
-check under [#5451](https://github.com/BestNathan/nession/issues/5451). Its
+The `gate-architecture` Gate checks literal Gate and suite selectors in
+workflow, composite action, hook and Justfile entrypoints. It follows static
+shell wrappers with cycle and depth bounds. Protected Quality and preflight
+routes reject computed commands, direct Gate adapters, duplicated planner or
+receipt entrypoints, and standalone checks recognized by the Gate catalog.
+Reusable workflows and composite actions called by protected Quality inherit
+those checks. The architecture checker consumes a limited shell execution
+grammar. Dynamic script generation and general-purpose program analysis
+remain outside its coverage.
+
+The Gate also tracks the standalone Chrome lifecycle check under [#5451](https://github.com/BestNathan/nession/issues/5451). Its
 exception binds the approved [#5413](https://github.com/BestNathan/nession/pull/5413)
 workflow and runner policy by exact Git blob IDs and rejects additional direct
 execution entrypoints. The protected Quality planner and policy preflight
@@ -195,8 +204,7 @@ The manual [#5411](https://github.com/BestNathan/nession/issues/5411)
 authorization remains a separate decision. Retiring the exception requires
 equivalent native proof from a registered Gate and a trusted receipt that
 binds the exact source and independently observes the renderer and teardown.
-General execution graph coverage for wrappers and unresolved routes remains
-tracked in #5451.
+The replacement policy and review are tracked in [#5453](https://github.com/BestNathan/nession/issues/5453).
 
 ### Inspecting a proposed Quality policy
 

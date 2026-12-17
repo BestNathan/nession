@@ -4,6 +4,9 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readCatalog} from '../../gates/lib/catalog.mjs';
+import {loadQualityPolicy} from './quality-impact.mjs';
+import {auditExecutionRoutes} from './gate-execution-routes.mjs';
 import {repositoryGit} from '../../gates/lib/impact.mjs';
 
 const legacyChrome = {
@@ -21,7 +24,6 @@ const legacyChrome = {
   },
 };
 
-const entrypointRoots = ['.github/workflows', '.github/actions', '.githooks', 'justfile'];
 const repair = 'Keep the reviewed #5411 route intact until #5451 has equivalent protected Gate evidence.';
 
 function blobId(body) {
@@ -62,8 +64,8 @@ export function auditLegacyChrome(files, read, {now = new Date(), requireChrome 
 }
 
 function sourcePaths(root, revision) {
-  const args = revision ? ['ls-tree', '-rz', '--name-only', revision, '--'] : ['ls-files', '-z', '--'];
-  return new Set(repositoryGit(root, [...args, ...entrypointRoots, ...Object.keys(legacyChrome.files)])
+  const args = revision ? ['ls-tree', '-rz', '--name-only', revision] : ['ls-files', '-z'];
+  return new Set(repositoryGit(root, args)
     .toString('utf8').split('\0').filter(Boolean));
 }
 
@@ -76,7 +78,8 @@ export function auditGateArchitecture(root, revision, options) {
     throw Error('expected a full candidate commit SHA');
   }
   const files = sourcePaths(root, revision);
-  const read = file => {
+  const cache = new Map();
+  const readSource = file => {
     if (!files.has(file)) return null;
     if (revision) {
       const row = repositoryGit(root, ['ls-tree', revision, '--', file]).toString('utf8');
@@ -90,7 +93,22 @@ export function auditGateArchitecture(root, revision, options) {
     if (!fs.lstatSync(absolute).isFile()) throw Error(`expected regular execution source at ${file}`);
     return fs.readFileSync(absolute);
   };
-  return auditLegacyChrome(files, read, options);
+  const read = file => {
+    if (!cache.has(file)) cache.set(file, readSource(file));
+    return cache.get(file);
+  };
+  const {gates, suites} = revision ? loadQualityPolicy(root, revision) : {
+    gates: readCatalog(root).gates,
+    suites: Object.fromEntries(fs.readdirSync(path.join(root, 'gates/suites'))
+      .filter(file => file.endsWith('.gates')).map(file => [file.slice(0, -6), true])),
+  };
+  return [
+    ...auditLegacyChrome(files, read, options),
+    ...auditExecutionRoutes({
+      entries: new Set([...files].filter(executionEntry)), read, gates,
+      suites: Object.keys(suites), legacyEntrypoint: legacyChrome.entrypoint,
+    }),
+  ];
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

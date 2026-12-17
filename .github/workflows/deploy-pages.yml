@@ -9,8 +9,6 @@ on:
       - 'crates/nession-mcp/**' # MCP Tool/schema/transport changes trigger immediate reconciliation
       - 'automation/agents/registry.json'
       - '.github/workflows/deploy-pages.yml'
-  schedule:
-    - cron: '43 */4 * * *'
   workflow_run:
     workflows: ['Prototype / Change Signal', 'Knowledge / Change Signal']
     types: [completed]

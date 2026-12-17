@@ -365,6 +365,7 @@ export async function authenticatedTicketIssuer(run,mainSha,reader,{role,issue}=
   const old=new Map([
     ['.github/workflows/acceptance-agent-controller.yml','Acceptance / Agent Controller'],
     ['.github/workflows/agent-controller-dispatch.yml','Agent / Controller Dispatch'],
+    ['.github/workflows/acceptance-agent-reconcile.yml','Acceptance / Agent Reconcile'],
   ]);
   if(run.name===old.get(run.path)&&
      ['workflow_dispatch','issue_comment'].includes(run.event)&&

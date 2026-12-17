@@ -28,7 +28,9 @@ import { acceptanceModelView } from './lib/agent/tasks/acceptance.mjs';
 import {
   FULL_SHA_PATTERN,
   collectCanonicalEvidence,
+  createTrustedReadContext,
   formatCollectionDiagnostics,
+  readPinnedCiActionBindings,
 } from './evidence/index.mjs';
 import { agentProofDigest, agentProofPolicy, enforceAgentProofPolicy, selfTestIndependentAgentProof } from './evidence/agent-proof-policy.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
@@ -1086,21 +1088,21 @@ function fetchIssue(issueNumber) {
   return JSON.parse(raw);
 }
 
-// Apply and closure verification must give the same source providers the
-// same bounded read window as preparation. An unrelated short registry
-// default can drop otherwise reproducible proof before the Issue write.
+// Preparation gathers a full evidence inventory for the evaluator.
+// Projection and closure re-read only their registered proof bindings.
 const ACCEPTANCE_EVIDENCE_LIMITS = Object.freeze({
   provider_timeout_ms: 300000,
   overall_budget_ms: 900000,
   max_concurrency: 3,
 });
 
-async function readIndependentAgentEvidence(query, issue, requestJson, requestText) {
-  const {collection} = await collectCanonicalEvidence(query, {
-    requestJson, requestText, issue, issueBody: issue.body,
-    limits: ACCEPTANCE_EVIDENCE_LIMITS,
-  });
-  return collection;
+function readIndependentAgentEvidence(query, requestJson, requestText) {
+  const policy = agentProofPolicy(query.issue_number);
+  const bindingIds = new Set(Object.values(policy.criteria)
+    .filter(rule => rule.stage === query.stage)
+    .flatMap(rule => rule.bindings));
+  const reader = createTrustedReadContext({requestJson, requestText});
+  return readPinnedCiActionBindings(query, reader, bindingIds);
 }
 
 // Single canonical evidence collection entrypoint for prepareCommand (#4859).
@@ -1354,11 +1356,16 @@ export async function qualifyIndependentAgentClosure(repository, issue, {
     if (!collections.has(key)) {
       const collection = await readIndependentAgentEvidence({
         repository, issue_number: issue.number, target_sha: target_ref, stage: rule.stage,
-      }, issue, requestJson, requestText);
+      }, requestJson, requestText);
       collections.set(key, collection);
     }
-    if (agentProofDigest({...candidate, target_ref, stage: rule.stage}, id, collections.get(key)) !== expected)
-      return {qualified: false, reason: id + ' independent proof could not be re-authenticated'};
+    const evidence = collections.get(key);
+    if (agentProofDigest({...candidate, target_ref, stage: rule.stage}, id, evidence) !== expected) {
+      const failures = evidence.errors.filter(error =>
+        rule.bindings.some(binding => error.startsWith(binding + ':')));
+      const detail = failures.length ? ': ' + failures.join(' | ').slice(0, 500) : '';
+      return {qualified: false, reason: id + ' independent proof could not be re-authenticated' + detail};
+    }
   }
   return {qualified: true};
 }
@@ -1390,8 +1397,9 @@ async function applyCommand(issueNumber, resultFile) {
     agentProofEvidence = await readIndependentAgentEvidence({
       repository: process.env.GITHUB_REPOSITORY, issue_number: issueNumber,
       target_sha: normalized.target_ref, stage: stageOf(normalized.stage),
-    }, issue, githubGet, githubJobLog);
-    console.log('Independent proof readback: ' + formatCollectionDiagnostics(agentProofEvidence));
+    }, githubGet, githubJobLog);
+    console.log('Independent proof readback verified ' + agentProofEvidence.evidence.length +
+      ' binding(s), ' + agentProofEvidence.errors.length + ' read error(s)');
   }
   normalized = enforceAgentProofPolicy({
     ...normalized, criteria: normalized.criteria.map(normalizeCriterion),
