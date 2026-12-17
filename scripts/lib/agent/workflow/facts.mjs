@@ -787,7 +787,7 @@ export function createProductionObserverPorts({
       }
       return null;
     },
-    async readAcceptance({ issue, actionId, runId, attempt }) {
+    async readAcceptance({ issue, actionId, runId, attempt, gate }) {
       const receipts = listReceipts(storeRoot, issue, ['verification-results']);
       for (const receipt of receipts) {
         if (receipt?.issue === issue && receipt?.action_id === actionId &&
@@ -811,7 +811,45 @@ export function createProductionObserverPorts({
           };
         }
       }
-      return null;
+      // Fallback: authenticate the canonical acceptance-result artifact from
+      // the completed Agent / SC Acceptance Run directly.
+      const stage = gate === 'merged' ? 'post-merge' : 'pr';
+      const expectedName = 'acceptance-result-' + issue + '-' + stage + '-' +
+        runId + '-' + attempt;
+      const listing = await artifactReader.listRunArtifacts(runId);
+      if (!Array.isArray(listing?.artifacts)) return null;
+      const art = listing.artifacts.find((a) =>
+        a.name === expectedName && a.expired === false);
+      if (!art || !positive(art.id) || !/^sha256:[a-f0-9]{64}$/.test(art.digest ?? '')) {
+        return null;
+      }
+      const zip = await artifactReader.downloadZip(art.id);
+      if (!Buffer.isBuffer(zip) || zip.length !== art.size_in_bytes ||
+          createHash('sha256').update(zip).digest('hex') !== art.digest.slice(7)) {
+        reject('acceptance artifact digest mismatch');
+      }
+      const raw = decodeResultZip(zip, 'acceptance-result.json');
+      const doc = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(raw));
+      if (doc?.issue !== issue || doc?.stage !== stage ||
+          Number(doc?.run_id) !== runId ||
+          !SHA40.test(doc?.target_ref ?? '') ||
+          !HEX64.test(doc?.contract_sha256 ?? '') ||
+          !Array.isArray(doc?.criteria)) {
+        return null;
+      }
+      const failedCriteria = doc.criteria
+        .filter((c) => c?.result === 'Fail' && /^SC-[0-9]{2}$/.test(c?.criterion ?? ''))
+        .map((c) => c.criterion);
+      const hasPending = doc.criteria.some((c) => c?.result === 'Pending');
+      const outcome = failedCriteria.length > 0 ? 'failed' :
+        (hasPending ? 'pending' : 'passed');
+      return {
+        issue, action_id: actionId, run_id: runId, run_attempt: attempt,
+        head_sha: doc.target_ref,
+        outcome,
+        digest: doc.contract_sha256,
+        failed_criteria: failedCriteria,
+      };
     },
     async readCheckpoint({ issue, role, agentId }) {
       const relativeHead = 'roles/' + role + '/' + agentId +
