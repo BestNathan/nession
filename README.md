@@ -3,6 +3,15 @@
 This permanent, parentless orphan branch owns **when** scheduled Nession GitHub Actions run.
 `main` owns **what/how** runs, authorization, exact-SHA evidence, admission, concurrency, and Run Store writes.
 
+## Canonical Lifecycle Skill (`main`)
+
+The single canonical operational Skill for adding, changing, pausing, resuming, removing, debugging, and verifying schedules is maintained on `main` at [`.claude/skills/nession-scheduler/SKILL.md`](https://github.com/BestNathan/nession/blob/main/.claude/skills/nession-scheduler/SKILL.md) (do not duplicate it onto `scheduler` or merge/rebase `main` into `scheduler`). From a `scheduler`-only checkout, inspect it read-only:
+
+```bash
+git fetch origin refs/heads/main:refs/remotes/origin/main
+git show origin/main:.claude/skills/nession-scheduler/SKILL.md
+```
+
 ## Architecture
 
 ```text

@@ -15,6 +15,20 @@ This permanent orphan branch (`scheduler`) owns **when** scheduled Nession GitHu
    python3 -m unittest discover -s tests -v
    python3 scripts/validate.py
    ```
-6. **Least privilege & safe cutover**: Do not enable a schedule until its `main` workflow entrypoint and authorization are merged and verified. Do not disable native GitHub `schedule:` triggers on `main` before live AWS delivery evidence exists.
+6. **Least privilege & safe cutover**: All native GitHub `schedule:` triggers on `main` have been removed (#5378). Never enable a new or changed schedule until its `main` workflow entrypoint, authorization, and idempotency are merged and verified.
 
-Siblings: `CLAUDE.md -> AGENTS.md` symlink must be preserved. Edit `AGENTS.md`, never the symlink.
+## Canonical Skill Discovery (Read-Only from `main`)
+
+The canonical operational Skill (`nession-scheduler`) lives on `main` at `.claude/skills/nession-scheduler/SKILL.md` (not duplicated here). From a `scheduler`-only checkout, fetch and read it read-only without merging or rebasing `main`:
+
+```bash
+git fetch origin refs/heads/main:refs/remotes/origin/main
+git show origin/main:.claude/skills/nession-scheduler/SKILL.md
+git show origin/main:.claude/skills/nession-scheduler/references/schedule-lifecycle.md
+git show origin/main:.claude/skills/nession-scheduler/references/dispatch-contract.md
+git show origin/main:.claude/skills/nession-scheduler/references/verification-and-recovery.md
+```
+
+GitHub reference: <https://github.com/BestNathan/nession/blob/main/.claude/skills/nession-scheduler/SKILL.md>
+
+Siblings: `CLAUDE.md -> AGENTS.md` symlink must be preserved (Git mode `120000`). Edit `AGENTS.md`, never the symlink.
