@@ -1,5 +1,5 @@
-// Public, credential-free Staging MCP preflight. The identity observation is
-// prior evidence; this probe cannot produce a deployed Acceptance Case result.
+// Staging MCP application observation. A separate trusted workflow job can
+// authorize a fixed read; the receipt still needs end-identity verification.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -41,7 +41,7 @@ export function discoverStagingApplication({registry, readGitOpsFile}) {
   return {site: site.id, origin: 'https://' + site.fqdn, resourcePath: site.route.path};
 }
 
-async function readMetadata(response, label) {
+async function readMetadata(response, label, limit = MAX_BODY) {
   assert.equal(response.status, 200, label + ' HTTP status');
   assert.match(response.headers.get('content-type') ?? '', /^application\/json(?:\s*;|$)/i, label + ' media type');
   const reader = response.body.getReader();
@@ -52,7 +52,7 @@ async function readMetadata(response, label) {
       const {done, value} = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_BODY) throw Error(label + ' exceeds the response limit');
+      if (size > limit) throw Error(label + ' exceeds the response limit');
       chunks.push(value);
     }
   } finally {
@@ -100,6 +100,36 @@ export async function probeStagingApplication(route, request = fetch) {
     unauthenticated_tools_list: 401, client_credentials_used: false};
 }
 
+// Stateless protocol avoids an OAuth grant or legacy MCP session. Never
+// return raw responses, tool definitions, identity details or request headers.
+export async function probeAuthenticatedStagingCatalog(route, bearer, request = fetch) {
+  const {registry} = loadRegistry();
+  const site = registry.sites.find(entry => entry.id === route.site && entry.environment === 'staging' &&
+    entry.service === 'mcp' && entry.enabled && entry.visibility === 'public' && registry.publicAllowlist.includes(entry.id));
+  assert.ok(site && route.origin === 'https://' + site.fqdn && route.resourcePath === site.route.path,
+    'credentialed route is not approved Staging MCP');
+  assert.ok(typeof bearer === 'string' && /^[!-~]{16,512}$/.test(bearer), 'Staging MCP credential binding unavailable');
+  const version = '2026-07-28';
+  const response = await request(route.origin + route.resourcePath, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: {
+      authorization: 'Bearer ' + bearer, 'content-type': 'application/json', accept: 'application/json',
+      'MCP-Protocol-Version': version, 'Mcp-Method': 'tools/list',
+    },
+    body: JSON.stringify({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {_meta: {
+      'io.modelcontextprotocol/protocolVersion': version,
+      'io.modelcontextprotocol/clientInfo': {name: 'nession-staging-acceptance', version: '1'},
+      'io.modelcontextprotocol/clientCapabilities': {},
+    }}}),
+  });
+  const result = await readMetadata(response, 'authenticated MCP catalog', 1024 * 1024);
+  assert.ok(result?.jsonrpc === '2.0' && result.id === 2 && !result.error &&
+    Array.isArray(result.result?.tools) &&
+    result.result.tools.some(entry => entry?.name === 'nession_server_list_agents'),
+  'authenticated MCP catalog is missing its expected read capability');
+  return {authenticated_tools_list: 200, expected_read_tool_present: true, client_credentials_used: true};
+}
+
 function git(args) {
   return execFileSync('git', args, {
     encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'],
@@ -129,8 +159,18 @@ async function main(attestationFile, receiptFile) {
     readGitOpsFile: file => git(['show', revision + ':' + file])});
   const workload = deployment.workloads.find(entry => entry.role === 'mcp');
   assert.ok(workload?.ready && workload.uid && workload.image_id, 'missing authenticated ready MCP workload');
+  const authenticated = process.env.STAGING_MCP_AUTHENTICATED_READ === 'true';
+  if (authenticated) {
+    assert.equal(process.env.GITHUB_EVENT_NAME, 'workflow_dispatch');
+    assert.equal(process.env.GITHUB_ACTOR_ID, '26139217');
+    assert.equal(process.env.GITHUB_TRIGGERING_ACTOR, 'BestNathan');
+    assert.ok(SHA.test(process.env.EXPECTED_STAGING_SOURCE ?? ''));
+    assert.equal(deployment.source_sha, process.env.EXPECTED_STAGING_SOURCE);
+    git(['merge-base', '--is-ancestor', deployment.source_sha, 'HEAD']);
+  }
   const startedAt = new Date().toISOString();
   const checks = await probeStagingApplication(route);
+  if (authenticated) Object.assign(checks, await probeAuthenticatedStagingCatalog(route, process.env.STAGING_MCP_BEARER));
   requirePinnedRevision();
   fs.writeFileSync(receiptFile, JSON.stringify({
     schema_version: 1, kind: 'staging_application_preflight', environment: 'staging',
