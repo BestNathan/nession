@@ -50,8 +50,8 @@ function verifyAnalyticsWorkflow(body,quality) {
   // Scheduled reconciliation plus the unprivileged owner replay request are
   // the only admitted wakes. The request run is authenticated below through
   // GitHub REST; it never supplies refs, commands or artifacts.
-  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*\n  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository-analytics\]\s*\n  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]\s*$/m.test(trigger) ||
-     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule,repository_dispatch,workflow_run')
+  if(!/^on:\s*\n  repository_dispatch:\s*\n    types: \[nession-scheduled-metrics-repository-analytics\]\s*\n  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]\s*$/m.test(trigger) ||
+     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='repository_dispatch,workflow_run')
     fail('analytics writer must be schedule-or-attested-request only');
   if(!/^permissions:\s*\n  contents: read\s*\n\njobs:/m.test(body)||/^concurrency:/m.test(body))
     fail('analytics writer must be read-only by default and job-scoped');
@@ -286,7 +286,7 @@ export function checkInventory(manifest,workflows){
           const worker=parts[0],quality=parts[1];
           const guard=quality.split(/^    permissions:\s*$/m)[0];
           return /^  workflow_run:\s*$/m.test(triggers)&&
-            /^  schedule:\s*\n    - cron: '17,47 \* \* \* \*'\s*$/m.test(triggers)&&
+            !/^  schedule:/m.test(triggers)&&
             /^  workflow_dispatch:\s*$/m.test(triggers)&&
             !/^  (push|pull_request|pull_request_target|issue_comment|repository_dispatch):/m.test(triggers)&&
             worker.includes("github.event_name == 'workflow_run'")&&
@@ -311,7 +311,7 @@ export function checkInventory(manifest,workflows){
           const guard=body.split(/^  publish:\s*$/m)[1]?.split(/^    runs-on:/m)[0]??'';
           return /^  workflow_run:\s*\n    workflows: \["Agent \/ E2E Failure Analysis"\]\s*\n    types: \[completed\]/m.test(triggers)&&
             /^  workflow_dispatch:\s*\n    inputs:\s*\n      incident_decision:/m.test(triggers)&&
-            /^  schedule:\s*\n    - cron: '13,43 \* \* \* \*'/m.test(triggers)&&
+            !/^  schedule:/m.test(triggers)&&
             /^  repository_dispatch:\s*\n    types: \[nession-scheduled-e2e-failure-bug\]/m.test(triggers)&&
             /^  push:\s*\n    branches: \[main\]/m.test(triggers)&&
             !/^  (pull_request|pull_request_target|issue_comment):/m.test(triggers)&&
@@ -1073,7 +1073,7 @@ function selfTest(){
   const privilegedMetrics='.github/workflows/metrics-repository.yml';
   manuallyDispatched.set(privilegedMetrics,
     manuallyDispatched.get(privilegedMetrics).replace(
-      /^  schedule:/m,'  workflow_dispatch:\n  schedule:'));
+      /^  repository_dispatch:/m,'  workflow_dispatch:\n  repository_dispatch:'));
   assert.throws(()=>checkInventory(manifest,manuallyDispatched),/untrusted manual dispatch\/trigger/);
   const repoDispatched=new Map(sources);
   repoDispatched.set(caseWriter,repoDispatched.get(caseWriter).replace(
@@ -1102,7 +1102,7 @@ function selfTest(){
   assert.throws(()=>checkInventory(manifest,noPersistDisabled),/checkout persists credentials/);
   const triggerStripped=new Map(sources);
   triggerStripped.set(privilegedMetrics,triggerStripped.get(privilegedMetrics)
-    .replace(/^  schedule:/m,'  workflow_dispatch:'));
+    .replace(/^  repository_dispatch:/m,'  workflow_dispatch:'));
   assert.throws(()=>checkInventory(manifest,triggerStripped),/untrusted manual dispatch\/trigger/);
   // Unknown privileged workflows are not allowed to quietly gain a
   // dynamic-ref Git Store writer identity outside the canonical inventory.

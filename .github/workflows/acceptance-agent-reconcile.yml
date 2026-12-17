@@ -31,8 +31,6 @@ on:
         required: false
         default: '3'
         type: string
-  schedule:
-    - cron: '*/15 * * * *'
 
 permissions:
   contents: read
