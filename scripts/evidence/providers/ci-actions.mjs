@@ -7,7 +7,7 @@ import { buildEvidence } from '../contract.mjs';
 import { automaticPreflightWorkflow, automaticWorkflowReceipt } from '../quality-preflight.mjs';
 import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
-import { sourceContext } from '../source-context.mjs';
+import { sourceAccess, sourceContext } from '../source-context.mjs';
 import { computeReuseComparison } from '../../acceptance-ci-evidence.mjs';
 import { collectFullFailureIntakeFacts } from '../full-failure-intake.mjs';
 import {
@@ -68,6 +68,20 @@ function preflightEvidence(query, reader, preflight, relation) {
       executed_gate_ids: preflight.executedIds,
     },
   });
+}
+
+// A proof readback uses the registered codecs and evidence envelopes without
+// depending on the general workflow, PR, E2E, and ancestry inventory.
+export async function readPinnedCiActionBindings(query, reader, bindingIds) {
+  const bindings = bindingsFor('ci.actions', query).filter(binding => bindingIds.has(binding.id));
+  const {results, errors} = await executeBindings('ci.actions', query, sourceAccess(reader), bindings);
+  const evidence = [];
+  for (const result of results) {
+    if (result.status !== 'collected') continue;
+    const binding = bindings.find(candidate => candidate.id === result.binding_id);
+    appendBindingEvidence(evidence, errors, query, reader, binding, result);
+  }
+  return {query, evidence, errors};
 }
 
 export function createCiActionsProvider() {
