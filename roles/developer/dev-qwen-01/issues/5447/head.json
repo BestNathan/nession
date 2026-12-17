@@ -1,5 +1,5 @@
 {
-  "version": 1,
-  "checkpoint_path": "roles/developer/dev-qwen-01/issues/5447/checkpoints/00000001.json",
-  "ciphertext_sha256": "f283e9d1af3ffe7b6b715a85dd38317f0e1f255f613309acd65cd7dea94f50f8"
+  "version": 2,
+  "checkpoint_path": "roles/developer/dev-qwen-01/issues/5447/checkpoints/00000002.json",
+  "ciphertext_sha256": "b4b2ebdf25ff6c4a5aff6f66c2537af8b273d3c3b9a20999213376df137cd5b7"
 }
