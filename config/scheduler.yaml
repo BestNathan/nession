@@ -2,7 +2,7 @@ version: 1
 repository: BestNathan/nession
 default_ref: main
 state: enabled
-revision: 6
+revision: 7
 maintenance_lock: false
 environment: scheduler-aws
 aws:
