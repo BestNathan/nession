@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "task_id": "chrome-5411-runner-paths",
+  "source_sha": "eb51f7f4785fc68748186094740f6a90b1b3e3a7",
+  "source_digest": "cafe93dbbc323a97b6266d276d726cd537905ee505cf79c347244e5865233df1",
+  "files": [
+    {
+      "path": "observe.mjs",
+      "base64": "aW1wb3J0IHsgbHN0YXRTeW5jLCB3cml0ZUZpbGVTeW5jIH0gZnJvbSAnbm9kZTpmcyc7CmltcG9ydCB7IHNwYXduU3luYyB9IGZyb20gJ25vZGU6Y2hpbGRfcHJvY2Vzcyc7Cgpjb25zdCBwYXRocyA9IFsnLycsICcvb3B0JywgJy92YXInLCAnL3Zhci9saWInXTsKY29uc3QgZGlyZWN0b3JpZXMgPSBwYXRocy5tYXAocGF0aCA9PiB7CiAgY29uc3QgeyB1aWQsIGdpZCwgbW9kZSB9ID0gbHN0YXRTeW5jKHBhdGgpOwogIGNvbnN0IGFjbCA9IHNwYXduU3luYygnL3Vzci9iaW4vZ2V0ZmFjbCcsIFsnLWNwJywgJy0tJywgcGF0aF0sIHsKICAgIGVuY29kaW5nOiAndXRmOCcsCiAgICB0aW1lb3V0OiA1MDAwLAogIH0pOwogIHJldHVybiB7CiAgICBwYXRoLAogICAgdWlkLAogICAgZ2lkLAogICAgbW9kZTogKG1vZGUgJiAwbzc3NzcpLnRvU3RyaW5nKDgpLAogICAgYWNsOiBhY2wuc3RhdHVzID09PSAwID8gYWNsLnN0ZG91dC50cmltKCkuc3BsaXQoJ1xuJykgOiBudWxsLAogIH07Cn0pOwpjb25zdCBvYnNlcnZhdGlvbiA9IHsKICBzb3VyY2U6IHByb2Nlc3MuZW52LlRBU0tfU09VUkNFX1NIQSwKICBwbGF0Zm9ybTogcHJvY2Vzcy5wbGF0Zm9ybSwKICBhcmNoaXRlY3R1cmU6IHByb2Nlc3MuYXJjaCwKICBkaXJlY3RvcmllcywKfTsKY29uc29sZS5sb2coSlNPTi5zdHJpbmdpZnkob2JzZXJ2YXRpb24pKTsKd3JpdGVGaWxlU3luYyhwcm9jZXNzLmVudi5UQVNLX1JFU1VMVF9QQVRILCBKU09OLnN0cmluZ2lmeShvYnNlcnZhdGlvbikgKyAnXG4nKTsK"
+    },
+    {
+      "path": "task.json",
+      "base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDEsCiAgImlkIjogImNocm9tZS01NDExLXJ1bm5lci1wYXRocyIsCiAgInJ1bnRpbWUiOiAibm9kZTI0IiwKICAiZW50cnkiOiAib2JzZXJ2ZS5tanMiLAogICJ0aW1lb3V0X21pbnV0ZXMiOiA1LAogICJhcmdzIjogeyAiaXNzdWUiOiA1NDExIH0KfQo="
+    }
+  ]
+}

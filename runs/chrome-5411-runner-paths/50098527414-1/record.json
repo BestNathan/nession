@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "chrome-5411-runner-paths",
+  "source_sha": "eb51f7f4785fc68748186094740f6a90b1b3e3a7",
+  "source_digest": "cafe93dbbc323a97b6266d276d726cd537905ee505cf79c347244e5865233df1",
+  "entry": "observe.mjs",
+  "workflow": {
+    "id": 50098527414,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/50098527414",
+    "event": "push",
+    "branch": "task/chrome-5411-runner-paths",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-17T16:16:10.827Z",
+    "finished_at": "2026-12-17T16:16:10.858Z",
+    "result": {
+      "source": "eb51f7f4785fc68748186094740f6a90b1b3e3a7",
+      "platform": "linux",
+      "architecture": "x64",
+      "directories": [
+        {
+          "path": "/",
+          "uid": 0,
+          "gid": 0,
+          "mode": "755",
+          "acl": [
+            "user::rwx",
+            "group::r-x",
+            "other::r-x"
+          ]
+        },
+        {
+          "path": "/opt",
+          "uid": 0,
+          "gid": 0,
+          "mode": "777",
+          "acl": [
+            "user::rwx",
+            "group::rwx",
+            "other::rwx",
+            "default:user::rwx",
+            "default:user:runner:rwx",
+            "default:group::rwx",
+            "default:mask::rwx",
+            "default:other::rwx"
+          ]
+        },
+        {
+          "path": "/var",
+          "uid": 0,
+          "gid": 0,
+          "mode": "755",
+          "acl": [
+            "user::rwx",
+            "group::r-x",
+            "other::r-x"
+          ]
+        },
+        {
+          "path": "/var/lib",
+          "uid": 0,
+          "gid": 0,
+          "mode": "755",
+          "acl": [
+            "user::rwx",
+            "group::r-x",
+            "other::r-x"
+          ]
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": false,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/eb51f7f4785fc68748186094740f6a90b1b3e3a7/chrome-5411-runner-paths.json"
+}
