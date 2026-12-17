@@ -18,10 +18,18 @@ policy="$(git rev-parse HEAD)"
 version=151.0.7922.34
 archive_sha=ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8
 browser_sha=0b20b130e7edd9dd51873be867761295fe0cfad490c2b9a64f95bd3cfc08fa71
-root=/opt/nession-ci
+root=/var/lib/nession-ci
 browser="$root/chrome-$version/chrome"
 account=nession-chrome-ci
 profile="$(realpath scripts/ci/chrome-linux-canary/chrome.apparmor)"
+
+# The AppArmor path must remain inside root-owned, non-writable ancestry.
+for parent in / /var /var/lib; do
+  [[ -d "$parent" && ! -L "$parent" ]] || die "Invalid Chrome provisioning parent: $parent"
+  invalid_parent="$(find "$parent" -maxdepth 0 \( ! -uid 0 -o -perm /022 \) -print)"
+  [[ -z "$invalid_parent" ]] || die "Untrusted Chrome provisioning parent: $parent"
+done
+
 work="$(mktemp -d /var/tmp/nession-chrome-canary.XXXXXXXX)"
 loaded=false
 created=false
@@ -47,8 +55,12 @@ sudo -n /bin/sh -c 'umask 0022 && exec /usr/bin/unzip -q "$1" -d "$2"' sh \
   "$root/staging/chrome.zip" "$root/staging"
 sudo -n mv -T "$root/staging/chrome-linux64" "$root/chrome-$version"
 printf '%s  %s\n' "$browser_sha" "$browser" | sha256sum --check --status
-invalid="$(find "$root/chrome-$version" \( \! \( -type f -o -type d \) -o ! -uid 0 -o -perm /6022 \) -print)"
-[[ -z "$invalid" && -x "$browser" ]] || die 'The pinned Chrome tree is not immutable'
+invalid="$(find "$root/chrome-$version" \( \! \( -type f -o -type d \) -o ! -uid 0 -o -perm /6022 \) -printf '%y %U %m %P\n')"
+if [[ -n "$invalid" ]]; then
+  printf '%s\n' "$invalid" | sed -n '1,12p' >&2
+  die 'The pinned Chrome tree is not immutable (type, UID, mode, path above)'
+fi
+[[ -x "$browser" ]] || die 'The pinned Chrome executable is not accessible'
 sudo -n apparmor_parser --add "$profile"
 loaded=true
 
