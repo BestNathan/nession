@@ -207,4 +207,6 @@ function fresh(issue = 4526) {
   assert.throws(() => createScopedEffects(missing), /missing effect adapter dispatch/);
 }
 
+await import('./production-effects-selftest.mjs');
+
 console.log('agent workflow apply selftest: OK');
