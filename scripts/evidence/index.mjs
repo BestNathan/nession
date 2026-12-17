@@ -128,6 +128,8 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_cloudflare_bootstrap_inventory_job',
   'verified_protected_quality_preflight',
   'verified_closure_readback',
+  'verified_non_deployed_closure_canary',
+  'verified_original_pr_head_recovery',
   'verified_historical_workflow_jobs',
   'verified_quality_policy_readback',
   'verified_protected_merge_admission',
