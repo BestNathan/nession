@@ -20278,7 +20278,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
-      "line": 25,
+      "line": 27,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",
@@ -20287,7 +20287,7 @@
     },
     {
       "file": "e2e/acceptance/cases/5416/SC-06/verify.cjs",
-      "line": 37,
+      "line": 39,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "case-explicit-child",

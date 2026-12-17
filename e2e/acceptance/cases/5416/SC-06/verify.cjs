@@ -1,13 +1,15 @@
 'use strict';
 
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {
-  run, targetSha, checked, assertRan, isolatedTmuxEnv,
+  run, targetSha, assertRan, isolatedTmuxEnv,
 } = require('../../../shared/mcp-cases.cjs');
+
+const repoRoot = path.resolve(__dirname, '../../../..');
 
 function resolveAgyBinary(userHome) {
   const candidates = [
@@ -54,12 +56,25 @@ run(({ evidence }) => {
     ANTIGRAVITY_GEMINI_DIR: '',
     AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '',
   };
-  const output = checked(
-    'cargo',
-    ['test', '-p', 'nession-agent', '--test', 'agy_sc06_native', proof, '--', '--exact', '--ignored', '--show-output'],
-    300000,
-    env,
-  );
+  const cargoArgs = ['test', '-p', 'nession-agent', '--test', 'agy_sc06_native', proof, '--', '--exact', '--ignored', '--show-output'];
+  const result = spawnSync('cargo', cargoArgs, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 300000,
+    maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, GH_TOKEN: '', GITHUB_TOKEN: '', RUSTC_WRAPPER: '', ...env },
+  });
+  if (result.error) throw result.error;
+  const stdout = String(result.stdout || '');
+  const stderr = String(result.stderr || '');
+  if (result.status !== 0) {
+    throw new Error(
+      `cargo ${cargoArgs.join(' ')} failed (exit ${result.status}):\n` +
+      `--- stdout ---\n${stdout.slice(-2400)}\n` +
+      `--- stderr ---\n${stderr.slice(-1600)}`,
+    );
+  }
+  const output = stdout + '\n' + stderr;
   assertRan(output, [proof]);
 
   evidence.push({
