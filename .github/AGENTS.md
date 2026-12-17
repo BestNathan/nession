@@ -2,7 +2,7 @@
 
 This scope owns `.github/` workflows/templates and GitHub execution routing.
 
-Load `nession-workflows` for the implemented Workflow taxonomy, Agent/non-Agent naming, SC acceptance orchestration and safe trigger/consumer migrations. Its references explicitly distinguish active merged-SHA acceptance from the still-deferred production `when: deployed` runtime boundary.
+Load `nession-workflows` for the implemented Workflow taxonomy, Agent/non-Agent naming, SC acceptance orchestration and safe trigger/consumer migrations. Its references explicitly distinguish source-aligned acceptance from independent deployed proof.
 
 Load `nession-cicd` for release/deployment changes and `nession-gates` for Gate routing. The currently checked-in workflow files and canonical scripts remain executable truth until a migration lands.
 
@@ -22,11 +22,10 @@ existing owner-only recovery/bot signals are separately scoped and must not
 be silently migrated without proven Run/Artifact identity compatibility.
 
 
-## Workflow branch / merge policy
+## Workflow branch and merge policy
 
-Repository merge policy is owned by `nession-cicd`: PRs are merged with `--merge`, never squash/rebase.
-
-For this scope, `.github/workflows/*` is a deliberate delivery exception: make the workflow change in a separate worktree based on `origin/main`, open its own PR directly to `main`, and merge it with `--merge`. Do not make workflow activation depend on an unrelated feature's staging lifecycle.
+Follow [nession-cicd](../.claude/skills/nession-cicd/SKILL.md) for workflow PR
+base, protected admission and merge method.
 
 ## Workflows are routers
 

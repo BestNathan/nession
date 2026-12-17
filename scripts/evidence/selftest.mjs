@@ -38,6 +38,8 @@ import {
   validWebQualityReceipt,
 } from '../acceptance-pr-web-quality-receipt.mjs';
 import { enforcePrCiTriad } from '../acceptance-pr-ci-triad.mjs';
+import { selfTestProtectedAdmissionReadback } from './protected-admission-readback.mjs';
+import { selfTestClosureCanaryReadback } from './closure-canary-readback.mjs';
 import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
 import { caseReceiptEvidence, e2eReceiptEvidence }
@@ -1464,9 +1466,9 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  // Quality history + exact workflow jobs + one row per derived binding.
+  // Quality history, exact workflow jobs, Chrome canary, and derived bindings.
   assert.equal(stats.ledger_rows,
-    19 - 1 + stats.expanded_historical_issue_rows + 5 + stats.derived_binding_rows);
+    19 - 1 + stats.expanded_historical_issue_rows + 6 + stats.derived_binding_rows);
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
@@ -1517,4 +1519,6 @@ await testReleasePublicationAtSha();
 await testSc04InventoryAndDiagnostics();
 selfTestQualityPolicyReadback();
 await selfTestQualityAssociationReadback();
+await selfTestProtectedAdmissionReadback();
+selfTestClosureCanaryReadback();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');

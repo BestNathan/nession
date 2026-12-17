@@ -66,7 +66,7 @@ function props(overrides: Partial<SidebarProps> = {}): SidebarProps {
 }
 
 describe('Session-first Web sidebar (#2851)', () => {
-  it('leads with Session navigation and keeps infrastructure below it', () => {
+  it('leads with Session navigation and keeps infrastructure below it', async () => {
     render(<Sidebar {...props()} />);
 
     const top = screen.getByTestId('sidebar-top-actions');
@@ -74,8 +74,12 @@ describe('Session-first Web sidebar (#2851)', () => {
     const agentsEntry = screen.getByTestId('sidebar-agents-entry');
     const footer = screen.getByTestId('sidebar-footer');
 
-    expect(top).toHaveTextContent('New Session');
-    expect(screen.getByPlaceholderText('Search sessions...')).toBeInTheDocument();
+    expect(within(top).getByRole('button', { name: 'New Session' })).toBeVisible();
+    const searchToggle = within(top).getByRole('button', { name: 'Search sessions' });
+    expect(searchToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('textbox', { name: 'Search sessions' })).not.toBeInTheDocument();
+    await userEvent.click(searchToggle);
+    expect(screen.getByRole('textbox', { name: 'Search sessions' })).toHaveFocus();
     expect(list).not.toBeNull();
     // Sessions are before infrastructure in document order.
     expect(list!.compareDocumentPosition(agentsEntry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

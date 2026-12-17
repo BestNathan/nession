@@ -29,7 +29,7 @@ assert.match(yaml,/target_ref: \$\{\{ needs\.select\.outputs\.target_sha \}\}/);
 assert.match(yaml,/types: \[completed\]/);
 assert.match(yaml,/workflow_run:\s*\n(?:[^\n]*\n)*?\s+branches: \[main\]/,
   'subscribe only to main upstream runs, not PR completion events');
-assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/);
+assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Test Ingest", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/);
 assert.ok(selectGuard.includes("github.event.workflow_run.name != 'Deploy / Identity Ingest'"),
   "an ingester event must not be allowed through the existing merged-Main source path");
 assert.match(yaml,/select-staging:\s*\n\s*if: >-[\s\S]*?github\.event\.workflow_run\.name == 'Deploy \/ Identity Ingest'/);
@@ -146,3 +146,21 @@ try {
 } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 console.log('post-run E2E/Pages wake policy: '+passes+' authorized workflow fixtures, '+rejections+
   ' rejected identities, exact SHA ancestry tests and trusted evaluator path passed');
+
+const { projectedIssueNumbers } = await import('./issue-e2e-closure-wake.mjs');
+const e2eSource = {id: 9, run_attempt: 2, created_at: '2026-12-17T01:02:00Z',
+  path: '.github/workflows/e2e-tests.yml', status: 'completed', conclusion: 'success',
+  event: 'pull_request', repository: {full_name: repo}, head_repository: {full_name: repo}};
+const scopedReceipts = {records: [
+  {path: 'runs/2026-12-17/9-2/test/issue-e2e.json'},
+  {path: 'runs/2026-12-17/9-2/test/projections/17.json'},
+  {path: 'runs/2026-12-17/9-1/test/projections/18.json'},
+  {path: 'runs/2026-12-17/9-2/test/projections/../../issues/19.json'},
+]};
+assert.deepEqual(projectedIssueNumbers(scopedReceipts, e2eSource), [17]);
+assert.deepEqual(projectedIssueNumbers(scopedReceipts, {...e2eSource, conclusion: 'failure'}), []);
+assert.deepEqual(projectedIssueNumbers(scopedReceipts, {...e2eSource, run_attempt: 3}), []);
+assert.deepEqual(projectedIssueNumbers(scopedReceipts, {...e2eSource,
+  head_repository: {full_name: 'foreign/repo'}}), []);
+assert.match(yaml, /"E2E \/ Test Ingest"/);
+assert.match(yaml, /reconcile-selected-e2e:[\s\S]*?issue-e2e-closure-wake\.mjs[\s\S]*?issue-lifecycle-reconcile\.mjs issue/);

@@ -106,6 +106,49 @@ completeness.
 [#5094](https://github.com/BestNathan/nession/issues/5094) owns native
 acceptance and evidence for this integration.
 
+## AGY native integration
+
+AGY (`provider_id = "agy"`, `display_name = "Antigravity CLI"`) registers
+statically alongside Codex with no version gate, `--help`/`--version` probe, or
+startup availability check, sharing the Agent's single `AgyAgentExtension`
+context for accounts, native read routes, and storage authorization.
+
+Ordinary manual `agy` CLI/TUI launch remains the default experience
+(`NESSION_AGY_CONTROL_MODE` unset or `"tui"`). At `enter`, the Agent launches
+`agy` (or `agy --conversation <exact-id>` on verified resume) in a dedicated
+Session tmux window using the Session's inherited `PATH`, `HOME`, `cwd`, and
+native environment; failed or missing resume refuses before launch and never
+creates a new conversation. Because interactive `agy` TUI exposes no documented
+shared local RPC endpoint, manual TUI runtimes are observed via real OS process
+identity (`ProcessTable` + `process_start`) and Hook correlation (`Stop` means
+`Idle`, not exit; stale or PID-reused hooks fail closed), and refuse
+unsupported structured mutations without PTY `send-keys` fallback.
+
+Structured task dispatch (`submit`, `cancel`, `exit`) uses an explicitly
+selected Nession-managed ACP child (`NESSION_AGY_CONTROL_MODE=acp`, running
+`agy acp --stdio`) over bounded stdio JSON-RPC with stdout/stderr separation.
+Single-writer fencing blocks managed ACP entry and submission whenever any live
+TUI or competing ACP runtime shares the authorized storage scope or
+conversation. Server-initiated permission prompts are never auto-approved and
+transition the runtime to `Waiting` (`permission_required`). `submit` reports
+`Accepted` only on native `session/update` or prompt completion evidence,
+`InputDispatched` on proven send while in-flight, `Indeterminate` on uncertain
+transport failure, and `RefusedBeforeSend` before any write.
+
+Persistent history resolves through a provider-keyed `HistoryScopeResolver`
+that preserves Codex opaque scopes unchanged and seals AGY's effective native
+data root (and optional enrolled account binding) with a private persistent
+AES-256-SIV key. Account-selected scopes revalidate enrollment and revocation
+on every use and fail closed whenever native ENV directory isolation is not
+established (never falling back to default `$HOME/.gemini/antigravity-cli`).
+History reads reuse [`transcript.rs`](../../crates/nession-agy/src/transcript.rs)
+as the single file-read owner and remain available when the `agy` executable is
+absent, reporting honest `Partial`/`Unknown` completeness for local brain and
+auxiliary index reads.
+
+[#5416](https://github.com/BestNathan/nession/issues/5416) owns native
+acceptance and evidence for this integration.
+
 ## Transport succession
 
 The eight Coding Agent Protocol Units retain their identities. The

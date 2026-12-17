@@ -112,6 +112,7 @@ function historicalRow(issue) {
 function providerOwner(providerId) {
   const owners = {
     'ci.actions': 'scripts/evidence/providers/ci-actions.mjs',
+    'ci.chrome-canary': 'scripts/evidence/providers/chrome-canary.mjs',
     'git.lineage': 'scripts/evidence/providers/git-lineage.mjs',
     'case.e2e': 'scripts/evidence/providers/case-e2e.mjs',
     'deployment.lane': 'scripts/evidence/providers/deployment-lane.mjs',
@@ -124,6 +125,8 @@ function providerOwner(providerId) {
 
 const EXPLICIT_LEDGER_ROWS = Object.freeze([
   ...BASELINE_ROWS,
+  row('chrome-linux-canary', 'scripts/evidence/providers/chrome-canary.mjs',
+    'retained-read-only-provider', ['ci.chrome-canary'], [], [], { applicability: ['pr'] }),
   row('quality-attempt-history', 'scripts/evidence/quality-history.mjs',
     'retained-read-only-provider', ['artifact.provenance'], ['quality-attempt-4927','quality-attempt-4932'], [4921],
     { applicability: ['post-merge'] }),

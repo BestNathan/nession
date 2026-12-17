@@ -331,6 +331,35 @@ impl Endpoint for CodingAgentEndpoint {
     }
 }
 
+/// Provider-keyed [`HistoryScopeResolver`] dispatching each provider's scope
+/// resolution to its own canonical storage authority (#5416).
+pub struct RoutedHistoryScopeResolver {
+    resolvers: std::collections::HashMap<String, Arc<dyn HistoryScopeResolver>>,
+}
+
+impl RoutedHistoryScopeResolver {
+    pub fn new(
+        resolvers: impl IntoIterator<Item = (String, Arc<dyn HistoryScopeResolver>)>,
+    ) -> Self {
+        Self {
+            resolvers: resolvers.into_iter().collect(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl HistoryScopeResolver for RoutedHistoryScopeResolver {
+    async fn resolve(
+        &self,
+        agent_id: &str,
+        provider_id: &str,
+        selector: HistorySelector<'_>,
+    ) -> Result<nession_coding_agent::HistoryScope, Refusal> {
+        let resolver = self.resolvers.get(provider_id).ok_or(Refusal::NotFound)?;
+        resolver.resolve(agent_id, provider_id, selector).await
+    }
+}
+
 /// The Agent has no persistent Coding Agent storage integration until a
 /// provider's storage authority is composed here.
 #[cfg(not(unix))]
@@ -346,5 +375,63 @@ impl HistoryScopeResolver for NoPersistentHistory {
         _: HistorySelector<'_>,
     ) -> Result<nession_coding_agent::HistoryScope, Refusal> {
         Err(Refusal::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nession_coding_agent::HistoryScope;
+
+    struct StaticScopeResolver(&'static str);
+
+    #[async_trait::async_trait]
+    impl HistoryScopeResolver for StaticScopeResolver {
+        async fn resolve(
+            &self,
+            agent_id: &str,
+            provider_id: &str,
+            _: HistorySelector<'_>,
+        ) -> Result<HistoryScope, Refusal> {
+            Ok(HistoryScope {
+                agent_id: agent_id.to_string(),
+                provider_id: provider_id.to_string(),
+                storage_scope_id: format!("scope-{}", self.0),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn routed_history_scope_resolver_dispatches_by_provider_id() {
+        let router = RoutedHistoryScopeResolver::new([
+            (
+                "codex".to_string(),
+                Arc::new(StaticScopeResolver("codex")) as Arc<dyn HistoryScopeResolver>,
+            ),
+            (
+                "agy".to_string(),
+                Arc::new(StaticScopeResolver("agy")) as Arc<dyn HistoryScopeResolver>,
+            ),
+        ]);
+
+        let codex = router
+            .resolve("agent-1", "codex", HistorySelector::Default)
+            .await
+            .unwrap();
+        assert_eq!(codex.provider_id, "codex");
+        assert_eq!(codex.storage_scope_id, "scope-codex");
+
+        let agy = router
+            .resolve("agent-1", "agy", HistorySelector::Default)
+            .await
+            .unwrap();
+        assert_eq!(agy.provider_id, "agy");
+        assert_eq!(agy.storage_scope_id, "scope-agy");
+
+        let unknown = router
+            .resolve("agent-1", "unknown", HistorySelector::Default)
+            .await
+            .unwrap_err();
+        assert_eq!(unknown, Refusal::NotFound);
     }
 }

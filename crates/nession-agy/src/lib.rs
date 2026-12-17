@@ -19,14 +19,17 @@
 
 pub mod accounts;
 pub mod acp;
+pub mod acp_client;
 pub mod agent;
 pub mod artifacts;
 pub mod binding;
 pub mod compat;
 pub mod conversations;
+pub mod history;
 pub mod process;
 pub mod projection;
 pub mod protocol;
+pub mod provider;
 pub mod security;
 pub mod server;
 pub mod session_context;

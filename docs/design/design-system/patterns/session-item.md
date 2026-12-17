@@ -49,11 +49,9 @@ structure, workload/Agent/recency slots or degraded-state semantics.
 
 Do not force every row to show every metadata fragment. If six rows are all on the same healthy Location, repeating the Agent name six times may add no value.
 
-**Recency is the one fragment a list may take away from every row at once.** When
-the list is grouped by time, the group label states when those rows happened, and
-a row that repeated it would state the same fact twice ([session-list.md](session-list.md)
-§History grouping). The slot is then absent whole — its separator with it, so the
-line reads `{workload} · {agent}` rather than trailing off.
+When a list groups rows by time, the group label supplies recency. Summary
+rows in that group show the workload and Agent together without a trailing
+separator. See [History grouping](session-list.md#history-grouping).
 
 ## Metadata priority
 
@@ -109,7 +107,7 @@ recency value, and none of those can stand in for it.
 | Working | Monochrome arc in the fixed glyph slot; the shape reads without motion, and any spin is reduced-motion safe |
 | Idle | Quiet weak-outline glyph; no text and no colour claim |
 | Unknown | Explicit `?`; absent or unverifiable evidence is never rendered as idle |
-| Needs input | Activity stays `working`; a short `Needs input` line carries the orthogonal attention signal |
+| Needs input | Activity stays `working`. A warning glyph and spoken label carry the attention signal. Summary rows also show a short `Needs input` line. |
 
 - The glyph slot is one fixed size for every state, so the title and row
   geometry do not move when the level changes.
@@ -117,8 +115,10 @@ recency value, and none of those can stand in for it.
   decorative.
 - A glyph is monochrome (warning colour only for needs-input). It is not a
   status dot and never encodes connectivity, lifecycle or attachment.
-- An offline or stale Agent renders `unknown` plus the existing reachability
-  copy. A last reported `working` is not claimed as current.
+- An offline or stale Agent renders `unknown` plus a separate reachability
+  warning. The compact Web row places the warning beside the title and
+  exposes the reason in its description. Summary rows show the reachability
+  copy beneath the metadata.
 - Activity does not open a Capability Peek, add a permanent Capsule spinner,
   or change recency. Sorting/filtering by activity is out of scope until the
   basic list proves useful.
@@ -157,7 +157,10 @@ An Agent being offline does not prove the Session exited. A detached client does
 
 Rows should remain highly scannable. Prefer two concise lines over multiple badges, chips, and icons.
 
-Web can use compact navigation density; App must preserve touch targets without inflating every metadata element.
+The Web sidebar uses a compact title row with an activity glyph and a selected
+surface. Supporting metadata remains available in the row's tooltip and
+accessible summary. Narrow Web and App keep the row controls at the touch
+target size.
 
 The App's floor belongs to the row's **controls**, not to the row's box. The row measures taller than its primary control — the `…` trigger beside it is what sets the App row's height — so a row measuring 374×60 is compatible with a 36px control inside it, and did contain one (#1066). The primary select control and every action control take the experience's control band (`control.sm`: 44px on App, where it equals `control.md`; 28px on Web, where the control is already taller and a pointer needs no floor). `expectTouchTargetsWithin` is the assertion that enumerates them; the pattern's own `touchTargetToken` covers the row box and cannot.
 

@@ -24,8 +24,7 @@ acceptance:
     when: pr
     method: agent
   SC-02:
-    when: merged
-    branch: staging
+    when: pr
     method: case
 ```
 
@@ -34,7 +33,7 @@ acceptance:
 | Criterion | Result | Evidence |
 |---|---|---|
 | SC-01 | Pending | Awaiting exact PR SHA static/security evidence |
-| SC-02 | Pending | Awaiting merged staging SHA source-aligned Case |
+| SC-02 | Pending | Awaiting exact PR SHA source-aligned Case |
 ````
 
 ## Optional read-only Acceptance Sources (#3068)
@@ -79,31 +78,32 @@ source-authenticated Store/Case consumers rather than generic staging.
 | Field | Values | Interpretation |
 |---|---|---|
 | `when` | `pr`, `merged`, `deployed` | PR head SHA, merged SHA, or authenticated deployment revision |
-| `branch` | `staging`, `main` | Required only when `when: merged` |
-| `environment` | e.g. `production` | Required only when `when: deployed`; main SHA alone is insufficient |
-| `method` | `agent`, `case` | Read-only source/CI analysis vs executable full-stack source Case |
+| `branch` | `staging`, `main` | Required for merged proof. Use `main` for new plans. `staging` is historical compatibility. |
+| `environment` | e.g. `staging` | Required only when `when: deployed`; main SHA alone is insufficient |
+| `method` | `agent`, `case` | Read-only source/CI analysis vs executed source-aligned Case |
 | `Result` | `Pending`, `Pass`, `Fail`, `N/A` | Evaluated outcome, not GitHub workflow success/failure |
 
-Current runner timing is **derived**, never copied into the new Report: `pr → pr`, `merged/staging → staging`, `merged/main → post-merge`, `deployed/environment → post-merge` **for compatibility bookkeeping only**. Historical four-column Reports and immutable receipts using the old `pre-merge` value are read through the legacy adapter but never emitted under new PR executions. Newly authored PR criteria use `method: agent`; PR Case Smoke is supporting CI evidence, not a formal Case verdict. A deployed SC is not executed on a plain main push. Real rollout must be bound to an independently verified environment/revision/digest before proving it.
+The runner stage derives from the Plan: `pr → pr`, `merged/main → post-merge`,
+and `deployed/environment → post-merge` for Report compatibility. Historical
+`merged/staging → staging` and `pre-merge → pr` retain their original provenance.
+A PR SC can use either method. Case Smoke and trusted Case Ingest project
+eligible PR Case results. An original PR-head proof may finish after merge
+using authenticated evidence for that original head, subject to the current
+SC contract. Later main evidence requires its own declared boundary.
 
+## Integration, closure and release
 
-## Issue lifecycle states
-
-The canonical lifecycle ordering is executable in `scripts/acceptance-lifecycle.mjs` (Gate `acceptance-lifecycle-selftest`). It never skips a state:
-
-1. **Development Complete** — staging-specific evidence passed in one eligible Staging lane at the exact tested revision. This is a release-pipeline milestone, **not** automatic Issue completion: any Issue SC scheduled for a later boundary remains mandatory.
-2. **Main Promoted** — a batch promotion merge explicitly includes the accepted source SHA. A Main merge without the Staging proof is not Main Promoted.
-3. **Regression Qualified** — Full Regression passed for the exact promoted Main merge SHA. A green run for any other SHA never qualifies a newer Main.
-4. **Released** — the release admitted the same SHA with the required approvals.
-
-A failure in a later release stage does not retroactively erase a previously accepted SC. Independent Full Regression and Release approvals belong to their own gates, rather than being silently added to every Issue.
-
-Executable consequence: `scripts/requirement-acceptance.mjs` requires every declared SC to be checked and have an evidenced `Pass` or justified `N/A` at **Issue closure**, including `merged/main` and `deployed` SCs. The `when` selector schedules proof; it never exempts a criterion. A PR may merge with an explicitly deferred merged-SHA/deployment SC, but the Issue remains Open and its merge/deployment trigger must advance that acceptance. `scripts/acceptance-lifecycle.mjs` orders independent release milestones; only `scripts/issue-lifecycle-reconcile.mjs` and the canonical SC validator authorize Issue closure. A tooling-only release may use independently authenticated `Not Required` without pretending runtime verification ran.
+Protected integration is governed by [nession-cicd](../../.claude/skills/nession-cicd/SKILL.md).
+The `when` selector describes proof context. Issue closure requires all
+declared SCs and E2E obligations and trusted merged implementation/Quality
+provenance. The deterministic validator and lifecycle reconciler own the
+closure decision. [Historical release milestones](../engineering/staging-convergence-history.md)
+have separate consumers and evidence.
 
 ### Event-driven Issue close and explicit recovery
 
 Once **all declared SCs** have accepted evidence and checked projection, an associated implementation PR
-has merged to `staging` or `main`, and no explicit blocker/manual-reopen hold
+has merged to `main` (or a historically eligible `staging` target), and no explicit blocker/manual-reopen hold
 remains, `scripts/issue-lifecycle-reconcile.mjs` may close the Issue. This
 reconciliation is invoked from trusted Agent Acceptance and Case Ingest
 projection paths as well as PR merge events; it is not a new SC evaluator.
@@ -129,45 +129,30 @@ associated merge. A human-reopened Issue is not silently re-closed by stale
 automatic events; an authorized `/accept` is an explicit re-evaluation request.
 ## Minimize proof latency without weakening trust
 
-**Pick the earliest safe proof boundary per SC; runtime topology is not a
-requirement.** In particular, a Developer Worker that currently runs only
-on `main` does **not** imply that functional correctness requires
-`when: merged, branch: main`.
+Select the minimum genuine proof for each observable SC. The assertion
+determines the necessary system boundary, evidence and approved access.
 
-| Kind of invariant | Preferred boundary | What counts as proof |
+| Proof context | Choose it when | Evidence |
 | --- | --- | --- |
-| Model/Registry binding, malformed configuration rejection, CLI/version/Harness mismatch | PR head | deterministic negative and regression cases pinned to that head |
-| Real isolated Qwen Developer edit, checkpoint persistence and replay, multiple Jobs/Runs, tamper tests | staging merge | authenticated staging Runner with provider credentials scoped to staging, exact SHA/Run/Attempt, ciphertext and Store CAS observations |
-| The final trusted main Dispatcher/Outbox receipt and downstream integration | main merge | narrow real main Run, signed Store receipt and Publisher→Reviewer handoff; no generic full-suite rerun |
-| Live production behavior | deployed artifact/revision | actual authenticated release and remote observation; **not** a main push |
+| `when: pr` | The behavior can be observed on the exact PR head | Authenticated source/CI findings for Agent, or a source-aligned executed Case |
+| `when: merged, branch: main` | The exact integration SHA, trusted main identity, or an authorized merged-source executor is needed | The specific merged SHA and authenticated run or Case receipt |
+| `when: deployed, environment: <lane>` | The assertion depends on the actual deployed service or environment | Registered lane, authenticated source/GitOps/image/workload identity, and an executed assertion against that target |
 
-Only select `method: agent` for read-only inspection of concrete existing
-code, CI and authenticated receipts. A generated summary is not a substitute
-for an executed runtime assertion: use `method: case` and its required
-source-aligned Case for a real behavioral verifier.
+Choose `agent` for read-only assessment of source and independently
+authenticated evidence, and `case` when the criterion requires an executable
+source-aligned verifier. A fixture can prove the behavior it exercises. A real
+full-stack CI run can prove integrated behavior in its isolated runtime.
+Deployed behavior requires an authenticated deployment and an assertion in
+that environment. Shared staging is an environment under single-trunk
+integration. Production or shared service credentials stay with their trusted
+owner. Missing approved capability keeps the criterion Pending with the
+specific prerequisite.
 
-### When staging integration infrastructure is missing
-
-A staging proof must not borrow the privileged `main` Worker to sidestep the
-stage contract. Establish a trusted main-owned, isolated staging executor,
-with limited staging Environment credentials, distinct State/Store namespace,
-no untrusted PR code with secrets, an immutable input SHA and authenticated
-Run/Artifact/CAS receipts; the existing trusted ingest/projector remains
-the sole result writer. Until verified, keep the staging SC `Pending` and
-make this missing lane an explicit prerequisite. Never convert that
-`Pending` to `N/A`, model opinion, or an unrelated passing `main` canary.
-
-For exceptional `merged/main` SCs the Issue's Requirements prose must
-identify the **main-only invariant**, why PR or staging cannot prove it,
-the exact minimal expected evidence and how missing or negative evidence
-blocks completion. `when: merged` is not a requirement for Full E2E, and
-it does not imply successful production deployment.
-
-A proof plan migration must preserve each meaningful SC ID, the original
-Run/Attempt/SHA evidence and failures, and record why prior evidence is
-not yet interchangeable. Changing the plan modifies the SC contract
-digest; historical evidence stays historical and must not be silently
-retargeted to a different branch/stage.
+For merged and deployed proofs, record the needed boundary, why earlier
+evidence is insufficient and the expected observation. Preserve SC IDs,
+original Run/Attempt/SHA evidence and failures when amending a plan. A
+changed plan changes the contract digest. Existing evidence retains its
+original target.
 
 ## Risk-based verification tiers and Full E2E
 

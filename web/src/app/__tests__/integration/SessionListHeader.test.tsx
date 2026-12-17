@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { SessionListHeader } from '@/app/patterns/SessionListHeader';
 
 const baseProps = {
+  searchOpen: true,
+  viewActions: null,
   searchQuery: '',
   setSearchQuery: vi.fn(),
   filters: [{ label: 'Agent status', value: '', options: [{ value: '', label: 'All statuses' }, { value: 'offline', label: 'Offline' }], onChange: vi.fn() }],

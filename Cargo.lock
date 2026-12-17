@@ -2448,6 +2448,7 @@ dependencies = [
  "base64 0.21.7",
  "chrono",
  "libc",
+ "nession-coding-agent",
  "nession-common",
  "nession-mcp",
  "nession-protocol",

@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 // E2E Issue gate: Issue-declared tests must all have evidence on the exact PR SHA.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { parseIssueE2E } from './issue-e2e-contract.mjs';
+import { parseE2EEvidence, parseIssueE2E } from './issue-e2e-contract.mjs';
 
 const SHA=/^[a-f0-9]{40}$/;
 export function verifyIssueE2EGate(issue,targetSha) {
@@ -23,6 +23,28 @@ export function verifyIssueE2EGate(issue,targetSha) {
   return {ok:failures.length===0,required:decl.selectedIds.length,failures,
     reason:decl.selectedIds.length?'selected':'explicit-none'};
 }
+// Selected tests are one Issue-wide projection of the exact source Run.
+export function selectIssueClosureE2E(body) {
+  const declaration = parseIssueE2E(body);
+  if (!declaration) return {kind: 'not-required'};
+  if (declaration.errors.length)
+    return {kind: 'pending', reason: 'invalid E2E declaration: ' + declaration.errors.join('; ')};
+  if (!declaration.selectedIds.length) return {kind: 'not-required'};
+
+  const receipts = [];
+  for (const id of declaration.selectedIds) {
+    const row = declaration.rows.get(id);
+    if (row.result !== 'Pass') return {kind: 'pending', reason: id + ' E2E result is ' + row.result};
+    receipts.push(parseE2EEvidence(row, declaration.digest));
+  }
+  const source = receipts[0];
+  if (receipts.some(receipt =>
+      receipt.run !== source.run || receipt.attempt !== source.attempt ||
+      receipt.sha !== source.sha || receipt.plan !== source.plan))
+    return {kind: 'pending', reason: 'selected E2E rows do not share one source Run and Plan'};
+  return {kind: 'candidate', declaration, source};
+}
+
 // The E2E contract remains independently verified; PR SC acceptance does not
 // subscribe to E2E completion or make Issue E2E an Agent execution prerequisite.
 export function assertPrAcceptanceIndependentOfE2E(workflow) {
@@ -44,6 +66,9 @@ function selfTest(){
   const decl=parseIssueE2E(body0);
   const pass=body0.replace('| Pending | - |','| Pass | run 1/1, SHA '+sha+', contract '+decl.digest+', plan '+'b'.repeat(64)+', tests 1/1 (https://github.com/BestNathan/nession/actions/runs/1) |');
   assert.equal(verifyIssueE2EGate({body:pass},sha).ok,true);
+  assert.equal(selectIssueClosureE2E(body0).kind, 'pending');
+  assert.equal(selectIssueClosureE2E(pass).kind, 'candidate');
+  assert.equal(selectIssueClosureE2E('legacy Issue').kind, 'not-required');
   assert.equal(verifyIssueE2EGate({body:body0},sha).ok,false);
   assert.equal(verifyIssueE2EGate({body:pass},'b'.repeat(40)).ok,false);
   assert.throws(()=>verifyIssueE2EGate({body:pass.replace('contract '+decl.digest, 'contract '+'0'.repeat(64))},sha),/invalid E2E declaration/);
