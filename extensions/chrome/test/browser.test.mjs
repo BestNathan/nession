@@ -12,7 +12,8 @@ import { promisify } from "node:util";
 import { chromium } from "playwright";
 
 const exec = promisify(execFile);
-const { release } = JSON.parse(await readFile(new URL("../identities.json", import.meta.url)));
+const identityFile = new URL("../../../crates/nession-chrome-bridge/assets/identities.json", import.meta.url);
+const { release } = JSON.parse(await readFile(identityFile, "utf8"));
 const quiet = { timeout: 12_000 };
 
 async function until(assertion) {

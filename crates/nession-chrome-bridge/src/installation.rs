@@ -56,8 +56,7 @@ fn invalid() -> io::Error {
 
 pub fn identity(development: bool) -> io::Result<Identity> {
     let channels: Channels =
-        serde_json::from_str(include_str!("../../../extensions/chrome/identities.json"))
-            .map_err(|_| invalid())?;
+        serde_json::from_str(include_str!("../assets/identities.json")).map_err(|_| invalid())?;
     Ok(if development {
         channels.development
     } else {
