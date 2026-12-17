@@ -481,6 +481,7 @@ test('authorized Staging catalog read sends a fixed stateless request and return
     assert.equal(options.method, 'POST');
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.authorization, 'Bearer ' + bearer);
+    assert.equal(options.headers.accept, 'application/json, text/event-stream');
     assert.equal(JSON.parse(options.body).method, 'tools/list');
     return Response.json({jsonrpc: '2.0', id: 2, result: {
       tools: [{name: 'nession_server_list_agents', description: 'do not retain'}],
@@ -489,6 +490,13 @@ test('authorized Staging catalog read sends a fixed stateless request and return
   assert.deepEqual(await probeAuthenticatedStagingCatalog(route, bearer, request), {
     authenticated_tools_list: 200, expected_read_tool_present: true, client_credentials_used: true,
   });
+  const eventStream = async () => new Response(
+    'data: {"jsonrpc":"2.0","id":1,"result":{}}\n\n' +
+    'data: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"nession_server_list_agents"}]}}\n\n',
+    {headers: {'content-type': 'text/event-stream'}});
+  assert.equal((await probeAuthenticatedStagingCatalog(route, bearer, eventStream)).authenticated_tools_list, 200);
+  await assert.rejects(probeAuthenticatedStagingCatalog(route, bearer, async () =>
+    new Response('must not reach logs', {status: 406})), /^Error: authenticated MCP catalog returned HTTP 406$/);
   const never = () => assert.fail('unexpected request');
   await assert.rejects(probeAuthenticatedStagingCatalog({...route, origin: 'https://example.test'}, bearer, never),
     /not approved Staging MCP/);

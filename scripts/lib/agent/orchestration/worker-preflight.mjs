@@ -12,6 +12,7 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {readIssueWorkflowState,issueStatePath} from './state-store.mjs';
 import {validateDevelopmentState} from './outbox.mjs';
+import {validateLifecycleState} from '../workflow/contract.mjs';
 import {resolveIdentity} from '../harness/contract.mjs';
 import {verifyCommittedCheckpoint} from '../store/remote.mjs';
 
@@ -98,15 +99,30 @@ function historicalPrepared(root,issue,actionId,ticketDigest,headVersion){
     let history;
     try{history=JSON.parse(fs.readFileSync(file,'utf8'));}
     catch{deny('corrupt immutable Dispatch history');}
-    validateDevelopmentState(history);
+    if(history?.schema_version===2)validateLifecycleState(history);
+    else validateDevelopmentState(history);
     const event=history.outbox.find(x=>x.id===actionId);
     if(event?.status==='dispatching'){
       if(event.receipt?.ticket_sha256!==ticketDigest||
           event.receipt?.status!=='prepared')deny('conflicting historic Ticket digest');
-      return event;
+      return {event,schema_version:history.schema_version};
     }
   }
   deny('no immutable committed write-ahead Dispatch history');
+}
+function actionMeta(action,schemaVersion){
+  if(schemaVersion===2){
+    return {
+      role:action.role,task:action.action,agent_id:action.agent_id,sha:action.sha,
+      run_verified:action.run?.verified===true,run_id:action.run?.id??null,
+    };
+  }
+  return {
+    role:action.task?.role,task:action.task?.task,agent_id:action.task?.agent_id,
+    sha:action.task?.sha,
+    run_verified:action.receipt?.status==='verified'&&action.receipt?.dispatch_id===action.id,
+    run_id:action.receipt?.source_run_id??null,
+  };
 }
 export function authorizeWorkerFromStore({remote,registry,role,runId,input}) {
   if(!ACTIONS[role]||!positive(runId))deny('unsupported Worker role/Run');
@@ -117,14 +133,14 @@ export function authorizeWorkerFromStore({remote,registry,role,runId,input}) {
     const record=readIssueWorkflowState(dir,issue);
     if(!record.state)deny('Issue has no persisted Controller state');
     const state=record.state;
+    const isV2=state.schema_version===2;
     const action=state.outbox.find(x=>x.id===input.action_id);
+    const meta=action?actionMeta(action,state.schema_version):null;
     if(!action||action.status!=='dispatched'||
-        action.receipt?.status!=='verified'||
-        action.receipt.source_run_id!==runId||
-        action.receipt.dispatch_id!==input.action_id||
-        action.task.type!=='dispatch'||action.task.role!==role||
-        action.task.task!==input.task||action.task.agent_id!==input.agent_id||
-        action.task.sha!==input.input_sha||
+        !meta.run_verified||meta.run_id!==runId||
+        (!isV2&&action.task.type!=='dispatch')||
+        meta.role!==role||meta.task!==input.task||
+        meta.agent_id!==input.agent_id||meta.sha!==input.input_sha||
         state.assignments[role]!==input.agent_id||
         ticket.state_version>=record.version)
       deny('no exact authenticated run-bound Store dispatch receipt');
@@ -132,30 +148,49 @@ export function authorizeWorkerFromStore({remote,registry,role,runId,input}) {
     if(!registered||registered.role!==role)deny('unregistered Worker identity');
     const identity=resolveIdentity(registry,input.agent_id,input.task,
       registered.environment);
-    const prior=historicalPrepared(dir,issue,action.id,
+    const priorEntry=historicalPrepared(dir,issue,action.id,
       sha256(input.dispatch_ticket),record.version);
-    if(prior.task.role!==action.task.role||
-       prior.task.agent_id!==action.task.agent_id||
-       prior.task.task!==action.task.task||
-       prior.task.sha!==action.task.sha)
+    const priorMeta=actionMeta(priorEntry.event,priorEntry.schema_version);
+    if(priorMeta.role!==meta.role||
+       priorMeta.agent_id!==meta.agent_id||
+       priorMeta.task!==meta.task||
+       priorMeta.sha!==meta.sha)
       deny('immutable prepared and acknowledged Worker identities diverge');
-    const c=action.task.continuation;
-    const repair=action.task.repair_checkpoint;
-    if(c&&repair)deny('ambiguous native checkpoint origin');
-    if(input.task==='repair'&&!repair)
-      deny('Repair needs a committed cross-phase native checkpoint');
-    const origin=repair??c;
-    if(origin){
-      if(ticket.schema_version!==(repair?3:2)||
-          canon(origin)!==canon(ticket.resume_from)||
-          canon(origin)!==canon(repair?prior.task.repair_checkpoint:
-            prior.task.continuation))
-        deny('signed native checkpoint differs from immutable prepared state');
-      verifyCommittedCheckpoint({remote,
-        identity:{role,agent_id:input.agent_id,issue},
-        commit_sha:origin.checkpoint_commit_sha,version:origin.checkpoint_version,
-        ciphertext_sha256:origin.ciphertext_sha256});
-    }else if(ticket.schema_version!==1)deny('unexpected resume for initial Worker');
+    let origin=null;
+    if(isV2){
+      if(input.task==='repair'){
+        const cp=state.thread?.checkpoint;
+        if(!cp||ticket.schema_version!==3||
+            ticket.resume_from?.checkpoint_version!==cp.version||
+            ticket.resume_from?.checkpoint_commit_sha!==cp.commit_sha||
+            ticket.resume_from?.ciphertext_sha256!==cp.ciphertext_sha256||
+            ticket.resume_from?.source_sha!==state.thread.base_sha)
+          deny('Repair needs a committed cross-phase native checkpoint');
+        origin=ticket.resume_from;
+        verifyCommittedCheckpoint({remote,
+          identity:{role,agent_id:input.agent_id,issue},
+          commit_sha:origin.checkpoint_commit_sha,version:origin.checkpoint_version,
+          ciphertext_sha256:origin.ciphertext_sha256});
+      }else if(ticket.schema_version!==1)deny('unexpected resume for initial Worker');
+    }else{
+      const c=action.task.continuation;
+      const repair=action.task.repair_checkpoint;
+      if(c&&repair)deny('ambiguous native checkpoint origin');
+      if(input.task==='repair'&&!repair)
+        deny('Repair needs a committed cross-phase native checkpoint');
+      origin=repair??c;
+      if(origin){
+        if(ticket.schema_version!==(repair?3:2)||
+            canon(origin)!==canon(ticket.resume_from)||
+            canon(origin)!==canon(repair?priorEntry.event.task.repair_checkpoint:
+              priorEntry.event.task.continuation))
+          deny('signed native checkpoint differs from immutable prepared state');
+        verifyCommittedCheckpoint({remote,
+          identity:{role,agent_id:input.agent_id,issue},
+          commit_sha:origin.checkpoint_commit_sha,version:origin.checkpoint_version,
+          ciphertext_sha256:origin.ciphertext_sha256});
+      }else if(ticket.schema_version!==1)deny('unexpected resume for initial Worker');
+    }
     return Object.freeze({authorized:true,issue,role,agent_id:input.agent_id,
       provider:registered.provider,environment:registered.environment,
       action_id:action.id,run_id:runId,input_sha:input.input_sha,
