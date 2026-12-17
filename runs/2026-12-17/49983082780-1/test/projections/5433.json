@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5433,
+  "run_id": 49983082780,
+  "run_attempt": 1,
+  "target_sha": "3ba507758dcfd7cddcf787cf8c97660bb5f262a7",
+  "plan_digest": "cce1cad669d8bddf09a5cfd36cdf3f1971a6ac64604975d4da6e23947325bd92",
+  "artifact_digest": "sha256:0fbe5f8fb08265dc0b5a829ddebc397b06abc86b7031d62881d7ea57beb02a3c",
+  "ingest_run_id": 49984019131,
+  "ingest_attempt": 1,
+  "declaration_digest": "5ef7af9de04a481fa9962a345c04778f98e39ed4ca9e60adf55b0dfb50d65c4a",
+  "before_body_sha256": "7105dfb6a4e2a0547ed122a8410cc2dbccedfc4fca36c865307eff17acfbf656",
+  "body_sha256": "4113e394062a604f27245116f05d4650ddd5c8fb82ce9e5d1ae4152b1ce3153e",
+  "readback_body": "## Description\n\nOn the unauthenticated Web connection screen, Enter in a connection field does not start a connection. The Connect button starts the same attempt with the supplied values.\n\n## Reproduction\n\n1. Open the Web application in a fresh browser context and enter a Server URL and Auth Token.\n2. Keep focus in the Auth Token field and press Enter.\n3. Observe that no connection starts. Click Connect to start the attempt.\n\nReproduced in Chromium with a local intercepted WebSocket at source code identical to current main for the login and connection components. Enter produced zero connection attempts. Clicking Connect produced one.\n\n## Root Cause\n\nThe fields and Connect button are rendered in a layout container without a form. Only the button's click handler calls the existing connect callback.\n\n## Impact\n\nKeyboard users need to leave the field and activate Connect separately.\n\n## Fix Direction\n\nUse native form submission with the existing connect callback and Remember me preference. Keep Disconnect a separate action and retain the busy guard.\n\n## Location\n\n`web/src/app/LoginPage.tsx`\n\n## Success Criteria\n\n- [ ] SC-01 When disconnected, pressing Enter in either connection field starts the same connection flow as Connect and reaches the Web shell with valid details.\n\n### Interactive prototype\n\n- Decision: Not needed\n- Reason: This restores standard form submission on existing controls with the current layout and copy.\n\n### Knowledge Impact\n\n- Decision: None\n- Related knowledge: Web entry and Session continuity\n- Reason: The repair restores a standard submission path without changing authentication or persistence semantics.\n- Owner and timing: Web, reviewed with the fix\n- Evidence: LoginPage and the isolated browser acceptance Case.\n\nSC-01 uses SCN-02. A PR-stage Chromium Case fills valid details in a fresh context, presses Enter in each field, and observes the same shell reached by the existing connection flow.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: case\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | - |\n\n## E2E Verification\n\n### New\n\n- none: SC-01 owns the new keyboard submission scenario\n\n### Regression\n\n- login\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| login | Regression | Pass | run 49983082780/1, SHA 3ba507758dcfd7cddcf787cf8c97660bb5f262a7, contract 5ef7af9de04a481fa9962a345c04778f98e39ed4ca9e60adf55b0dfb50d65c4a, plan cce1cad669d8bddf09a5cfd36cdf3f1971a6ac64604975d4da6e23947325bd92, tests 1/1 (https://github.com/BestNathan/nession/actions/runs/49983082780) |\n",
+  "patch_updated_at": "2026-12-17T05:29:42Z",
+  "readback_updated_at": "2026-12-17T05:29:42Z",
+  "rows": [
+    {
+      "id": "login",
+      "result": "Pass",
+      "evidence": "run 49983082780/1, SHA 3ba507758dcfd7cddcf787cf8c97660bb5f262a7, contract 5ef7af9de04a481fa9962a345c04778f98e39ed4ca9e60adf55b0dfb50d65c4a, plan cce1cad669d8bddf09a5cfd36cdf3f1971a6ac64604975d4da6e23947325bd92, tests 1/1 (https://github.com/BestNathan/nession/actions/runs/49983082780)"
+    }
+  ]
+}
