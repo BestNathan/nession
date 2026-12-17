@@ -124,10 +124,13 @@ export async function prepareQwenReviewAdmission({
       typeof storeRoot!=='string'||!storeRoot)
     fail('invalid Qwen Reviewer source request');
   const {state}=readIssueWorkflowState(storeRoot,issue);
-  if(!state||state.issue!==issue||state.phase!=='review')
+  const isV2=state?.schema_version===2;
+  const targetSha=isV2?state?.thread?.head_sha:state?.target_sha;
+  const validPhase=isV2?state?.phase==='reviewing':state?.phase==='review';
+  if(!state||state.issue!==issue||!validPhase)
     fail('no committed Qwen Reviewer phase');
   const publisher=state.transitions.filter(t=>t.kind==='publisher'&&
-    t.outcome==='published'&&t.target_sha===state.target_sha);
+    t.outcome==='published'&&t.target_sha===targetSha);
   if(publisher.length!==1)fail('missing unique Publisher transition');
   const committed=qwenCommittedReviewIntent({storeRoot,issue,
     publisherRunId:publisher[0].run_id});
