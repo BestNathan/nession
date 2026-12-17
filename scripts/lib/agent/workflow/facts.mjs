@@ -20,6 +20,7 @@ import {
 } from '../orchestration/result-artifact.mjs';
 import { readWorkerZipMember } from '../orchestration/worker-zip.mjs';
 import { validateQwenPublisherIntent } from '../publisher/store-intent.mjs';
+import { validateQwenRepairPublisherIntent } from '../publisher/qwen-repair-intent.mjs';
 
 const SHA40 = /^[a-f0-9]{40}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -715,16 +716,24 @@ export function createProductionObserverPorts({
             SHA40.test(receipt.head_sha ?? '') && receipt.pr != null) {
           return receipt;
         }
-        if (receipt?.kind !== 'trusted_qwen_publisher_write_ahead_intent') continue;
-        let intent;
-        try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+        let intent = null;
+        let branch = null;
+        if (receipt?.kind === 'trusted_qwen_publisher_write_ahead_intent') {
+          try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch;
+        } else if (receipt?.kind === 'trusted_qwen_repair_publisher_write_ahead') {
+          try { intent = validateQwenRepairPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch.replace(/^refs\/heads\//, '');
+        } else {
+          continue;
+        }
         if (intent.issue !== issue || intent.publisher_run_id !== runId) continue;
         const pulls = await fetchGitHub(
           'pulls?state=all&per_page=10&head=' +
-          encodeURIComponent('BestNathan:' + intent.branch));
+          encodeURIComponent('BestNathan:' + branch));
         if (!Array.isArray(pulls) || pulls.length !== 1) return null;
         const pull = pulls[0];
-        if (pull?.head?.ref !== intent.branch || !SHA40.test(pull?.head?.sha ?? '') ||
+        if (pull?.head?.ref !== branch || !SHA40.test(pull?.head?.sha ?? '') ||
             !SHA40.test(pull?.base?.sha ?? '') || !positive(pull?.number) ||
             pull?.base?.repo?.full_name !== repository ||
             pull?.head?.repo?.full_name !== repository) return null;
@@ -786,7 +795,7 @@ export function createProductionObserverPorts({
       const checkpointFile = safeJoin(storeRoot, headRecord.checkpoint_path);
       const checkpointStat = fs.lstatSync(checkpointFile);
       if (!checkpointStat.isFile() || checkpointStat.isSymbolicLink() ||
-          checkpointStat.size > 256 * 1024) return null;
+          checkpointStat.size > 16 * 1024 * 1024) return null;
       const checkpoint = JSON.parse(fs.readFileSync(checkpointFile, 'utf8'));
       if (checkpoint?.version !== headRecord.version ||
           checkpoint?.ciphertext_sha256 !== headRecord.ciphertext_sha256 ||
@@ -798,7 +807,7 @@ export function createProductionObserverPorts({
       let commit;
       try {
         commit = execFileSync('git', ['-C', storeRoot, 'log', '-1',
-          '--format=%H', 'HEAD', '--', relativeHead], {
+          '--format=%H', 'HEAD', '--', headRecord.checkpoint_path], {
           encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
           env: { ...process.env, GIT_TERMINAL_PROMPT: '0',
             GIT_NO_REPLACE_OBJECTS: '1' },
