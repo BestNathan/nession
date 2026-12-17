@@ -135,18 +135,13 @@ jobs:
           gh run download "$SOURCE_RUN_ID" -R "$GITHUB_REPOSITORY" -D incoming
           shopt -s nullglob
           artifacts=(incoming/nession-deployment-attestation-*)
-          [[ "${#artifacts[@]}" -ge 1 ]] || {
-            echo "::error::no deployment attestation artifact on the source run"; exit 1; }
+          node trusted/scripts/deployment-attestation-ingest.mjs verify-artifacts incoming "$SOURCE_EVENT_PATH"
           for artifact in "${artifacts[@]}"; do
             [[ -d "$artifact" ]] || { echo "::error::unexpected artifact path $artifact"; exit 1; }
             receipts=("$artifact"/*.json)
             [[ "${#receipts[@]}" -eq 1 ]] || {
               echo "::error::expected exactly one receipt in $artifact, found ${#receipts[@]}"; exit 1; }
           done
-          unexpected=$(find incoming -mindepth 1 -maxdepth 1 -type d \
-            ! -name 'nession-deployment-attestation-*' -print)
-          [[ -z "$unexpected" ]] || {
-            echo "::error::unexpected source artifact directories: $unexpected"; exit 1; }
 
       - name: Validate and prepare immutable records
         id: records
