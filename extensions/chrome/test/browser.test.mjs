@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -28,6 +28,10 @@ async function until(assertion) {
 }
 
 test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 100_000 }, async (t) => {
+  const executablePath = process.env.NESSION_CHROME_FIXTURE_EXECUTABLE;
+  if (executablePath !== undefined) {
+    assert.ok(isAbsolute(executablePath), "Chrome fixture executable must be an absolute path");
+  }
   const root = await mkdtemp(join(await realpath(tmpdir()), "nx-"));
   const cli = resolve(process.env.NESSION_CHROME_TEST_CLI ?? "../../target/debug/nession");
   const agent = resolve(process.env.NESSION_CHROME_TEST_AGENT ?? "../../target/debug/nession-agent");
@@ -136,7 +140,7 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
     const registration = JSON.parse(await readFile(join(data, "NativeMessagingHosts", release.host + ".json")));
     assert.deepEqual(registration.allowed_origins, [`chrome-extension://${release.id}/`]);
     const context = await chromium.launchPersistentContext(data, {
-      channel: "chromium", headless: true, chromiumSandbox: true,
+      channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
       args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     });
     contexts.push(context);
