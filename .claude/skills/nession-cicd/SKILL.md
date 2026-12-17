@@ -11,6 +11,8 @@ For **cross-workflow taxonomy, `Agent /` vs `Acceptance /` naming, Metrics/Task 
 
 For version-pinned **Toolchain** filesystem recipes and their native EROFS-backed OCI publishing to GHCR, load [nession-toolchain-release](../nession-toolchain-release/SKILL.md); the generic [Release / Toolchains Workflow](../../../.github/workflows/release-toolchains.yml) delegates payload preparation to [scripts/toolchains](../../../scripts/toolchains/README.md). The normal Docker/GitOps release path below is a separate pipeline.
 
+For **scheduled GitHub Actions** (adding, changing, pausing, removing, or debugging periodic triggers), load [nession-scheduler](../nession-scheduler/SKILL.md). Keep **`main` workflow PRs** (receiving contracts, authorization, admission, idempotency, zero native `schedule:`) strictly separated from **`scheduler`-only isolated worktrees** (one YAML per schedule, independent protected `Automation / Scheduler Reconcile` in `scheduler-aws`; never merge/rebase `scheduler` from `main`).
+
 Read `.github/AGENTS.md` before editing workflows and `nession-gates` when changing Gate routing. If a workflow invokes an AI/Agent runtime, also load `nession-agent-workflow-metrics`; canonical execution telemetry is mandatory for Agent workflows.
 
 ## 1. First classify the problem
