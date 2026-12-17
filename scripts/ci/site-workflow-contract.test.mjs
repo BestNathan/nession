@@ -60,13 +60,14 @@ test('every job is trusted main-only', () => {
   }
 });
 
-test('triggers are main contract changes, hourly read-only plan and manual dispatch only', () => {
+test('triggers are main contract changes and manual/scheduled workflow_dispatch only', () => {
   assert.ok(/push:\s*\n\s*branches: \[main\]\s*\n\s*paths:/.test(text));
-  assert.ok(text.includes("cron: '17 * * * *'"));
+  assert.ok(text.includes('  workflow_dispatch:'));
+  assert.equal(text.includes('  schedule:'), false);
   assert.equal(text.includes('workflow_run:'), false);
   assert.equal(text.includes('pull_request_target:'), false);
   assert.equal(text.includes('pull_request:'), false);
-  const pushBlock = text.slice(text.indexOf('  push:'), text.indexOf('  schedule:'));
+  const pushBlock = text.slice(text.indexOf('  push:'), text.indexOf('permissions:'));
   assert.ok(pushBlock.includes('scripts/ci/site-registry/**'));
   assert.equal(/branches:\s*\[main\]/.test(pushBlock), true);
 });

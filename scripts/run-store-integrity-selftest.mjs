@@ -33,7 +33,7 @@ function commit(root,msg){
 const repoMetricsYml=fs.readFileSync('.github/workflows/metrics-repository.yml','utf8');
 assert.equal(verifyRepositoryMetricsTrustedSource(repoMetricsYml),true);
 assert.throws(()=>verifyRepositoryMetricsTrustedSource(
-  repoMetricsYml.replace(/^  schedule:/m,'  workflow_dispatch:\n  schedule:')
+  repoMetricsYml.replace(/^  repository_dispatch:/m,'  workflow_dispatch:\n  repository_dispatch:')
 ),/attested-only/);
 assert.throws(()=>verifyRepositoryMetricsTrustedSource(
   repoMetricsYml.replace('  contents: read','  contents: write')
@@ -54,8 +54,8 @@ assert.throws(()=>verifyRepositoryMetricsTrustedSource(
 // not have caught: an added trigger it never looked for, an added job, and a
 // widened permission scope.
 for(const [label,mutation] of [
-  ['push trigger',yml=>yml.replace(/^  schedule:/m,'  push:\n  schedule:')],
-  ['pull_request_target trigger',yml=>yml.replace(/^  schedule:/m,'  pull_request_target:\n  schedule:')],
+  ['push trigger',yml=>yml.replace(/^  repository_dispatch:/m,'  push:\n  repository_dispatch:')],
+  ['pull_request_target trigger',yml=>yml.replace(/^  repository_dispatch:/m,'  pull_request_target:\n  repository_dispatch:')],
   ['extra job',yml=>yml.replace(/^  publish:\s*$/m,'  quiet-writer:\n    runs-on: ubuntu-latest\n  publish:')],
   ['write permission on the collector',yml=>yml.replace(
     /^(  collect:[\s\S]*?)\n    steps:/m,'$1\n    permissions:\n      contents: write\n    steps:')],
