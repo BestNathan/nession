@@ -1,7 +1,7 @@
 version: 1
 name: metrics-repository-analytics
 description: Collect and publish daily repository analytics on main
-enabled: false
+enabled: true
 schedule:
   cron: "31 */4 * * *"
   timezone: UTC
