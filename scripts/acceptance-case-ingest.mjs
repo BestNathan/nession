@@ -13,7 +13,7 @@ import { extractSection, isAcceptanceIssue, parseAcceptanceReport, parsePreMerge
 import { artifactEvidence, validateArtifactEvidence } from './run-record-artifact-evidence.mjs';
 import { makeRunIndex } from './run-record-index-contract.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
-import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { deployedApplicationCaseBlocker, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
 const RESULTS = new Set(['Pass', 'Fail', 'Pending', 'Error']);
 const STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy record reads only
@@ -774,9 +774,8 @@ export async function attestManualStagingSource(record, source, {
 // profiles run an isolated local stack, which cannot observe the deployed
 // application. Keep historical record validation available for readback.
 function requireDeployedApplicationEvidence(item) {
-  if (item.deployment) {
-    throw new Error('deployed Case requires an authorized remote application runtime; current Case execution is local');
-  }
+  const blocker = deployedApplicationCaseBlocker(item.deployment?.environment_id);
+  if (blocker) throw new Error(blocker);
 }
 
 async function attestCaseRecord(record, {

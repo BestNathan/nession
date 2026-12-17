@@ -24,6 +24,14 @@ const REPOSITORY = /^[a-z0-9.-]+(\/[a-z0-9._-]+)+$/;
 // The historical core overlay owns Server/Agent/UI. Staging additionally
 // deploys a separately registered MCP overlay (see LANE_CONTRACTS), so a
 // published four-image family is not by itself proof of four live workloads.
+// The repository currently registers only local-stack Case execution. Workload
+// identity and readiness cannot authorize deployed application acceptance.
+export function deployedApplicationCaseBlocker(environment) {
+  return environment
+    ? 'deployed Case requires an authorized remote application runtime; current Case execution is local'
+    : null;
+}
+
 export const CORE_ROLES = Object.freeze(['agent', 'server', 'ui']);
 export const STAGING_ROLES = Object.freeze([...CORE_ROLES, 'mcp']);
 // Legacy name retained for historical three-role consumers.
