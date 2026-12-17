@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-provider-smoke",
+    "github_workflow": "Agent / Provider Smoke",
+    "github_run_id": 50008668449,
+    "github_run_attempt": 1,
+    "job": "qwen-developer-canary",
+    "repository": "BestNathan/nession",
+    "event": "push",
+    "unique_run_name": "50008668449-1-issue-1664-dev-qwen-canary-claude-code"
+  },
+  "task": {
+    "id": "issue-1664-dev-qwen-canary",
+    "type": "develop",
+    "issue": 1664,
+    "target_ref": "01dfc3b1432a4fead92167e598d03508840f826a"
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "dev-qwen-01",
+    "role": "developer",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus"
+    },
+    "run_id": "73515bad-d763-4c08-8e3c-f2673e5fd9e6",
+    "request_id": null,
+    "status": "error",
+    "prompt": null
+  },
+  "execution": {
+    "turns": 4,
+    "model_requests": null,
+    "tools": {
+      "observed": true,
+      "total": 3,
+      "unique": 3,
+      "by_name": {
+        "Edit": 1,
+        "Glob": 1,
+        "Read": 1
+      }
+    }
+  },
+  "tokens": {
+    "input": 24,
+    "output": 330,
+    "cache_read": 7135,
+    "cache_write": 2692,
+    "reasoning": null,
+    "total": 10181
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-17T08:20:16.405Z",
+    "finished_at": "2026-12-17T08:20:27.187Z",
+    "agent_duration_ms": 10782,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "canary-error"
+  }
+}
