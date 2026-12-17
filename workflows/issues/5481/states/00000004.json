@@ -1,0 +1,103 @@
+{
+  "schema_version": 2,
+  "issue": 5481,
+  "version": 4,
+  "phase": "publishing",
+  "substate": "publish_pending",
+  "thread": {
+    "id": "28f285c073128b5c5cd613496998394d4d659606704f6ed5b87108115c38869d",
+    "attempt": 1,
+    "base_sha": "36784e7427f23eac78c178cec550d3212afdeae5",
+    "head_sha": null,
+    "merged_sha": null,
+    "fencing_generation": 1,
+    "checkpoint": {
+      "version": 1,
+      "commit_sha": "1ddb1ccca8d45fc487c7ce9f7eccc80917f86500",
+      "ciphertext_sha256": "e7d9aaf3ccb2f6ceb844a71090bbc4c32a0f60eeb50279e5cc986bd62d885fba",
+      "native_session_id": null
+    }
+  },
+  "assignments": {
+    "developer": "dev-qwen-01",
+    "reviewer": "review-qwen-01",
+    "acceptor": "accept-qwen-01"
+  },
+  "pr": null,
+  "ci": null,
+  "review": null,
+  "feedback": null,
+  "budgets": {
+    "infrastructure_retries": 0,
+    "model_retries": 0,
+    "repair_rounds": 0
+  },
+  "transitions": [
+    {
+      "key": "c40851c25c9047c4668652062b1ef221b3faa7dab1f33a4de96c1c4b4e3ef292",
+      "kind": "developer",
+      "outcome": "implementation_ready",
+      "action_id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c",
+      "run_id": 50067859263,
+      "attempt": 1,
+      "target_sha": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+      "evidence_generation": null,
+      "recorded_version": 4
+    }
+  ],
+  "outbox": [
+    {
+      "id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c",
+      "role": "developer",
+      "action": "implement",
+      "sha": "36784e7427f23eac78c178cec550d3212afdeae5",
+      "evidence_generation": null,
+      "agent_id": "dev-qwen-01",
+      "feedback_sha256": null,
+      "resume": false,
+      "status": "committed",
+      "attempts": 1,
+      "run": {
+        "id": 50067859263,
+        "attempt": 1,
+        "verified": true
+      },
+      "receipt": {
+        "status": "available",
+        "dispatch_id": "8c7491bc1a2ce44964c45928bc8056def6bd58d36089fdab109a2db0f3606f3c",
+        "source_run_id": 50067859263,
+        "source_attempt": 1,
+        "outcome": "implementation_ready",
+        "evidence_generation": null
+      },
+      "predecessor": null,
+      "created_version": 1
+    },
+    {
+      "id": "70c8d16574ec8b66bbf85e91921ded5d3ef36bc48c16e4af0d82aa12250fcfad",
+      "role": "publisher",
+      "action": "publish",
+      "sha": "b3b505c6601db6e79d1888d30825de4df2d3de5f",
+      "evidence_generation": null,
+      "agent_id": "trusted-publisher",
+      "feedback_sha256": null,
+      "resume": false,
+      "gate": null,
+      "status": "pending",
+      "attempts": 0,
+      "run": null,
+      "receipt": null,
+      "predecessor": null,
+      "created_version": 4
+    }
+  ],
+  "blocker": null,
+  "cancellation": null,
+  "migration": null,
+  "start": {
+    "authority_run_id": 50067525234,
+    "authorized_at": 1797515222497
+  },
+  "wake": null,
+  "updated_at": 1797516233727
+}
