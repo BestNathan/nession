@@ -77,6 +77,18 @@ try {
   ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
     return String(error.stderr).includes('trusted Store remote required');
   });
+
+  // --start fails closed without activation flags or valid 40-hex --base-sha.
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--start', '--issue', '4482', '--base-sha', 'a'.repeat(40),
+  ], { encoding: 'utf8', env, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('separately authorized SC-06 canary');
+  });
+  assert.throws(() => execFileSync('node', [
+    'scripts/reconcile-agent-workflows.mjs', '--start', '--issue', '4482',
+  ], { encoding: 'utf8', env: applyFlags, stdio: 'pipe' }), (error) => {
+    return String(error.stderr).includes('40-hex --base-sha');
+  });
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

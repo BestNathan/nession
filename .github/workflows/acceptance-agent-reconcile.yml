@@ -17,13 +17,20 @@ on:
         default: ''
         type: string
       wake_mode:
-        description: 'operator_plan (manual read-only) or scheduled_scan (AWS EventBridge Scheduler)'
+        description: 'operator_plan (read-only), scheduled_scan, authorized_start, or authorized_apply (fail-closed)'
         required: false
         default: operator_plan
         type: choice
         options:
           - operator_plan
           - scheduled_scan
+          - authorized_start
+          - authorized_apply
+      max_repair_rounds:
+        description: 'Optional repair round cap for authorized_apply (1-3)'
+        required: false
+        default: '3'
+        type: string
   schedule:
     - cron: '*/15 * * * *'
 
@@ -42,9 +49,10 @@ jobs:
   reconcile:
     if: >-
       github.repository == 'BestNathan/nession' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.wake_mode != 'scheduled_scan') ||
-       vars.AGENT_RECONCILE_V2_ENABLED == 'true' ||
-       vars.AGENT_RECONCILE_V2_ENABLED == '1')
+      ((github.event_name == 'workflow_dispatch' && inputs.wake_mode == 'operator_plan') ||
+       ((github.event_name == 'schedule' || inputs.wake_mode == 'scheduled_scan') &&
+        (vars.AGENT_RECONCILE_V2_ENABLED == 'true' ||
+         vars.AGENT_RECONCILE_V2_ENABLED == '1')))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -114,3 +122,106 @@ jobs:
           path: ${{ runner.temp }}/reconcile-plan.json
           if-no-files-found: error
           retention-days: 7
+
+  # Default-disabled, fail-closed single-Issue V2 start/apply job (#4482).
+  # Never runs on schedule or without explicit owner dispatch + repo activation
+  # flags + single-Issue allowlist. No model credentials enter this job.
+  apply:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor == 'BestNathan' &&
+      (inputs.wake_mode == 'authorized_start' || inputs.wake_mode == 'authorized_apply') &&
+      inputs.issue_number != '' &&
+      vars.AGENT_RECONCILE_V2_ENABLED == 'true' &&
+      vars.AGENT_RECONCILE_V2_APPLY_ENABLED == 'true' &&
+      vars.AGENT_RECONCILE_V2_ALLOWED_ISSUES != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: write
+      issues: read
+      pull-requests: read
+      checks: read
+    env:
+      ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
+      WAKE_MODE: ${{ github.event.inputs.wake_mode }}
+      MAX_REPAIR_ROUNDS: ${{ github.event.inputs.max_repair_rounds }}
+    steps:
+      - name: Checkout only trusted current main
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Require exact-source V2 reconciliation and apply fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/lib/agent/workflow/contract-selftest.mjs
+          node scripts/lib/agent/workflow/lifecycle-selftest.mjs
+          node scripts/lib/agent/workflow/ci-barrier-selftest.mjs
+          node scripts/lib/agent/workflow/ci-adapter-selftest.mjs
+          node scripts/lib/agent/workflow/feedback-selftest.mjs
+          node scripts/lib/agent/workflow/migration-selftest.mjs
+          node scripts/lib/agent/workflow/reconcile-selftest.mjs
+          node scripts/lib/agent/workflow/resume-selftest.mjs
+          node scripts/lib/agent/workflow/telemetry-selftest.mjs
+          node scripts/lib/agent/workflow/facts-selftest.mjs
+          node scripts/lib/agent/workflow/apply-selftest.mjs
+          node scripts/lib/agent/workflow/cli-selftest.mjs
+      - name: Mint repository-scoped Store Writer App token
+        id: writer
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Execute fail-closed single-Issue V2 start or apply
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTIONS_DISPATCH_TOKEN: ${{ github.token }}
+          STORE_APP_TOKEN: ${{ steps.writer.outputs.token }}
+          STORE_WRITER_PRIVATE_KEY: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          AGENT_RECONCILE_V2_ENABLED: ${{ vars.AGENT_RECONCILE_V2_ENABLED }}
+          AGENT_RECONCILE_V2_APPLY_ENABLED: ${{ vars.AGENT_RECONCILE_V2_APPLY_ENABLED }}
+          AGENT_RECONCILE_V2_ALLOWED_ISSUES: ${{ vars.AGENT_RECONCILE_V2_ALLOWED_ISSUES }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ISSUE_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          test -n "$STORE_APP_TOKEN"
+          export AGENT_STORE_CONTROLLER_REMOTE="https://x-access-token:${STORE_APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if [[ "$WAKE_MODE" == "authorized_start" ]]; then
+            node scripts/reconcile-agent-workflows.mjs --start \
+              --issue "$ISSUE_NUMBER" --base-sha "$GITHUB_SHA" \
+              > "$RUNNER_TEMP/reconcile-apply.json"
+          else
+            args=(--apply --issue "$ISSUE_NUMBER" --wake-source manual --reason authorized_apply)
+            if [[ "$MAX_REPAIR_ROUNDS" =~ ^[1-3]$ ]]; then
+              args+=(--max-repair-rounds "$MAX_REPAIR_ROUNDS")
+            fi
+            node scripts/reconcile-agent-workflows.mjs "${args[@]}" \
+              > "$RUNNER_TEMP/reconcile-apply.json"
+          fi
+          unset STORE_APP_TOKEN AGENT_STORE_CONTROLLER_REMOTE
+          {
+            echo '## Agent Workflow V2 Reconcile (`'"$WAKE_MODE"'`)'
+            echo '- Issue: #'"$ISSUE_NUMBER"''
+            echo '- Exact main SHA: `'"$GITHUB_SHA"'`'
+            cat "$RUNNER_TEMP/reconcile-apply.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload sanitized Apply observation
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-reconcile-apply-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/reconcile-apply.json
+          if-no-files-found: error
+          retention-days: 14
