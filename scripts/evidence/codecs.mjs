@@ -4,6 +4,7 @@ import {collectAutomaticRegistryHistory} from './quality-registry-history.mjs';
 import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob,readWorkflowJobLogs} from './workflow-job.mjs';
 import {readClosureReadback} from './closure-readback.mjs';
+import {readSchedulerDeliveryEvidence} from './scheduler-delivery.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
 import { readDeployedCaseRejections, readDeploymentReceiptReplay } from './deployed-case-readback.mjs';
@@ -621,6 +622,8 @@ const CODECS = new Map([
     workspace: requireWorkspace(ctx),
     metricsRoot: ctx.metricsRoot,
   })],
+
+  ['scheduler-delivery', async (ctx) => readSchedulerDeliveryEvidence(ctx)],
 ]);
 
 export function getCodec(name) {
