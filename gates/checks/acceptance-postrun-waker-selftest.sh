@@ -14,6 +14,8 @@ GATE_INPUTS=(
   '.github/workflows/acceptance-postrun-waker.yml'
   'scripts/acceptance-dependency-state.mjs'
   'scripts/acceptance-postrun-waker-selftest.mjs'
+  'scripts/issue-e2e-closure-wake.mjs'
+  'scripts/run-store-receipt-live.mjs'
 )
 GATE_REQUIRES=('git' 'jq' 'node')
 gate_check() {
