@@ -485,9 +485,24 @@ export function applyQwenRepairPublisherReviewHandoff({
     reviewer_agent_id:reviewer[0].task.agent_id};
 }
 export function applyQwenRepairPublicationToRemote({
-  remote,readback,intent,registry,publishStore=publish,onCandidate=null,
-  authenticated_run_id=null,
+  remote,readback,intent,registry,developerResult=null,publishStore=publish,
+  onCandidate=null,authenticated_run_id=null,
 }){
+  if(developerResult!==null){
+    validateAuthenticatedAgentReceipt(developerResult);
+    const origin=intent?.record;
+    if(developerResult.schema_version!==2||
+      developerResult.result.kind!=='developer'||
+      developerResult.issue!==origin?.issue||
+      developerResult.action_id!==origin.action_id||
+      developerResult.source.agent_id!=='dev-qwen-01'||
+      developerResult.result.run_id!==origin.worker_run_id||
+      developerResult.result.run_attempt!==origin.worker_run_attempt||
+      developerResult.source.input_sha!==origin.source_sha||
+      developerResult.result.target_sha!==readback?.head_sha||
+      developerResult.implementing_pr.number!==readback.pull_request)
+      fail('Qwen Repair v2 is not bound to authenticated Worker and PR');
+  }
   if(typeof remote!=='string'||!remote||
       (process.env.NODE_ENV!=='test'&&
        !remote.startsWith('https://x-access-token:')))
@@ -496,9 +511,32 @@ export function applyQwenRepairPublicationToRemote({
   try{
     const applied=applyQwenRepairPublisherReviewHandoff({
       storeRoot:work,readback,intent,registry,authenticated_run_id});
+    const written=developerResult===null?null:appendAuthenticatedResult(
+      work,developerResult,{namespace:'producer-results-v2'});
+    if(applied.v2_receipt_only){
+      if(!written?.changed){
+        return {...applied,changed:false,replayed:true,commit_sha:null,
+          producer_result_path:written?.path??null,
+          producer_result_sha256:written?
+            createHash('sha256').update(fs.readFileSync(path.join(work,written.path)))
+              .digest('hex'):null};
+      }
+      git(work,['add','-A']);
+      if(auditStagedRunStore(work,STORE_REF).checked_changes!==1)
+        fail('Qwen V2 Repair Publisher must CAS only versioned Developer v2 receipt');
+      git(work,['-c','user.name=nession-agent-controller',
+        '-c','user.email=nession-agent-controller@users.noreply.github.com',
+        'commit','-m','agent-store: Qwen V2 Repair Publisher receipt Issue '+applied.issue]);
+      const committed=publishStore(STORE_REF,work,4);
+      return {...applied,changed:true,replayed:committed.replayed,
+        commit_sha:committed.commit_sha,
+        producer_result_path:written.path,
+        producer_result_sha256:createHash('sha256')
+          .update(fs.readFileSync(path.join(work,written.path))).digest('hex')};
+    }
     if(!applied.changed)return {...applied,replayed:true,commit_sha:null};
     git(work,['add','-A']);
-    if(auditStagedRunStore(work,STORE_REF).checked_changes!==2)
+    if(auditStagedRunStore(work,STORE_REF).checked_changes!==(written?.changed?3:2))
       fail('Repair Publisher may CAS only one Issue state and head');
     git(work,['-c','user.name=nession-agent-controller',
       '-c','user.email=nession-agent-controller@users.noreply.github.com',
