@@ -12,3 +12,4 @@ web-eslint
 web-typecheck
 web-test-unit
 web-test-integration
+web-coverage

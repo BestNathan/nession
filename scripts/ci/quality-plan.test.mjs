@@ -92,6 +92,48 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
 });
 
+test('Web quality requires canonical coverage only when its inputs apply', t => {
+  const { plan, commit, write, source } = fixture(t);
+  const base = git(source, 'rev-parse', 'HEAD');
+  write('web/src/App.tsx', '// Web-only input');
+  const webHead = commit();
+  const web = plan(base);
+  assert.ok(web.selectedIds.includes('web-coverage'));
+  assert.ok(web.selectedIds.includes('web-test-unit'));
+  assert.ok(web.selectedIds.includes('web-test-integration'));
+  assert.equal(web.flags.web, true);
+  assert.ok(web.groups.some(group => group.ids.includes('web-coverage') && group.requires.includes('web-deps')));
+
+  git(source, 'checkout', '--detach', base);
+  write('crates/nession-runtime/src/lib.rs', '// Rust-only input');
+  commit();
+  assert.ok(!plan(base).selectedIds.includes('web-coverage'));
+
+  git(source, 'checkout', '--detach', base);
+  write('scripts/evidence/providers/ci-actions.mjs', '// Tooling-only input');
+  commit();
+  assert.ok(!plan(base).selectedIds.includes('web-coverage'));
+
+  git(source, 'checkout', '--detach', webHead);
+  const suite = 'gates/suites/quality-web-ci.gates';
+  write(suite, fs.readFileSync(path.join(source, suite), 'utf8').replace(/^web-coverage\n/m, ''));
+  commit();
+  assert.throws(() => plan(base), /removed-suite-obligation/);
+
+  // The live suite is a coverage Gate input. An exact policy exercise on
+  // a suite-only change must independently qualify this required Gate.
+  git(source, 'checkout', '--detach', base);
+  write(suite, fs.readFileSync(path.join(source, suite), 'utf8') + '# Coverage route exercise\n');
+  const suiteHead = commit();
+  const baseline = plan(base);
+  const reference = atomicQualityPlan({ policyRoot: source, sourceRoot: source,
+    policySha: suiteHead, base, head: suiteHead, repo: 'fixture/nession',
+    event: 'pull_request', runId: '3', attempt: '1' });
+  assert.ok(reference.selectedIds.includes('web-coverage'));
+  const outputs = Object.fromEntries(Object.entries(qualityJobOutputs(reference)).map(([key, value]) => [key, String(value)]));
+  verifyPlannerExercise(reference, reference, outputs, baseline);
+});
+
 test('protected architecture rejects a candidate shadow route even with a replacement checker',t=>{
   const {plan,commit,write}=fixture(t);
   const checker='scripts/ci/gate-architecture.mjs';
@@ -1272,6 +1314,13 @@ test('registry activation exercise re-qualifies Gates changed after the protecte
   fs.mkdirSync(path.join(trusted,path.dirname(workflow)),{recursive:true});
   fs.copyFileSync(path.join(root,workflow),path.join(trusted,workflow));
   git(trusted,'init','-q');
+  // Reconstruct the pre-#4068 policy where coverage existed in the catalog
+  // but was not an ordinary Web suite obligation. This historical fixture
+  // specifically tests re-qualification of a changed, otherwise unselected Gate.
+  for (const suite of ['quality-web-ci.gates', 'quality-web.gates', 'quality.gates']) {
+    const file = path.join(trusted, 'gates/suites', suite);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^web-coverage\n/m, ''));
+  }
   const coverage='gates/checks/web-coverage.sh';
   const current=fs.readFileSync(path.join(trusted,coverage),'utf8');
   const legacy=current.replace("  'scripts/repository-health-gate.sh'\n  'scripts/collect-repo-health.mjs'\n",'');
