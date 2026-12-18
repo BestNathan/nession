@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function readQualityArtifact(artifact,filename) {
-  assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
+  assert.ok(['chrome-extension-plan.json','quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
     'quality-publication.json','quality-bootstrap-publication.json','quality-automatic.json','registry.json','sha'].includes(filename),
     'unsupported Quality artifact');
   const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],

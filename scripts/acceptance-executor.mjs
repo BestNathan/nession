@@ -37,8 +37,9 @@ import { agentProofDigest, agentProofPolicy, enforceAgentProofPolicy, selfTestIn
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
 import {qualifyQualityLifecycleResult,readQualityLifecycle} from './acceptance-quality-lifecycle.mjs';
 import { chromeRuntimeReceipt, enforceChromeRuntimeProof, needsChromeRuntimeReceipt,
-  retractsChromeRuntimeRow } from './acceptance-chrome-runtime.mjs';
-import { selfTestChromeCanary, validChromeCanaryReceipt } from './evidence/providers/chrome-canary.mjs';
+  retractsChromeRuntimeRow, validChromeRuntimeReceiptForIssue } from './acceptance-chrome-runtime.mjs';
+import { selfTestChromeCanary } from './evidence/providers/chrome-canary.mjs';
+import { selfTestChromeNativeExtension } from './evidence/providers/chrome-native-extension.mjs';
 import { enforceAdmissionIntakeProof, protectIntakeProjection, eligibleIntakeReceipt, intakePredicate, selfTestFullFailureIntakeProof } from './acceptance-intake-predicates.mjs';
 import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
@@ -897,7 +898,7 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
   for (const [id, result] of resultMap) {
     if (stage === 'pr' && needsChromeRuntimeReceipt(normalized.issue, id) &&
         (result.result === 'N/A' || (result.result === 'Pass' &&
-          !validChromeCanaryReceipt(normalized.chrome_runtime_receipt, normalized.target_ref)))) {
+          !validChromeRuntimeReceiptForIssue(normalized.issue, normalized.chrome_runtime_receipt, normalized.target_ref)))) {
       throw new Error(id + ' requires an authenticated exact-head Linux Chrome runtime receipt');
     }
     if (stage === 'pr' && result.result === 'Pass' &&
@@ -1650,6 +1651,20 @@ async function selfTest() {
   const chromeSummary = buildEvidenceModelSummary({ query: chromeQuery, evidence: [chromeFact] });
   assert.deepEqual(chromeSummary.facts[0].facts.receipt, chromeFact.payload.receipt);
   assert.equal(chromeSummary.facts[0].establishes_sc_verdict, false);
+  const { query: extensionQuery, fact: extensionFact } = await selfTestChromeNativeExtension();
+  const extensionCollection = {query:extensionQuery,evidence:[extensionFact]};
+  const extensionSummary = buildEvidenceModelSummary(extensionCollection);
+  assert.deepEqual(extensionSummary.facts[0].facts.receipt, extensionFact.payload.receipt);
+  assert.equal(extensionSummary.facts[0].establishes_sc_verdict, false);
+  const extensionContext = {issue:{number:5308},target_ref:extensionQuery.target_sha,
+    evidence_collection:extensionCollection,criteria:[{criterion:'SC-01'}]};
+  const extensionResult = {stage:'pr',issue:5308,target_ref:extensionQuery.target_sha,
+    criteria:[{criterion:'SC-01',result:'Pass'}]};
+  assert.equal(enforceChromeRuntimeProof(extensionContext,extensionResult).criteria[0].result,'Pass');
+  assert.equal(enforceChromeRuntimeProof({...extensionContext,evidence_collection:null},extensionResult).criteria[0].result,'Pending');
+  assert.equal(enforceChromeRuntimeProof({...extensionContext,target_ref:chromeQuery.target_sha},extensionResult).criteria[0].result,'Pending');
+  assert.equal(validChromeRuntimeReceiptForIssue(5308,chromeFact.payload.receipt,chromeQuery.target_sha),false);
+
   const unauthorizedChromeFacts = buildEvidenceModelSummary({
     query: chromeQuery,
     evidence: [

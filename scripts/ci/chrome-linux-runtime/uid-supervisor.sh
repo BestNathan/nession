@@ -28,9 +28,9 @@ for policy in filesystem kernel-peer; do
         sleep 0.05
     done
     test -f "$socket_dir.ready"
-    as_user 1000 6s "$binary" same "$socket_dir"
-    as_user 1001 6s "$binary" "$policy" "$socket_dir"
-    touch "$socket_dir.done"
+    as_user 1000 6s /usr/bin/python3 -B /trusted-client.py same "$socket_dir"
+    as_user 1001 6s /usr/bin/python3 -B /trusted-client.py "$policy" "$socket_dir"
+    as_user 1000 3s /usr/bin/touch "$socket_dir.done"
     wait "$server_pid"
 done
 printf '%s\n' 'Both isolated Linux UID boundary controls executed'

@@ -148,7 +148,7 @@ function parseArray(text) {
   return values;
 }
 
-function parseGate(source, id) {
+export function parseGate(source, id) {
   // Only this literal header is policy. Require the actual standard prologue
   // so here-docs, functions, and conditional assignments cannot pose as data.
   const lines = source.split('\n');

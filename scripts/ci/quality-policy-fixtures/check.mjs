@@ -152,6 +152,36 @@ function inspect(source,{quiet=false}={}) {
         'obsolete applicability consumer '+flag);
     }
   }
+  // The explicit native acceptance dispatch runs inside the same matrix and
+  // may never publish an ordinary Rust/Web Quality alias.
+  assert.deepEqual(Object.keys(yaml.on.workflow_dispatch.inputs).sort(),['candidate_sha','policy_sha']);
+  assert.ok(yaml.concurrency.group.includes("github.event_name == 'workflow_dispatch'") &&
+    yaml.concurrency.group.includes('inputs.candidate_sha'),'missing dedicated explicit dispatch concurrency');
+  assert.ok(!evaluate(yaml.concurrency['cancel-in-progress'],{github:{event_name:'workflow_dispatch'}}),
+    'explicit Chrome runs must not cancel each other');
+  const admission=jobs.scope.steps.find(item=>item.name==='Authenticate exact Chrome extension admission');
+  assert.equal(admission?.if,"github.event_name == 'workflow_dispatch'");
+  assert.equal(admission?.['working-directory'],'trusted');
+  assert.equal(admission?.run,'node scripts/ci/chrome-linux-runtime/admission.mjs');
+  const gateCheckout=jobs.gate.steps.find(step=>step.uses?.startsWith('actions/checkout@') && step.if==="matrix.kind == 'gate'");
+  assert.equal(gateCheckout?.with?.ref,"${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.policy || needs.scope.outputs.head }}",
+    'explicit Chrome Gate must execute from protected policy');
+  const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
+  assert.equal(gateExecute?.env?.GH_TOKEN,"${{ github.event_name == 'workflow_dispatch' && github.token || '' }}",
+    'candidate Quality Gate must not receive the explicit admission token');
+  const explicitReceipt=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate explicit Chrome acceptance Gate');
+  assert.equal(explicitReceipt?.if,"github.event_name == 'workflow_dispatch'");
+  assert.equal(explicitReceipt?.run,'node scripts/ci/chrome-linux-runtime/verify-attempt.mjs',
+    'explicit Chrome acceptance must authenticate the native Gate receipt');
+  for (const result of ['success','failure']) {
+    const ctx=contextFor(outputsFor(['rust-format'],true),result);
+    ctx.github.event_name='workflow_dispatch';
+    for (const name of Object.keys(compatibilitySteps).concat('web-check')) {
+      assert.equal(evaluate(jobs[name].if,ctx),false,
+        'explicit Chrome dispatch must not publish ordinary '+name);
+    }
+  }
+
   const gateSteps=jobs.gate.steps.map(step=>step.name);
   for (const name of artifactTransport) assert.ok(gateSteps.includes(name),'missing artifact transport '+name);
 
@@ -195,6 +225,15 @@ inspect(source);
 // Deterministic negative self-test: each reintroduction must be rejected by
 // the assertions above, so a green preflight cannot mean nothing was checked.
 const mutations=[
+  ['unexpected ordinary token exposure', text=>text.replace(
+    "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}",
+    "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.token }}"),/candidate Quality Gate must not receive the explicit admission token/],
+  ['explicit Chrome receipt bypass', text=>text.replace(
+    'run: node scripts/ci/chrome-linux-runtime/verify-attempt.mjs','run: echo bypassed'),
+    /explicit Chrome acceptance must authenticate the native Gate receipt/],
+  ['ordinary Web status for explicit Chrome dispatch', text=>text.replace(
+    "if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}",
+    'if: ${{ !cancelled() }}'),/explicit Chrome dispatch must not publish ordinary web-check/],
   ['standalone native executor', text=>text.replace('\n  gate:\n',
     '\n  native-macos-check:\n    runs-on: macos-14\n    steps:\n      - run: echo retired\n  gate:\n'),
   /retired standalone native executor/],

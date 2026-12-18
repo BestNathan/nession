@@ -1,12 +1,11 @@
 // Explicit acceptance of the preserved extension source, independent of the
 // ordinary Quality PR planner. This is read-only; no dispatch or status writes.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTrustedReadContext } from '../../evidence/reader.mjs';
 
-export const contract = Object.freeze(JSON.parse(readFileSync(new URL('./contract.json', import.meta.url))));
+import { contract } from '../../evidence/chrome-native-contract.mjs';
 const { repository, owner, workflow, candidate_pr:pull, candidate_sha:candidate } = contract;
 const name = 'Chrome Linux extension ' + candidate;
 const fullSha = /^[a-f0-9]{40}$/;

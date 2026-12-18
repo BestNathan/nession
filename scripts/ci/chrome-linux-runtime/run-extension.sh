@@ -38,6 +38,7 @@ browser="$root/chrome-$version/chrome"
 profile="$(realpath scripts/ci/chrome-linux-canary/chrome.apparmor)"
 observer="$(realpath scripts/ci/chrome-linux-runtime/observe.py)"
 uid_supervisor="$(realpath scripts/ci/chrome-linux-runtime/uid-supervisor.sh)"
+uid_client="$(realpath scripts/ci/chrome-linux-runtime/uid-client.py)"
 account=nession-chrome-ci
 for parent in / /var /var/lib; do
     [[ -d "$parent" && ! -L "$parent" ]] || die 'invalid Chrome provisioning ancestry'
@@ -52,11 +53,23 @@ profile_loaded=false
 uid=
 observer_pid=
 cleanup() {
-    local result=0
+    local result=0 cid_file cid
     if [[ -n "$observer_pid" ]]; then
         kill "$observer_pid" 2>/dev/null || :
         wait "$observer_pid" 2>/dev/null || :
     fi
+    for cid_file in "$work/uid-build.cid" "$work/uid-test.cid"; do
+        if [[ -f "$cid_file" ]]; then
+            cid="$(cat "$cid_file")"
+            if [[ "$cid" =~ ^[a-f0-9]{64}$ ]]; then
+                if docker container inspect "$cid" >/dev/null 2>&1; then
+                    docker container rm -f "$cid" >/dev/null || result=1
+                fi
+            else
+                result=1
+            fi
+        fi
+    done
     if [[ "$account_created" == true ]]; then
         if [[ "$uid" =~ ^[1-9][0-9]*$ ]] && pgrep -u "$uid" >/dev/null; then
             sudo -n pkill -KILL -u "$uid" || result=1
@@ -95,6 +108,7 @@ gid="$(id -g "$account")"
 sudo -n chmod 700 "$work/home"
 [[ "$uid" -gt 0 ]] || die 'fixture account is root'
 if sudo -n -u "$account" sudo -n -l >/dev/null 2>&1; then die 'fixture account has sudo access'; fi
+if sudo -n -u "$account" test -w /var/run/docker.sock; then die 'fixture account can access Docker control'; fi
 
 # No candidate receives checkout or Actions credentials. Protect the disposable
 # hosted runner's home and command files before starting any candidate code.
@@ -122,6 +136,7 @@ sudo -n chown -R root:root "$root/node"
 sudo -n chmod -R go-w "$root/node"
 sudo -n install -m 644 "$observer" "$root/observe.py"
 sudo -n install -m 755 "$uid_supervisor" "$root/uid-supervisor.sh"
+sudo -n install -m 644 "$uid_client" "$root/uid-client.py"
 
 git fetch --no-tags https://github.com/BestNathan/nession.git "refs/pull/$pull/head"
 [[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]] || die 'candidate head moved'
@@ -180,23 +195,36 @@ if pgrep -u "$uid" >/dev/null; then die 'fixture account still owns processes af
 # Candidate build code runs non-root; only the reviewed supervisor can change
 # UIDs in the network-isolated execution container.
 uid_image=rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc
+# Rematerialize from the authenticated Git object. Neither the earlier
+# candidate build nor the browser fixture can change this archive.
+mkdir -m 755 "$work/uid-source"
+git archive --format=tar "$candidate" | tar -xf - -C "$work/uid-source"
 sudo -n install -d -m 755 -o 1000 -g 1000 "$work/uid-build"
-if ! docker run --rm --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
-    --mount "type=bind,src=$work/source,dst=/source,readonly" \
+if ! timeout --kill-after=15s 14m docker run --rm --cidfile "$work/uid-build.cid" \
+    --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+    --mount "type=bind,src=$work/uid-source,dst=/source,readonly" \
     --mount "type=bind,src=$work/uid-build,dst=/build" --workdir /source \
     --env HOME=/tmp --env CARGO_HOME=/build/cargo --env CARGO_TARGET_DIR=/build/target \
     "$uid_image" timeout --kill-after=10s 12m cargo build --locked -p nession-chrome-bridge \
     --example uid_probe > "$work/uid-build.log" 2>&1; then
     die 'exact candidate UID fixture build failed'
 fi
-if ! docker run --rm --network none --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID \
+if ! timeout --kill-after=10s 2m docker run --rm --cidfile "$work/uid-test.cid" \
+    --network none --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID \
     --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
     --mount "type=bind,src=$work/uid-build,dst=/build,readonly" \
     --mount "type=bind,src=$root/uid-supervisor.sh,dst=/trusted-supervisor.sh,readonly" \
+    --mount "type=bind,src=$root/uid-client.py,dst=/trusted-client.py,readonly" \
     "$uid_image" timeout --kill-after=5s 90s bash /trusted-supervisor.sh /build/target/debug/examples/uid_probe \
     > "$work/uid-test.log" 2>&1; then
     die 'isolated Linux different-UID fixture failed'
 fi
+for cid_file in "$work/uid-build.cid" "$work/uid-test.cid"; do
+    cid="$(cat "$cid_file")"
+    [[ "$cid" =~ ^[a-f0-9]{64}$ ]] || die 'invalid disposable container identity'
+    if docker container inspect "$cid" >/dev/null 2>&1; then die 'UID fixture container still exists'; fi
+done
+docker info >/dev/null || die 'cannot verify container teardown'
 grep -Fxq 'Both isolated Linux UID boundary controls executed' "$work/uid-test.log" ||
     die 'missing completed UID controls'
 

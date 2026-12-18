@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contract } from './admission.mjs';
-import { createExtensionPlan, verifyExtensionPlan } from './plan.mjs';
+import { contract } from '../../evidence/chrome-native-contract.mjs';
+import { createExtensionPlan, verifyExtensionPlan } from '../../evidence/chrome-native-plan.mjs';
 const admission = {repository:contract.repository,pull:contract.candidate_pr,candidate:contract.candidate_sha,
   policy:'a'.repeat(40),run:42,attempt:1};
 const gates = [{id:contract.gate,requires:['linux','native-chrome-linux','bash','node','python3']}];

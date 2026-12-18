@@ -1,4 +1,5 @@
 name: CI / Quality Gate
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Chrome Linux extension {0}', inputs.candidate_sha) || github.event.pull_request.title || github.event.head_commit.message }}
 
 # Repository Cargo config enables a local-only rustc wrapper. CI deliberately
 # bypasses it and keeps using setup-rust-toolchain / rust-cache. This preserves
@@ -21,19 +22,31 @@ on:
   # module checks are inapplicable rather than silently green.
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      policy_sha:
+        description: Reviewed current protected main policy SHA
+        required: true
+        type: string
+      candidate_sha:
+        description: Owner-approved exact Chrome extension source SHA
+        required: true
+        type: string
 
 # PR heads may supersede earlier runs, but each main-push SHA must retain
 # its own completed Quality Gate for exact-SHA post-merge Acceptance (#1876).
 # GitHub run_id is unique per push; a newer main commit must not cancel the
 # previous commit's evidence (nor should unrelated branches share a group).
 concurrency:
-  group: quality-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: quality-${{ github.event_name == 'workflow_dispatch' && format('chrome-extension-{0}', inputs.candidate_sha) || github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -66,11 +79,17 @@ jobs:
         id: policy
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPLICIT_POLICY: ${{ inputs.policy_sha }}
         shell: bash
         run: |
           set -euo pipefail
           pin="$RUNNER_TEMP/quality-policy/sha"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" &&
+               "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
+            policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            [[ "$policy" == "$EXPLICIT_POLICY" && "$policy" == "$GITHUB_SHA" ]] || exit 1
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             policy="$GITHUB_SHA"
           elif [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
             policy="$(cat "$pin")"
@@ -124,6 +143,7 @@ jobs:
           EXPECTED_POLICY: ${{ steps.policy.outputs.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXPLICIT_CANDIDATE: ${{ inputs.candidate_sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -135,34 +155,61 @@ jobs:
             target="$(git rev-parse HEAD)"
             [[ "$target" == "$GITHUB_SHA" ]] || exit 1
             base="$(git rev-parse "$target^1")"
+          elif [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$(git rev-parse HEAD)" == "$EXPECTED_POLICY" ]] || exit 1
+            target="$EXPLICIT_CANDIDATE"
+            base="$EXPECTED_POLICY"
           else
             echo "::error::Unsupported Quality source event"
             exit 1
           fi
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
-          git diff --no-renames --name-only -z "$base" "$target" > "$RUNNER_TEMP/quality-changed-paths"
+          if [[ "$EVENT_NAME" != workflow_dispatch ]]; then
+            git diff --no-renames --name-only -z "$base" "$target" > "$RUNNER_TEMP/quality-changed-paths"
+          fi
           policy="$(git -C ../trusted rev-parse --verify HEAD)"
           [[ "$policy" == "$EXPECTED_POLICY" ]] || exit 1
           printf 'base=%s\nhead=%s\npolicy=%s\n' "$base" "$target" "$policy" >> "$GITHUB_OUTPUT"
           echo "Full Gate applicability was selected from the exact source diff"
+      - name: Authenticate exact Chrome extension admission
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: trusted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: node scripts/ci/chrome-linux-runtime/admission.mjs
       - name: Plan exact-source Quality Gates and producers
         id: plan
         working-directory: trusted
         env:
           QUALITY_SCOPE: ${{ toJSON(steps.changed.outputs) }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
         shell: bash
         run: |
           set -euo pipefail
           # The protected policy pin always owns the atomic planner. A missing
           # planner is an unproven policy bundle, never a legacy fallback.
           test -f scripts/ci/quality-plan.mjs
-          node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            node scripts/ci/chrome-linux-runtime/plan.mjs create "$RUNNER_TEMP/chrome-extension-plan.json"
+          else
+            node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"
+          fi
       - name: ${{ steps.plan.outputs.atomic == 'true' && format('Preserve exact-source Quality plan [{0}]', steps.plan.outputs.receipt_digest) || 'Preserve exact-source Quality plan' }}
-        if: ${{ !cancelled() && steps.plan.outcome != 'skipped' }}
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && steps.plan.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-impact.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Preserve explicit Chrome acceptance plan [${{ steps.plan.outputs.receipt_digest }}]
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && steps.plan.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: chrome-extension-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chrome-extension-plan.json
           if-no-files-found: error
           retention-days: 90
       # This completed step is the authenticated marker that selects unified
@@ -170,7 +217,7 @@ jobs:
       # legacy decoder. The assertion is intentionally fail-closed: a retired
       # standalone native or family executor cannot coexist with the marker.
       - name: Assert single live Quality pipeline
-        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && steps.plan.outcome == 'success' }}
         working-directory: trusted
         shell: bash
         run: |
@@ -197,7 +244,7 @@ jobs:
     name: ${{ matrix.kind == 'group' && format('Gate group {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || matrix.id && format('Gate {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || 'No Gates planned' }}
     runs-on: ${{ matrix.runsOn }}
     # One budget per matrix job, with room for cold builds and native Gates.
-    timeout-minutes: 45
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 60 || 45 }}
     env:
       REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
       EXACT_HEAD: ${{ needs.scope.outputs.head }}
@@ -206,6 +253,8 @@ jobs:
       matrix: ${{ fromJSON(needs.scope.outputs.matrix || '{"include":[]}') }}
     permissions:
       contents: read
+      actions: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         if: matrix.kind == 'group'
@@ -223,7 +272,7 @@ jobs:
       - uses: actions/checkout@v4
         if: matrix.kind == 'gate'
         with:
-          ref: ${{ needs.scope.outputs.head }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.policy || needs.scope.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node
@@ -325,6 +374,12 @@ jobs:
               browser) (cd e2e && node -e "require('node:fs').accessSync(require('playwright').chromium.executablePath(),1)") ;;
               linux) test "$(uname -s)" = Linux ;;
               native-macos) test "$(uname -sm)" = 'Darwin arm64' ;;
+              native-chrome-linux)
+                test "$GITHUB_EVENT_NAME" = workflow_dispatch
+                test "$RUNNER_ENVIRONMENT" = github-hosted
+                test "$(uname -sm)" = 'Linux x86_64'
+                command -v apparmor_parser >/dev/null
+                ;;
               *) echo "::error::Unsupported Gate capability"; exit 2 ;;
             esac
           done
@@ -334,18 +389,32 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git rev-parse --verify refs/remotes/origin/main >/dev/null
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && matrix.id == 'chrome-native-linux'
+        with:
+          name: chrome-extension-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chrome-extension-plan
       - name: Execute Gate ${{ matrix.id }}
         if: matrix.kind == 'gate'
         env:
           GATE_ID: ${{ matrix.id }}
           EXACT_HEAD: ${{ needs.scope.outputs.head }}
+          EXACT_POLICY: ${{ needs.scope.outputs.policy }}
+          CANDIDATE_SHA: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.head || '' }}
+          QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}
+          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
           NSESSION_REPOSITORY_HEALTH_DIR: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/repository-health', runner.temp) || '' }}
           NESSION_ANALYTICS_REPORT_PATH: ${{ matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification' && format('{0}/repository-analytics-verification.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && "$GATE_ID" == chrome-native-linux ]]
+          else
+            [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+          fi
           ./gates/run "$GATE_ID"
       - name: Preserve repository health measurement
         # Observation is not a required test verdict; the Gate above retains
@@ -728,6 +797,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
       - name: Enforce complete matrix execution
         env:
@@ -747,10 +817,12 @@ jobs:
         with:
           node-version: '24'
       - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch'
         with:
           name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-plan
       - name: Authenticate planned Gate jobs
+        if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
@@ -758,10 +830,17 @@ jobs:
           QUALITY_BASE: ${{ needs.scope.outputs.base }}
           QUALITY_POLICY_SHA: ${{ needs.scope.outputs.policy }}
         run: node scripts/ci/quality-atomic-receipts.mjs verify-matrix "$RUNNER_TEMP/quality-plan/quality-impact.json"
+      - name: Authenticate explicit Chrome acceptance Gate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ needs.scope.outputs.head }}
+          QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+        run: node scripts/ci/chrome-linux-runtime/verify-attempt.mjs
 
   instruction-check:
     needs: [scope, atomic-receipts]
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -783,7 +862,7 @@ jobs:
 
   workflow-check:
     needs: [scope, atomic-receipts]
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -801,7 +880,7 @@ jobs:
 
   rust-check:
     needs: [scope, atomic-receipts]
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.atomic-receipts.result != 'success' || needs.scope.outputs.rust == 'true') }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && (needs.scope.result != 'success' || needs.atomic-receipts.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -820,7 +899,7 @@ jobs:
 
   tooling-check:
     needs: [scope, atomic-receipts]
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.tooling == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.tooling == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -878,7 +957,7 @@ jobs:
 
   web-tests:
     needs: [scope, atomic-receipts]
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -910,7 +989,7 @@ jobs:
 
   web-check:
     needs: [scope, atomic-receipts, tooling-check, web-tests, rust-check, workflow-check, instruction-check]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

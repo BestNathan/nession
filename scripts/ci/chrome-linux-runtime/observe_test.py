@@ -69,6 +69,11 @@ class ObservationTests(unittest.TestCase):
                 processes[32] = replace(processes[32], **changes)
                 self.assertIsNone(self.evaluate(processes))
 
+    def test_rejects_observed_unsandboxed_renderer_sibling(self):
+        processes = complete()
+        processes[24] = process(24, 20, CHROME, ("--type=renderer",), 1, 0, 0)
+        self.assertIsNone(self.evaluate(processes))
+
     def test_rejects_missing_or_duplicate_profile_host_or_agent(self):
         for pid in (10, 20, 22, 23, 30, 32, 33):
             with self.subTest(missing=pid):

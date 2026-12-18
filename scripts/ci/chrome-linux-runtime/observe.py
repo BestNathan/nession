@@ -147,7 +147,8 @@ def extension_observations(processes: dict[int, Process], chrome: tuple[int, int
         observations = [observation for proc in renderers
                         if (observation := sandbox_observation(browser, proc)) is not None]
         hosts = [proc for proc in children if proc.executable == host and "__chrome-native" in proc.args]
-        if not observations or len(hosts) != 1 or not unprivileged(hosts[0]):
+        if (not observations or len(observations) != len(renderers)
+                or len(hosts) != 1 or not unprivileged(hosts[0])):
             return None
         result.append(dict(observations[0], native_host_pid=hosts[0].pid,
                            native_host_start=hosts[0].start,
