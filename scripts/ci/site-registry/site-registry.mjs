@@ -23,6 +23,16 @@ export const SENSITIVE_OPERATIONS = Object.freeze([
 ]);
 
 const BACKEND_PORTS = Object.freeze({ server: 10080, agent: 10080, ui: 80, mcp: 9090 });
+// Reviewed service-ingress paths shared by both read-only GitOps checkers.
+// The registry's primary /mcp route remains the public-edge policy input.
+export const MCP_INGRESS_PATHS = Object.freeze([
+  '/mcp',
+  '/.well-known/oauth-protected-resource/mcp',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-authorization-server',
+  '/oauth/authorize',
+  '/oauth/token',
+]);
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 const KEBAB = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -58,6 +68,11 @@ function fail(invariant, detail) {
 function isZoneName(name) {
   return typeof name === 'string' && name.endsWith('.' + ZONE) &&
     name.length > ZONE.length + 1 && !name.includes('*');
+}
+
+function matchesRouteSet(actual, expected) {
+  return Array.isArray(actual) && actual.length === expected.length &&
+    expected.every(route => actual.some(entry => entry?.path === route.path && entry.pathType === route.pathType));
 }
 
 export function validateRegistry(data) {
@@ -295,11 +310,8 @@ export function parseIngressDocuments(text) {
     }
     if (rules.length === 0) throw new Error('GitOps ingress document has no rules');
     for (const rule of rules) {
-      if (rule.paths.length !== 1) {
-        throw new Error('Unsupported ingress structure: expected exactly one path per host rule');
-      }
-      const entry = rule.paths[0];
-      if (!entry.pathType || !entry.backend || !Number.isInteger(entry.port)) {
+      if (rule.paths.length === 0 || rule.paths.some(entry =>
+        !entry.pathType || !entry.backend || !Number.isInteger(entry.port))) {
         throw new Error('Unsupported ingress structure: incomplete path/backend declaration');
       }
     }
@@ -346,6 +358,11 @@ export function compareGitops(registry, files) {
     parsed.set(file, documents);
     for (const document of documents) {
       for (const rule of document.rules) {
+        if (rule.paths.length !== 1 && !registry.sites.some(site =>
+          site.service === 'mcp' && site.gitops.path === file &&
+          site.gitops.ingress === document.name && site.fqdn === rule.host)) {
+          throw new Error('Unsupported ingress structure: multiple paths outside a reviewed MCP ingress');
+        }
         if (rule.host.endsWith('.nhome.local')) {
           preservedLocalHosts.push(rule.host);
         } else if (rule.host.endsWith('.' + ZONE)) {
@@ -376,11 +393,17 @@ export function compareGitops(registry, files) {
     } else {
       reason = 'neither canonical nor reviewed legacy host declared';
     }
+    if (status !== 'mismatch' && site.service === 'mcp' && zoneRules.length !== 1) {
+      status = 'mismatch';
+      reason = 'MCP ingress must declare exactly one host rule';
+    }
     if (status !== 'mismatch') {
+      const expectedRoutes = site.service === 'mcp'
+        ? MCP_INGRESS_PATHS.map(path => ({ path, pathType: 'Exact' }))
+        : [site.route];
       for (const rule of zoneRules) {
-        const entry = rule.paths[0];
-        if (entry.backend !== site.backend.service || entry.port !== site.backend.port ||
-            entry.path !== site.route.path || entry.pathType !== site.route.pathType) {
+        if (!matchesRouteSet(rule.paths, expectedRoutes) || rule.paths.some(entry =>
+          entry.backend !== site.backend.service || entry.port !== site.backend.port)) {
           status = 'mismatch';
           reason = 'backend/route identity differs from the reviewed registry';
           break;
