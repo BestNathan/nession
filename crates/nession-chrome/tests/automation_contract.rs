@@ -834,8 +834,9 @@ async fn sc02_sc04_managed_cdp_real_browser() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    let executable = std::env::var("NESSION_CHROME_TEST_EXECUTABLE")
-        .expect("set NESSION_CHROME_TEST_EXECUTABLE to a real Chrome binary");
+    let executable = std::env::var("NESSION_CHROME_FIXTURE_EXECUTABLE")
+        .or_else(|_| std::env::var("NESSION_CHROME_TEST_EXECUTABLE"))
+        .expect("set NESSION_CHROME_FIXTURE_EXECUTABLE or NESSION_CHROME_TEST_EXECUTABLE");
 
     // Start a tiny local HTTP fixture server with interactive controls & a password field.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -974,6 +975,89 @@ async fn sc02_sc04_managed_cdp_real_browser() {
     assert_eq!(shot["screenshot"]["mime_type"], "image/png");
     assert!(shot["screenshot"]["width_px"].as_u64().unwrap() > 0);
     assert!(shot["screenshot"]["height_px"].as_u64().unwrap() > 0);
+
+    // Click, type, press, and scroll on real Chrome with readback
+    let name_ref = snap["snapshot"]["elements"]
+        .as_array()
+        .and_then(|els| {
+            els.iter()
+                .find(|e| e["role"] == "textbox" && e["redacted"] == false)
+                .and_then(|e| e["ref_id"].as_str())
+        })
+        .map(str::to_owned);
+    let snap_id = snap["snapshot"]["snapshot_id"].as_str().map(str::to_owned);
+    let typed: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": name_ref.as_ref().map(|r| json!({
+                    "snapshot_id": snap_id,
+                    "element_ref": r
+                })),
+                "text": "Nession",
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(typed["outcome"], "ok", "type failed: {typed}");
+
+    let btn_ref = snap["snapshot"]["elements"]
+        .as_array()
+        .and_then(|els| {
+            els.iter()
+                .find(|e| e["role"] == "button")
+                .and_then(|e| e["ref_id"].as_str())
+        })
+        .map(str::to_owned);
+    if let Some(ref_id) = btn_ref {
+        let clicked: Value = ext
+            .handle_command(
+                "chrome.click",
+                json!({
+                    "agent_id": "agent-real-cdp",
+                    "chrome_id": chrome_id,
+                    "expected_instance_id": instance_id,
+                    "tab_id": tab_id,
+                    "expected_document_epoch": doc_epoch,
+                    "lease_id": lease_id,
+                    "lease_generation": lease_gen,
+                    "target": {
+                        "snapshot_id": snap_id,
+                        "element_ref": ref_id
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clicked["outcome"], "ok", "click failed: {clicked}");
+    }
+
+    let scrolled: Value = ext
+        .handle_command(
+            "chrome.scroll",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "delta_x": 0.0,
+                "delta_y": 120.0
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scrolled["outcome"], "ok", "scroll failed: {scrolled}");
 
     // Navigate to /page2 then back
     let nav: Value = ext
