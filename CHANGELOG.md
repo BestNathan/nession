@@ -1744,3 +1744,10 @@
 - Categories: architecture, ci, security, workflows
 - Reason: Record #5511/#5512/#5513 runner follow-ups, #5497 merge, real Linux NESSION_CHROME_EXTENSION_V1 receipts, and cross-link Chrome runtime ownership
 - Source: https://github.com/BestNathan/nession/issues/5453
+
+## 2026-12-18T12:53:40Z | update | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record the foundational #5405/#5413 Chrome-only Ubuntu 24.04 AppArmor and non-root provisioning provenance behind the live native Gate receipts
+- Source: https://github.com/BestNathan/nession/issues/5405
