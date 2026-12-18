@@ -23,7 +23,7 @@ export const VERSION = 1;
 
 export type ChromeDeleteRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id?: string | null, confirm_purge: boolean, };
 export type ChromeDeleteResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, chrome_id: string, purged_profile: boolean, error?: string | null, };
-export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required";
+export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 
 // ── Operations ──
 

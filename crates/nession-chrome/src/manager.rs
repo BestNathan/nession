@@ -9,11 +9,13 @@ use nession_common::extension::ExtensionContext;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use crate::adapter::ExternalCommandBridge;
+use crate::control::InstanceControlHub;
 use crate::model::{
     supported_operations_for, validate_display_name, ChromeConnectionState as Connection,
-    ChromeDiagnostics, ChromeInstanceView, ChromeLifecycleState as Lifecycle, ChromeMode,
-    ChromeOutcomeCode as Code, ChromeOwnership, ChromePersistence, ChromeRuntimeAvailability,
-    ChromeSharedTab, ChromeTabAccess, ChromeTabHandle,
+    ChromeDiagnostics, ChromeEventKind, ChromeInstanceView, ChromeLifecycleState as Lifecycle,
+    ChromeMode, ChromeOutcomeCode as Code, ChromeOwnership, ChromePersistence,
+    ChromeRuntimeAvailability, ChromeSharedTab, ChromeTabAccess, ChromeTabHandle,
 };
 use crate::probe::Browser;
 use crate::process::{pid_absent, Process};
@@ -31,7 +33,7 @@ pub struct Fault {
 }
 
 impl Fault {
-    fn new(code: Code, message: &'static str) -> Self {
+    pub fn new(code: Code, message: &'static str) -> Self {
         Self { code, message }
     }
 }
@@ -59,14 +61,16 @@ pub struct AuthorizedTab {
     pub access: ChromeTabAccess,
 }
 
-struct Entry {
-    record: Record,
-    process: Option<Process>,
-    launch: Option<Launch>,
-    attachment: Option<Attachment>,
-    tabs: HashMap<Uuid, ChromeSharedTab>,
-    error: Option<&'static str>,
-    deleted: bool,
+pub(crate) struct Entry {
+    pub(crate) record: Record,
+    pub(crate) process: Option<Process>,
+    pub(crate) launch: Option<Launch>,
+    pub(crate) attachment: Option<Attachment>,
+    pub(crate) external_bridge: Option<Arc<dyn ExternalCommandBridge>>,
+    pub(crate) tabs: HashMap<Uuid, ChromeSharedTab>,
+    pub(crate) control: InstanceControlHub,
+    pub(crate) error: Option<&'static str>,
+    pub(crate) deleted: bool,
 }
 
 #[derive(Default)]
@@ -91,20 +95,22 @@ impl Entry {
             process: None,
             launch,
             attachment: None,
+            external_bridge: None,
             tabs: HashMap::new(),
+            control: InstanceControlHub::default(),
             error: None,
             deleted: false,
         }
     }
 
-    fn generation(&self) -> Option<Uuid> {
+    pub(crate) fn generation(&self) -> Option<Uuid> {
         self.attachment
             .as_ref()
             .map(|attachment| attachment.instance_id)
             .or_else(|| self.launch.as_ref().map(|launch| launch.generation))
     }
 
-    fn check(&self, expected: Option<&str>) -> Result<()> {
+    pub(crate) fn check(&self, expected: Option<&str>) -> Result<()> {
         if self.deleted {
             return Err(Fault::new(Code::NotFound, "chrome_instance_not_found"));
         }
@@ -234,7 +240,7 @@ impl ChromeManager {
         self.browser.availability.clone()
     }
 
-    async fn lookup(&self, id: &str) -> Result<EntryRef> {
+    pub(crate) async fn lookup(&self, id: &str) -> Result<EntryRef> {
         let id = Uuid::parse_str(id)
             .map_err(|_| Fault::new(Code::InvalidRequest, "invalid_chrome_id"))?;
         self.registry
@@ -247,6 +253,14 @@ impl ChromeManager {
     }
 
     fn finish_launch(&self, entry: &mut Entry) -> Result<()> {
+        let chrome_id = entry.record.id.to_string();
+        let instance_id = entry
+            .generation()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        entry
+            .control
+            .clear("instance_stopped", &chrome_id, &instance_id);
         if matches!(
             entry.record.source,
             Source::Managed {
@@ -261,7 +275,7 @@ impl ChromeManager {
         Ok(())
     }
 
-    fn refresh(&self, entry: &mut Entry) -> Result<()> {
+    pub(crate) fn refresh(&self, entry: &mut Entry) -> Result<()> {
         if let Some(process) = &mut entry.process {
             if process.exited()? {
                 entry.process = None;
@@ -526,6 +540,27 @@ impl ChromeManager {
         .map_err(|_| Fault::new(Code::Unavailable, "chrome_delete_task_failed"))?
     }
 
+    /// Attach an authenticated local extension adapter with an active reverse
+    /// command channel for unified typed tab/action operations (#5309).
+    pub async fn attach_external_with_bridge(
+        &self,
+        agent_id: &str,
+        profile_id: Uuid,
+        alias: &str,
+        bridge: Arc<dyn ExternalCommandBridge>,
+    ) -> Result<Attachment> {
+        let attachment = self.attach_external(agent_id, profile_id, alias).await?;
+        let mut entry = self
+            .lookup(&attachment.chrome_id.to_string())
+            .await?
+            .lock_owned()
+            .await;
+        if entry.attachment.as_ref() == Some(&attachment) {
+            entry.external_bridge = Some(bridge);
+        }
+        Ok(attachment)
+    }
+
     /// Called only by the authenticated local extension adapter. Replacing
     /// a connection withdraws all grants from its previous generation.
     pub async fn attach_external(
@@ -580,7 +615,16 @@ impl ChromeManager {
             chrome_id: entry.record.id,
             instance_id: Uuid::new_v4(),
         };
+        let prev_instance = entry
+            .generation()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        let chrome_id_str = entry.record.id.to_string();
+        entry
+            .control
+            .clear("external_reattached", &chrome_id_str, &prev_instance);
         entry.tabs.clear();
+        entry.external_bridge = None;
         entry.attachment = Some(attachment.clone());
         Ok(attachment)
     }
@@ -616,7 +660,10 @@ impl ChromeManager {
         {
             return Err(Fault::new(Code::InvalidRequest, "invalid_chrome_inventory"));
         }
+        let chrome_id_str = attachment.chrome_id.to_string();
+        let instance_id_str = attachment.instance_id.to_string();
         let mut next = HashMap::with_capacity(tabs.len());
+        let mut surviving_opaque = HashSet::new();
         for tab in tabs {
             let previous = entry
                 .tabs
@@ -626,14 +673,51 @@ impl ChromeManager {
                 handle: previous
                     .map(|previous| previous.handle.clone())
                     .unwrap_or_else(|| ChromeTabHandle {
-                        chrome_id: attachment.chrome_id.to_string(),
-                        instance_id: attachment.instance_id.to_string(),
+                        chrome_id: chrome_id_str.clone(),
+                        instance_id: instance_id_str.clone(),
                         tab_id: Uuid::new_v4().to_string(),
                     }),
                 origin: tab.origin,
                 access: tab.access,
             };
+            let opaque_id = shared.handle.tab_id.clone();
+            surviving_opaque.insert(opaque_id.clone());
+            entry
+                .control
+                .native_to_opaque
+                .insert(tab.local_id.to_string(), opaque_id.clone());
+            entry.control.tabs.entry(opaque_id).or_insert_with(|| {
+                crate::control::TabState::new(
+                    tab.local_id.to_string(),
+                    shared.origin.clone(),
+                    shared.origin.clone(),
+                    String::new(),
+                )
+            });
             next.insert(tab.local_id, shared);
+        }
+        // Revoke leases and view streams for any tab removed, origin-changed,
+        // or downgraded from Interactive to ReadOnly.
+        let removed_tabs: Vec<String> = entry
+            .control
+            .tabs
+            .keys()
+            .filter(|id| !surviving_opaque.contains(*id))
+            .cloned()
+            .collect();
+        for removed_id in removed_tabs {
+            if let Some(mut state) = entry.control.tabs.remove(&removed_id) {
+                state.revoke_lease_and_stream("access_revoked_or_origin_changed");
+                entry.control.native_to_opaque.remove(&state.native_id);
+            }
+            entry.control.push_event(
+                &chrome_id_str,
+                &instance_id_str,
+                Some(removed_id),
+                ChromeEventKind::AccessRevoked,
+                None,
+                Some("local_grant_changed_or_revoked".into()),
+            );
         }
         let mut projected: Vec<_> = next.values().cloned().collect();
         projected.sort_unstable_by(|a, b| a.handle.tab_id.cmp(&b.handle.tab_id));
@@ -662,7 +746,16 @@ impl ChromeManager {
         if entry.attachment.is_none() {
             return Err(Fault::new(Code::Offline, "chrome_extension_offline"));
         }
+        let chrome_id_str = entry.record.id.to_string();
+        let instance_id_str = entry
+            .generation()
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+        entry
+            .control
+            .clear("external_disconnected", &chrome_id_str, &instance_id_str);
         entry.attachment = None;
+        entry.external_bridge = None;
         entry.tabs.clear();
         Ok(entry.view(&self.browser))
     }
@@ -708,8 +801,15 @@ impl ChromeManager {
         // commands are issued concurrently by the cleanup below.
         let mut closers = tokio::task::JoinSet::new();
         while let Some(Ok(mut entry)) = jobs.join_next().await {
+            let cid = entry.record.id.to_string();
+            let iid = entry
+                .generation()
+                .map(|id| id.to_string())
+                .unwrap_or_default();
+            entry.control.clear("agent_shutdown", &cid, &iid);
             entry.tabs.clear();
             entry.attachment = None;
+            entry.external_bridge = None;
             if let Some(mut child) = entry.process.take() {
                 closers.spawn(async move {
                     let stopped = child.stop().await.is_ok();

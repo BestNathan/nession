@@ -10,7 +10,7 @@ export class NativeConnection {
   #pending?: { resolve: (reply: Record<string, unknown>) => void; reject: () => void };
   #closed = false;
 
-  constructor(onClose: () => void) {
+  constructor(onClose: () => void, onCommand?: (message: Record<string, unknown>) => void) {
     this.#port.onDisconnect.addListener(() => {
       // Consume lastError without displaying browser-supplied diagnostics.
       void chrome.runtime.lastError;
@@ -27,11 +27,20 @@ export class NativeConnection {
       close();
     };
     this.#port.onMessage.addListener((reply: unknown) => {
-      if (!this.#pending || !reply || typeof reply !== "object" || Array.isArray(reply)) {
+      if (!reply || typeof reply !== "object" || Array.isArray(reply)) {
         this.close();
         return;
       }
-      this.#pending.resolve(reply as Record<string, unknown>);
+      const record = reply as Record<string, unknown>;
+      if (record.type === "command") {
+        onCommand?.(record);
+        return;
+      }
+      if (!this.#pending) {
+        this.close();
+        return;
+      }
+      this.#pending.resolve(record);
     });
   }
 
@@ -39,6 +48,15 @@ export class NativeConnection {
 
   close() {
     if (!this.#closed) this.#finish();
+  }
+
+  sendCommandReply(message: Record<string, unknown>) {
+    if (this.#closed) return;
+    try {
+      this.#port.postMessage(message);
+    } catch {
+      this.close();
+    }
   }
 
   request(message: NativeRequest): Promise<Record<string, unknown>> {

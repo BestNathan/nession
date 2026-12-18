@@ -29,7 +29,12 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_session_env_binding_get"
         | "nession_server_image_list"
         | "nession_coding_agent_list_providers"
-        | "nession_coding_agent_get_conversation" => (true, false, false),
+        | "nession_coding_agent_get_conversation"
+        | "nession_chrome_list"
+        | "nession_chrome_status"
+        | "nession_chrome_tabs"
+        | "nession_chrome_snapshot"
+        | "nession_chrome_screenshot" => (true, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"
@@ -41,7 +46,16 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_server_env_delete"
         | "nession_server_session_env_binding_set"
         | "nession_server_session_env_binding_reapply"
-        | "nession_agent_unmount" => (false, true, false),
+        | "nession_agent_unmount"
+        | "nession_chrome_create"
+        | "nession_chrome_start"
+        | "nession_chrome_stop"
+        | "nession_chrome_delete"
+        | "nession_chrome_disconnect"
+        | "nession_chrome_tab_close"
+        | "nession_chrome_tab_activate"
+        | "nession_chrome_lease_acquire"
+        | "nession_chrome_lease_release" => (false, true, false),
         // Launch or attach may execute user-controlled code. Image operations
         // can also acquire data from an open registry.
         "nession_agent_create_session"
@@ -54,7 +68,16 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_coding_agent_cancel"
         | "nession_coding_agent_exit"
         | "nession_claude_enter"
-        | "nession_claude_submit" => (false, true, true),
+        | "nession_claude_submit"
+        | "nession_chrome_tab_open"
+        | "nession_chrome_navigate"
+        | "nession_chrome_reload"
+        | "nession_chrome_back"
+        | "nession_chrome_forward"
+        | "nession_chrome_click"
+        | "nession_chrome_type"
+        | "nession_chrome_press"
+        | "nession_chrome_scroll" => (false, true, true),
         // Unproven provider observations can invoke provider-specific code.
         "nession_coding_agent_status"
         | "nession_coding_agent_list_conversations"

@@ -141,6 +141,20 @@ impl ClientConnection {
         })
     }
 
+    /// Send an Agent-extension protocol unit and decode its typed reply.
+    pub async fn request_extension<P: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &mut self,
+        request: Message<P>,
+    ) -> Result<R, ClientError> {
+        let timeout = self.config.request_timeout;
+        let wire_name = request.msg_type.clone();
+        let (_, payload) = request_envelope(&mut self.ws, &mut self.seq, request, timeout).await?;
+        serde_json::from_value(payload).map_err(|source| ClientError::Reply {
+            wire: wire_name,
+            source,
+        })
+    }
+
     /// Hand the socket to a caller that will take it over — relay-mode terminal
     /// I/O.
     ///

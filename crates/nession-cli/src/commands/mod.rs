@@ -129,6 +129,33 @@ fn command_path(command: &Commands) -> &'static str {
             ChromeAction::Status => "chrome status",
             ChromeAction::Uninstall => "chrome uninstall",
             ChromeAction::Pair => "chrome pair",
+            ChromeAction::List { .. } => "chrome list",
+            ChromeAction::Inspect { .. } => "chrome inspect",
+            ChromeAction::Create { .. } => "chrome create",
+            ChromeAction::Start { .. } => "chrome start",
+            ChromeAction::Stop { .. } => "chrome stop",
+            ChromeAction::Delete { .. } => "chrome delete",
+            ChromeAction::Disconnect { .. } => "chrome disconnect",
+            ChromeAction::Tabs { .. } => "chrome tabs",
+            ChromeAction::TabOpen { .. } => "chrome tab-open",
+            ChromeAction::TabClose { .. } => "chrome tab-close",
+            ChromeAction::TabActivate { .. } => "chrome tab-activate",
+            ChromeAction::Navigate { .. } => "chrome navigate",
+            ChromeAction::Reload { .. } => "chrome reload",
+            ChromeAction::Back { .. } => "chrome back",
+            ChromeAction::Forward { .. } => "chrome forward",
+            ChromeAction::Snapshot { .. } => "chrome snapshot",
+            ChromeAction::Screenshot { .. } => "chrome screenshot",
+            ChromeAction::Click { .. } => "chrome click",
+            ChromeAction::Type { .. } => "chrome type",
+            ChromeAction::Press { .. } => "chrome press",
+            ChromeAction::Scroll { .. } => "chrome scroll",
+            ChromeAction::LeaseAcquire { .. } => "chrome lease-acquire",
+            ChromeAction::LeaseRelease { .. } => "chrome lease-release",
+            ChromeAction::ViewSubscribe { .. } => "chrome view-subscribe",
+            ChromeAction::ViewUnsubscribe { .. } => "chrome view-unsubscribe",
+            ChromeAction::ViewFrame { .. } => "chrome view-frame",
+            ChromeAction::Events { .. } => "chrome events",
         },
         Commands::Image { action } => match action {
             ImageAction::List { .. } => "image list",
@@ -371,12 +398,24 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             development,
             chrome_data_dir,
         } => {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            chrome::dispatch(action, development, chrome_data_dir.as_deref()).await?;
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            {
-                let _ = (action, development, chrome_data_dir);
-                anyhow::bail!("Chrome Native Messaging is available on Linux and macOS");
+            if chrome::remote::is_remote(&action) {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                chrome::remote::run(&ctx.server_url, &ctx.auth_token, action)
+                    .await
+                    .with_context(|| connection::failure_context(&ctx))?;
+            } else {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                chrome::dispatch(action, development, chrome_data_dir.as_deref()).await?;
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                {
+                    let _ = (action, development, chrome_data_dir);
+                    anyhow::bail!("Chrome Native Messaging is available on Linux and macOS");
+                }
             }
         }
         Commands::Image { action } => {

@@ -476,6 +476,399 @@ pub enum ChromeAction {
     Uninstall,
     /// Approve one local profile pairing and print its one-time code
     Pair,
+    /// List Chrome instances on a target Agent
+    List {
+        #[arg(long)]
+        agent: String,
+    },
+    /// Inspect status of a Chrome instance on a target Agent
+    Inspect {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+    },
+    /// Create a managed Chrome instance on a target Agent
+    Create {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Start a managed Chrome instance
+    Start {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+    },
+    /// Stop a managed Chrome instance
+    Stop {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+    },
+    /// Delete a stopped managed Chrome instance
+    Delete {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Disconnect a paired external Chrome instance
+    Disconnect {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+    },
+    /// List authorized tabs on a running Chrome instance
+    Tabs {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+    },
+    /// Open a new tab in a managed Chrome instance
+    TabOpen {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Close a tab in a managed Chrome instance
+    TabClose {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Activate an authorized Chrome tab
+    TabActivate {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+    },
+    /// Navigate an authorized Chrome tab to an http/https URL
+    Navigate {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Reload an authorized Chrome tab
+    Reload {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        ignore_cache: bool,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Navigate backward in tab history
+    Back {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Navigate forward in tab history
+    Forward {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Read a structured semantic snapshot of an authorized Chrome tab
+    Snapshot {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+    },
+    /// Capture a bounded PNG screenshot of an authorized Chrome tab
+    Screenshot {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        full_page: bool,
+    },
+    /// Click an element ref or viewport coordinate in an authorized Chrome tab
+    Click {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        snapshot_id: Option<String>,
+        #[arg(long)]
+        ref_id: Option<String>,
+        #[arg(long)]
+        x: Option<f64>,
+        #[arg(long)]
+        y: Option<f64>,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Type text into an authorized Chrome tab
+    Type {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        text: String,
+        #[arg(long)]
+        snapshot_id: Option<String>,
+        #[arg(long)]
+        ref_id: Option<String>,
+        #[arg(long)]
+        submit: bool,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Press a key in an authorized Chrome tab
+    Press {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        key: String,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Scroll an authorized Chrome tab
+    Scroll {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long, default_value_t = 0.0)]
+        delta_x: f64,
+        #[arg(long, default_value_t = 320.0)]
+        delta_y: f64,
+        #[arg(long, default_value_t = 0)]
+        document_epoch: u64,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Acquire or explicitly take over an exclusive interactive control lease
+    LeaseAcquire {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        holder_id: String,
+        #[arg(long)]
+        takeover: bool,
+        #[arg(long)]
+        ttl_ms: Option<u64>,
+    },
+    /// Release an active interactive control lease
+    LeaseRelease {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        lease_id: String,
+        #[arg(long, default_value_t = 1)]
+        lease_generation: u64,
+    },
+    /// Subscribe to bounded view frames for an authorized Chrome tab
+    ViewSubscribe {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        max_width: Option<u32>,
+        #[arg(long)]
+        max_height: Option<u32>,
+    },
+    /// Unsubscribe from a Chrome view stream
+    ViewUnsubscribe {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        subscription_id: String,
+    },
+    /// Pull the latest bounded frame for an active view subscription
+    ViewFrame {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        tab_id: String,
+        #[arg(long)]
+        subscription_id: String,
+        #[arg(long)]
+        after_frame_seq: Option<u64>,
+    },
+    /// Pull bounded Chrome lifecycle/lease/tab events
+    Events {
+        #[arg(long)]
+        agent: String,
+        #[arg(long)]
+        chrome_id: String,
+        #[arg(long)]
+        expected_instance_id: String,
+        #[arg(long)]
+        after_seq: Option<u64>,
+    },
 }
 
 /// `nession image …` (#4930)

@@ -1,3 +1,5 @@
+import { executeTabCommand } from "./commands";
+import type { ExternalTabCommand, ExternalTabReply } from "./commands";
 import { isSecret, isUuid, label } from "./messages";
 import type { Agent, Connection, LocalTab, PopupCommand, PopupState } from "./messages";
 import { NativeConnection } from "./native";
@@ -62,7 +64,10 @@ async function connect() {
   let current: NativeConnection | undefined;
   try {
     await profile;
-    const port = new NativeConnection(() => disconnected(port));
+    const port = new NativeConnection(
+      () => disconnected(port),
+      (msg) => void handleRemoteCommand(port, msg),
+    );
     current = channel = port;
     const reply = await port.request({ type: "status" });
     if (!label(reply.agent_id, 128) || !label(reply.agent_name, 128) || reply.type !== "status") {
@@ -295,6 +300,47 @@ async function changePairing(command: Extract<PopupCommand, { type: "pair" | "un
     busy = false;
     publish();
   }
+}
+
+async function handleRemoteCommand(port: NativeConnection, message: Record<string, unknown>) {
+  const callId = message.call_id;
+  const cmdGen = message.generation;
+  const command = message.command as ExternalTabCommand | undefined;
+  if (!isUuid(callId) || !isUuid(cmdGen) || !command || typeof command !== "object") {
+    return;
+  }
+  const send = (reply: ExternalTabReply) => {
+    if (channel !== port || generation !== cmdGen) return;
+    port.sendCommandReply({
+      type: "command_reply",
+      call_id: callId,
+      generation: cmdGen,
+      reply,
+    });
+  };
+  if (channel !== port || generation !== cmdGen) {
+    return;
+  }
+  const localId = (command as { local_id?: unknown }).local_id;
+  if (!isUuid(localId)) {
+    send({ kind: "denied", code: "invalid_request", message: "chrome_invalid_tab_id" });
+    return;
+  }
+  let targetTabId: number | undefined;
+  let targetGrant: LocalTab | undefined;
+  for (const [tabId, grant] of grants.entries()) {
+    if (grant.local_id === localId) {
+      targetTabId = tabId;
+      targetGrant = grant;
+      break;
+    }
+  }
+  if (targetTabId === undefined || !targetGrant || !attached.has(targetTabId)) {
+    send({ kind: "denied", code: "not_found", message: "chrome_tab_not_authorized" });
+    return;
+  }
+  const reply = await executeTabCommand(targetTabId, targetGrant, command, revoke);
+  send(reply);
 }
 
 chrome.runtime.onMessage.addListener((command: PopupCommand, sender, reply) => {

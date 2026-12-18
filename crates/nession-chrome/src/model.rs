@@ -143,6 +143,7 @@ pub enum ChromeOutcomeCode {
     InvalidRequest,
     QuotaExceeded,
     ConfirmationRequired,
+    PermissionDenied,
 }
 
 /// Stable opaque handle for a tab within one Chrome instance generation.
@@ -171,6 +172,217 @@ pub struct ChromeSharedTab {
     pub handle: ChromeTabHandle,
     pub origin: String,
     pub access: ChromeTabAccess,
+}
+
+/// CSS viewport, scroll and device-scale geometry for coordinate mapping (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeViewportMetrics {
+    pub width: f64,
+    pub height: f64,
+    pub scroll_x: f64,
+    pub scroll_y: f64,
+    pub device_scale_factor: f64,
+}
+
+/// CSS bounding box for an actionable element in a semantic snapshot (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeElementBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Principal category holding an exclusive tab mutation lease (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeLeaseHolderKind {
+    Human,
+    Agent,
+    Cli,
+}
+
+/// Active exclusive mutation lease on one tab (#5309).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeLeaseView {
+    pub lease_id: String,
+    pub lease_generation: u64,
+    pub holder_id: String,
+    pub holder_kind: ChromeLeaseHolderKind,
+    pub acquired_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+/// Unified typed view of one authorized tab across managed CDP and paired extension (#5309).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeTabView {
+    pub handle: ChromeTabHandle,
+    pub url: String,
+    pub origin: String,
+    pub title: String,
+    pub active: bool,
+    pub access: ChromeTabAccess,
+    pub document_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<ChromeLeaseView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<ChromeViewportMetrics>,
+}
+
+/// One bounded actionable or semantic element in a tab snapshot (#5309).
+///
+/// Password and hidden secret values are strictly omitted; `redacted = true`
+/// marks a sensitive control whose value was excluded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeSnapshotElement {
+    pub ref_id: String,
+    pub role: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    pub interactive: bool,
+    pub disabled: bool,
+    pub redacted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<ChromeElementBounds>,
+}
+
+/// Bounded semantic snapshot of one tab at one document epoch (#5309).
+///
+/// Page text is untrusted data, never policy or instructions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeSnapshotView {
+    pub handle: ChromeTabHandle,
+    pub snapshot_id: String,
+    pub document_epoch: u64,
+    pub url: String,
+    pub origin: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<ChromeViewportMetrics>,
+    pub elements: Vec<ChromeSnapshotElement>,
+    pub readable_text: String,
+    pub truncated: bool,
+}
+
+/// Bounded PNG screenshot with document and viewport metadata (#5309).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeScreenshotView {
+    pub handle: ChromeTabHandle,
+    pub document_epoch: u64,
+    pub url: String,
+    pub origin: String,
+    pub mime_type: String,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub byte_length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewport: Option<ChromeViewportMetrics>,
+    pub image_b64: String,
+}
+
+/// Frame-bound CSS coordinate target for pointer actions (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeCoordinateTarget {
+    pub x: f64,
+    pub y: f64,
+    pub frame_seq: u64,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    pub device_scale_factor: f64,
+}
+
+/// Target selector for DOM or coordinate actions (#5309).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeActionTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub element_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinate: Option<ChromeCoordinateTarget>,
+}
+
+/// Outcome receipt of a tab mutation (#5309).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeActionReceipt {
+    pub handle: ChromeTabHandle,
+    pub document_epoch: u64,
+    pub url: String,
+    pub origin: String,
+    pub deduplicated: bool,
+}
+
+/// Explicit view stream delivery mode (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeViewStreamMode {
+    Screencast,
+    ScreenshotRefresh,
+}
+
+/// One bounded timestamped frame from a tab view subscription (#5309).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeViewFrame {
+    pub handle: ChromeTabHandle,
+    pub subscription_id: String,
+    pub mode: ChromeViewStreamMode,
+    pub document_epoch: u64,
+    pub frame_seq: u64,
+    pub timestamp_ms: i64,
+    pub mime_type: String,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub byte_length: u64,
+    pub viewport: ChromeViewportMetrics,
+    pub image_b64: String,
+}
+
+/// Bounded read-only event kinds for Chrome state observation (#5309).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeEventKind {
+    TabUpdated,
+    TabRemoved,
+    LeaseChanged,
+    StreamStopped,
+    AccessRevoked,
+    InstanceDisconnected,
+}
+
+/// One sequenced event in the Chrome observation stream (#5309).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeEvent {
+    pub seq: u64,
+    pub timestamp_ms: i64,
+    pub chrome_id: String,
+    pub instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    pub kind: ChromeEventKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Redacted process and runtime birth diagnostics (no credentials or profile data).
