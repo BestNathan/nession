@@ -183,12 +183,22 @@ function inspect(source,{quiet=false}={}) {
     'ordinary non-native candidate Gate must not receive the admission token');
   assert.equal(gateExecute?.env?.QUALITY_NATIVE_RECEIPT_FILE,"${{ format('{0}/chrome-native-receipt.log', runner.temp) }}",
     'native receipt must be confined to private runner storage');
-  assert.equal((gateExecute?.run?.match(/cat "\$QUALITY_NATIVE_RECEIPT_FILE"/g)??[]).length,2,
-    'both successful native routes must emit their trusted receipt');
-  assert.ok(gateExecute?.run?.includes('bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"'),
-    'ordinary native Gate must use protected provisioning');
-  assert.ok(gateExecute?.run?.includes('[[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
-    'ordinary native Gate must bind protected policy and capability');
+  assert.equal((gateExecute?.run?.match(/cat "\$QUALITY_NATIVE_RECEIPT_FILE"/g)??[]).length,1,
+    'native Gate must emit its trusted receipt after the canonical runner');
+  const templateComparison='cmp scripts/ci/chrome-linux-runtime/native-gate-template.sh "$RUNNER_TEMP/native-gate-candidate.sh"';
+  const templateInstall='install -m 755 scripts/ci/chrome-linux-runtime/native-gate-template.sh gates/checks/chrome-native-linux.sh';
+  const registeredComparison='cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"';
+  const nativeRun=gateExecute?.run?.indexOf('./gates/run "$GATE_ID"');
+  const nativeReceipt=gateExecute?.run?.indexOf('cat "$QUALITY_NATIVE_RECEIPT_FILE"');
+  assert.ok(gateExecute?.run?.includes(registeredComparison) &&
+    gateExecute.run.indexOf(templateComparison) >= 0 &&
+    gateExecute.run.indexOf(templateComparison) < gateExecute.run.indexOf(templateInstall) &&
+    gateExecute.run.indexOf(templateInstall) < nativeRun && nativeRun < nativeReceipt,
+    'native Gate registration must verify and execute the protected template through gates/run');
+  assert.ok(gateExecute?.run?.includes('test -x gates/checks/chrome-native-linux.sh') &&
+    gateExecute.run.includes('[[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]') &&
+    gateExecute.run.includes('[[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
+    'native Gate must bind protected policy, selector and capability');
   const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
     step.with?.name==='quality-impact-${{ github.run_id }}-${{ github.run_attempt }}');
   assert.equal(ordinaryPlan?.if,"github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')",
@@ -260,10 +270,13 @@ const mutations=[
     "GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     "GH_TOKEN: ${{ github.token }}"),/ordinary non-native candidate Gate must not receive the admission token/],
   ['lost explicit native receipt', text=>text.replace('cat "$QUALITY_NATIVE_RECEIPT_FILE"','echo missing'),
-    /both successful native routes must emit their trusted receipt/],
-  ['missing protected native provisioning', text=>text.replace(
-    'bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"', './gates/run "$GATE_ID"'),
-    /ordinary native Gate must use protected provisioning/],
+    /native Gate must emit its trusted receipt after the canonical runner/],
+  ['missing protected native template comparison', text=>text.replace(
+    'cmp scripts/ci/chrome-linux-runtime/native-gate-template.sh "$RUNNER_TEMP/native-gate-candidate.sh"', 'echo unchecked'),
+    /native Gate registration must verify and execute the protected template through gates\/run/],
+  ['missing protected registered Gate comparison', text=>text.replace(
+    'cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"','echo unchecked'),
+    /native Gate registration must verify and execute the protected template through gates\/run/],
   ['native checkout candidate-controlled', text=>text.replace(
     "contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head", 'needs.scope.outputs.head'),
     /native Chrome Gate must execute from protected policy/],

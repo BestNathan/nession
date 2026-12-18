@@ -179,12 +179,12 @@ run_fixture() (
         NESSION_CHROME_TEST_CLI="$root/bin/nession" NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
         "${@:2}"
 )
-run_ordinary_gate() {
-    if ! run_fixture 3m ./gates/run chrome-native-linux > "$work/gate.log" 2>&1; then
+run_ordinary_fixture() {
+    if ! run_fixture 3m bash scripts/ci/chrome-linux-runtime/run-fixture.sh > "$work/gate.log" 2>&1; then
         return 1
     fi
-    # Successful gates/run hides stdout. Copy bounded candidate output as the
-    # fixture UID only; the authoritative observation is still independent.
+    # The outer protected Gate owns the execution verdict. Copy bounded
+    # candidate output as the fixture UID only; observation is independent.
     for _ in {1..10}; do
         if ! pgrep -u "$uid" >/dev/null; then break; fi
         sleep 0.5
@@ -203,7 +203,7 @@ if [[ "$fixture" == managed ]]; then
     sudo -n /usr/bin/python3 -B "$root/observe.py" --mode managed --uid "$uid" --browser "$browser" \
         --fixture-root "$work/home/tmp" --seconds 120 --output "$work/observations.json" &
     observer_pid="$!"
-    if ! run_ordinary_gate; then
+    if ! run_ordinary_fixture; then
         die 'real managed Chrome lifecycle Gate failed'
     fi
     wait "$observer_pid" || die 'trusted observer did not witness both managed sandboxed Chrome instances'
@@ -253,7 +253,7 @@ sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser"
     --seconds 120 --output "$work/observations.json" &
 observer_pid="$!"
 if [[ "$route" == ordinary ]]; then
-    run_ordinary_gate ||
+    run_ordinary_fixture ||
         die 'real extension/native-host/Agent Gate failed'
 else
     run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1 ||
