@@ -12,6 +12,14 @@ The canonical audit implementation is scripts/audit-live-run-stores.mjs. The Sto
 
 The Ruleset policy requires, for EACH exact refs/heads/{store}, an active repository branch Ruleset containing creation, update, deletion, non_fast_forward and required_linear_history, with precisely ONE GitHub App Integration bypass matching RUN_STORE_WRITER_APP_ID in always mode. RepositoryRole, User, admin or unrelated App bypass does not pass. A config match is not a live writer-denial test.
 
+Because GitHub REST `GET /repos/{owner}/{repo}/rulesets/{id}` (and GraphQL `bypassActors`) omits `bypass_actors` for any token lacking repository `Administration: write` (including `GITHUB_TOKEN` and `Administration: read`), `Store / Governance Audit` supports an optional, dedicated readback GitHub App scoped to the `main`-only protected GitHub Environment `store-governance-audit`:
+
+- Environment: `store-governance-audit` (deployment branch policy: `main` only; no PR or fork access).
+- Variable: `STORE_GOVERNANCE_AUDIT_APP_ID` (dedicated GitHub App ID; never reuse `RUN_STORE_WRITER_APP_ID`).
+- Secret: `STORE_GOVERNANCE_AUDIT_APP_PRIVATE_KEY` (private PEM key for the dedicated App).
+- Minimum App permissions on `BestNathan/nession` only: `Administration: Read and write` + mandatory `Metadata: Read-only`; **zero** `Contents`, `Issues`, `Actions`, `Pull requests`, or `Workflows` permissions.
+- Runtime boundary: `actions/create-github-app-token` mints a short-lived token (auto-revoked at job end) passed via `RULESET_AUDIT_TOKEN` exclusively to read-only `GET` Ruleset API calls in `scripts/run-store-governance-live.mjs`. Git ancestry fetches and GraphQL `updateAllowsFetchAndMerge` continue using read-only `GITHUB_TOKEN`. When unconfigured, the workflow falls back to `GITHUB_TOKEN`, emits `RUN_STORE_POLICY_OBSERVABILITY_V1` (`verdict: unobservable_by_this_credential`, `maximum_supported_result: Pending`), and exits non-zero (fail-closed).
+
 Read-only governance history comparison can succeed while authorization is absent; that produces a FAILED audit with a retained report. GitHub Actions run failures and retention-limited artifacts are not an independently durable alert channel. They do not constitute Acceptance SC Pass.
 
 ## Stage B.0 — App writer connectivity and opt-in migration (2026-10-15)
