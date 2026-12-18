@@ -60,3 +60,52 @@ test('the ordinary source must come from an authenticated protected run and succ
   }
   await assert.rejects(authenticateOrdinarySource(expected,reader(),()=>head));
 });
+
+test('ordinary admission waits boundedly for queued -> in_progress propagation using fresh reads and still rejects persistent queued or completed runs', async () => {
+  const sleeps = [];
+  const sleep = async ms => { sleeps.push(ms); };
+  const freshResponses = [{...run,status:'queued'}, run];
+  let freshCalls = 0;
+  const admitted = await authenticateOrdinarySource(
+    expected,
+    reader({run:{...run,status:'queued'}}),
+    ()=>base,
+    {
+      readRun: async () => freshResponses[freshCalls++],
+      maxStatusAttempts: 4,
+      retryDelayMs: 5,
+      sleep,
+    },
+  );
+  assert.deepEqual(admitted, run);
+  assert.equal(freshCalls, 2);
+  assert.deepEqual(sleeps, [5, 5]);
+
+  const persistentSleeps = [];
+  await assert.rejects(authenticateOrdinarySource(
+    expected,
+    reader({run:{...run,status:'queued'}}),
+    ()=>base,
+    {
+      readRun: async () => ({...run,status:'queued'}),
+      maxStatusAttempts: 3,
+      retryDelayMs: 5,
+      sleep: async ms => { persistentSleeps.push(ms); },
+    },
+  ), /'queued'.*'in_progress'|ERR_ASSERTION/);
+  assert.deepEqual(persistentSleeps, [5, 5]);
+
+  const completedSleeps = [];
+  await assert.rejects(authenticateOrdinarySource(
+    expected,
+    reader({run:{...run,status:'completed'}}),
+    ()=>base,
+    {
+      readRun: async () => { throw Error('must not retry completed run'); },
+      maxStatusAttempts: 3,
+      retryDelayMs: 5,
+      sleep: async ms => { completedSleeps.push(ms); },
+    },
+  ));
+  assert.deepEqual(completedSleeps, []);
+});

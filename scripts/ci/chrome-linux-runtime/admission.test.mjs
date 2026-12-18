@@ -54,3 +54,22 @@ test('rejects another active or successful exact-candidate run and incomplete in
   }})));
   await assert.rejects(admitExtensionSource(input,reader({inventory:{total_count:101,workflow_runs:[]}})));
 });
+
+test('explicit admission confirms queued -> in_progress via fresh read and rejects persistent queued', async () => {
+  const sleeps = [];
+  const result = await admitExtensionSource(input, reader({runResult:{...run,status:'queued'}}), {
+    readRun: async () => run,
+    maxStatusAttempts: 3,
+    retryDelayMs: 5,
+    sleep: async ms => { sleeps.push(ms); },
+  });
+  assert.deepEqual(result, {repository,pull:5497,candidate,policy,run:32,attempt:1});
+  assert.deepEqual(sleeps, [5]);
+
+  await assert.rejects(admitExtensionSource(input, reader({runResult:{...run,status:'queued'}}), {
+    readRun: async () => ({...run,status:'queued'}),
+    maxStatusAttempts: 2,
+    retryDelayMs: 5,
+    sleep: async () => {},
+  }));
+});

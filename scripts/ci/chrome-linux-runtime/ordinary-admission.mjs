@@ -34,18 +34,37 @@ export function verifyOrdinaryNativePlan(report, expected, reconstruct) {
   return job;
 }
 
-export async function authenticateOrdinarySource(expected, reader, mergeBase) {
+const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function confirmRunInProgress(initialRun, readRun, {
+  maxStatusAttempts = 15,
+  retryDelayMs = 3000,
+  sleep = defaultSleep,
+} = {}) {
+  let run = initialRun;
+  for (let check = 1; run?.status === 'queued' && check < maxStatusAttempts; check += 1) {
+    await sleep(retryDelayMs);
+    run = await readRun();
+  }
+  assert.equal(run?.status, 'in_progress');
+  return run;
+}
+
+export async function authenticateOrdinarySource(expected, reader, mergeBase, options = {}) {
   const {event,runId,attempt,policySha,head,base} = expected;
   assert.ok(['pull_request','push'].includes(event));
   for (const sha of [policySha,head,base]) assert.match(sha,/^[a-f0-9]{40}$/);
   for (const id of [runId,attempt]) assert.match(id,/^[1-9][0-9]*$/);
   assert.match(expected.digest,/^[a-f0-9]{64}$/);
   const api = '/repos/' + contract.repository + '/';
-  const [main,ancestry,run] = await Promise.all([
+  const runEndpoint = api + 'actions/runs/' + runId;
+  const readRun = options.readRun ?? (endpoint => reader.getJson(endpoint));
+  const [main,ancestry,initialRun] = await Promise.all([
     reader.getJson(api + 'branches/main'),
     reader.getJson(api + 'compare/' + policySha + '...main?per_page=1'),
-    reader.getJson(api + 'actions/runs/' + runId),
+    reader.getJson(runEndpoint),
   ]);
+  const run = await confirmRunInProgress(initialRun, () => readRun(runEndpoint), options);
   assert.equal(main.protected,true);
   assert.equal(ancestry.merge_base_commit?.sha,policySha);
   assert.equal(String(run.id),runId);
@@ -85,7 +104,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const git = (...args) => repositoryGit(root,args).toString('utf8').trim();
   assert.equal(git('rev-parse','HEAD'),policySha,'protected checkout moved');
   const expected = {repo,event,runId,attempt,base,head,policySha,digest};
-  await authenticateOrdinarySource(expected,createTrustedReadContext(),(a,b)=>git('merge-base',a,b));
+  await authenticateOrdinarySource(expected,createTrustedReadContext(),(a,b)=>git('merge-base',a,b),{
+    readRun:endpoint=>createTrustedReadContext().getJson(endpoint),
+  });
   verifyOrdinaryNativePlan(JSON.parse(fs.readFileSync(file,'utf8')),expected,()=>planFromRevisions({...expected,policyRoot:root,sourceRoot:root}));
   console.log('Authenticated ordinary protected native Gate source and matrix');
 }
