@@ -133,12 +133,22 @@ def sandbox_observation(browser: Process, renderer: Process) -> dict | None:
     }
 
 
+def is_renderer(process: Process) -> bool:
+    # On Linux, Chrome's zygote forks renderers and rewrites /proc/<pid>/cmdline
+    # via setproctitle with space-separated arguments inside one NUL entry.
+    return any(token == "--type=renderer" for arg in process.args for token in arg.split())
+
+
 def observed_renderers(browser: Process, chrome: tuple[int, int],
                        processes: dict[int, Process], counts: dict | None = None) -> dict | None:
     renderers = [proc for proc in processes.values() if proc.executable == chrome
-                 and "--type=renderer" in proc.args and descends_from(proc, browser, processes)]
+                 and is_renderer(proc) and descends_from(proc, browser, processes)]
     observations = [sandbox_observation(browser, proc) for proc in renderers]
     if counts is not None:
+        counts["descendant_chrome"] += sum(
+            proc.executable == chrome and descends_from(proc, browser, processes)
+            for proc in processes.values()
+        )
         counts["matched_renderers"] += len(renderers)
         counts["valid_renderer_sandbox"] += sum(item is not None for item in observations)
     if not observations or any(observation is None for observation in observations):
@@ -164,12 +174,15 @@ def managed_observations(processes: dict[int, Process], chrome: tuple[int, int],
                          fixture_root: Path, counts: dict | None = None) -> dict | None:
     counts = {} if counts is None else counts
     counts.update(chrome_processes=0, browser_arguments=0, managed_profiles=0,
+                  renderer_arguments=0, descendant_chrome=0,
                   matched_renderers=0, valid_renderer_sandbox=0)
     browsers = {}
     for proc in processes.values():
         if proc.executable != chrome:
             continue
         counts["chrome_processes"] += 1
+        if is_renderer(proc):
+            counts["renderer_arguments"] += 1
         if profile_argument(proc) is not None:
             counts["browser_arguments"] += 1
         profile = managed_profile(proc, fixture_root)
