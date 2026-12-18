@@ -37,7 +37,7 @@ export function verifyOrdinaryNativePlan(report, expected, reconstruct) {
 const defaultSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function confirmRunInProgress(initialRun, readRun, {
-  maxStatusAttempts = 15,
+  maxStatusAttempts = 60,
   retryDelayMs = 3000,
   sleep = defaultSleep,
 } = {}) {
