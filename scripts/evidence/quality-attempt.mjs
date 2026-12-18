@@ -7,6 +7,7 @@ import {readAttemptJobs} from './reader.mjs';
 import {approveAutomaticallyQualifiedWorkflow} from './quality-preflight.mjs';
 import {readQualityArtifact} from './quality-artifact.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
+export {verifyJobArtifact};
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 
 const sha = /^[a-f0-9]{40}$/;

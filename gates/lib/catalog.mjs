@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const capabilities = Object.freeze([
   'actionlint', 'analytics-deps', 'analytics-tools', 'bash', 'browser', 'cargo', 'cargo-llvm-cov', 'clippy', 'curl',
-  'e2e-deps', 'git', 'jq', 'linux', 'native-macos', 'node', 'npm', 'python3', 'rustfmt', 'tmux', 'web-deps',
+  'e2e-deps', 'git', 'jq', 'linux', 'native-chrome-linux', 'native-macos', 'node', 'npm', 'python3', 'rustfmt', 'tmux', 'web-deps',
 ]);
 
 const sharedInputs = [
@@ -148,7 +148,7 @@ function parseArray(text) {
   return values;
 }
 
-function parseGate(source, id) {
+export function parseGate(source, id) {
   // Only this literal header is policy. Require the actual standard prologue
   // so here-docs, functions, and conditional assignments cannot pose as data.
   const lines = source.split('\n');

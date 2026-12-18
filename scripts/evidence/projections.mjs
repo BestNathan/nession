@@ -4,6 +4,7 @@
 // bounded model-facing evidence_summary for acceptanceModelView.
 
 import { validChromeCanaryReceipt } from './providers/chrome-canary.mjs';
+import { validExtensionReceipt } from './chrome-native-receipt.mjs';
 
 const MAX_SUMMARY_FACTS = 64;
 
@@ -171,6 +172,14 @@ function summarizePayload(item, targetSha) {
         })),
       },
     };
+  }
+  if (item.kind === 'source.observation' && item.producer === 'ci.chrome-native-extension' &&
+      p.observation_type === 'chrome_linux_extension' && item.authoritative === true &&
+      item.relation?.kind === 'exact_target' && item.relation.target_sha === targetSha &&
+      item.subject?.sha === targetSha && validExtensionReceipt(p.receipt,targetSha)) {
+    // The extension receipt validator requires a closed, bounded field set,
+    // including both observed process trees, all outcomes and run identities.
+    return {observation_type:p.observation_type,status:p.status,receipt:p.receipt};
   }
   if (item.kind === 'source.observation' && p.observation_type === 'pr_ci_triad_attestation') {
     return {

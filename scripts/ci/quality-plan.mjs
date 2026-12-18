@@ -8,6 +8,7 @@ import {changedPaths,digest,planFromTree,repositoryGit} from '../../gates/lib/im
 import {changedPolicyDefinitions,comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
 import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
+import {auditGateArchitecture,hasProtectedChromeRoute} from './gate-architecture.mjs';
 import {producerScope,qualityFlags} from './quality-producers.mjs';
 
 import {failedQualityPlan,qualityJobOutputs} from './quality-plan-outputs.mjs';
@@ -51,6 +52,15 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   };
   const baseline = planFor(policyRoot,policySha,original);
   const candidate = planFor(sourceRoot,head,target);
+  // A candidate can replace its own checker or policy, but the protected
+  // planner still validates its execution routes using the protected contract.
+  if (baseline.decisions.some(decision => decision.id === 'gate-architecture' && decision.decision === 'required')) {
+    const problems = auditGateArchitecture(sourceRoot, head, {
+      requireChrome: hasProtectedChromeRoute(policyRoot, baselinePolicy ?? policySha),
+      protectedGates: original.gates,
+    });
+    assert.deepEqual(problems, [], 'Gate architecture: ' + problems.join('\n'));
+  }
   const allIds = sorted([...baseline.decisions,...candidate.decisions].map(d=>d.id));
   // A change to the dispatch implementation qualifies every candidate. It
   // cannot make a narrower catalog authoritative before protected activation.
