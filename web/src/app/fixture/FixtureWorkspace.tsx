@@ -211,6 +211,9 @@ function openedCapability(search: string): CapabilityId {
   if (requested === 'agy') {
     return 'agy';
   }
+  if (requested === 'chrome') {
+    return 'chrome';
+  }
   if (requested === 'git') {
     return 'git';
   }
