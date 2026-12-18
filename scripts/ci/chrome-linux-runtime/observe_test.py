@@ -2,8 +2,9 @@
 from dataclasses import replace
 from pathlib import Path
 import unittest
+from tempfile import TemporaryDirectory
 
-from observe import Process, extension_observations, managed_observations
+from observe import Process, extension_observations, managed_observations, write_exclusive
 
 CHROME = (1, 11)
 AGENT = (1, 12)
@@ -103,6 +104,26 @@ class ManagedObservationTests(unittest.TestCase):
         # A managed receipt does not imply any Agent/native-host evidence.
         self.assertEqual(set(result), {"profiles"})
         self.assertNotIn("native_host_pid", result["profiles"][0])
+
+    def test_diagnostics_identify_incomplete_observation_without_passing(self):
+        processes = self.processes()
+        counts = {}
+        processes[32] = replace(processes[32], namespace_depth=1)
+        self.assertIsNone(managed_observations(processes, CHROME, ROOT, counts))
+        self.assertEqual(counts["managed_profiles"], 2)
+        self.assertEqual(counts["matched_renderers"], 2)
+        self.assertEqual(counts["valid_renderer_sandbox"], 1)
+        self.assertTrue(all(isinstance(value, int) for value in counts.values()))
+
+    def test_ready_marker_is_exclusive_and_private(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "ready"
+            write_exclusive(path, "ready")
+            self.assertEqual(path.read_text(), "ready\n")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                write_exclusive(path, "foreign")
+            self.assertEqual(path.read_text(), "ready\n")
 
     def test_managed_observation_rejects_foreign_duplicate_and_unsafe_profiles(self):
         for args in (

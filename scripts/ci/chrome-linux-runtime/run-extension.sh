@@ -195,14 +195,27 @@ run_ordinary_fixture() {
     (ulimit -f 16384; run_fixture 20s /bin/cat "$work/home/native-fixture.log") > "$work/test.log"
 }
 
+wait_observer_ready() {
+    for _ in {1..50}; do
+        if [[ -f "$work/observer-ready" && ! -L "$work/observer-ready" ]]; then
+            [[ "$(stat -c '%u:%a' "$work/observer-ready")" == 0:600 ]]
+            return $?
+        fi
+        kill -0 "$observer_pid" 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
+
 if [[ "$fixture" == managed ]]; then
     if ! run_fixture 25m cargo test --locked -p nession-chrome --lib --no-run > "$work/build.log" 2>&1; then
         die 'exact candidate failed managed Chrome test build'
     fi
     if pgrep -u "$uid" >/dev/null; then die 'candidate build left a live process'; fi
     sudo -n /usr/bin/python3 -B "$root/observe.py" --mode managed --uid "$uid" --browser "$browser" \
-        --fixture-root "$work/home/tmp" --seconds 120 --output "$work/observations.json" &
+        --fixture-root "$work/home/tmp" --seconds 120 --ready "$work/observer-ready" --output "$work/observations.json" &
     observer_pid="$!"
+    wait_observer_ready || die 'trusted observer was not ready before managed fixture'
     if ! run_ordinary_fixture; then
         die 'real managed Chrome lifecycle Gate failed'
     fi
@@ -250,8 +263,9 @@ done
 
 sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser" \
     --agent "$root/bin/nession-agent" --host "$root/bin/nession" --fixture-root "$work/home/tmp" \
-    --seconds 120 --output "$work/observations.json" &
+    --seconds 120 --ready "$work/observer-ready" --output "$work/observations.json" &
 observer_pid="$!"
+wait_observer_ready || die 'trusted observer was not ready before extension fixture'
 if [[ "$route" == ordinary ]]; then
     run_ordinary_fixture ||
         die 'real extension/native-host/Agent Gate failed'
