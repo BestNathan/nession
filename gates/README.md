@@ -182,6 +182,41 @@ callers which consume applicability flags. New Gate input declarations belong
 beside the Gate. The [dependency audit](dependency-audit.md) records the
 post-cutover consumer inventory.
 
+### Gate execution routes
+
+The `gate-architecture` Gate checks literal Gate and suite selectors in
+workflow, composite action, hook and Justfile entrypoints, including shell-interpreter
+and supported environment-forwarder invocations. It follows static shell wrappers
+with cycle and depth bounds. Standalone reusable checks in CI, Git hook and
+Justfile routes are detected across those wrappers. The Pages build-artifact
+assertion has an exact job, step and inline-program binding. The reviewed
+Prometheus provisioning version probe binds the complete Quality step; compile-only Rust
+commands remain build orchestration. Existing Store duplicate prerequisite
+checks are bound to their exact workflow, job, step, command, owner and
+expiry in the detector. The Store workflow owner must retire the duplicated
+calls through the reviewed workflow path. Protected Quality and preflight
+routes reject computed commands, direct Gate adapters, duplicated planner or
+receipt entrypoints, and standalone checks recognized by the Gate catalog.
+Reusable workflows and composite actions called by protected Quality inherit
+those checks. The architecture checker consumes a limited shell execution
+grammar. Dynamic script generation and general-purpose program analysis
+remain outside its coverage.
+
+The Gate also tracks the standalone Chrome lifecycle check under [#5451](https://github.com/BestNathan/nession/issues/5451). Its
+exception binds the approved [#5413](https://github.com/BestNathan/nession/pull/5413)
+workflow and runner policy, including the reviewed extraction and executable
+ancestry repairs ([#5476](https://github.com/BestNathan/nession/pull/5476) and
+[#5490](https://github.com/BestNathan/nession/pull/5490)), by exact Git blob IDs and rejects additional direct
+execution entrypoints. The protected Quality planner and policy preflight
+apply their own copy of the rule to candidate Git objects, classifying reused
+commands using the union of protected and candidate catalog declarations.
+
+The manual [#5411](https://github.com/BestNathan/nession/issues/5411)
+authorization remains a separate decision. Retiring the exception requires
+equivalent native proof from a registered Gate and a trusted receipt that
+binds the exact source and independently observes the renderer and teardown.
+The replacement policy and review are tracked in [#5453](https://github.com/BestNathan/nession/issues/5453).
+
 ### Inspecting a proposed Quality policy
 
 Run **CI / Quality Policy Preflight** from protected `main` with the
