@@ -8,6 +8,7 @@ Only fixed executable inode identities and kernel /proc data are consumed.
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 import time
 import uuid
@@ -39,8 +40,10 @@ def stat_fields(path: Path) -> tuple[int, int]:
     return int(fields[1]), int(fields[19])
 
 
-def snapshot(uid: int, executables: set[tuple[int, int]]) -> dict[int, Process]:
+def snapshot(uid: int, executables: set[tuple[int, int]], counts: dict | None = None) -> dict[int, Process]:
     result = {}
+    counts = {} if counts is None else counts
+    counts.update(uid_processes=0, unreadable_executables=0, expected_executables=0)
     for path in Path("/proc").iterdir():
         if not path.name.isdecimal():
             continue
@@ -50,9 +53,15 @@ def snapshot(uid: int, executables: set[tuple[int, int]]) -> dict[int, Process]:
                           (path / "status").read_text().splitlines() if ":" in line)
             if [int(item) for item in status["Uid"].split()] != [uid] * 4:
                 continue
-            executable = identity(path / "exe")
+            counts["uid_processes"] += 1
+            try:
+                executable = identity(path / "exe")
+            except OSError:
+                counts["unreadable_executables"] += 1
+                continue
             args = ()
             if executable in executables:
+                counts["expected_executables"] += 1
                 with (path / "cmdline").open("rb") as command:
                     raw = command.read(65537)
                 if len(raw) > 65536:
@@ -125,10 +134,13 @@ def sandbox_observation(browser: Process, renderer: Process) -> dict | None:
 
 
 def observed_renderers(browser: Process, chrome: tuple[int, int],
-                       processes: dict[int, Process]) -> dict | None:
+                       processes: dict[int, Process], counts: dict | None = None) -> dict | None:
     renderers = [proc for proc in processes.values() if proc.executable == chrome
                  and "--type=renderer" in proc.args and descends_from(proc, browser, processes)]
     observations = [sandbox_observation(browser, proc) for proc in renderers]
+    if counts is not None:
+        counts["matched_renderers"] += len(renderers)
+        counts["valid_renderer_sandbox"] += sum(item is not None for item in observations)
     if not observations or any(observation is None for observation in observations):
         return None
     return observations[0]
@@ -149,20 +161,27 @@ def managed_profile(process: Process, fixture_root: Path) -> Path | None:
 
 
 def managed_observations(processes: dict[int, Process], chrome: tuple[int, int],
-                         fixture_root: Path) -> dict | None:
+                         fixture_root: Path, counts: dict | None = None) -> dict | None:
+    counts = {} if counts is None else counts
+    counts.update(chrome_processes=0, browser_arguments=0, managed_profiles=0,
+                  matched_renderers=0, valid_renderer_sandbox=0)
     browsers = {}
     for proc in processes.values():
         if proc.executable != chrome:
             continue
+        counts["chrome_processes"] += 1
+        if profile_argument(proc) is not None:
+            counts["browser_arguments"] += 1
         profile = managed_profile(proc, fixture_root)
         if profile is None:
             continue
         if profile in browsers:
             return None
         browsers[profile] = proc
+    counts["managed_profiles"] = len(browsers)
     if len(browsers) != 2 or len({profile.parents[2] for profile in browsers}) != 1:
         return None
-    result = [observed_renderers(browser, chrome, processes)
+    result = [observed_renderers(browser, chrome, processes, counts)
               for browser in browsers.values()]
     if any(observation is None for observation in result):
         return None
@@ -206,6 +225,12 @@ def extension_observations(processes: dict[int, Process], chrome: tuple[int, int
             "agent_no_new_privs": agents[0].no_new_privs, "profiles": result}
 
 
+def write_exclusive(path: Path, record: str) -> None:
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w") as output:
+        output.write(record + "\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uid", required=True, type=int)
@@ -216,6 +241,7 @@ def main() -> None:
     parser.add_argument("--fixture-root", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--ready", type=Path)
     args = parser.parse_args()
     if os.geteuid() != 0 or args.uid <= 0 or not 0 < args.seconds <= 180:
         parser.error("the trusted observer requires root and a bounded non-root test identity")
@@ -230,22 +256,32 @@ def main() -> None:
         parser.error("managed mode does not accept external host identities")
     fixture_root = args.fixture_root.resolve(strict=True)
     deadline = time.monotonic() + args.seconds
+    peaks = {}
+    samples = 0
     while time.monotonic() < deadline:
+        counts = {}
         if args.mode == "extension":
-            observed = extension_observations(snapshot(args.uid, {chrome, agent, host}),
+            observed = extension_observations(snapshot(args.uid, {chrome, agent, host}, counts),
                                               chrome, agent, host, fixture_root)
         else:
-            observed = managed_observations(snapshot(args.uid, {chrome}), chrome, fixture_root)
+            observed = managed_observations(snapshot(args.uid, {chrome}, counts), chrome, fixture_root, counts)
+        samples += 1
+        for key, count in counts.items():
+            peaks[key] = max(peaks.get(key, 0), count)
+        if samples == 1 and args.ready is not None:
+            write_exclusive(args.ready, "ready")
         if observed is not None:
             record = json.dumps(dict(observed, fixture_uid=args.uid), separators=(",", ":"))
             if args.output is None:
                 print(record)
             else:
-                descriptor = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(descriptor, "w") as output:
-                    output.write(record + "\n")
+                write_exclusive(args.output, record)
             return
-        time.sleep(0.1)
+        # Managed Chrome completes quickly; keep the same bounded deadline
+        # while sampling more frequently after the trusted readiness handshake.
+        time.sleep(0.02 if args.mode == "managed" else 0.1)
+    print(json.dumps({"observer_samples": samples, "peak_counts": peaks}, separators=(",", ":")),
+          file=sys.stderr)
     raise SystemExit(f"no complete two-profile {args.mode} sandbox observation")
 
 
