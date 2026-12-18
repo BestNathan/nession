@@ -4,6 +4,7 @@ web-eslint
 web-typecheck
 web-test-unit
 web-test-integration
+web-coverage
 design-token-boundary-selftest
 pre-push-diff-base-selftest
 acceptance-executor-selftest
