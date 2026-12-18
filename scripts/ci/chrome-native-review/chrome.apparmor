@@ -1,0 +1,6 @@
+abi <abi/4.0>,
+
+# Review only. No workflow installs or loads this profile.
+profile nession-ci-chrome /opt/nession-ci/chrome-151.0.7922.34/chrome flags=(unconfined) {
+  userns,
+}
