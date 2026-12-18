@@ -67,26 +67,35 @@ export function evaluateStoreRules(ref,rulesets,approvedAppId){
   const applicable=rulesets.filter(r=>coversStoreRef(r,ref));
   const candidates=applicable.filter(r=>r.enforcement==='active');
   const required=['creation','update','deletion','non_fast_forward','required_linear_history'];
-  const accepted=candidates.find(rule=>{
-    // A detail whose `rules` could not be read is not a match and must not
-    // throw: an unexpected response shape may never abort the audit and discard
-    // its unrelated observation. It is reported through
-    // unobservable_capabilities instead, and the verdict stays false.
-    if(!Array.isArray(rule?.rules))return false;
-    const types=new Set(rule.rules.map(x=>x?.type));
-    const bypass=rule.bypass_actors;
-    const update=rule.rules.find(x=>x?.type==='update');
-    return required.every(x=>types.has(x))&&
-      update?.parameters?.update_allows_fetch_and_merge===false&&
-      positive(approvedAppId)&&Array.isArray(bypass)&&bypass.length===1&&
+  const hasExactBypass=rule=>{
+    const bypass=rule?.bypass_actors;
+    return positive(approvedAppId)&&Array.isArray(bypass)&&bypass.length===1&&
       bypass[0].actor_type==='Integration'&&
       bypass[0].actor_id===approvedAppId&&bypass[0].bypass_mode==='always';
-  });
+  };
+  const hasObservableRules=rule=>{
+    if(!Array.isArray(rule?.rules))return false;
+    const types=new Set(rule.rules.map(x=>x?.type));
+    const update=rule.rules.find(x=>x?.type==='update');
+    return required.every(x=>types.has(x))&&
+      update?.parameters?.update_allows_fetch_and_merge===false;
+  };
+  const accepted=candidates.find(rule=>hasObservableRules(rule)&&hasExactBypass(rule));
+  // Observable baseline passes ONLY when an active exact-ref Ruleset has all
+  // five required rules (with update_allows_fetch_and_merge === false) AND no
+  // observable bypass_actors violation (either exact match or omitted by
+  // GitHub for a read-only token). A readable wrong/empty bypass_actors list
+  // is a real observable violation and MUST remain false.
+  const observableAccepted=candidates.find(rule=>
+    hasObservableRules(rule)&&(!Array.isArray(rule?.bypass_actors)||hasExactBypass(rule)));
   const unobservable=accepted?[]:unobservableCapabilities(candidates);
   return {
-    ref,configuration_verified:!!accepted,approved_writer_app_id:approvedAppId??null,
+    ref,configuration_verified:!!accepted,
+    observable_configuration_verified:!!observableAccepted,
+    approved_writer_app_id:approvedAppId??null,
     matching_active_ruleset_ids:candidates.map(x=>x.id).filter(positive),
     qualifying_ruleset_id:accepted?.id??null,
+    observable_qualifying_ruleset_id:observableAccepted?.id??null,
     missing_requirements:accepted?[]:[
       'active exact-ref Ruleset','creation/update(no fetch/merge bypass)/deletion/non_fast_forward/required_linear_history',
       'exactly one trusted GitHub App Integration bypass with mode always',
@@ -153,6 +162,7 @@ export function runTests(){
       .map(type=>type==='update'?{type,parameters:{update_allows_fetch_and_merge:false}}:{type}),
     bypass_actors:[{actor_id:app,actor_type:'Integration',bypass_mode:'always'}]};
   assert.equal(evaluateStoreRules(ref,[rule],app).configuration_verified,true);
+  assert.equal(evaluateStoreRules(ref,[rule],app).observable_configuration_verified,true);
   assert.equal(evaluateStoreRules(ref,[rule],app).denied_write_test_verified,false);
   // Real production Ruleset now contains all four exact refs; accepting only
   // the old three would classify every valid Store as "unprotected".
@@ -181,7 +191,26 @@ export function runTests(){
     {...rule,bypass_actors:[{actor_id:app,actor_type:'RepositoryRole',bypass_mode:'always'}]},
     {...rule,bypass_actors:[{actor_id:app,actor_type:'Integration',bypass_mode:'exempt'}]},
     {...rule,bypass_actors:[...rule.bypass_actors,{actor_id:1,actor_type:'User',bypass_mode:'always'}]},
-  ])assert.equal(evaluateStoreRules(ref,[mutation],app).configuration_verified,false);
+  ]) {
+    const evaluated=evaluateStoreRules(ref,[mutation],app);
+    assert.equal(evaluated.configuration_verified,false);
+    assert.equal(evaluated.observable_configuration_verified,false);
+  }
+  // Read-only token: bypass_actors omitted, while all five observable rules
+  // (including GraphQL update_allows_fetch_and_merge === false) are valid.
+  // observable_configuration_verified is true, while configuration_verified
+  // remains strictly false (fail-honest; never claims full App-only Pass).
+  const readOnlyValid=evaluateStoreRules(ref,[{...rule,bypass_actors:undefined}],app);
+  assert.equal(readOnlyValid.observable_configuration_verified,true);
+  assert.equal(readOnlyValid.configuration_verified,false);
+  // Missing update_allows_fetch_and_merge or missing rule MUST fail even when
+  // bypass_actors is also omitted.
+  assert.equal(evaluateStoreRules(ref,[{...rule,bypass_actors:undefined,
+    rules:rule.rules.map(x=>x.type==='update'?{type:'update'}:x)}],app)
+    .observable_configuration_verified,false);
+  assert.equal(evaluateStoreRules(ref,[{...rule,bypass_actors:undefined,
+    rules:rule.rules.filter(x=>x.type!=='deletion')}],app)
+    .observable_configuration_verified,false);
   // The REST shape GitHub actually returns drops the update rule's parameters,
   // which is what made a correctly configured ruleset read as unverifiable.
   // Merging the GraphQL-read value is the fix; an absent or non-boolean value
