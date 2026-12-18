@@ -16,11 +16,26 @@ import {makePolicyObservabilityReceipt,POLICY_OBSERVABILITY_LOG_PREFIX}
 
 const REPO='BestNathan/nession';
 const ACTIVE_AGENT_REF='agent-store',SHA=/^[a-f0-9]{40}$/;
+const READ_ONLY_ENDPOINT=/^(?:rulesets(?:\?per_page=100|\/\d+)|branches\/[a-z0-9-]+)$/;
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const fail=reason=>{throw Error('run-store-governance-live: '+reason);};
-function api(endpoint){
-  const raw=execFileSync('gh',['api','repos/'+REPO+'/'+endpoint],{
+export function selectRulesetCredential(env=process.env){
+  const dedicated=typeof env?.RULESET_AUDIT_TOKEN==='string'?env.RULESET_AUDIT_TOKEN.trim():'';
+  return dedicated.length>0
+    ?{token:dedicated,source:'dedicated_ruleset_audit_app'}
+    :{token:null,source:'github_token_read_only'};
+}
+function buildSubprocessEnv(tokenOverride=null){
+  const env={...process.env};
+  delete env.RULESET_AUDIT_TOKEN;
+  if(typeof tokenOverride==='string'&&tokenOverride.length>0)env.GH_TOKEN=tokenOverride;
+  return env;
+}
+function api(endpoint,tokenOverride=null){
+  if(!READ_ONLY_ENDPOINT.test(endpoint))fail('refusing non-read-only API endpoint: '+endpoint);
+  const raw=execFileSync('gh',['api','--method','GET','repos/'+REPO+'/'+endpoint],{
     encoding:'utf8',maxBuffer:2*1024*1024,timeout:30000,
+    env:buildSubprocessEnv(tokenOverride),
     stdio:['ignore','pipe','pipe'],
   });
   return JSON.parse(raw);
@@ -36,7 +51,8 @@ function updateRuleParameter(id){
   let raw;
   try{
     raw=execFileSync('gh',['api','graphql','-f','query='+query,'-F','id='+id],{
-      encoding:'utf8',maxBuffer:2*1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
+      encoding:'utf8',maxBuffer:2*1024*1024,timeout:30000,
+      env:buildSubprocessEnv(null),stdio:['ignore','pipe','pipe']});
   }catch(error){
     // An unreadable parameter and an absent one are different facts. Swallowing
     // this is how the original check stayed silently unsatisfiable, so report
@@ -186,11 +202,12 @@ async function live(out){
   validateMigrationBaseline(manifest);
   const records=manifest.stores.map(x=>[x.ref,x.head_sha]);
   const anchors=Object.fromEntries(records);
-  const rulesetSummary=api('rulesets?per_page=100');
+  const rulesetCredential=selectRulesetCredential(process.env);
+  const rulesetSummary=api('rulesets?per_page=100',rulesetCredential.token);
   if(!Array.isArray(rulesetSummary))fail('GitHub Rulesets are unreadable');
   const details=rulesetSummary.map(row=>{
     if(!Number.isSafeInteger(row.id)||row.id<1)fail('invalid Ruleset ID');
-    const detail=api('rulesets/'+row.id);
+    const detail=api('rulesets/'+row.id,rulesetCredential.token);
     // GitHub omits bypass_actors unless the requesting identity has write access
     // to the ruleset, so an absent list means "unreadable here", never "no
     // bypass configured". Without it the App-only bypass cannot be verified at
@@ -248,6 +265,7 @@ async function live(out){
   report.observed_at=new Date().toISOString();
   report.trusted_main_sha=process.env.GITHUB_SHA;
   report.audit_run_id=process.env.GITHUB_RUN_ID??null;
+  report.ruleset_credential_source=rulesetCredential.source;
   report.policy_summary=details.map(r=>({id:r.id,enforcement:r.enforcement,
     target:r.target,name:r.name}));
   fs.writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
@@ -263,10 +281,15 @@ async function live(out){
       (report.provisioned_agent_store.post_bootstrap_history_audited
         ?report.provisioned_agent_store.audited_changes+' (from Git bootstrap root)'
         :'NOT AUDITED')+' | '+
-      (report.provisioned_agent_store.active_ruleset_includes_ref_ids.length
-        ?'RULESET INCLUSION ONLY; NO APP-ONLY DENIAL PROOF'
-        :'NO ACTIVE EXACT-REF RULESET OBSERVED')+' |'+
-    '\n\n**'+report.result+'**. Four-Store post-baseline Git history coverage: '+
+      (agentPolicy.configuration_verified
+        ?'configured (no live denial proof)'
+        :agentPolicy.unobservable_capabilities.length>0
+          ?'NOT OBSERVABLE HERE'
+          :report.provisioned_agent_store.active_ruleset_includes_ref_ids.length
+            ?'RULESET INCLUSION ONLY; NOT CONFIGURED'
+            :'NO ACTIVE EXACT-REF RULESET OBSERVED')+' |'+
+    '\n\n**'+report.result+'**. Ruleset credential source: `'+rulesetCredential.source+'`. '+
+    'Four-Store post-baseline Git history coverage: '+
     (report.full_four_store_history_audit_proven?'verified against unanchored Git baselines':'UNVERIFIED')+'. '+
     'This is not an external anchor, writer denial, or SC Pass.\n'+
     (report.policy_observability.establishes_neither_presence_nor_absence?
@@ -425,6 +448,22 @@ function selfTest(){
   assert.deepEqual(mixed.policy_observability.refs_whose_policy_is_unobservable_here,
     [refs[0]]);
   assert.equal(mixed.protected_by_server_ruleset,false);
+  // Credential selection and workflow static boundary: dedicated readback App
+  // is strictly scoped to Ruleset GET inspection inside the main-only
+  // store-governance-audit Environment with zero Contents permissions.
+  assert.deepEqual(selectRulesetCredential({}),{token:null,source:'github_token_read_only'});
+  assert.deepEqual(selectRulesetCredential({RULESET_AUDIT_TOKEN:'   '}),
+    {token:null,source:'github_token_read_only'});
+  assert.deepEqual(selectRulesetCredential({RULESET_AUDIT_TOKEN:'  tok-demo  '}),
+    {token:'tok-demo',source:'dedicated_ruleset_audit_app'});
+  const wf=fs.readFileSync(path.join(ROOT,'.github/workflows/store-governance-audit.yml'),'utf8');
+  assert.match(wf,/^\s+environment:\s*store-governance-audit\s*$/m);
+  assert.match(wf,/permissions:\s*\n  contents: read\s*\n  actions: read/);
+  assert.match(wf,/if:\s*vars\.STORE_GOVERNANCE_AUDIT_APP_ID != ''/);
+  assert.match(wf,/actions\/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349/);
+  assert.match(wf,/permission-administration:\s*write/);
+  assert.match(wf,/permission-metadata:\s*read/);
+  assert.doesNotMatch(wf,/permission-contents|contents: write|RUN_STORE_WRITER_APP_PRIVATE_KEY/);
   console.log('Run Store governance live summary: incomplete coverage, unprotected refs, unobservable capabilities and no independent checkpoint fail closed');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
