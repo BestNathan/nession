@@ -208,6 +208,53 @@ else
     echo "$out" | sed 's/^/      /'
     fail=$((fail + 1))
 fi
+echo "→ the Test Runtime preserves build infrastructure outside the isolated HOME"
+if env -u NSESSION_TEST_RUNTIME_DIR -u NSESSION_TEST_RUNTIME_MANIFEST \
+    -u NESION_HOME -u NESION_RUNTIME_DIR -u NESION_TMUX_SOCKET \
+    -u CARGO_HOME -u RUSTUP_HOME -u SCCACHE_DIR -u NSESSION_BUILD_CACHE_HOME \
+    HOME="$canary" XDG_CACHE_HOME="$canary/cache" \
+    bash -ec '
+        . scripts/test-runtime.sh
+        nession_test_runtime_init
+        trap nession_test_runtime_cleanup EXIT
+        bash -ec '\''
+            [ "$CARGO_HOME" = "$1/.cargo" ]
+            [ "$RUSTUP_HOME" = "$1/.rustup" ]
+            [ "$NSESSION_BUILD_CACHE_HOME" = "$1/.nession/build-cache/nession" ]
+            if [ "$(uname -s)" = Darwin ]; then
+                [ "$SCCACHE_DIR" = "$1/Library/Caches/Mozilla.sccache" ]
+            else
+                [ "$SCCACHE_DIR" = "$1/cache/sccache" ]
+            fi
+            [ "$HOME" = "$NSESSION_TEST_RUNTIME_DIR/home" ]
+            [ "$NESSION_RUNTIME_DIR" = "$NSESSION_TEST_RUNTIME_DIR/runtime" ]
+        '\'' bash "$1"
+    ' bash "$canary"; then
+    echo "  ✓ default build paths are exported and application paths remain isolated"
+    pass=$((pass + 1))
+else
+    echo "  ✗ MISSED: default build paths or application isolation"
+    fail=$((fail + 1))
+fi
+if env -u NSESSION_TEST_RUNTIME_DIR -u NSESSION_TEST_RUNTIME_MANIFEST \
+    -u NESION_HOME -u NESION_RUNTIME_DIR -u NESION_TMUX_SOCKET \
+    HOME="$canary" CARGO_HOME="$canary/custom-cargo" RUSTUP_HOME="$canary/custom-rustup" \
+    SCCACHE_DIR="$canary/custom-sccache" NSESSION_BUILD_CACHE_HOME="$canary/custom-build" \
+    bash -ec '
+        . scripts/test-runtime.sh
+        nession_test_runtime_init
+        trap nession_test_runtime_cleanup EXIT
+        [ "$CARGO_HOME" = "$1/custom-cargo" ]
+        [ "$RUSTUP_HOME" = "$1/custom-rustup" ]
+        [ "$SCCACHE_DIR" = "$1/custom-sccache" ]
+        [ "$NSESSION_BUILD_CACHE_HOME" = "$1/custom-build" ]
+    ' bash "$canary"; then
+    echo "  ✓ explicit build paths are preserved"
+    pass=$((pass + 1))
+else
+    echo "  ✗ MISSED: explicit build paths were replaced"
+    fail=$((fail + 1))
+fi
 rm -rf "$HARNESS_TMP"
 
 echo "→ the inventory merge-head contract must prove the owning parent, compose without unresolved references, and reject tampered heads"
