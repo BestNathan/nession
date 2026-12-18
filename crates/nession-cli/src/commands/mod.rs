@@ -758,6 +758,7 @@ mod tests {
         "agents/list.rs",
         "chrome/install.rs",
         "chrome/pair.rs",
+        "chrome/remote.rs",
         "chrome/status.rs",
         "chrome/uninstall.rs",
         "config/agent/init.rs",
