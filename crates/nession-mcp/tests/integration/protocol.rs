@@ -2002,7 +2002,7 @@ fn supported_versions_are_exactly_the_claimed_pair() {
 }
 
 #[tokio::test]
-async fn standard_annotations_and_optional_apps_use_original_tool_descriptors() {
+async fn mcp_apps_packaged_descriptors_and_resources_preserve_original_tools() {
     let harness = start(Arc::default()).await;
     let plain = modern(
         harness.addr,

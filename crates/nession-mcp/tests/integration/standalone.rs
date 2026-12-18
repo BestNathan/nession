@@ -5467,3 +5467,87 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
     agent_handle.shutdown().await.expect("stop Agent");
     server_task.abort();
 }
+
+/// The actual standalone executable serves the exact embedded HTML bytes
+/// through its authenticated legacy MCP transport, including the content hash.
+#[tokio::test]
+async fn mcp_apps_packaged_standalone_binary_serves_manifest_bytes() {
+    let (server_addr, server_task, _db) = start_server_with_mcp(false).await;
+    let dir = tempfile::tempdir().expect("standalone config");
+    let mut standalone = spawn_standalone(&write_routed_config(dir.path(), server_addr));
+    let addr = await_listen_addr(&mut standalone.0).await;
+    let init = json!({
+        "jsonrpc":"2.0","id":1,"method":"initialize",
+        "params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"apps-host","version":"1"},
+        "capabilities":{"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}
+    });
+    let reply = send(addr, "POST", Some(MCP_TOKEN), None, &init.to_string())
+        .await
+        .expect("initialize standalone");
+    assert_eq!(reply.status, 200);
+    let session = reply.header("Mcp-Session-Id").expect("session");
+    let ready = send(
+        addr,
+        "POST",
+        Some(MCP_TOKEN),
+        Some(session),
+        &json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
+    )
+    .await
+    .expect("ready");
+    assert_eq!(ready.status, 202);
+    let list = send(
+        addr,
+        "POST",
+        Some(MCP_TOKEN),
+        Some(session),
+        &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+    )
+    .await
+    .expect("tools/list")
+    .json();
+    let apps: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|tool| tool["_meta"]["ui"]["resourceUri"].as_str())
+        .collect();
+    let path = option_env!("NESSION_MCP_APPS_DIR");
+    assert_eq!(apps.len(), if path.is_some() { 3 } else { 0 });
+    if let Some(path) = path {
+        let manifest: Value = serde_json::from_slice(
+            &std::fs::read(Path::new(path).join("manifest.json")).expect("manifest"),
+        )
+        .expect("parsed manifest");
+        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 3);
+        for entry in manifest["entries"].as_array().expect("entries") {
+            let uri = format!(
+                "{}?sha256={}",
+                entry["uri"].as_str().expect("base URI"),
+                entry["sha256"].as_str().expect("digest")
+            );
+            assert!(apps.contains(&uri.as_str()));
+            let read = send(
+                addr,
+                "POST",
+                Some(MCP_TOKEN),
+                Some(session),
+                &json!({
+                    "jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":uri}
+                })
+                .to_string(),
+            )
+            .await
+            .expect("resource read")
+            .json();
+            let content = &read["result"]["contents"][0];
+            assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
+            let expected = std::fs::read_to_string(
+                Path::new(path).join(entry["file"].as_str().expect("file")),
+            )
+            .expect("built resource");
+            assert_eq!(content["text"].as_str(), Some(expected.as_str()));
+        }
+    }
+    server_task.abort();
+}

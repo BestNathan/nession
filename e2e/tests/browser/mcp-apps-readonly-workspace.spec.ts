@@ -36,14 +36,14 @@ test('the source-bound packaged resource bytes match the wire descriptor', async
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
   const log = execFileSync('cargo', [
     'test', '-p', 'nession-mcp', '--test', 'integration',
-    'standard_annotations_and_optional_apps_use_original_tool_descriptors',
+    'mcp_apps_packaged',
   ], {
     cwd: repo,
     encoding: 'utf8',
     env: { ...process.env, NESSION_MCP_APPS_DIR: path.join(web, 'dist-mcp'), NESSION_MCP_APPS_SOURCE_SHA: sha },
     timeout: 280_000,
   })
-  expect(log).toContain('1 passed')
+  expect(log).toContain('2 passed')
   await testInfo.attach('packaged-resource-wire-receipt', { body: `source_sha=${sha}\n${log}`, contentType: 'text/plain' })
 })
 
@@ -67,12 +67,17 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
   await page.evaluate(({ agent, sessions, capture, png }) => {
     const frame = document.querySelector('iframe')!
     let delayed: (() => void) | undefined
-    const state = { entry: 'agent-list', error: '', delay: false, calls: [] as { name: string; arguments: Record<string, unknown> }[] }
+    const state = { entry: 'agent-list', error: '', delay: false, variant: 'default', calls: [] as { name: string; arguments: Record<string, unknown> }[] }
     const args = { agent_id: 'agent-1', name: 'build', expected_instance_id: 'instance-1' }
     const response = (name: string, image = false) => {
       if (state.error) return { isError: true, content: [{ type: 'text', text: state.error }] }
-      if (name.endsWith('list_agents')) return { content: [], structuredContent: { agents: [agent] } }
-      if (name.endsWith('list_sessions')) return { content: [], structuredContent: sessions }
+      if (name.endsWith('list_agents')) return { content: [], structuredContent: { agents: state.variant === 'empty' ? [] : [agent] } }
+      if (name.endsWith('list_sessions')) return { content: [], structuredContent: state.variant === 'empty' ? { sessions: [], stale_agents: [] }
+          : state.variant === 'unreachable' ? { sessions: [], stale_agents: ['agent-1'] } : sessions }
+      if (state.variant === 'image') return {
+        structuredContent: { ...capture, text: undefined, mode: 'image', image: { mime_type: 'image/png', width_px: 1, height_px: 1, byte_length: 68 } },
+        content: [{ type: 'image', mimeType: 'image/png', data: png }],
+      }
       return { structuredContent: image ? { ...capture, mode: 'both', image: { mime_type: 'image/png', width_px: 1, height_px: 1, byte_length: 68 } } : capture,
         content: image ? [{ type: 'image', mimeType: 'image/png', data: png }] : [] }
     }
@@ -102,6 +107,7 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
     Object.assign(window, { mcpTest: {
       load: (entry: string) => { state.entry = entry; state.error = ''; frame.src = `https://mcp-view.test/${entry}.html` },
       error: (message: string) => { state.error = message },
+      variant: (variant: string) => { state.variant = variant },
       calls: () => state.calls,
       delay: () => { state.delay = true },
       release: () => { state.delay = false; delayed?.(); delayed = undefined },
@@ -135,6 +141,7 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
   await expect(host.getByText('legacy', { exact: true })).toHaveCount(0)
   await host.getByRole('button', { name: 'Open capture' }).click()
   await expect(host.getByRole('img', { name: 'Terminal snapshot' })).toBeVisible()
+  await host.getByRole('img', { name: 'Terminal snapshot' }).evaluate((image: HTMLImageElement) => image.decode())
   await host.getByRole('button', { name: 'Text' }).click()
   await expect(host.locator('pre').first()).toContainText('<script>')
   await setError('Refresh timed out')
@@ -159,6 +166,27 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
     { name: 'nession_agent_session_capture', arguments: { agent_id: 'agent-1', name: 'build', expected_instance_id: 'instance-1', mode: 'both' } },
     ...Array.from({ length: 2 }, () => ({ name: 'nession_agent_session_capture', arguments: { agent_id: 'agent-1', name: 'build', expected_instance_id: 'instance-1', mode: 'both', history_lines: 0 } })),
   ])
+  const variant = (value: string) => page.evaluate(value => {
+    ;(window as unknown as { mcpTest: { variant: (value: string) => void } }).mcpTest.variant(value)
+  }, value)
+  await variant('empty')
+  await load('agent-list')
+  await expect(host.getByText('No registered Agents.')).toBeVisible()
+  await load('session-list')
+  await expect(host.getByText('No Sessions on this Agent.')).toBeVisible()
+  await variant('unreachable')
+  await load('session-list')
+  await expect(host.getByRole('alert')).toContainText('Agent unavailable')
+  await expect(host.getByText('Live inventory unavailable.')).toBeVisible()
+  await variant('image')
+  await load('session-capture')
+  await expect(host.getByRole('button', { name: 'Text' })).toBeDisabled()
+  await expect(host.getByRole('img', { name: 'Terminal snapshot' })).toBeVisible()
+  await host.getByRole('img', { name: 'Terminal snapshot' }).evaluate((image: HTMLImageElement) => image.decode())
+  await variant('default')
+  await load('session-capture')
+  await expect(host.locator('pre').first()).toContainText('ready')
+
   const command = (action: string) => page.evaluate(action => {
     ;(window as unknown as { mcpTest: Record<string, () => void> }).mcpTest[action]()
   }, action)
