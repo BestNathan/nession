@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { authenticateOrdinarySource, verifyOrdinaryNativePlan } from './ordinary-admission.mjs';
+import { contract } from '../../evidence/chrome-native-contract.mjs';
+
+const policy = 'a'.repeat(40), head = 'b'.repeat(40), base = 'c'.repeat(40), digest = 'd'.repeat(64);
+const expected = {event:'pull_request',runId:'17',attempt:'1',base,head,policySha:policy,digest};
+const job = {kind:'gate',id:contract.gate,ids:[contract.gate],requires:['linux','native-chrome-linux'],runsOn:'ubuntu-24.04'};
+const report = {schemaVersion:1,enforcement:'atomic',repo:contract.repository,event:'pull_request',
+  runId:'17',attempt:'1',base,head,policySha:policy,reportDigest:digest,selectedIds:[contract.gate],matrix:{include:[job]}};
+
+test('the ordinary native matrix must match protected reconstruction', () => {
+  assert.deepEqual(verifyOrdinaryNativePlan(report,expected,()=>report),job);
+  for (const changed of [
+    {...report,head:'e'.repeat(40)}, {...report,policySha:'e'.repeat(40)}, {...report,reportDigest:'e'.repeat(64)},
+    {...report,selectedIds:[]}, {...report,matrix:{include:[{...job,runsOn:'ubuntu-latest'}]}},
+    {...report,matrix:{include:[{...job,kind:'group'}]}}, {...report,matrix:{include:[job,job]}},
+    {...report,matrix:{include:[{...job,requires:['linux']}]}},
+  ]) {
+    assert.throws(()=>verifyOrdinaryNativePlan(changed,expected,()=>report));
+    assert.throws(()=>verifyOrdinaryNativePlan(changed,expected,()=>changed));
+  }
+});
+
+const repository = {full_name:contract.repository};
+const run = {id:17,run_attempt:1,repository,head_repository:repository,event:'pull_request',head_sha:head,
+  status:'in_progress',path:'.github/workflows/ci-quality.yml',pull_requests:[{head:{sha:head},base:{ref:'main',sha:base}}]};
+const scope = {id:18,name:'scope',run_id:17,run_attempt:1,head_sha:head,status:'completed',conclusion:'success',steps:[
+  'Bind protected Quality policy ['+policy+']','Preserve exact-source Quality plan ['+digest+']','Assert single live Quality pipeline',
+].map(name=>({name,status:'completed',conclusion:'success'}))};
+
+function reader(overrides={}) {
+  return {async getJson(endpoint) {
+    if (endpoint.endsWith('/branches/main')) return {protected:overrides.protected??true};
+    if (endpoint.includes('/compare/')) return {merge_base_commit:{sha:overrides.ancestor??policy}};
+    if (endpoint.endsWith('/actions/runs/17')) return overrides.run??run;
+    if (endpoint.includes('/jobs?')) return {total_count:1,jobs:[overrides.scope??scope]};
+    throw Error('unexpected endpoint '+endpoint);
+  }};
+}
+
+test('the ordinary source must come from an authenticated protected run and successful scope', async () => {
+  assert.deepEqual(await authenticateOrdinarySource(expected,reader(),()=>base),run);
+  for (const overrides of [{protected:false},{ancestor:head},{run:{...run,head_repository:{full_name:'foreign/repo'}}},
+    {run:{...run,head_sha:policy}},{run:{...run,event:'workflow_dispatch'}},{run:{...run,pull_requests:[]}},
+    {scope:{...scope,steps:scope.steps.slice(0,2)}},{scope:{...scope,conclusion:'failure'}}]) {
+    await assert.rejects(authenticateOrdinarySource(expected,reader(overrides),()=>base));
+  }
+  await assert.rejects(authenticateOrdinarySource(expected,reader(),()=>head));
+});
