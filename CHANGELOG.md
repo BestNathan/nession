@@ -1723,3 +1723,10 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Link the canonical Gate execution architecture owner and native exception evidence boundary
 - Source: https://github.com/BestNathan/nession/issues/5451
+
+## 2026-12-18T09:52:00Z | update | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record the merged chrome-native-linux Gate registration (#5508) and real Ubuntu 24.04 NESSION_CHROME_MANAGED_V1 receipt
+- Source: https://github.com/BestNathan/nession/issues/5451
