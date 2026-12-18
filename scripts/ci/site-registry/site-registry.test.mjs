@@ -35,18 +35,18 @@ function ingressDoc({ name, rules }) {
     '  rules:'
   ];
   for (const rule of rules) {
-    lines.push(
-      '    - host: ' + rule.host,
-      '      http:',
-      '        paths:',
-      '          - path: ' + (rule.path ?? '/'),
-      '            pathType: ' + (rule.pathType ?? 'Prefix'),
-      '            backend:',
-      '              service:',
-      '                name: ' + rule.backend,
-      '                port:',
-      '                  number: ' + rule.port
-    );
+    lines.push('    - host: ' + rule.host, '      http:', '        paths:');
+    for (const route of rule.paths ?? [rule]) {
+      lines.push(
+        '          - path: ' + (route.path ?? '/'),
+        '            pathType: ' + (route.pathType ?? 'Prefix'),
+        '            backend:',
+        '              service:',
+        '                name: ' + (route.backend ?? rule.backend),
+        '                port:',
+        '                  number: ' + (route.port ?? rule.port)
+      );
+    }
   }
   return lines.join('\n') + '\n';
 }
@@ -59,6 +59,15 @@ function kustomization(resources) {
   return 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n' +
     resources.map(entry => '- ' + entry).join('\n') + '\n';
 }
+
+const mcpPaths = [
+  '/mcp',
+  '/.well-known/oauth-protected-resource/mcp',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-authorization-server',
+  '/oauth/authorize',
+  '/oauth/token'
+].map(path => ({ path, pathType: 'Exact' }));
 
 // Current pre-migration GitOps shape: nested legacy bestnathan.top hosts plus
 // preserved nhome.local rules; production keeps the unsuffixed base hosts.
@@ -106,14 +115,14 @@ function legacyGitopsFiles() {
   files['environments/staging/mcp/ingress.yaml'] = ingressDoc({
     name: 'nession-mcp-staging',
     rules: [rule('staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 9090,
-      { path: '/mcp', pathType: 'Exact' })]
+      { paths: mcpPaths })]
   });
   files['environments/staging/mcp/kustomization.yaml'] =
     kustomization(['deployment.yaml', 'service.yaml', 'ingress.yaml']);
   files['environments/production/mcp/ingress.yaml'] = ingressDoc({
     name: 'nession-mcp-production',
     rules: [rule('mcp-nession.bestnathan.top', 'nession-mcp-production', 9090,
-      { path: '/mcp', pathType: 'Exact' })]
+      { paths: mcpPaths })]
   });
   files['environments/production/mcp/kustomization.yaml'] =
     kustomization(['deployment.yaml', 'service.yaml', 'ingress.yaml']);
@@ -289,6 +298,34 @@ test('render comparison fails closed on unknown hosts, wrong identity and enroll
   malformed['base/nession/ingress-server.yaml'] =
     'kind: Ingress\nmetadata:\n  name: nession-server\nspec:\n  rules:\n    - host: nession.bestnathan.top\n';
   assert.throws(() => compareGitops(registry, malformed), /Unsupported ingress structure/);
+});
+
+test('MCP comparison requires the entire reviewed exact ingress path set', () => {
+  const file = 'environments/staging/mcp/ingress.yaml';
+  const compare = paths => {
+    const files = canonicalGitopsFiles();
+    files[file] = ingressDoc({ name: 'nession-mcp-staging', rules: [
+      rule('staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 9090, { paths })
+    ] });
+    return compareGitops(registry, files);
+  };
+  assert.equal(compare([...mcpPaths].reverse()).ok, true);
+  const duplicateHost = canonicalGitopsFiles();
+  duplicateHost[file] = ingressDoc({ name: 'nession-mcp-staging', rules: [
+    rule('staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 9090, { paths: mcpPaths }),
+    rule('staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 9090, { paths: mcpPaths })
+  ] });
+  assert.equal(compareGitops(registry, duplicateHost).ok, false);
+  for (const paths of [
+    mcpPaths.slice(1),
+    [...mcpPaths, { path: '/unreviewed', pathType: 'Exact' }],
+    [...mcpPaths.slice(1), mcpPaths[1]],
+    [{ ...mcpPaths[0], pathType: 'Prefix' }, ...mcpPaths.slice(1)],
+    [{ ...mcpPaths[0], backend: 'unreviewed-backend' }, ...mcpPaths.slice(1)],
+    [{ ...mcpPaths[0], port: 9091 }, ...mcpPaths.slice(1)]
+  ]) {
+    assert.equal(compare(paths).ok, false);
+  }
 });
 
 test('strict ingress and kustomization readers reject incomplete structures', () => {
