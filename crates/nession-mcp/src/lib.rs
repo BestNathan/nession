@@ -75,6 +75,8 @@
 //! head is replayed. The standalone binary owns its own listener and uses
 //! [`http::sniff`] plus [`McpService::serve`] there.
 
+mod annotations;
+mod apps;
 pub mod auth;
 pub mod backend;
 pub mod canonical;

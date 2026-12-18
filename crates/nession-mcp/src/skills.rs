@@ -788,13 +788,23 @@ impl McpSkillCatalog {
         cursor: Option<&str>,
         page_size: usize,
     ) -> Result<ListResourcesResult, SkillCursorError> {
+        self.resource_page_with(revision, cursor, page_size, true, Vec::new())
+    }
+
+    pub(crate) fn resource_page_with(
+        &self,
+        revision: u64,
+        cursor: Option<&str>,
+        page_size: usize,
+        include_skills: bool,
+        mut additional: Vec<Resource>,
+    ) -> Result<ListResourcesResult, SkillCursorError> {
         let page_size = page_size.max(1);
         let start = resolve_cursor(cursor, revision)?;
-        let all: Vec<Resource> = self
-            .packages
-            .iter()
-            .flat_map(McpSkillPackage::resources)
-            .collect();
+        if include_skills {
+            additional.extend(self.packages.iter().flat_map(McpSkillPackage::resources));
+        }
+        let all = additional;
         let window: Vec<Resource> = all.iter().skip(start).take(page_size).cloned().collect();
         let mut result = ListResourcesResult::with_all_items(window);
         if start + page_size < all.len() {

@@ -501,7 +501,7 @@ impl ServerHandler for RegistryServer {
         // Resources would advertise an unservable promise.
         // `resources/directory/read` is deliberately never declared: the manifests
         // are static and `SKILL.md` routes its references directly.
-        let capabilities = if published {
+        let mut capabilities = if published {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
@@ -510,6 +510,9 @@ impl ServerHandler for RegistryServer {
         } else {
             ServerCapabilities::builder().enable_tools().build()
         };
+        if crate::apps::available() {
+            capabilities.resources = Some(Default::default());
+        }
         let mut instructions = String::from(
             "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
              registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
@@ -548,6 +551,9 @@ impl ServerHandler for RegistryServer {
             result.capabilities.resources = None;
             result.capabilities.extensions = None;
         }
+        if crate::apps::supports(Some(request.capabilities)) {
+            result.capabilities.resources = Some(Default::default());
+        }
         Ok(result)
     }
 
@@ -565,7 +571,11 @@ impl ServerHandler for RegistryServer {
     ) -> Result<ListToolsResult, McpError> {
         self.remember_peer(&context);
         let snapshot = self.catalog.snapshot();
-        let mut result = ListToolsResult::with_all_items(snapshot.tools())
+        let mut tools = snapshot.tools();
+        if crate::apps::supports(context.client_capabilities()) {
+            crate::apps::attach(&mut tools);
+        }
+        let mut result = ListToolsResult::with_all_items(tools)
             .with_ttl_ms(protocol::TOOLS_LIST_TTL_MS)
             .with_cache_scope(CacheScope::Private);
         // The generation is observable even to a client that did not receive a
@@ -724,7 +734,9 @@ impl ServerHandler for RegistryServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         self.remember_peer(&context);
-        if !serves_knowledge(context.protocol_version().as_ref()) {
+        let knowledge = serves_knowledge(context.protocol_version().as_ref());
+        let apps = crate::apps::supports(context.client_capabilities());
+        if !knowledge && !apps {
             return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
         }
         // One generation per request, so a cursor can never mix two of them.
@@ -733,7 +745,17 @@ impl ServerHandler for RegistryServer {
         let skills = snapshot.skills().clone();
         let cursor = request.and_then(|params| params.cursor);
         let mut result = skills
-            .resource_page(revision, cursor.as_deref(), self.page_size)
+            .resource_page_with(
+                revision,
+                cursor.as_deref(),
+                self.page_size,
+                knowledge,
+                if apps {
+                    crate::apps::resources()
+                } else {
+                    Vec::new()
+                },
+            )
             .map_err(|error| {
                 warn!(revision, reason = %error, "MCP resources/list refused a cursor");
                 McpError::invalid_params(error.to_string(), None)
@@ -755,6 +777,11 @@ impl ServerHandler for RegistryServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         self.remember_peer(&context);
+        if let Some(contents) = crate::apps::read(&request.uri)
+            .filter(|_| crate::apps::supports(context.client_capabilities()))
+        {
+            return Ok(ReadResourceResult::new(vec![contents]).into());
+        }
         if !serves_knowledge(context.protocol_version().as_ref()) {
             return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
         }

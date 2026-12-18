@@ -3580,6 +3580,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                         // Nothing to be stale about: this agent answers from
                         // its own tmux.
                         stale_agents: Vec::new(),
+                        observed_live: None,
                     };
                     serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                         .unwrap_or_default()
