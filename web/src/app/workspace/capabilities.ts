@@ -32,6 +32,7 @@ import {
   resolveQuickCommandsState,
 } from '@/product/terminal/quickCommands/quickCommands';
 import { PROJECT_CAPABILITY_ID, PROJECT_CAPABILITY_TITLE, resolveProjectCapabilityState } from '@/capabilities/project';
+import { CHROME_CAPABILITY_ID, CHROME_TITLE, resolveChromeState } from '@/capabilities/chrome';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
 import type { WorkspaceContext } from './workspaceContext';
 
@@ -225,6 +226,25 @@ function quickCommandsProvider(workspaceContext: WorkspaceContext): CapabilityDe
 }
 
 /**
+ * Chrome Workspace capability (#5310 SC-01).
+ *
+ * Available when the current Agent advertises a usable Chrome runtime path
+ * (`chrome.list` v1), even when the instance list is empty; hidden when
+ * unsupported. Remains visible while actively open so offline/replaced
+ * resources render truthful recovery state instead of silently disappearing.
+ */
+function chromeProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
+  return {
+    id: CHROME_CAPABILITY_ID,
+    title: CHROME_TITLE,
+    resolve: (context) => ({
+      scope: resolveScope(context, workspaceContext),
+      state: resolveChromeState(workspaceContext.agent, workspaceContext.activeCapabilityId),
+    }),
+  };
+}
+
+/**
  * Shipping capability registry: every capability the app can show, registered
  * once, none of them through a compatibility path.
  */
@@ -242,6 +262,7 @@ export function createWorkspaceCapabilityRegistry(
   registry.register(terminalKeysProvider(workspaceContext));
   registry.register(projectProvider(workspaceContext));
   registry.register(quickCommandsProvider(workspaceContext));
+  registry.register(chromeProvider(workspaceContext));
 
   return registry;
 }

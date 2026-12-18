@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2172,
+    "entries": 2176,
     "references": 1371,
     "unresolved": 0
   },
@@ -8397,6 +8397,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/tests/browser/chrome-workspace.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/tests/browser/conversation-disclosure-app.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9893,6 +9898,21 @@
     },
     {
       "file": "web/src/capabilities/agy/__tests__/integration/AgyWorkspaceAccounts.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/integration/ChromeWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/unit/ChromePlugin.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/chrome/__tests__/unit/model.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
