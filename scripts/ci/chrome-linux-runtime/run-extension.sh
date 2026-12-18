@@ -285,8 +285,8 @@ else
 fi
 wait "$observer_pid" || die 'trusted observer did not witness both browsers, sandboxed renderers and native hosts'
 observer_pid=
-grep -Fxq '# pass 1' "$work/test.log" || die 'missing completed extension test'
-grep -Fxq '# fail 0' "$work/test.log" || die 'extension test reported failure'
+grep -Eq '^(#|ℹ) pass 1$' "$work/test.log" || die 'missing completed extension test'
+grep -Eq '^(#|ℹ) fail 0$' "$work/test.log" || die 'extension test reported failure'
 for _ in {1..10}; do
     if ! pgrep -u "$uid" >/dev/null; then break; fi
     sleep 0.5
