@@ -30,7 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYamlDocuments } from './gitops-storage-contract.mjs';
-import { loadRegistry, findApproval, PUBLIC_ORIGIN_REF } from './ci/site-registry/site-registry.mjs';
+import { loadRegistry, findApproval, PUBLIC_ORIGIN_REF, MCP_INGRESS_PATHS } from './ci/site-registry/site-registry.mjs';
 
 const ZONE = 'bestnathan.top';
 const LAN_ZONE = 'nhome.local';
@@ -464,15 +464,6 @@ function canaryContract(root, resources, legacyIngress, errors, lines, registryH
   }
 }
 
-const ALLOWED_MCP_PATHS = new Set([
-  '/mcp',
-  '/.well-known/oauth-protected-resource/mcp',
-  '/.well-known/oauth-protected-resource',
-  '/.well-known/oauth-authorization-server',
-  '/oauth/authorize',
-  '/oauth/token',
-]);
-
 function checkMcpIngress(ingress, host, service, where, errors) {
   if (!ingress || ingress.kind !== 'Ingress') {
     errors.push(`${where}: missing MCP Ingress`);
@@ -491,7 +482,7 @@ function checkMcpIngress(ingress, host, service, where, errors) {
     for (const p of rule?.http?.paths ?? []) {
       const pathValue = String(p?.path ?? '');
       const pathType = String(p?.pathType ?? '');
-      if (!ALLOWED_MCP_PATHS.has(pathValue) || pathType !== 'Exact') {
+      if (!MCP_INGRESS_PATHS.includes(pathValue) || pathType !== 'Exact') {
         errors.push(`${where}: MCP path ${pathValue}/${pathType} is not an allowlisted Exact MCP/OAuth path`);
       }
       if (seen.has(pathValue)) {
