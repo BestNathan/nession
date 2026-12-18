@@ -13,6 +13,9 @@ candidate="$2"
 [[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]] || die 'expected non-root Ubuntu x86_64 provisioner'
 [[ "${QUALITY_PLAN_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]] || die 'missing protected plan digest'
 [[ "$(git rev-parse HEAD)" == "$policy" ]] || die 'wrong checked-out policy'
+receipt_file="${QUALITY_NATIVE_RECEIPT_FILE:?missing protected receipt path}"
+[[ "$receipt_file" == "${RUNNER_TEMP:?expected runner temp}/chrome-native-receipt.log" &&
+   ! -e "$receipt_file" && ! -L "$receipt_file" ]] || die 'unexpected protected receipt path'
 contract=scripts/ci/chrome-linux-runtime/contract.json
 case "${GITHUB_EVENT_NAME:-}" in
     workflow_dispatch)
@@ -172,9 +175,26 @@ run_fixture() (
         PATH="$root/node/bin:$root/rust/bin:/usr/bin:/bin" HOME="$work/home" LANG=C.UTF-8 \
         CARGO_HOME="$work/home/cargo" CARGO_TARGET_DIR="$work/home/target" TMPDIR="$work/home/tmp" \
         NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" NESSION_CHROME_FIXTURE_KIND="$fixture" \
+        NESSION_CHROME_FIXTURE_LOG="$work/home/native-fixture.log" \
         NESSION_CHROME_TEST_CLI="$root/bin/nession" NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
         "${@:2}"
 )
+run_ordinary_gate() {
+    if ! run_fixture 3m ./gates/run chrome-native-linux > "$work/gate.log" 2>&1; then
+        return 1
+    fi
+    # Successful gates/run hides stdout. Copy bounded candidate output as the
+    # fixture UID only; the authoritative observation is still independent.
+    for _ in {1..10}; do
+        if ! pgrep -u "$uid" >/dev/null; then break; fi
+        sleep 0.5
+    done
+    if pgrep -u "$uid" >/dev/null; then return 1; fi
+    run_fixture 20s /usr/bin/test -f "$work/home/native-fixture.log" || return 1
+    run_fixture 20s /usr/bin/test ! -L "$work/home/native-fixture.log" || return 1
+    (ulimit -f 16384; run_fixture 20s /bin/cat "$work/home/native-fixture.log") > "$work/test.log"
+}
+
 if [[ "$fixture" == managed ]]; then
     if ! run_fixture 25m cargo test --locked -p nession-chrome --lib --no-run > "$work/build.log" 2>&1; then
         die 'exact candidate failed managed Chrome test build'
@@ -183,7 +203,7 @@ if [[ "$fixture" == managed ]]; then
     sudo -n /usr/bin/python3 -B "$root/observe.py" --mode managed --uid "$uid" --browser "$browser" \
         --fixture-root "$work/home/tmp" --seconds 120 --output "$work/observations.json" &
     observer_pid="$!"
-    if ! run_fixture 3m ./gates/run chrome-native-linux > "$work/test.log" 2>&1; then
+    if ! run_ordinary_gate; then
         die 'real managed Chrome lifecycle Gate failed'
     fi
     wait "$observer_pid" || die 'trusted observer did not witness both managed sandboxed Chrome instances'
@@ -200,13 +220,13 @@ if [[ "$fixture" == managed ]]; then
     log_sha="$(sha256sum "$work/test.log" | cut -d ' ' -f 1)"
     cleanup
     trap - EXIT
-    jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
+    (umask 077; set -C; jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
         --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg log "$log_sha" \
         --arg kernel "$(uname -r)" --argjson observed "$observed" --arg plan "$QUALITY_PLAN_DIGEST" \
         '{candidate:$candidate,policy:$policy,run:($run|tonumber),attempt:($attempt|tonumber),
           os:"linux",arch:"x86_64",kernel:$kernel,browser_sha256:$browser,log_sha256:$log,
           plan_digest:$plan,managed_fixture_executed:1,observation:$observed,teardown:true}' |
-        sed 's/^/NESSION_CHROME_MANAGED_V1 /'
+        sed 's/^/NESSION_CHROME_MANAGED_V1 /' > "$receipt_file")
     exit 0
 fi
 
@@ -233,7 +253,7 @@ sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser"
     --seconds 120 --output "$work/observations.json" &
 observer_pid="$!"
 if [[ "$route" == ordinary ]]; then
-    run_fixture 3m ./gates/run chrome-native-linux > "$work/test.log" 2>&1 ||
+    run_ordinary_gate ||
         die 'real extension/native-host/Agent Gate failed'
 else
     run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1 ||
@@ -292,7 +312,7 @@ log_sha="$(sha256sum "$work/test.log" | cut -d ' ' -f 1)"
 uid_log_sha="$(sha256sum "$work/uid-test.log" | cut -d ' ' -f 1)"
 cleanup
 trap - EXIT
-jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
+(umask 077; set -C; jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
     --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg log "$log_sha" \
     --arg kernel "$(uname -r)" --argjson observed "$observed" --arg uid_log "$uid_log_sha" \
     --arg plan "$QUALITY_PLAN_DIGEST" \
@@ -300,4 +320,4 @@ jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$brows
       os:"linux",arch:"x86_64",kernel:$kernel,browser_sha256:$browser,log_sha256:$log,
       plan_digest:$plan,extension_fixture_executed:1,uid_fixture_executed:1,uid_log_sha256:$uid_log,
       observation:$observed,teardown:true}' |
-    sed 's/^/NESSION_CHROME_EXTENSION_V1 /'
+    sed 's/^/NESSION_CHROME_EXTENSION_V1 /' > "$receipt_file")

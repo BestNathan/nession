@@ -172,6 +172,10 @@ function inspect(source,{quiet=false}={}) {
   const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
   assert.equal(gateExecute?.env?.GH_TOKEN,"${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     'ordinary non-native candidate Gate must not receive the admission token');
+  assert.equal(gateExecute?.env?.QUALITY_NATIVE_RECEIPT_FILE,"${{ format('{0}/chrome-native-receipt.log', runner.temp) }}",
+    'native receipt must be confined to private runner storage');
+  assert.equal((gateExecute?.run?.match(/cat "\$QUALITY_NATIVE_RECEIPT_FILE"/g)??[]).length,2,
+    'both successful native routes must emit their trusted receipt');
   assert.ok(gateExecute?.run?.includes('bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"'),
     'ordinary native Gate must use protected provisioning');
   assert.ok(gateExecute?.run?.includes('[[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
@@ -242,6 +246,8 @@ const mutations=[
   ['unexpected ordinary token exposure', text=>text.replace(
     "GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     "GH_TOKEN: ${{ github.token }}"),/ordinary non-native candidate Gate must not receive the admission token/],
+  ['lost explicit native receipt', text=>text.replace('cat "$QUALITY_NATIVE_RECEIPT_FILE"','echo missing'),
+    /both successful native routes must emit their trusted receipt/],
   ['missing protected native provisioning', text=>text.replace(
     'bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"', './gates/run "$GATE_ID"'),
     /ordinary native Gate must use protected provisioning/],

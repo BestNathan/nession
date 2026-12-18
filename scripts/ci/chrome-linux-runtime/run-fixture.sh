@@ -9,6 +9,13 @@ set -euo pipefail
 : "${NESSION_CHROME_FIXTURE_EXECUTABLE:?trusted Chrome fixture executable missing}"
 [[ "$NESSION_CHROME_FIXTURE_EXECUTABLE" == /* &&
     -x "$NESSION_CHROME_FIXTURE_EXECUTABLE" ]] || exit 2
+# gates/run intentionally discards a successful check's stdout. The runner
+# reads this separate candidate-owned, bounded log under the fixture UID.
+: "${NESSION_CHROME_FIXTURE_LOG:?fixture log path missing}"
+[[ "$NESSION_CHROME_FIXTURE_LOG" == "$HOME/native-fixture.log" ]] || exit 2
+umask 077
+ulimit -f 16384
+exec > "$NESSION_CHROME_FIXTURE_LOG" 2>&1
 case "${NESSION_CHROME_FIXTURE_KIND:?trusted native fixture kind missing}" in
     managed)
         [[ ! -e extensions/chrome ]] || { echo 'Extension source requires extension proof' >&2; exit 2; }

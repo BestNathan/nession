@@ -424,6 +424,7 @@ jobs:
           EXACT_POLICY: ${{ needs.scope.outputs.policy }}
           CANDIDATE_SHA: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.head || '' }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+          QUALITY_NATIVE_RECEIPT_FILE: ${{ format('{0}/chrome-native-receipt.log', runner.temp) }}
           QUALITY_PLAN_FILE: ${{ github.event_name == 'workflow_dispatch' && format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) || format('{0}/quality-plan/quality-impact.json', runner.temp) }}
           GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
@@ -435,12 +436,14 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && "$GATE_ID" == chrome-native-linux ]]
             ./gates/run "$GATE_ID"
+            cat "$QUALITY_NATIVE_RECEIPT_FILE"
           elif [[ "$GATE_ID" == chrome-native-linux ]]; then
             [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]
             # The protected backend provisions the runner, authenticates the
             # plan, and invokes canonical gates/run from the exact candidate
             # as the dedicated non-root UID. No candidate executes here.
             bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"
+            cat "$QUALITY_NATIVE_RECEIPT_FILE"
           else
             [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
             ./gates/run "$GATE_ID"

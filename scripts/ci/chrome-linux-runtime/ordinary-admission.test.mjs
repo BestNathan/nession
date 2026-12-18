@@ -30,8 +30,20 @@ const scope = {id:18,name:'scope',run_id:17,run_attempt:1,head_sha:head,status:'
 ].map(name=>({name,status:'completed',conclusion:'success'}))};
 
 function reader(overrides={}) {
+  const oid=n=>n.toString(16).padStart(40,'0');
+  const directory=(path,n)=>({path,sha:oid(n),type:'tree',mode:'040000'});
+  const file=(path,n)=>({path,sha:oid(n),type:'blob',mode:'100644'});
+  const objects=new Map([
+    [policy,[directory('.github',1),directory('gates',2)]],
+    [head,[directory('.github',overrides.changedWorkflow?5:1),directory('gates',2)]],
+    [base,[directory('.github',1),directory('gates',2)]],
+    [oid(1),[directory('workflows',3)]], [oid(2),[directory('lib',4),file('run',11)]],
+    [oid(3),[file('ci-quality.yml',12)]], [oid(4),[file('common.sh',13)]],
+    [oid(5),[directory('workflows',6)]], [oid(6),[file('ci-quality.yml',14)]],
+  ]);
   return {async getJson(endpoint) {
     if (endpoint.endsWith('/branches/main')) return {protected:overrides.protected??true};
+    if (endpoint.includes('/git/trees/')) return {truncated:false,tree:objects.get(endpoint.split('/').at(-1))};
     if (endpoint.includes('/compare/')) return {merge_base_commit:{sha:overrides.ancestor??policy}};
     if (endpoint.endsWith('/actions/runs/17')) return overrides.run??run;
     if (endpoint.includes('/jobs?')) return {total_count:1,jobs:[overrides.scope??scope]};
@@ -41,7 +53,7 @@ function reader(overrides={}) {
 
 test('the ordinary source must come from an authenticated protected run and successful scope', async () => {
   assert.deepEqual(await authenticateOrdinarySource(expected,reader(),()=>base),run);
-  for (const overrides of [{protected:false},{ancestor:head},{run:{...run,head_repository:{full_name:'foreign/repo'}}},
+  for (const overrides of [{protected:false},{ancestor:head},{changedWorkflow:true},{run:{...run,head_repository:{full_name:'foreign/repo'}}},
     {run:{...run,head_sha:policy}},{run:{...run,event:'workflow_dispatch'}},{run:{...run,pull_requests:[]}},
     {scope:{...scope,steps:scope.steps.slice(0,2)}},{scope:{...scope,conclusion:'failure'}}]) {
     await assert.rejects(authenticateOrdinarySource(expected,reader(overrides),()=>base));

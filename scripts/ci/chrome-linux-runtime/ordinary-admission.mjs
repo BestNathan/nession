@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { planFromRevisions } from '../quality-plan.mjs';
 import { repositoryGit } from '../../../gates/lib/impact.mjs';
 import { readAttemptJobs, createTrustedReadContext } from '../../evidence/reader.mjs';
-import { successfulJob, completedStep, only } from '../../evidence/quality-attempt.mjs';
+import { successfulJob, completedStep, only, authenticatePolicy, workflowSources } from '../../evidence/quality-attempt.mjs';
+import { approveAutomaticallyQualifiedWorkflow } from '../../evidence/quality-preflight.mjs';
+import { readQualityArtifact } from '../../evidence/quality-artifact.mjs';
 import { contract } from '../../evidence/chrome-native-contract.mjs';
 
 export function verifyOrdinaryNativePlan(report, expected, reconstruct) {
@@ -62,6 +64,9 @@ export async function authenticateOrdinarySource(expected, reader, mergeBase) {
     assert.equal(run.head_branch,'main');
     assert.equal(mergeBase(head + '^1',head),base,'foreign native Gate push base');
   }
+  const read = resource => reader.getJson(api + resource);
+  await authenticatePolicy({repo:contract.repository,head,policySha},workflowSources(run),
+    (_,resource)=>read(resource),approveAutomaticallyQualifiedWorkflow(run,read,readQualityArtifact));
   const {jobs} = await readAttemptJobs(reader.getJson,api + 'actions/runs/' + runId + '/attempts/' + attempt + '/jobs?per_page=100');
   const scope = only(jobs.filter(job => job.name === 'scope'),'ordinary native Gate scope');
   successfulJob(scope,run);
