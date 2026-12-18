@@ -5,6 +5,12 @@
 set -euo pipefail
 
 die() { printf '%s\n' "$1" >&2; exit 1; }
+emit_failure_summary() {
+    local file="$1"
+    if [[ -f "$file" && ! -L "$file" ]]; then
+        tail -n 60 "$file" | head -c 4096 | tr -cd '\11\12\40-\176' | sed 's/^/fixture-diag: /' >&2 || :
+    fi
+}
 [[ "$#" == 2 && "$1" =~ ^[a-f0-9]{40}$ && "$2" =~ ^[a-f0-9]{40}$ ]] || die 'expected policy and candidate SHAs'
 policy="$1"
 candidate="$2"
@@ -267,11 +273,15 @@ sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser"
 observer_pid="$!"
 wait_observer_ready || die 'trusted observer was not ready before extension fixture'
 if [[ "$route" == ordinary ]]; then
-    run_ordinary_fixture ||
+    if ! run_ordinary_fixture; then
+        emit_failure_summary "$work/gate.log"
         die 'real extension/native-host/Agent Gate failed'
+    fi
 else
-    run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1 ||
+    if ! run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1; then
+        emit_failure_summary "$work/test.log"
         die 'real extension/native-host/Agent fixture failed'
+    fi
 fi
 wait "$observer_pid" || die 'trusted observer did not witness both browsers, sandboxed renderers and native hosts'
 observer_pid=
@@ -310,6 +320,7 @@ if ! timeout --kill-after=10s 2m docker run --rm --cidfile "$work/uid-test.cid" 
     --mount "type=bind,src=$root/uid-client.py,dst=/trusted-client.py,readonly" \
     "$uid_image" timeout --kill-after=5s 90s bash /trusted-supervisor.sh /build/target/debug/examples/uid_probe \
     > "$work/uid-test.log" 2>&1; then
+    emit_failure_summary "$work/uid-test.log"
     die 'isolated Linux different-UID fixture failed'
 fi
 for cid_file in "$work/uid-build.cid" "$work/uid-test.cid"; do
