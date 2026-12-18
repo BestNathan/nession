@@ -57,6 +57,7 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   if (baseline.decisions.some(decision => decision.id === 'gate-architecture' && decision.decision === 'required')) {
     const problems = auditGateArchitecture(sourceRoot, head, {
       requireChrome: hasProtectedChromeRoute(policyRoot, baselinePolicy ?? policySha),
+      protectedGates: original.gates,
     });
     assert.deepEqual(problems, [], 'Gate architecture: ' + problems.join('\n'));
   }

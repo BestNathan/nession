@@ -104,6 +104,19 @@ test('protected architecture rejects a candidate shadow route even with a replac
   assert.throws(()=>plan(),/legacy adapter referenced outside its reviewed entrypoint/);
 });
 
+test('candidate Gate command metadata cannot erase a protected reusable check signature',t=>{
+  const {source,plan,commit,write}=fixture(t);
+  const gate='gates/checks/runtime-image-tools.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  const altered=original.replace("GATE_COMMAND='node scripts/runtime-image-tools.mjs'",
+    "GATE_COMMAND='node scripts/other.mjs'");
+  assert.notEqual(altered,original);
+  write(gate,altered);
+  write('.github/workflows/ci-shadow.yml','        run: node scripts/runtime-image-tools.mjs\n');
+  commit();
+  assert.throws(()=>plan(),/standalone reusable check node scripts\/runtime-image-tools.mjs/);
+});
+
 test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
   const {trusted,plan,commit,write}=fixture(t);
   const hook='gates/checks/dev-workspace-push.sh';
@@ -284,6 +297,21 @@ test('only an exact read-only new Gate and append-only existing Quality suite qu
   const unreadable=repositoryGit(source,['mktree','-z'],Buffer.concat([rootTree,row])).toString().trim();
   const malformed=git(source,...fixtureIdentity,'commit-tree',unreadable,'-p',control,'-m','Unverifiable pathname');
   assert.throws(()=>classifyPolicyCandidate(source,active,control,malformed),/encoded data|UTF-8/);
+});
+
+test('protected policy preflight retains Gate command signatures across candidate metadata changes',t=>{
+  const {source,write,commit}=policyFixture(t);
+  const base=commit();
+  const gate='gates/checks/runtime-image-tools.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  const altered=original.replace("GATE_COMMAND='node scripts/runtime-image-tools.mjs'",
+    "GATE_COMMAND='node scripts/other.mjs'");
+  assert.notEqual(altered,original);
+  write(gate,altered);
+  write('.github/workflows/ci-shadow.yml','        run: node scripts/runtime-image-tools.mjs\n');
+  const head=commit();
+  assert.ok(compareBundles(source,base,head).blockers.some(blocker=>
+    blocker.id==='gate-architecture' && /standalone reusable check node scripts\/runtime-image-tools.mjs/.test(blocker.reason)));
 });
 
 test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{

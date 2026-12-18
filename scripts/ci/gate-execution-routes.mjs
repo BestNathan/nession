@@ -215,11 +215,14 @@ function plannedSelector(file, job, step, recipe, selector) {
   ]).get(recipe) === selector.join(' ');
 }
 
-export function auditExecutionRoutes({entries, read, gates, suites, legacyEntrypoint, now = new Date()}) {
+export function auditExecutionRoutes({entries, read, gates, protectedGates = [], suites, legacyEntrypoint, now = new Date()}) {
   const knownIds = new Set(gates.map(({id}) => id));
   const knownSuites = new Set(suites);
   const declaredChecks = new Set();
-  for (const {command} of gates) {
+  // Selector admission uses candidate IDs/suites, but classification is a
+  // union so editing a Gate's descriptive command cannot erase a protected
+  // check signature in the same candidate that bypasses it.
+  for (const {command} of [...protectedGates, ...gates]) {
     if (!command) continue;
     for (const {words} of entryCommands(command, false)) {
       const [executable, ...args] = commandParts(words);

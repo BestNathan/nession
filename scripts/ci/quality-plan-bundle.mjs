@@ -96,6 +96,7 @@ export function compareBundles(root,baselineSha,candidateSha) {
   }
   for (const problem of auditGateArchitecture(root, candidateSha, {
     requireChrome: hasProtectedChromeRoute(root, baselineSha),
+    protectedGates: before.gates,
   })) {
     blockers.push({id:'gate-architecture',reason:problem});
   }

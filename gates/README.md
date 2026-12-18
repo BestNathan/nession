@@ -207,7 +207,8 @@ workflow and runner policy, including the reviewed extraction and executable
 ancestry repairs ([#5476](https://github.com/BestNathan/nession/pull/5476) and
 [#5490](https://github.com/BestNathan/nession/pull/5490)), by exact Git blob IDs and rejects additional direct
 execution entrypoints. The protected Quality planner and policy preflight
-apply their own copy of the rule to candidate Git objects.
+apply their own copy of the rule to candidate Git objects, classifying reused
+commands using the union of protected and candidate catalog declarations.
 
 The manual [#5411](https://github.com/BestNathan/nession/issues/5411)
 authorization remains a separate decision. Retiring the exception requires

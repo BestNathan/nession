@@ -106,6 +106,7 @@ export function auditGateArchitecture(root, revision, options) {
     ...auditLegacyChrome(files, read, options),
     ...auditExecutionRoutes({
       entries: new Set([...files].filter(executionEntry)), read, gates,
+      protectedGates: options?.protectedGates,
       suites: Object.keys(suites), legacyEntrypoint: legacyChrome.entrypoint, now: options?.now,
     }),
   ];
