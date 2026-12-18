@@ -581,13 +581,19 @@ impl NodeBackend for ServerRoutedNodeBackend {
 
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         let mut connection = self.connect_to_agent(agent_id).await?;
-        // `force: true` asks the target Agent for its live tmux state; the
-        // registry's cached view is not "Agent truth" and the Tool promises it.
-        // The reply is the Server projection, so the Session identity and its
-        // current Project association travel with the live state.
-        let reply = list_server_sessions(&mut connection, Some(agent_id), true).await;
+        let reply = connection.observe_sessions(agent_id).await;
         close_server(connection).await;
-        let listed = reply?;
+        let listed = match reply.map_err(map_client_error)? {
+            ServerSessionListReply::Listed(listed) if listed.observed_live == Some(true) => listed,
+            ServerSessionListReply::Listed(_) => {
+                return Err(ToolError::unavailable(
+                    "the Server does not support read-only live Session observation",
+                ))
+            }
+            ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
+                return Err(refusal_error(status, message))
+            }
+        };
         Ok(SessionListOutput::from_web_sessions(
             &listed.sessions,
             listed.stale_agents,

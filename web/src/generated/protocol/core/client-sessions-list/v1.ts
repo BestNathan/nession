@@ -28,7 +28,11 @@ export type WebSessionsListResponse = { sessions: Array<WebSessionInfo>,
  * list may be incomplete rather than complete-but-empty. Always on this
  * branch, and never declared until now.
  */
-stale_agents: Array<string>, };
+stale_agents: Array<string>, 
+/**
+ * Present only when the Server answered a scoped observation without reconciliation.
+ */
+observed_live?: boolean | null, };
 export type WebSessionInfo = { session_id: string, agent_id: string, session_name: string, status: string, window_count: number, attached_clients: number, 
 /**
  * The active pane's current command. Runtime observation: it changes as
@@ -178,5 +182,9 @@ export type WebSessionsListReply = { sessions: Array<WebSessionInfo>,
  * list may be incomplete rather than complete-but-empty. Always on this
  * branch, and never declared until now.
  */
-stale_agents: Array<string>, };
+stale_agents: Array<string>, 
+/**
+ * Present only when the Server answered a scoped observation without reconciliation.
+ */
+observed_live?: boolean | null, };
 

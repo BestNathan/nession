@@ -175,6 +175,16 @@ export function checkSources(files) {
     errors.push(PRODUCTION + ': must build the standalone MCP image for both architectures');
   }
 
+  // Both architectures must embed the single source-bound Web MCP Apps build.
+  for (const release of [STAGING, PRODUCTION]) {
+    includes(release, ['npm run build:mcp', 'name: mcp-apps', 'path: web/dist-mcp/']);
+    if (count(release, 'NESSION_MCP_APPS_DIR: /tmp/mcp-apps') !== 2 ||
+        count(release, 'NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}') !== 2 ||
+        count(release, 'name: mcp-apps, path: /tmp/mcp-apps') !== 2) {
+      errors.push(release + ': each MCP binary build must receive the source-bound Apps artifact');
+    }
+  }
+
   // The independent ACR lane and its authenticated source verifier must
   // require the MCP artifact; a missing/failed MCP job cannot be accepted.
   includes(ACR, [
@@ -269,6 +279,9 @@ function selfTest(files) {
     ['shared prebuilt recipe stops staging the compiled MCP binary', PREBUILT,
       (t) => replaceOnce(t, 'for role in server agent mcp; do', 'for role in server agent; do'),
       'missing for role in server agent mcp; do'],
+    ['staging ARM binary loses required MCP Apps', STAGING,
+      (t) => replaceOnce(t, 'NESSION_MCP_APPS_DIR: /tmp/mcp-apps', 'OTHER_DIR: /tmp/mcp-apps'),
+      'each MCP binary build must receive the source-bound Apps artifact'],
     ['staging loses the arm64 MCP image job', STAGING,
       (t) => t.replace(/\n  docker-mcp-arm64:\n/, '\n  docker-mcp-arm64-disabled:\n'),
       'missing docker-mcp-arm64:'],
