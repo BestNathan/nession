@@ -153,6 +153,7 @@ pub trait ToolHandler: Send + Sync {
             self.input_schema(),
         )
         .with_raw_output_schema(Arc::new(self.output_schema()))
+        .with_annotations(crate::annotations::for_tool(self.name()))
     }
 }
 

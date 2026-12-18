@@ -1842,6 +1842,9 @@ pub struct WebSessionsListResponse {
     /// branch, and never declared until now.
     #[serde(default)]
     pub stale_agents: Vec<String>,
+    /// Present only when the Server answered a scoped observation without reconciliation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_live: Option<bool>,
 }
 
 /// `client.sessions.list`'s request: empty, and explicitly so.
@@ -2014,6 +2017,11 @@ pub struct ServerSessionListPayload {
     /// exists.
     #[serde(default)]
     pub force: bool,
+    /// Ask one Agent for its current inventory without writing registry or binding state.
+    /// Mutually exclusive with force. Older Servers ignore this field and return a
+    /// cached list, so callers must verify the observed_live acknowledgement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe_live: Option<bool>,
 }
 
 /// `server.session.list`'s reply: the list, or the refusal.

@@ -38,6 +38,62 @@ impl ConnectionHandler {
         let agent_id = payload.agent_id.as_deref();
         let force = payload.force;
 
+        if payload.observe_live == Some(true) {
+            let Some(agent_id) = agent_id.filter(|id| !id.is_empty() && !force) else {
+                return Ok(session_list_reply(
+                    &msg.id,
+                    ServerSessionListReply::Refused(SessionRefusal {
+                        status: "invalid_argument".into(),
+                        message: "observe_live requires one Agent and force=false".into(),
+                    }),
+                ));
+            };
+            let cached = self.session_registry.list_by_agent(agent_id).await;
+            let response = self
+                .agent_command_with_timeout(
+                    agent_id,
+                    "agent.session.report",
+                    serde_json::json!({}),
+                    super::SESSION_REFRESH_TIMEOUT,
+                )
+                .await;
+            let (sessions, stale_agents) = match response {
+                Ok(reply)
+                    if reply.get("success").and_then(serde_json::Value::as_bool) != Some(false)
+                        && reply
+                            .get("sessions")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some() =>
+                {
+                    let mut observed = super::parse_agent_sessions(agent_id, &reply);
+                    // A primary-only report cannot establish absence on enrolled external servers.
+                    observed.extend(
+                        cached
+                            .into_iter()
+                            .filter(|session| session.server_instance_id.is_some()),
+                    );
+                    (observed, Vec::new())
+                }
+                _ => (cached, vec![agent_id.to_owned()]),
+            };
+            let memberships = self
+                .session_registry
+                .project_memberships_for(&sessions)
+                .await;
+            let sessions = sessions
+                .iter()
+                .map(|session| session_to_info(session, memberships.get(&session.session_id)))
+                .collect();
+            return Ok(session_list_reply(
+                &msg.id,
+                ServerSessionListReply::Listed(WebSessionsListResponse {
+                    sessions,
+                    stale_agents,
+                    observed_live: Some(true),
+                }),
+            ));
+        }
+
         let stale_agents = if force {
             let stale = self.refresh_sessions_from_agents(agent_id).await;
             // The rebuild may have changed the list for everyone, not just the
@@ -79,6 +135,7 @@ impl ConnectionHandler {
             ServerSessionListReply::Listed(WebSessionsListResponse {
                 sessions,
                 stale_agents,
+                observed_live: None,
             }),
         ))
     }

@@ -466,8 +466,8 @@ or `{state: unavailable}`; a failed metadata lookup is never rendered as an
 empty task, and an omitted summary from a legacy Agent is treated as
 unavailable. The Agent joins the summary from its own store by the list's
 already-reported instance identity; the Server projects it into
-`server.session.list` and refreshes it when the MCP list forces live Agent
-state. Listing never creates or writes metadata.
+`server.session.list` and the MCP list observes live Agent state without
+reconciliation. Listing never creates or writes metadata.
 
 ### Creation-time initial metadata (#4081, #4761)
 
@@ -1306,3 +1306,119 @@ workload with its own Secret, ingress and lifecycle. Roll back by pinning a
 previous `mcp-*` tag or, preferably, an immutable digest in externally managed
 standalone deployments. Nession-managed production uses a common released
 version for the four roles; do not independently pin the managed MCP image.
+
+## MCP Apps and behavior annotations (#5196)
+
+The public Tool name remains the capability identity. The protocol contract uses the [MCP Tools specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) and the [MCP Apps extension and SDK](https://github.com/modelcontextprotocol/ext-apps). The standard MCP
+`ToolAnnotations` are emitted from the same SDK definition for local and
+routed handlers. `annotations.rs` owns the four explicit flags; unproven
+contributions receive the conservative values. The registry rejects a
+definition with missing flags. Authorization remains at the authenticated
+MCP and owner execution boundaries on every call.
+
+### Handler behavior inventory
+
+The table is a source audit of the baseline handlers in
+`crates/nession-mcp/src/tools/`, Claude and Coding Agent contributions in
+their respective `src/tools/` directories, and the AGY contribution
+provider. The names have the common prefix `nession_`. All entries use
+`idempotentHint=false` (read-only convention and conservative retry
+classification for mutations). The remaining columns are explicitly
+serialized in the same order as the standard flags.
+
+| Tools | readOnlyHint | destructiveHint | openWorldHint | Reachable effects / source owner |
+| --- | --- | --- | --- | --- |
+| server_list_agents | true | false | false | Server registry projection, `server_agent_list_v1.rs` |
+| agent_list_sessions | true | false | false | Named Agent report and read-only metadata join, `server_session_list_v1.rs`, `server/mcp.rs`; see observation boundary below |
+| agent_session_capture | true | false | false | Agent `session/capture/mod.rs` reads existing identity, observes pane and renders one grid |
+| server_project_list, server_project_get | true | false | false | Server Project registry reads |
+| server_env_list, server_env_get | true | false | false | Server ENV store reads |
+| server_session_env_binding_get | true | false | false | Server desired and observed binding read |
+| server_image_list | true | false | false | Image catalog list or inspect, no pull |
+| server_project_session_list | false | true | false | Optional force refresh reconciles durable registry and can release binding state |
+| agent_get_session_metadata | false | true | false | `SessionMetadataStore::read_current` can initialize or replace an invalid legacy tmux identity |
+| agent_mounts | false | true | false | Agent mount observation may resolve or repair Session identity |
+| agent_kill_session | false | true | false | Guarded incarnation kill and owned-resource cleanup |
+| agent_update_session_metadata | false | true | false | Revision-fenced persistent metadata replacement |
+| server_env_write, server_env_delete | false | true | false | ENV content overwrite/delete and in-use policy |
+| server_session_env_binding_set, server_session_env_binding_reapply | false | true | false | Replace desired binding or reapply environment |
+| agent_unmount | false | true | false | Removes Session image mount |
+| agent_create_session, server_project_session_create | false | true | true | Launch path can run user-controlled programs and prepare project/environment state |
+| agent_mount, server_image_pull | false | true | true | Mount preparation and image acquisition; pull also has a status-only mode |
+| agent_session_input | false | true | true | Arbitrary terminal input under fenced control lease |
+| claude_status, claude_get_conversation | false | true | true | Session-local observation can reach the user CLI probe (`claude_control.rs`), including optional Session selector |
+| claude_list_conversations | false | true | false | Bounded transcript inventory, but an optional Session binding lookup calls the legacy identity initializer in `claude_session_context.rs` |
+| claude_enter, claude_submit | false | true | true | Enter launches/resumes provider; submit delivers arbitrary prompt |
+| coding_agent_list_providers | true | false | false | Provider descriptor enumeration |
+| coding_agent_get_conversation | true | false | false | Authorized provider history message snapshot |
+| coding_agent_status, coding_agent_list_conversations | false | true | true | Provider dispatch; AGY history list can invoke native CLI, status can probe provider processes |
+| coding_agent_enter, coding_agent_submit, coding_agent_cancel, coding_agent_exit | false | true | true | Provider runtime lifecycle and arbitrary prompt effects |
+| agy_accounts | false | true | true | List/get plus enroll, reconcile and remove in `agent.rs`, `accounts.rs` |
+| agy_status, agy_list_conversations, agy_get_conversation | false | true | true | Native CLI/provider resolution and account/root setup, conservatively classified pending isolation proof |
+
+### Scoped observation boundary
+
+Capture must observe an existing durable instance without initializing its
+tmux option. A missing, invalid or mismatched identity refuses capture,
+including if the identity changes during observation. Other callers of the
+legacy metadata identity initializer keep their established behavior.
+
+The Server-routed Agent Session List uses the existing
+`server.session.list` unit with `observe_live=true`, one explicit Agent,
+and `force=false`. This reads the existing `agent.session.report`, joins
+Project membership and preserves the cached scoped external rows without
+replacing the registry or releasing desired ENV bindings. An unavailable
+report returns the cached projection with the Agent named stale. The
+internal response acknowledges observation with `observed_live=true`;
+an older Server ignores the additive request flag and returns a cache
+read, which the new standalone adapter rejects as unsupported. The Web
+force-reconciliation path and Project force-list behavior remain available.
+Ordinary MCP arguments and output fields are unchanged.
+
+### Resources and build
+
+The Apps-capable request declares `io.modelcontextprotocol/ui` with
+`text/html;profile=mcp-app` among the supported MIME types. The service adds
+standard `_meta.ui.resourceUri` and visibility `["model", "app"]` to the
+three existing Tools only when the packaged resources and client capability
+are present. The URI is content-addressed (base names
+`ui://nession/session-capture.html`, `session-list.html`, and
+`agent-list.html` with a SHA-256 query). Resources list and read use the
+existing authenticated service and standard HTML MIME/CSP metadata. Legacy
+clients that negotiate UI can consume the three resources independently of
+the modern Skills extension; other legacy clients retain Tools only.
+
+From one Web dependency installation:
+
+```sh
+cd web
+npm ci
+npm run build
+npm run build:mcp
+# or npm run build:mcp session-capture
+cd ..
+NESSION_MCP_APPS_DIR="$PWD/web/dist-mcp" cargo build -p nession-mcp
+```
+
+The app-specific Vite targets use the same config, React, Tailwind, semantic
+tokens and UI primitives. Each independently inlines JavaScript and CSS
+and has no SPA root, router, auth bootstrap or WebSocket. A complete build
+writes the manifest with the exact Git head, filenames, base resource URIs
+and SHA-256 digests. One-target builds invalidate the complete manifest.
+The Rust build embeds verified HTML bytes into the existing MCP binary.
+A source build without an explicit artifact directory serves no UI
+resources. Release and snapshot builds supply the complete source-bound
+artifact from the existing Web build, retaining the minimal binary image.
+
+The browser composition uses the official MCP Apps SDK adapter to receive
+initial input/results, call the original Tools and handle host context,
+display mode, resizing and teardown. Navigation stays within one view's
+memory and requires exact Session identity. Refresh atomically replaces
+the result or retains stale data on recoverable errors. No background
+polling, local terminal persistence or external requests are required.
+
+The standard host harness and isolated runtime cases provide local and
+CI evidence for protocol, packaging and behavior. Real ChatGPT developer-mode
+rendering, repeated-call behavior, optional host-specific interoperability
+and resource caching require separate operator-authorized staging evidence.
+No real-host compatibility claim has been established by the local harness.

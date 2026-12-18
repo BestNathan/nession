@@ -399,6 +399,23 @@ impl ClientConnection {
             ServerSessionListPayload {
                 agent_id: agent_id.map(str::to_owned),
                 force,
+                observe_live: None,
+            },
+        ))
+        .await
+    }
+
+    /// Observe one Agent without triggering durable reconciliation on the Server.
+    pub async fn observe_sessions(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<ServerSessionListReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_SESSION_LIST,
+            ServerSessionListPayload {
+                agent_id: Some(agent_id.to_owned()),
+                force: false,
+                observe_live: Some(true),
             },
         ))
         .await

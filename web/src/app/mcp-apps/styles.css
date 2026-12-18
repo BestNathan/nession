@@ -1,0 +1,30 @@
+@import "../../../../design/generated/web.css";
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+@theme inline {
+  --radius-lg: var(--nession-radius);
+  --radius-md: calc(var(--nession-radius) - 2px);
+}
+
+html, body { margin: 0; color: var(--nession-foreground); background: var(--nession-background); font: 14px/1.5 system-ui, sans-serif; }
+.mcp-workspace { padding: var(--nession-panel-padding); container-type: inline-size; overflow-wrap: anywhere; }
+.mcp-workspace header { border-bottom: 1px solid var(--nession-border); padding-bottom: .75rem; }
+.mcp-workspace h1 { font-size: var(--nession-typography-title-size); font-weight: var(--nession-typography-title-weight); margin: 0; }
+.mcp-workspace p { margin: .25rem 0; }
+.mcp-workspace .row, .mcp-workspace .toolbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.mcp-workspace .row { justify-content: space-between; }
+.mcp-workspace .heading { flex: 1; min-width: 0; }
+.mcp-workspace .secondary { color: var(--nession-muted-foreground); font-size: .875em; }
+.mcp-workspace .problem { color: var(--nession-destructive); }
+.mcp-workspace .rows { list-style: none; padding: 0; margin: 0; }
+.mcp-workspace .rows li { padding: .75rem 0; border-bottom: 1px solid var(--nession-border); }
+.mcp-workspace .toolbar { margin: .75rem 0; }
+.mcp-workspace input, .mcp-workspace select { @apply border border-border; border-radius: var(--nession-radius); padding: .375rem .625rem; color: inherit; background: var(--nession-background); min-width: 0; max-width: 100%; }
+.mcp-workspace input { flex: 1; }
+.mcp-workspace pre { white-space: pre; overflow-x: auto; padding: .75rem; background: var(--nession-muted); border-radius: var(--nession-radius); user-select: text; }
+.mcp-workspace .snapshot { display: block; max-width: 100%; height: auto; }
+.mcp-workspace summary { cursor: pointer; }
+@container (max-width: 430px) {
+  .mcp-workspace input { flex: 1 0 100%; }
+}
