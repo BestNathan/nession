@@ -209,6 +209,18 @@ test('product plugin inputs select package and native Gates without Web fan-out'
   assert.ok(selectImpact(declared, ['web/src/App.tsx']).every(gate => gate.decision !== 'required'));
 });
 
+test('native Linux Chrome selects directly consumed runtime and extension inputs', () => {
+  const gates = readCatalog(root).gates.filter(gate => gate.id === 'chrome-native-linux');
+  assert.equal(gates.length,1);
+  for (const file of ['crates/nession-agent/src/main.rs', 'crates/nession-agent/src/extension.rs',
+    'crates/nession-common/src/config.rs', 'crates/nession-chrome/src/manager.rs',
+    'crates/nession-chrome-bridge/src/endpoint.rs', 'extensions/chrome/test/browser.test.mjs']) {
+    assert.equal(selectImpact(gates,[file])[0].decision,'required',file);
+  }
+  assert.equal(selectImpact(gates,['docs/README.md'])[0].decision,'not_applicable');
+  assert.equal(selectImpact(gates,['web/src/App.tsx'])[0].decision,'not_applicable');
+});
+
 test('migrated #5230 Gates select dependency-aware native, actionlint, analytics and WS obligations', () => {
   const catalog = readCatalog(root).gates;
   const byIds = ids => catalog.filter(gate => ids.includes(gate.id));
