@@ -244,7 +244,7 @@ jobs:
     name: ${{ matrix.kind == 'group' && format('Gate group {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || matrix.id && format('Gate {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || 'No Gates planned' }}
     runs-on: ${{ matrix.runsOn }}
     # One budget per matrix job, with room for cold builds and native Gates.
-    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 60 || 45 }}
+    timeout-minutes: ${{ contains(matrix.requires, 'native-chrome-linux') && 65 || 45 }}
     env:
       REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
       EXACT_HEAD: ${{ needs.scope.outputs.head }}
@@ -272,7 +272,7 @@ jobs:
       - uses: actions/checkout@v4
         if: matrix.kind == 'gate'
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.policy || needs.scope.outputs.head }}
+          ref: ${{ contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node
@@ -361,6 +361,7 @@ jobs:
         if: matrix.kind == 'gate'
         env:
           REQUIRED: ${{ join(matrix.requires, ' ') }}
+          GATE_ID: ${{ matrix.id }}
         run: |
           set -euo pipefail
           for cap in $REQUIRED; do
@@ -375,7 +376,7 @@ jobs:
               linux) test "$(uname -s)" = Linux ;;
               native-macos) test "$(uname -sm)" = 'Darwin arm64' ;;
               native-chrome-linux)
-                test "$GITHUB_EVENT_NAME" = workflow_dispatch
+                test "$GATE_ID" = chrome-native-linux
                 test "$RUNNER_ENVIRONMENT" = github-hosted
                 test "$(uname -sm)" = 'Linux x86_64'
                 command -v apparmor_parser >/dev/null
@@ -394,6 +395,11 @@ jobs:
         with:
           name: chrome-extension-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/chrome-extension-plan
+      - uses: actions/download-artifact@v4
+        if: github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')
+        with:
+          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-plan
       - name: Execute Gate ${{ matrix.id }}
         if: matrix.kind == 'gate'
         env:
@@ -402,8 +408,8 @@ jobs:
           EXACT_POLICY: ${{ needs.scope.outputs.policy }}
           CANDIDATE_SHA: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.head || '' }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
-          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}
-          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}
+          QUALITY_PLAN_FILE: ${{ github.event_name == 'workflow_dispatch' && format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) || format('{0}/quality-plan/quality-impact.json', runner.temp) }}
+          GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}
           QUALITY_BASE_SHA: ${{ needs.scope.outputs.base }}
           QUALITY_HEAD_SHA: ${{ needs.scope.outputs.head }}
           NSESSION_REPOSITORY_HEALTH_DIR: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/repository-health', runner.temp) || '' }}
@@ -412,10 +418,17 @@ jobs:
           set -euo pipefail
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && "$GATE_ID" == chrome-native-linux ]]
+            ./gates/run "$GATE_ID"
+          elif [[ "$GATE_ID" == chrome-native-linux ]]; then
+            [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]
+            # The protected backend provisions the runner, authenticates the
+            # plan, and invokes canonical gates/run from the exact candidate
+            # as the dedicated non-root UID. No candidate executes here.
+            bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"
           else
             [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+            ./gates/run "$GATE_ID"
           fi
-          ./gates/run "$GATE_ID"
       - name: Preserve repository health measurement
         # Observation is not a required test verdict; the Gate above retains
         # its original exit status even if the optional upload fails.

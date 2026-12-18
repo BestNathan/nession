@@ -167,11 +167,19 @@ function inspect(source,{quiet=false}={}) {
   assert.equal(admission?.['working-directory'],'trusted');
   assert.equal(admission?.run,'node scripts/ci/chrome-linux-runtime/admission.mjs');
   const gateCheckout=jobs.gate.steps.find(step=>step.uses?.startsWith('actions/checkout@') && step.if==="matrix.kind == 'gate'");
-  assert.equal(gateCheckout?.with?.ref,"${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.policy || needs.scope.outputs.head }}",
-    'explicit Chrome Gate must execute from protected policy');
+  assert.equal(gateCheckout?.with?.ref,"${{ contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head }}",
+    'native Chrome Gate must execute from protected policy');
   const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
-  assert.equal(gateExecute?.env?.GH_TOKEN,"${{ github.event_name == 'workflow_dispatch' && github.token || '' }}",
-    'candidate Quality Gate must not receive the explicit admission token');
+  assert.equal(gateExecute?.env?.GH_TOKEN,"${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
+    'ordinary non-native candidate Gate must not receive the admission token');
+  assert.ok(gateExecute?.run?.includes('bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"'),
+    'ordinary native Gate must use protected provisioning');
+  assert.ok(gateExecute?.run?.includes('[[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
+    'ordinary native Gate must bind protected policy and capability');
+  const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
+    step.with?.name==='quality-impact-${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.equal(ordinaryPlan?.if,"github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')",
+    'ordinary native Gate must consume exact-attempt Quality plan');
   const explicitReceipt=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate explicit Chrome acceptance Gate');
   assert.equal(explicitReceipt?.if,"github.event_name == 'workflow_dispatch'");
   assert.equal(explicitReceipt?.run,'node scripts/ci/chrome-linux-runtime/verify-attempt.mjs',
@@ -232,8 +240,14 @@ const mutations=[
     "|| 'CI / Quality Gate' }}",' || github.event.pull_request.title }}'),
     /ordinary Quality workflow identity must remain stable/],
   ['unexpected ordinary token exposure', text=>text.replace(
-    "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}",
-    "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.token }}"),/candidate Quality Gate must not receive the explicit admission token/],
+    "GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
+    "GH_TOKEN: ${{ github.token }}"),/ordinary non-native candidate Gate must not receive the admission token/],
+  ['missing protected native provisioning', text=>text.replace(
+    'bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"', './gates/run "$GATE_ID"'),
+    /ordinary native Gate must use protected provisioning/],
+  ['native checkout candidate-controlled', text=>text.replace(
+    "contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head", 'needs.scope.outputs.head'),
+    /native Chrome Gate must execute from protected policy/],
   ['explicit Chrome receipt bypass', text=>text.replace(
     'run: node scripts/ci/chrome-linux-runtime/verify-attempt.mjs','run: echo bypassed'),
     /explicit Chrome acceptance must authenticate the native Gate receipt/],

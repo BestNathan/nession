@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Observe a disposable Chrome extension fixture from the trusted Linux runner.
+"""Observe a disposable managed or external Chrome fixture from the trusted Linux runner.
 
 The candidate supplies neither the process identities nor the sandbox verdict.
 Only fixed executable inode identities and kernel /proc data are consumed.

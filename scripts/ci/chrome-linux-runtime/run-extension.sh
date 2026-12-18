@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Trusted-main backend for the separately reviewed exact-source extension Gate.
+# Protected-policy backend for ordinary and explicit native Chrome Gate execution.
 # The caller must authenticate the current protected policy, candidate PR and
 # execution route before invoking this script. Never invoke from candidate code.
 set -euo pipefail
@@ -9,18 +9,40 @@ die() { printf '%s\n' "$1" >&2; exit 1; }
 policy="$1"
 candidate="$2"
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_ARCH:-}" == X64 &&
-   "${GITHUB_REPOSITORY:-}" == BestNathan/nession && "${GITHUB_REF:-}" == refs/heads/main &&
-   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
-   "${GITHUB_ACTOR:-}" == BestNathan && "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan ]] ||
-    die 'expected an owner-dispatched trusted-main hosted runner'
+   "${GITHUB_REPOSITORY:-}" == BestNathan/nession ]] || die 'expected a trusted hosted runner'
 [[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]] || die 'expected non-root Ubuntu x86_64 provisioner'
-[[ "${QUALITY_PLAN_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]] || die 'missing explicit protected plan digest'
-[[ "$policy" == "${GITHUB_SHA:-}" && "$(git rev-parse HEAD)" == "$policy" ]] || die 'wrong checked-out policy'
+[[ "${QUALITY_PLAN_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]] || die 'missing protected plan digest'
+[[ "$(git rev-parse HEAD)" == "$policy" ]] || die 'wrong checked-out policy'
 contract=scripts/ci/chrome-linux-runtime/contract.json
-[[ "$candidate" == "$(jq -er .candidate_sha "$contract")" ]] || die 'candidate outside explicit extension proof scope'
-pull="$(jq -er .candidate_pr "$contract")"
-[[ "$pull" =~ ^[1-9][0-9]*$ ]] || die 'invalid reviewed product PR'
-CANDIDATE_SHA="$candidate" node scripts/ci/chrome-linux-runtime/plan.mjs verify "${QUALITY_PLAN_FILE:?expected protected plan file}"
+case "${GITHUB_EVENT_NAME:-}" in
+    workflow_dispatch)
+        [[ "${GITHUB_REF:-}" == refs/heads/main && "${GITHUB_ACTOR:-}" == BestNathan &&
+           "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan && "$policy" == "${GITHUB_SHA:-}" ]] ||
+            die 'expected owner-dispatched trusted-main execution'
+        [[ "$candidate" == "$(jq -er .candidate_sha "$contract")" ]] || die 'candidate outside explicit extension proof scope'
+        pull="$(jq -er .candidate_pr "$contract")"
+        [[ "$pull" =~ ^[1-9][0-9]*$ ]] || die 'invalid reviewed product PR'
+        CANDIDATE_SHA="$candidate" node scripts/ci/chrome-linux-runtime/plan.mjs verify "${QUALITY_PLAN_FILE:?expected protected plan file}"
+        git fetch --no-tags https://github.com/BestNathan/nession.git "refs/pull/$pull/head"
+        [[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]] || die 'candidate head moved'
+        route=explicit
+        fixture=extension
+        ;;
+    pull_request|push)
+        [[ "$policy" == "${EXACT_POLICY:-}" && "$candidate" == "${EXACT_HEAD:-}" &&
+           "${QUALITY_BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] || die 'wrong ordinary source inputs'
+        git fetch --no-tags https://github.com/BestNathan/nession.git "$candidate" "$QUALITY_BASE_SHA"
+        node scripts/ci/chrome-linux-runtime/ordinary-admission.mjs "${QUALITY_PLAN_FILE:?expected ordinary protected plan file}"
+        route=ordinary
+        if git cat-file -e "$candidate:extensions/chrome" 2>/dev/null; then
+            git cat-file -e "$candidate:extensions/chrome/test/browser.test.mjs" || die 'extension source missing required native regression fixture'
+            fixture=extension
+        else
+            fixture=managed
+        fi
+        ;;
+    *) die 'unsupported native Gate source event' ;;
+esac
 unset GH_TOKEN GITHUB_TOKEN
 
 # Read the already reviewed pin from its existing owner. The exact legacy
@@ -138,8 +160,6 @@ sudo -n install -m 644 "$observer" "$root/observe.py"
 sudo -n install -m 755 "$uid_supervisor" "$root/uid-supervisor.sh"
 sudo -n install -m 644 "$uid_client" "$root/uid-client.py"
 
-git fetch --no-tags https://github.com/BestNathan/nession.git "refs/pull/$pull/head"
-[[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]] || die 'candidate head moved'
 mkdir "$work/source"
 git archive --format=tar "$candidate" | tar -xf - -C "$work/source"
 sudo -n chown -R "$uid:$gid" "$work/source"
@@ -151,10 +171,45 @@ run_fixture() (
         --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i \
         PATH="$root/node/bin:$root/rust/bin:/usr/bin:/bin" HOME="$work/home" LANG=C.UTF-8 \
         CARGO_HOME="$work/home/cargo" CARGO_TARGET_DIR="$work/home/target" TMPDIR="$work/home/tmp" \
-        NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" \
+        NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" NESSION_CHROME_FIXTURE_KIND="$fixture" \
         NESSION_CHROME_TEST_CLI="$root/bin/nession" NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
         "${@:2}"
 )
+if [[ "$fixture" == managed ]]; then
+    if ! run_fixture 25m cargo test --locked -p nession-chrome --lib --no-run > "$work/build.log" 2>&1; then
+        die 'exact candidate failed managed Chrome test build'
+    fi
+    if pgrep -u "$uid" >/dev/null; then die 'candidate build left a live process'; fi
+    sudo -n /usr/bin/python3 -B "$root/observe.py" --mode managed --uid "$uid" --browser "$browser" \
+        --fixture-root "$work/home/tmp" --seconds 120 --output "$work/observations.json" &
+    observer_pid="$!"
+    if ! run_fixture 3m ./gates/run chrome-native-linux > "$work/test.log" 2>&1; then
+        die 'real managed Chrome lifecycle Gate failed'
+    fi
+    wait "$observer_pid" || die 'trusted observer did not witness both managed sandboxed Chrome instances'
+    observer_pid=
+    grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$work/test.log" || die 'missing executed managed test'
+    grep -Fxq 'Chrome lifecycle verified: separate processes, pages and cookies; stop independent; persistent cookie restored; ephemeral profile removed' "$work/test.log" ||
+        die 'missing complete managed lifecycle assertions'
+    for _ in {1..10}; do
+        if ! pgrep -u "$uid" >/dev/null; then break; fi
+        sleep 0.5
+    done
+    if pgrep -u "$uid" >/dev/null; then die 'managed fixture left running processes'; fi
+    observed="$(sudo -n cat "$work/observations.json")"
+    log_sha="$(sha256sum "$work/test.log" | cut -d ' ' -f 1)"
+    cleanup
+    trap - EXIT
+    jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
+        --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg log "$log_sha" \
+        --arg kernel "$(uname -r)" --argjson observed "$observed" --arg plan "$QUALITY_PLAN_DIGEST" \
+        '{candidate:$candidate,policy:$policy,run:($run|tonumber),attempt:($attempt|tonumber),
+          os:"linux",arch:"x86_64",kernel:$kernel,browser_sha256:$browser,log_sha256:$log,
+          plan_digest:$plan,managed_fixture_executed:1,observation:$observed,teardown:true}' |
+        sed 's/^/NESSION_CHROME_MANAGED_V1 /'
+    exit 0
+fi
+
 if ! run_fixture 30m cargo build --locked -p nession-agent -p nession-cli > "$work/build.log" 2>&1; then
     die 'exact candidate failed locked Agent/CLI build'
 fi
@@ -177,8 +232,12 @@ sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser"
     --agent "$root/bin/nession-agent" --host "$root/bin/nession" --fixture-root "$work/home/tmp" \
     --seconds 120 --output "$work/observations.json" &
 observer_pid="$!"
-if ! run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1; then
-    die 'real extension/native-host/Agent fixture failed'
+if [[ "$route" == ordinary ]]; then
+    run_fixture 3m ./gates/run chrome-native-linux > "$work/test.log" 2>&1 ||
+        die 'real extension/native-host/Agent Gate failed'
+else
+    run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1 ||
+        die 'real extension/native-host/Agent fixture failed'
 fi
 wait "$observer_pid" || die 'trusted observer did not witness both browsers, sandboxed renderers and native hosts'
 observer_pid=

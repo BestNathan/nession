@@ -5,9 +5,9 @@ import { createHash } from 'node:crypto';
 import { parseGate } from '../../../gates/lib/catalog.mjs';
 import { contract } from '../chrome-native-contract.mjs';
 import { createExtensionPlan, verifyExtensionPlan } from '../chrome-native-plan.mjs';
-import { parseExtensionReceipt } from '../chrome-native-receipt.mjs';
+import { parseExtensionReceipt, parseOrdinaryExtensionReceipt } from '../chrome-native-receipt.mjs';
 import { readQualityArtifact } from '../quality-artifact.mjs';
-import { successfulJob, completedStep, only, verifyJobArtifact } from '../quality-attempt.mjs';
+import { successfulJob, completedStep, only, verifyJobArtifact, observedSealedQualityPlan, observedAtomicGateJobs } from '../quality-attempt.mjs';
 import { buildEvidence, FULL_SHA_PATTERN } from '../contract.mjs';
 import { readAttemptJobs } from '../reader.mjs';
 import { providerResult } from './provider-helpers.mjs';
@@ -62,6 +62,29 @@ export async function readChromeNativeReceipt(reader, run, query, {readArtifact=
     run,job,query.target_sha,planDigest,{live});
   assert.ok(receipt,'missing authenticated native Chrome extension receipt');
   return receipt;
+}
+
+// Reuse the ordinary Quality provider's already authenticated sealed plan and
+// exact attempt jobs. A managed Chrome receipt never implies extension proof.
+export async function readOrdinaryChromeExtensionEvidence(reader,query,run,jobs) {
+  if (query.repository !== contract.repository || run.status !== 'completed' || run.conclusion !== 'success') return null;
+  const plan = observedSealedQualityPlan(run,jobs);
+  if (!plan?.selectedIds.includes(contract.gate)) return null;
+  const verified = observedAtomicGateJobs(run,jobs);
+  const gate = only(verified.gates.filter(item=>item.id===contract.gate),'ordinary native Chrome execution');
+  const job = only(jobs.filter(item=>item.id===gate.jobId),'ordinary native Chrome Gate job');
+  const endpoint = '/repos/'+query.repository+'/actions/jobs/'+job.id+'/logs';
+  const receipt = parseOrdinaryExtensionReceipt(await reader.getText(endpoint,262144),
+    run,job,query.target_sha,plan.policySha,plan.digest);
+  if (!receipt) return null;
+  return buildEvidence({kind:'source.observation',
+    subject:{repository:query.repository,sha:query.target_sha,kind:'commit',id:query.target_sha},
+    producer:'ci.chrome-native-extension',
+    source:{kind:'github.api',locator:{repository:query.repository,endpoint}},
+    relation:{kind:'exact_target',target_sha:query.target_sha},
+    observed_at:reader.now().toISOString(),authoritative:true,query,
+    payload:{observation_type:'chrome_linux_extension',status:'success',receipt},
+  });
 }
 
 export function createChromeNativeExtensionProvider({readArtifact=readQualityArtifact}={}) {

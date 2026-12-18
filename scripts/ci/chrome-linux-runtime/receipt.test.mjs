@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { contract } from '../../evidence/chrome-native-contract.mjs';
-import { parseExtensionReceipt } from '../../evidence/chrome-native-receipt.mjs';
+import { parseExtensionReceipt, parseOrdinaryExtensionReceipt } from '../../evidence/chrome-native-receipt.mjs';
 
 const candidate = contract.candidate_sha;
 const policy = 'a'.repeat(40);
@@ -53,4 +53,18 @@ test('rejects incomplete sandbox, reused process identity and missing extension/
     {observation:{...marker.observation,profiles:[{...profile(20,21,22),renderer_pid_depth:1},profile(30,31,32)]}}]) {
     assert.equal(parseExtensionReceipt(log({...marker,...bad}),run,job,candidate,planDigest),null);
   }
+});
+
+
+test('ordinary exact-head extension receipts bind the sealed policy and reject managed-only proof', () => {
+  const successor='e'.repeat(40);
+  const ordinaryRun={...run,event:'pull_request',head_sha:successor,run_attempt:2};
+  const ordinaryJob={...job,head_sha:successor,run_attempt:2};
+  const ordinaryMarker={...marker,candidate:successor,attempt:2};
+  const read=(value,actualPolicy=policy)=>parseOrdinaryExtensionReceipt(value,ordinaryRun,ordinaryJob,successor,actualPolicy,planDigest);
+  assert.equal(read(log(ordinaryMarker))?.candidate,successor);
+  assert.equal(read(log(marker)),null);
+  assert.equal(read(log(ordinaryMarker),'f'.repeat(40)),null);
+  assert.equal(read(log(ordinaryMarker).replace('NESSION_CHROME_EXTENSION_V1','NESSION_CHROME_MANAGED_V1')),null);
+  assert.equal(read(log({...ordinaryMarker,uid_fixture_executed:0})),null);
 });
