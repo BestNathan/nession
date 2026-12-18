@@ -44,3 +44,9 @@ export TMPDIR="$fixture_dir"
 timeout --kill-after=10s 3m cargo test --locked -p nession-chrome --lib \
   "$test_name" -- --exact --ignored --nocapture --color never | tee "$fixture_dir/result.log"
 grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$fixture_dir/result.log"
+
+auto_test=sc02_sc04_managed_cdp_real_browser
+timeout --kill-after=10s 20m cargo test --locked -p nession-chrome --test automation_contract --no-run
+timeout --kill-after=10s 3m cargo test --locked -p nession-chrome --test automation_contract \
+  "$auto_test" -- --exact --ignored --nocapture --color never | tee "$fixture_dir/automation.log"
+grep -Fq 'test result: ok. 1 passed; 0 failed; 0 ignored;' "$fixture_dir/automation.log"

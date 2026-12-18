@@ -1,5 +1,6 @@
 mod install;
 mod pair;
+pub mod remote;
 mod status;
 mod uninstall;
 
@@ -39,5 +40,8 @@ pub async fn dispatch(
         ChromeAction::Status => status::run(&directory, &identity).await,
         ChromeAction::Uninstall => uninstall::run(&directory, &identity),
         ChromeAction::Pair => Ok(()),
+        _ => Err(anyhow!(
+            "remote Chrome action must be dispatched via server"
+        )),
     }
 }

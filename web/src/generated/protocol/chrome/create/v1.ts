@@ -28,7 +28,7 @@ export type ChromeCreateRequestV1 = { agent_id?: string | null, display_name: st
 auto_start: boolean, };
 export type ChromeCreateResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, instance?: ChromeInstanceView | null, error?: string | null, };
 export type ChromeInstanceView = { agent_id: string, chrome_id: string, instance_id: string | null, display_name: string, ownership: ChromeOwnership, mode: ChromeMode, transport: ChromeTransport, persistence: ChromePersistence, lifecycle: ChromeLifecycleState, connection: ChromeConnectionState, supported_operations: Array<ChromeOperation>, shared_tabs: Array<ChromeSharedTab>, diagnostics: ChromeDiagnostics, };
-export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required";
+export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
 export type ChromeOwnership = "external" | "managed";
 export type ChromeMode = "headful" | "headless" | "unknown";
 export type ChromeTransport = "extension" | "cdp";

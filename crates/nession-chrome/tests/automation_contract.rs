@@ -1,0 +1,1137 @@
+#![cfg(unix)]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use base64::Engine;
+use nession_chrome::adapter::{
+    parse_ax_tree_snapshot, AdapterActionOutcome, AdapterScreenshot, AdapterSnapshot,
+    ExternalCommandBridge, ExternalTabCommand, ExternalTabReply,
+};
+use nession_chrome::agent::ChromeExtension;
+use nession_chrome::manager::{AuthorizedTab, ChromeManager, Fault};
+use nession_chrome::model::{
+    ChromeEventKind, ChromeMode, ChromeOutcomeCode, ChromePersistence, ChromeSnapshotElement,
+    ChromeTabAccess, ChromeViewportMetrics,
+};
+use nession_chrome::tools::ChromeTools;
+use nession_common::extension::{AgentExtension, ExtensionContext};
+use nession_mcp::provider::McpToolProvider;
+use nession_mcp::tool::{ToolContent, ToolContext};
+use nession_mcp::{UnavailableClusterBackend, UnavailableNodeBackend};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+// Minimal valid 1x1 PNG (67 bytes).
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+struct FakeExtensionBridge {
+    click_count: AtomicUsize,
+    screenshot_count: AtomicUsize,
+    origin: String,
+    url: String,
+}
+
+impl FakeExtensionBridge {
+    fn new(origin: &str, url: &str) -> Self {
+        Self {
+            click_count: AtomicUsize::new(0),
+            screenshot_count: AtomicUsize::new(0),
+            origin: origin.to_owned(),
+            url: url.to_owned(),
+        }
+    }
+}
+
+#[async_trait]
+impl ExternalCommandBridge for FakeExtensionBridge {
+    async fn execute(&self, command: ExternalTabCommand) -> Result<ExternalTabReply, Fault> {
+        match command {
+            ExternalTabCommand::TabActivate { .. } => Ok(ExternalTabReply::TabActivated {
+                url: self.url.clone(),
+                origin: self.origin.clone(),
+                title: "Fixture Page".into(),
+            }),
+            ExternalTabCommand::Navigate { url, .. } => {
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url,
+                    origin: self.origin.clone(),
+                    navigated: true,
+                }))
+            }
+            ExternalTabCommand::Reload { .. }
+            | ExternalTabCommand::Back { .. }
+            | ExternalTabCommand::Forward { .. } => {
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    navigated: true,
+                }))
+            }
+            ExternalTabCommand::Click { .. } => {
+                self.click_count.fetch_add(1, Ordering::SeqCst);
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    navigated: false,
+                }))
+            }
+            ExternalTabCommand::Type { .. }
+            | ExternalTabCommand::Press { .. }
+            | ExternalTabCommand::Scroll { .. } => {
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    navigated: false,
+                }))
+            }
+            ExternalTabCommand::Snapshot { .. } => {
+                Ok(ExternalTabReply::Snapshot(AdapterSnapshot {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    title: "Fixture Page".into(),
+                    viewport: Some(ChromeViewportMetrics {
+                        width: 1280.0,
+                        height: 720.0,
+                        scroll_x: 0.0,
+                        scroll_y: 0.0,
+                        device_scale_factor: 1.0,
+                    }),
+                    elements: vec![
+                        ChromeSnapshotElement {
+                            ref_id: "e1".into(),
+                            role: "button".into(),
+                            name: "Submit".into(),
+                            tag: Some("button".into()),
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: None,
+                            bounds: None,
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e2".into(),
+                            role: "textbox".into(),
+                            name: "[REDACTED]".into(),
+                            tag: Some("input".into()),
+                            interactive: true,
+                            disabled: false,
+                            redacted: true,
+                            frame_id: None,
+                            bounds: None,
+                        },
+                    ],
+                    readable_text: "Welcome to Fixture".into(),
+                    truncated: false,
+                    backend_node_ids: HashMap::from([("e1".into(), 101)]),
+                }))
+            }
+            ExternalTabCommand::Screenshot { .. } => {
+                self.screenshot_count.fetch_add(1, Ordering::SeqCst);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(TINY_PNG);
+                Ok(ExternalTabReply::Screenshot(AdapterScreenshot {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    mime_type: "image/png".into(),
+                    width_px: 1,
+                    height_px: 1,
+                    byte_length: TINY_PNG.len() as u64,
+                    viewport: Some(ChromeViewportMetrics {
+                        width: 1280.0,
+                        height: 720.0,
+                        scroll_x: 0.0,
+                        scroll_y: 0.0,
+                        device_scale_factor: 1.0,
+                    }),
+                    image_b64: b64,
+                }))
+            }
+        }
+    }
+}
+
+async fn setup_external(
+    access: ChromeTabAccess,
+) -> anyhow::Result<(
+    tempfile::TempDir,
+    Arc<ChromeManager>,
+    Arc<FakeExtensionBridge>,
+    nession_chrome::manager::Attachment,
+    String,
+    String,
+    String,
+)> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().canonicalize()?;
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    let manager = ChromeManager::open(
+        "agent-5309".into(),
+        ExtensionContext::new("chrome", root),
+        None,
+    )
+    .await?;
+    let bridge = Arc::new(FakeExtensionBridge::new(
+        "https://fixture.example",
+        "https://fixture.example/app",
+    ));
+    let profile_id = Uuid::new_v4();
+    let attachment = manager
+        .attach_external_with_bridge(
+            "agent-5309",
+            profile_id,
+            "Paired Browser",
+            Arc::clone(&bridge) as Arc<dyn ExternalCommandBridge>,
+        )
+        .await
+        .map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    let local_tab = Uuid::new_v4();
+    manager
+        .replace_inventory(
+            &attachment,
+            vec![AuthorizedTab {
+                local_id: local_tab,
+                origin: "https://fixture.example".into(),
+                access,
+            }],
+        )
+        .await
+        .map_err(|f| anyhow::anyhow!("{f:?}"))?;
+    let list = manager.list().await;
+    let instance = list
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("missing attached instance"))?;
+    let chrome_id = instance.chrome_id;
+    let instance_id = instance
+        .instance_id
+        .ok_or_else(|| anyhow::anyhow!("missing instance_id"))?;
+    let tab_id = instance
+        .shared_tabs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("missing shared tab"))?
+        .handle
+        .tab_id
+        .clone();
+    Ok((
+        dir,
+        manager,
+        bridge,
+        attachment,
+        chrome_id,
+        instance_id,
+        tab_id,
+    ))
+}
+
+#[tokio::test]
+async fn sc01_unified_contract_refusals_and_security_boundaries() {
+    let (_dir, manager, _bridge, _att, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::ReadOnly).await.unwrap();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    // Stale instance_id -> stale
+    let stale: Value = ext
+        .handle_command(
+            "chrome.tabs",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": Uuid::new_v4().to_string()
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale["outcome"], "stale");
+
+    // Foreign agent_id -> not_found
+    let foreign: Value = ext
+        .handle_command(
+            "chrome.tabs",
+            json!({
+                "agent_id": "other-agent",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(foreign["outcome"], "not_found");
+
+    // External extension does not support tab_open -> unsupported
+    let unsupported: Value = ext
+        .handle_command(
+            "chrome.tab-open",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "url": "https://fixture.example/new"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsupported["outcome"], "unsupported");
+
+    // Acquire lease on ReadOnly tab -> permission_denied
+    let ro_lease: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "agent-client-1"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ro_lease["outcome"], "permission_denied");
+
+    // Non-mutating reads succeed even on ReadOnly tab
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok");
+
+    // Security invariant: no raw CDP, JS eval, or cookie export in protocol or MCP catalog
+    for desc in nession_chrome::protocol::descriptors().unwrap() {
+        let wire = desc.id.to_string().to_lowercase();
+        assert!(!wire.contains("cdp") && !wire.contains("eval") && !wire.contains("cookie"));
+    }
+    for tool in nession_chrome::tools::published_descriptors() {
+        let name = tool.name.to_lowercase();
+        assert!(!name.contains("cdp") && !name.contains("eval") && !name.contains("cookie"));
+    }
+}
+
+#[tokio::test]
+async fn sc02_and_sc03_actions_lease_contention_takeover_revocation_and_idempotency() {
+    let (_dir, manager, bridge, attachment, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::Interactive).await.unwrap();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    // Holder A acquires exclusive lease
+    let lease_a: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "human",
+                "holder_id": "human-a",
+                "takeover": false,
+                "ttl_ms": 30000
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lease_a["outcome"], "ok");
+    let lease_a_id = lease_a["lease"]["lease_id"].as_str().unwrap().to_owned();
+    let lease_a_gen = lease_a["lease"]["lease_generation"].as_u64().unwrap();
+    assert_eq!(lease_a_gen, 1);
+
+    // Holder B without takeover -> conflict
+    let conflict: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "agent-b",
+                "takeover": false,
+                "ttl_ms": 30000
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict["outcome"], "conflict");
+
+    // Concurrent non-mutating reads succeed while lease is held by Holder A
+    let tabs: Value = ext
+        .handle_command(
+            "chrome.tabs",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tabs["outcome"], "ok");
+    assert_eq!(tabs["tabs"].as_array().unwrap().len(), 1);
+
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok");
+    let initial_epoch = snap["snapshot"]["document_epoch"].as_u64().unwrap();
+
+    let shot: Value = ext
+        .handle_command(
+            "chrome.screenshot",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "full_page": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shot["outcome"], "ok");
+    assert_eq!(shot["screenshot"]["mime_type"], "image/png");
+
+    // Forbidden URL scheme -> permission_denied and NOT cached for idempotency
+    let bad_nav: Value = ext
+        .handle_command(
+            "chrome.navigate",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": initial_epoch,
+                "lease_id": lease_a_id,
+                "lease_generation": lease_a_gen,
+                "url": "chrome://settings",
+                "request_id": "req-forbidden"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_nav["outcome"], "permission_denied");
+
+    let bad_nav_retry: Value = ext
+        .handle_command(
+            "chrome.navigate",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": initial_epoch,
+                "lease_id": lease_a_id,
+                "lease_generation": lease_a_gen,
+                "url": "javascript:alert(1)",
+                "request_id": "req-forbidden"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_nav_retry["outcome"], "permission_denied");
+
+    // Committed click with request_id; replay returns cached receipt without re-executing
+    let click_req = json!({
+        "agent_id": "agent-5309",
+        "chrome_id": chrome_id,
+        "expected_instance_id": instance_id,
+        "tab_id": tab_id,
+        "expected_document_epoch": initial_epoch,
+        "lease_id": lease_a_id,
+        "lease_generation": lease_a_gen,
+        "target": {
+            "coordinate": {
+                "x": 100.0,
+                "y": 200.0,
+                "viewport_width": 1280.0,
+                "viewport_height": 720.0,
+                "device_scale_factor": 1.0,
+                "frame_seq": 0
+            }
+        },
+        "request_id": "req-click-1"
+    });
+    let r1: Value = ext
+        .handle_command("chrome.click", click_req.clone())
+        .await
+        .unwrap();
+    assert_eq!(r1["outcome"], "ok");
+    assert_eq!(bridge.click_count.load(Ordering::SeqCst), 1);
+
+    let r2: Value = ext.handle_command("chrome.click", click_req).await.unwrap();
+    assert_eq!(r2["outcome"], "ok");
+    assert_eq!(bridge.click_count.load(Ordering::SeqCst), 1);
+
+    // Navigate + type + press + scroll + reload + back + forward + tab-activate
+    let nav: Value = ext
+        .handle_command(
+            "chrome.navigate",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": initial_epoch,
+                "lease_id": lease_a_id,
+                "lease_generation": lease_a_gen,
+                "url": "https://fixture.example/next",
+                "request_id": "req-nav-1"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(nav["outcome"], "ok");
+    let doc_epoch = nav["receipt"]["document_epoch"].as_u64().unwrap();
+
+    let typed: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_a_id,
+                "lease_generation": lease_a_gen,
+                "text": "hello world",
+                "submit": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(typed["outcome"], "ok");
+
+    // Holder B explicitly takes over the lease
+    let lease_b: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "agent-b",
+                "takeover": true,
+                "ttl_ms": 30000
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lease_b["outcome"], "ok");
+    let lease_b_id = lease_b["lease"]["lease_id"].as_str().unwrap().to_owned();
+    let lease_b_gen = lease_b["lease"]["lease_generation"].as_u64().unwrap();
+    assert_eq!(lease_b_gen, 2);
+    assert_ne!(lease_a_id, lease_b_id);
+
+    // Holder A's old lease is now fenced (stale)
+    let fenced: Value = ext
+        .handle_command(
+            "chrome.press",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_a_id,
+                "lease_generation": lease_a_gen,
+                "key": "Enter"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fenced["outcome"], "stale");
+
+    // Local revocation immediately invalidates Holder B's active lease
+    manager
+        .replace_inventory(&attachment, Vec::new())
+        .await
+        .unwrap();
+    let after_revoke: Value = ext
+        .handle_command(
+            "chrome.scroll",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_b_id,
+                "lease_generation": lease_b_gen,
+                "delta_x": 0.0,
+                "delta_y": 120.0
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        after_revoke["outcome"].as_str(),
+        Some("not_found" | "stale")
+    ));
+}
+
+#[tokio::test]
+async fn sc04_bounded_view_stream_backpressure_and_teardown() {
+    let (_dir, manager, _bridge, attachment, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::Interactive).await.unwrap();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    let sub: Value = ext
+        .handle_command(
+            "chrome.view-subscribe",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "max_width": 640,
+                "max_height": 360,
+                "quality": 70
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub["outcome"], "ok");
+    assert_eq!(sub["mode"], "screenshot_refresh");
+    let sub_id = sub["subscription_id"].as_str().unwrap().to_owned();
+
+    // Wait briefly so refresh producer emits frames while consumer hasn't read (backpressure)
+    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+
+    // Control plane remains unblocked while view stream is active
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok");
+
+    // Pull latest frame — bounded delivery works cleanly
+    let poll: Value = ext
+        .handle_command(
+            "chrome.view-frame",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "subscription_id": sub_id,
+                "after_frame_seq": 0,
+                "wait_ms": 50
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(poll["outcome"], "ok");
+    assert_eq!(poll["active"], true);
+    assert!(poll["frame"].is_object());
+
+    // Local tab revocation tears down the view stream and emits AccessRevoked
+    manager
+        .replace_inventory(&attachment, Vec::new())
+        .await
+        .unwrap();
+
+    let after_revoke_frame: Value = ext
+        .handle_command(
+            "chrome.view-frame",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "subscription_id": sub_id,
+                "after_frame_seq": 0,
+                "wait_ms": 10
+            }),
+        )
+        .await
+        .unwrap();
+    assert_ne!(after_revoke_frame["active"], true);
+
+    let (_latest, events) = manager
+        .events(&chrome_id, &instance_id, Some(0), Some(64))
+        .await
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind == ChromeEventKind::AccessRevoked
+                || e.kind == ChromeEventKind::StreamStopped),
+        "expected AccessRevoked/StreamStopped event after tab revocation, got: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
+    let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::Interactive).await.unwrap();
+
+    // 1. Canonical catalog matches published descriptors (23 tools)
+    let inventory: nession_mcp::OwnerContractsDocument = serde_json::from_str(include_str!(
+        "../../nession-mcp/catalog/mcp-owner-contracts.v1.json"
+    ))
+    .unwrap();
+    let owner = inventory
+        .owners
+        .into_iter()
+        .find(|entry| entry.owner_id == nession_chrome::tools::OWNER)
+        .expect("chrome owner must exist in mcp-owner-contracts.v1.json");
+    assert_eq!(owner.tools, nession_chrome::tools::published_descriptors());
+    assert_eq!(owner.tools.len(), 23);
+
+    // 2. Catalog stability across online -> offline transitions
+    let provider = ChromeTools(Arc::clone(&manager));
+    let online_names: Vec<String> = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name().to_owned())
+        .collect();
+    assert_eq!(online_names.len(), 23);
+
+    // 3. nession_chrome_screenshot emits native ToolContent::Image with NO image_b64 in structuredContent
+    let shot_tool = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name() == "nession_chrome_screenshot")
+        .unwrap();
+    let mut args = serde_json::Map::new();
+    args.insert("agent_id".into(), json!("agent-5309"));
+    args.insert("chrome_id".into(), json!(chrome_id));
+    args.insert("expected_instance_id".into(), json!(instance_id));
+    args.insert("tab_id".into(), json!(tab_id));
+    args.insert("full_page".into(), json!(false));
+
+    let ctx = ToolContext::new(
+        Arc::new(UnavailableClusterBackend::new("test")),
+        Arc::new(UnavailableNodeBackend::new("test")),
+    );
+    let reply = shot_tool.call_reply(&ctx, args).await.unwrap();
+    assert!(!reply.is_error);
+    assert!(
+        reply.structured.get("image_b64").is_none(),
+        "image_b64 MUST NOT appear in structuredContent"
+    );
+    assert_eq!(reply.structured["mime_type"], "image/png");
+    assert_eq!(reply.content.len(), 1);
+    match &reply.content[0] {
+        ToolContent::Image { data, mime_type } => {
+            assert_eq!(mime_type, "image/png");
+            assert!(!data.is_empty());
+        }
+        other => panic!("expected ToolContent::Image, got {other:?}"),
+    }
+
+    // 4. Password redaction in AX tree parser
+    let ax_nodes = vec![
+        json!({
+            "nodeId": "1",
+            "role": { "value": "textbox" },
+            "name": { "value": "Password" },
+            "value": { "value": "SuperSecret123!" },
+            "properties": [
+                { "name": "inputType", "value": { "value": "password" } }
+            ]
+        }),
+        json!({
+            "nodeId": "2",
+            "role": { "value": "button" },
+            "name": { "value": "Sign In" }
+        }),
+    ];
+    let (elements, readable, _, _) = parse_ax_tree_snapshot(&ax_nodes, 64, 4096);
+    let serialized = serde_json::to_string(&elements).unwrap();
+    assert!(
+        !serialized.contains("SuperSecret123!") && !readable.contains("SuperSecret123!"),
+        "password value leaked into snapshot!"
+    );
+    assert!(elements.iter().any(|e| e.redacted));
+
+    // 5. Disconnect external instance -> catalog remains identical (23 tools)
+    manager
+        .disconnect(&chrome_id, Some(&instance_id))
+        .await
+        .unwrap();
+    let offline_names: Vec<String> = provider
+        .tools()
+        .unwrap()
+        .into_iter()
+        .map(|t| t.name().to_owned())
+        .collect();
+    assert_eq!(online_names, offline_names);
+}
+
+#[tokio::test]
+async fn sc01_managed_instance_offline_and_lifecycle_refusals() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = ChromeManager::open(
+        "agent-5309".into(),
+        ExtensionContext::new("chrome", root),
+        None,
+    )
+    .await
+    .unwrap();
+    let created = manager
+        .create(
+            "Managed Test",
+            ChromeMode::Headless,
+            ChromePersistence::Ephemeral,
+            false,
+        )
+        .await
+        .unwrap();
+    let err = manager
+        .tabs(&created.chrome_id, &Uuid::new_v4().to_string())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err.code,
+        ChromeOutcomeCode::Offline | ChromeOutcomeCode::Stale
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires NESSION_CHROME_TEST_EXECUTABLE pointing to a real sandboxed Chrome binary"]
+async fn sc02_sc04_managed_cdp_real_browser() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let executable = std::env::var("NESSION_CHROME_FIXTURE_EXECUTABLE")
+        .or_else(|_| std::env::var("NESSION_CHROME_TEST_EXECUTABLE"))
+        .expect("set NESSION_CHROME_FIXTURE_EXECUTABLE or NESSION_CHROME_TEST_EXECUTABLE");
+
+    // Start a tiny local HTTP fixture server with interactive controls & a password field.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("GET /page2") {
+                    "<!doctype html><html><head><title>Page Two</title></head><body><h1>Page Two</h1><a href='/'>Home</a></body></html>"
+                } else {
+                    "<!doctype html><html><head><title>Fixture One</title></head><body><h1>Fixture One</h1><label>Name <input id='name' type='text' value=''></label><label>Secret <input id='pw' type='password' value='TopSecretPass99!'></label><button id='btn' onclick=\"document.getElementById('out').textContent='Clicked:'+document.getElementById('name').value\">Go</button><div id='out'>idle</div><a href='/page2'>Next</a></body></html>"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = ChromeManager::open(
+        "agent-real-cdp".into(),
+        ExtensionContext::new("chrome", root),
+        Some(std::path::Path::new(&executable)),
+    )
+    .await
+    .unwrap();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    // Create + start managed headless Chrome
+    let created = manager
+        .create(
+            "Real CDP Managed",
+            ChromeMode::Headless,
+            ChromePersistence::Ephemeral,
+            true,
+        )
+        .await
+        .unwrap();
+    let chrome_id = created.chrome_id;
+    let instance_id = created
+        .instance_id
+        .expect("auto_start must produce instance_id");
+
+    // Open tab to fixture page
+    let opened: Value = ext
+        .handle_command(
+            "chrome.tab-open",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "url": format!("{base_url}/"),
+                "activate": true
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(opened["outcome"], "ok", "tab-open failed: {opened}");
+    let tab_id = opened["tab"]["handle"]["tab_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Give page a moment to finish initial load
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+
+    // Acquire lease
+    let lease: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "real-cdp-test",
+                "takeover": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lease["outcome"], "ok", "lease-acquire failed: {lease}");
+    let lease_id = lease["lease"]["lease_id"].as_str().unwrap().to_owned();
+    let lease_gen = lease["lease"]["lease_generation"].as_u64().unwrap();
+
+    // Snapshot & verify password redaction on real Chrome AX tree
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok", "snapshot failed: {snap}");
+    let snap_str = serde_json::to_string(&snap).unwrap();
+    assert!(
+        !snap_str.contains("TopSecretPass99!"),
+        "real Chrome password leaked into snapshot!"
+    );
+    let doc_epoch = snap["snapshot"]["document_epoch"].as_u64().unwrap();
+
+    // Screenshot on real Chrome & verify PNG
+    let shot: Value = ext
+        .handle_command(
+            "chrome.screenshot",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "full_page": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(shot["outcome"], "ok", "screenshot failed: {shot}");
+    assert_eq!(shot["screenshot"]["mime_type"], "image/png");
+    assert!(shot["screenshot"]["width_px"].as_u64().unwrap() > 0);
+    assert!(shot["screenshot"]["height_px"].as_u64().unwrap() > 0);
+
+    // Click, type, press, and scroll on real Chrome with readback
+    let name_ref = snap["snapshot"]["elements"]
+        .as_array()
+        .and_then(|els| {
+            els.iter()
+                .find(|e| e["role"] == "textbox" && e["redacted"] == false)
+                .and_then(|e| e["ref_id"].as_str())
+        })
+        .map(str::to_owned);
+    let snap_id = snap["snapshot"]["snapshot_id"].as_str().map(str::to_owned);
+    let typed: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": name_ref.as_ref().map(|r| json!({
+                    "snapshot_id": snap_id,
+                    "element_ref": r
+                })),
+                "text": "Nession",
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(typed["outcome"], "ok", "type failed: {typed}");
+
+    let btn_ref = snap["snapshot"]["elements"]
+        .as_array()
+        .and_then(|els| {
+            els.iter()
+                .find(|e| e["role"] == "button")
+                .and_then(|e| e["ref_id"].as_str())
+        })
+        .map(str::to_owned);
+    if let Some(ref_id) = btn_ref {
+        let clicked: Value = ext
+            .handle_command(
+                "chrome.click",
+                json!({
+                    "agent_id": "agent-real-cdp",
+                    "chrome_id": chrome_id,
+                    "expected_instance_id": instance_id,
+                    "tab_id": tab_id,
+                    "expected_document_epoch": doc_epoch,
+                    "lease_id": lease_id,
+                    "lease_generation": lease_gen,
+                    "target": {
+                        "snapshot_id": snap_id,
+                        "element_ref": ref_id
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clicked["outcome"], "ok", "click failed: {clicked}");
+    }
+
+    let scrolled: Value = ext
+        .handle_command(
+            "chrome.scroll",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "delta_x": 0.0,
+                "delta_y": 120.0
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scrolled["outcome"], "ok", "scroll failed: {scrolled}");
+
+    // Navigate to /page2 then back
+    let nav: Value = ext
+        .handle_command(
+            "chrome.navigate",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "url": format!("{base_url}/page2")
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(nav["outcome"], "ok", "navigate failed: {nav}");
+
+    // Subscribe to real CDP screencast view stream
+    let sub: Value = ext
+        .handle_command(
+            "chrome.view-subscribe",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "max_width": 640,
+                "max_height": 360,
+                "quality": 70
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub["outcome"], "ok", "view-subscribe failed: {sub}");
+    assert_eq!(sub["mode"], "screencast");
+    let sub_id = sub["subscription_id"].as_str().unwrap().to_owned();
+
+    // Unsubscribe cleanly
+    let unsub: Value = ext
+        .handle_command(
+            "chrome.view-unsubscribe",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "subscription_id": sub_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unsub["outcome"], "ok");
+
+    // Close tab + stop + delete
+    let closed: Value = ext
+        .handle_command(
+            "chrome.tab-close",
+            json!({
+                "agent_id": "agent-real-cdp",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed["outcome"], "ok", "tab-close failed: {closed}");
+
+    manager.stop(&chrome_id, Some(&instance_id)).await.unwrap();
+    manager.delete(&chrome_id, None, true).await.unwrap();
+    server.abort();
+}

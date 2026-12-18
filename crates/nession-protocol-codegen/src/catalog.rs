@@ -259,12 +259,20 @@ where
 
 fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
     use nession_chrome::model::{
-        ChromeConnectionState, ChromeDiagnostics, ChromeInstanceView, ChromeLifecycleState,
-        ChromeMode, ChromeOperation, ChromeOutcomeCode, ChromeOwnership, ChromePersistence,
-        ChromeRuntimeAvailability, ChromeSharedTab, ChromeTabAccess, ChromeTabHandle,
-        ChromeTransport,
+        ChromeActionReceipt, ChromeActionTarget, ChromeConnectionState, ChromeCoordinateTarget,
+        ChromeDiagnostics, ChromeElementBounds, ChromeEvent, ChromeEventKind, ChromeInstanceView,
+        ChromeLeaseHolderKind, ChromeLeaseView, ChromeLifecycleState, ChromeMode, ChromeOperation,
+        ChromeOutcomeCode, ChromeOwnership, ChromePersistence, ChromeRuntimeAvailability,
+        ChromeScreenshotView, ChromeSharedTab, ChromeSnapshotElement, ChromeSnapshotView,
+        ChromeTabAccess, ChromeTabHandle, ChromeTabView, ChromeTransport, ChromeViewFrame,
+        ChromeViewStreamMode, ChromeViewportMetrics,
     };
-    use nession_chrome::protocol::{create, delete, disconnect, list, start, status, stop};
+    use nession_chrome::protocol::{
+        back, click, create, delete, disconnect, events, forward, lease_acquire, lease_release,
+        list, navigate, press, reload, screenshot, scroll, snapshot, start, status, stop,
+        tab_activate, tab_close, tab_open, tabs, type_text, view_frame, view_subscribe,
+        view_unsubscribe,
+    };
 
     macro_rules! unit {
         ($operation:ident, $request:ident, $reply:ident $(, $decl:ident)*) => {{
@@ -288,6 +296,37 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 ChromeOwnership, ChromeMode, ChromeTransport, ChromePersistence, ChromeLifecycleState,
                 ChromeConnectionState, ChromeOperation, ChromeDiagnostics, ChromeSharedTab,
                 ChromeTabAccess, ChromeTabHandle $(, $extra)*)
+        };
+    }
+
+    macro_rules! tab_unit {
+        ($operation:ident, $request:ident, $reply:ident) => {
+            unit!(
+                $operation,
+                $request,
+                $reply,
+                ChromeOutcomeCode,
+                ChromeTabView,
+                ChromeTabHandle,
+                ChromeTabAccess,
+                ChromeLeaseView,
+                ChromeLeaseHolderKind,
+                ChromeViewportMetrics
+            )
+        };
+    }
+
+    macro_rules! action_unit {
+        ($operation:ident, $request:ident, $reply:ident $(, $extra:ident)*) => {
+            unit!(
+                $operation,
+                $request,
+                $reply,
+                ChromeOutcomeCode,
+                ChromeActionReceipt,
+                ChromeTabHandle
+                $(, $extra)*
+            )
         };
     }
 
@@ -317,6 +356,107 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             ChromeDeleteRequestV1,
             ChromeDeleteResponseV1,
             ChromeOutcomeCode
+        ),
+        tab_unit!(tabs, ChromeTabsRequestV1, ChromeTabsResponseV1),
+        tab_unit!(tab_open, ChromeTabOpenRequestV1, ChromeTabOpenResponseV1),
+        unit!(
+            tab_close,
+            ChromeTabCloseRequestV1,
+            ChromeTabCloseResponseV1,
+            ChromeOutcomeCode
+        ),
+        tab_unit!(
+            tab_activate,
+            ChromeTabActivateRequestV1,
+            ChromeTabActivateResponseV1
+        ),
+        action_unit!(navigate, ChromeNavigateRequestV1, ChromeNavigateResponseV1),
+        action_unit!(reload, ChromeReloadRequestV1, ChromeReloadResponseV1),
+        action_unit!(back, ChromeBackRequestV1, ChromeBackResponseV1),
+        action_unit!(forward, ChromeForwardRequestV1, ChromeForwardResponseV1),
+        unit!(
+            snapshot,
+            ChromeSnapshotRequestV1,
+            ChromeSnapshotResponseV1,
+            ChromeOutcomeCode,
+            ChromeSnapshotView,
+            ChromeSnapshotElement,
+            ChromeElementBounds,
+            ChromeViewportMetrics,
+            ChromeTabHandle
+        ),
+        unit!(
+            screenshot,
+            ChromeScreenshotRequestV1,
+            ChromeScreenshotResponseV1,
+            ChromeOutcomeCode,
+            ChromeScreenshotView,
+            ChromeViewportMetrics,
+            ChromeTabHandle
+        ),
+        action_unit!(
+            click,
+            ChromeClickRequestV1,
+            ChromeClickResponseV1,
+            ChromeActionTarget,
+            ChromeCoordinateTarget
+        ),
+        action_unit!(
+            type_text,
+            ChromeTypeRequestV1,
+            ChromeTypeResponseV1,
+            ChromeActionTarget,
+            ChromeCoordinateTarget
+        ),
+        action_unit!(press, ChromePressRequestV1, ChromePressResponseV1),
+        action_unit!(scroll, ChromeScrollRequestV1, ChromeScrollResponseV1),
+        unit!(
+            lease_acquire,
+            ChromeLeaseAcquireRequestV1,
+            ChromeLeaseAcquireResponseV1,
+            ChromeOutcomeCode,
+            ChromeLeaseView,
+            ChromeLeaseHolderKind
+        ),
+        unit!(
+            lease_release,
+            ChromeLeaseReleaseRequestV1,
+            ChromeLeaseReleaseResponseV1,
+            ChromeOutcomeCode
+        ),
+        unit!(
+            view_subscribe,
+            ChromeViewSubscribeRequestV1,
+            ChromeViewSubscribeResponseV1,
+            ChromeOutcomeCode,
+            ChromeViewStreamMode,
+            ChromeViewportMetrics,
+            ChromeViewFrame,
+            ChromeTabHandle
+        ),
+        unit!(
+            view_unsubscribe,
+            ChromeViewUnsubscribeRequestV1,
+            ChromeViewUnsubscribeResponseV1,
+            ChromeOutcomeCode
+        ),
+        unit!(
+            view_frame,
+            ChromeViewFrameRequestV1,
+            ChromeViewFrameResponseV1,
+            ChromeOutcomeCode,
+            ChromeViewFrame,
+            ChromeViewStreamMode,
+            ChromeViewportMetrics,
+            ChromeTabHandle
+        ),
+        unit!(
+            events,
+            ChromeEventsRequestV1,
+            ChromeEventsResponseV1,
+            ChromeOutcomeCode,
+            ChromeEvent,
+            ChromeEventKind
         ),
     ]
 }

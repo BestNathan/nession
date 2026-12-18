@@ -2,9 +2,44 @@
 
 Chrome is an Agent-local capability. The Agent composes one Chrome manager and
 one extension in the existing Protocol Kernel manifest. Availability changes
-with the local browser and connection state. The seven lifecycle contracts
-remain registered for the lifetime of the manager. Chrome creates no Session,
-Agent registration, or public endpoint.
+with the local browser and connection state. The 27 `chrome.*` v1 contracts
+(7 lifecycle + 20 automation/lease/view-stream/event contracts) and 23
+Agent-routed `nession_chrome_*` MCP tools remain registered for the lifetime of
+the manager so neither the protocol manifest nor the MCP catalog churns when
+Chrome goes online or offline. Chrome creates no Session, Agent registration, or
+public endpoint.
+
+## Unified automation, shared control and MCP (#5309)
+
+Both Managed CDP instances and Paired Extension instances share one typed
+contract surface over opaque `(agent_id, chrome_id, instance_id, tab_id)`
+handles:
+
+- **Typed tab & page actions**: `chrome.tabs`, `chrome.tab-open`,
+  `chrome.tab-close`, `chrome.tab-activate`, `chrome.navigate`, `chrome.reload`,
+  `chrome.back`, `chrome.forward`, `chrome.snapshot`, `chrome.screenshot`,
+  `chrome.click`, `chrome.type`, `chrome.press`, and `chrome.scroll`. Raw CDP
+  pass-through, `Runtime.evaluate`, arbitrary JavaScript, cookie export, and
+  credential reads are strictly forbidden on both paths. Internal browser URLs
+  (`chrome://`, `file://`, `javascript:`, `data:`) are denied.
+- **Exclusive per-tab lease & idempotency**: `chrome.lease-acquire` and
+  `chrome.lease-release` coordinate interactive mutations between humans and
+  Agents with monotonic `lease_generation`, explicit `takeover`, concurrent
+  read-only observations, immediate fencing on local revocation/origin
+  drift/disconnect, and bounded `request_id` deduplication (failed requests are
+  never replayed as committed).
+- **Bounded shared view stream & events**: `chrome.view-subscribe`,
+  `chrome.view-unsubscribe`, `chrome.view-frame`, and `chrome.events` deliver
+  depth-1 latest-frame streams (`screencast` on Managed CDP; explicitly labeled
+  `screenshot_refresh` on Paired Extension) with `dropped_frames` accounting so
+  slow consumers never block control commands.
+- **MCP integration**: `ChromeTools` contributes 23 `nession_chrome_*` tools
+  with conservative read-only/destructive/open-world annotations in
+  `crates/nession-mcp/src/annotations.rs` and canonical schemas in
+  `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`.
+  `nession_chrome_screenshot` emits a native MCP image content block with no
+  `image_b64` in `structuredContent`; `nession_chrome_snapshot` redacts
+  password inputs.
 
 ## Identity and attachment
 
@@ -51,4 +86,4 @@ renderer against its browser process for a deeper PID namespace, additional
 seccomp filters, and `NoNewPrivs`. It also checks renderer exit after shutdown.
 The acceptance receipt belongs to the trusted run that executes this fixture.
 
-[Agent protocol architecture](protocol.md) · [Chrome runtime requirement](https://github.com/BestNathan/nession/issues/5307)
+[Agent protocol architecture](protocol.md) · [Chrome runtime requirement](https://github.com/BestNathan/nession/issues/5307) · [Chrome automation requirement](https://github.com/BestNathan/nession/issues/5309)

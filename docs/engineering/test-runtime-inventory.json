@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2171,
-    "references": 1368,
+    "entries": 2172,
+    "references": 1371,
     "unresolved": 0
   },
   "crates": [
@@ -217,7 +217,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1457
+      "line": 1461
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -685,7 +685,7 @@
       "file": "crates/nession-chrome-bridge/src/endpoint.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 368
+      "line": 489
     },
     {
       "file": "crates/nession-chrome-bridge/src/installation.rs",
@@ -697,7 +697,7 @@
       "file": "crates/nession-chrome-bridge/src/local.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 334
+      "line": 464
     },
     {
       "file": "crates/nession-chrome-bridge/src/pairing.rs",
@@ -709,13 +709,19 @@
       "file": "crates/nession-chrome/src/manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 728
+      "line": 828
     },
     {
       "file": "crates/nession-chrome/src/protocol/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 49
+      "line": 78
+    },
+    {
+      "file": "crates/nession-chrome/tests/automation_contract.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-claude-code/src/agent_view.rs",
@@ -1021,7 +1027,7 @@
       "file": "crates/nession-cli/src/args.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 881
+      "line": 1274
     },
     {
       "file": "crates/nession-cli/src/commands/agent/start.rs",
@@ -1033,7 +1039,7 @@
       "file": "crates/nession-cli/src/commands/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 697
+      "line": 736
     },
     {
       "file": "crates/nession-cli/src/commands/server/start.rs",
@@ -2149,7 +2155,7 @@
       "file": "crates/nession-mcp/src/annotations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 71
+      "line": 94
     },
     {
       "file": "crates/nession-mcp/src/canonical.rs",
@@ -13316,13 +13322,40 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-chrome-bridge/src/endpoint.rs",
+      "line": 753,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let peer_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-chrome-bridge/src/local.rs",
-      "line": 409,
+      "line": 539,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
       "reference": "assert!(permitted_origin(\"http://127.0.0.1:8080\"));",
       "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-chrome/tests/automation_contract.rs",
+      "line": 845,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-chrome/tests/automation_contract.rs",
+      "line": 850,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-claude-code/src/mcp/connect.rs",

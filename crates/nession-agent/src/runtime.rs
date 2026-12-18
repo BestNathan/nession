@@ -653,6 +653,10 @@ pub async fn run(
     tool_providers.push(Arc::new(nession_coding_agent::tools::CodingAgentTools(
         coding_agent.clone(),
     )));
+    #[cfg(unix)]
+    tool_providers.push(Arc::new(nession_chrome::tools::ChromeTools(Arc::clone(
+        &chrome_manager,
+    ))));
     agent_server
         .mount_mcp(&config, agent_token.as_str(), tool_providers)
         .context("failed to mount the MCP endpoint")?;

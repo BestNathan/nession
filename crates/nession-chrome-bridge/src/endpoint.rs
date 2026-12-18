@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use nession_chrome::manager::{Attachment, AuthorizedTab, ChromeManager};
+use async_trait::async_trait;
+use nession_chrome::adapter::{ExternalCommandBridge, ExternalTabCommand, ExternalTabReply};
+use nession_chrome::manager::{Attachment, AuthorizedTab, ChromeManager, Fault};
 use nession_chrome::model::{ChromeOutcomeCode, ChromeTabAccess};
 use nix::unistd::Uid;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -22,9 +24,48 @@ use crate::local::{self, Access, Reply, Request};
 use crate::pairing::Pairings;
 
 const MAX_CONNECTIONS: usize = 48;
+const MAX_PENDING_COMMANDS: usize = 8;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const PAIRED_IDLE: Duration = Duration::from_secs(20);
 const UNPAIRED_IDLE: Duration = Duration::from_secs(150);
 const SOCKET_NAME: &str = "chrome-native.sock";
+
+struct OutgoingCommand {
+    call_id: Uuid,
+    command: ExternalTabCommand,
+    reply_tx: oneshot::Sender<Result<ExternalTabReply, Fault>>,
+}
+
+struct SocketExternalBridge {
+    tx: mpsc::Sender<OutgoingCommand>,
+}
+
+#[async_trait]
+impl ExternalCommandBridge for SocketExternalBridge {
+    async fn execute(&self, command: ExternalTabCommand) -> Result<ExternalTabReply, Fault> {
+        let call_id = Uuid::new_v4();
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(OutgoingCommand {
+                call_id,
+                command,
+                reply_tx,
+            })
+            .await
+            .map_err(|_| Fault::new(ChromeOutcomeCode::Offline, "chrome_extension_disconnected"))?;
+        match timeout(COMMAND_TIMEOUT, reply_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(Fault::new(
+                ChromeOutcomeCode::Offline,
+                "chrome_extension_disconnected",
+            )),
+            Err(_) => Err(Fault::new(
+                ChromeOutcomeCode::Unavailable,
+                "chrome_extension_command_timeout",
+            )),
+        }
+    }
+}
 
 pub fn socket_path() -> io::Result<PathBuf> {
     Ok(nession_common::paths::ensure_runtime_dir()?
@@ -98,6 +139,7 @@ struct Active {
     expected_agent: String,
     credential: String,
     attachment: Attachment,
+    cmd_rx: mpsc::Receiver<OutgoingCommand>,
 }
 
 struct Authorization {
@@ -196,34 +238,109 @@ impl Service {
         }
     }
 
-    async fn run(self: Arc<Self>, mut stream: UnixStream) {
+    async fn run(self: Arc<Self>, stream: UnixStream) {
+        let (mut reader, mut writer) = stream.into_split();
         let mut active: Option<Active> = None;
+        let mut pending: HashMap<Uuid, oneshot::Sender<Result<ExternalTabReply, Fault>>> =
+            HashMap::new();
         loop {
             let idle = if active.is_some() {
                 PAIRED_IDLE
             } else {
                 UNPAIRED_IDLE
             };
-            let Ok(Ok(Some(request))) =
-                timeout(idle, local::read_async::<Request>(&mut stream)).await
-            else {
-                break;
+            let next_cmd = async {
+                match active.as_mut() {
+                    Some(a) => a.cmd_rx.recv().await,
+                    None => std::future::pending().await,
+                }
             };
-            let admin = matches!(request, Request::Approve {});
-            if !admin && !request.valid() {
-                break;
+            tokio::select! {
+                incoming = timeout(idle, local::read_async_request(&mut reader)) => {
+                    let Ok(Ok(Some(request))) = incoming else {
+                        break;
+                    };
+                    let admin = matches!(request, Request::Approve {});
+                    if !admin && !request.valid() {
+                        break;
+                    }
+                    if let Request::CommandReply { call_id, generation, reply } = request {
+                        if same_generation(active.as_ref(), generation).is_some() {
+                            if let Some(tx) = pending.remove(&call_id) {
+                                let _ = tx.send(Ok(reply));
+                            }
+                        }
+                        continue;
+                    }
+                    let reply = self.handle(request, &mut active).await;
+                    if active.is_none() {
+                        for (_, tx) in pending.drain() {
+                            let _ = tx.send(Err(Fault::new(
+                                ChromeOutcomeCode::Offline,
+                                "chrome_extension_disconnected",
+                            )));
+                        }
+                    }
+                    let Ok(bytes) = local::frame(&reply) else {
+                        break;
+                    };
+                    if !matches!(
+                        timeout(local::DEADLINE, writer.write_all(&bytes)).await,
+                        Ok(Ok(()))
+                    ) || admin
+                    {
+                        break;
+                    }
+                }
+                maybe_cmd = next_cmd => {
+                    let Some(outgoing) = maybe_cmd else {
+                        continue;
+                    };
+                    let Some(current) = active.as_ref() else {
+                        let _ = outgoing.reply_tx.send(Err(Fault::new(
+                            ChromeOutcomeCode::Offline,
+                            "chrome_extension_disconnected",
+                        )));
+                        continue;
+                    };
+                    if pending.len() >= MAX_PENDING_COMMANDS {
+                        let _ = outgoing.reply_tx.send(Err(Fault::new(
+                            ChromeOutcomeCode::Conflict,
+                            "chrome_extension_command_queue_full",
+                        )));
+                        continue;
+                    }
+                    let frame_msg = Reply::Command {
+                        call_id: outgoing.call_id,
+                        generation: current.attachment.instance_id,
+                        command: outgoing.command,
+                    };
+                    let Ok(bytes) = local::frame(&frame_msg) else {
+                        let _ = outgoing.reply_tx.send(Err(Fault::new(
+                            ChromeOutcomeCode::InvalidRequest,
+                            "chrome_extension_command_too_large",
+                        )));
+                        continue;
+                    };
+                    if !matches!(
+                        timeout(local::DEADLINE, writer.write_all(&bytes)).await,
+                        Ok(Ok(()))
+                    ) {
+                        let _ = outgoing.reply_tx.send(Err(Fault::new(
+                            ChromeOutcomeCode::Offline,
+                            "chrome_extension_disconnected",
+                        )));
+                        break;
+                    }
+                    pending.insert(outgoing.call_id, outgoing.reply_tx);
+                }
             }
-            let reply = self.handle(request, &mut active).await;
-            let Ok(bytes) = local::frame(&reply) else {
-                break;
-            };
-            if !matches!(
-                timeout(local::DEADLINE, stream.write_all(&bytes)).await,
-                Ok(Ok(()))
-            ) || admin
-            {
-                break;
-            }
+        }
+        for (_, tx) in pending.drain() {
+            let _ = tx.send(Err(Fault::new(
+                ChromeOutcomeCode::Offline,
+                "chrome_extension_disconnected",
+            )));
         }
         if let Some(active) = active {
             let mut auth = self.auth.lock().await;
@@ -278,9 +395,12 @@ impl Service {
                 let Some(alias) = auth.pairings.alias(profile_id) else {
                     return Reply::Denied {};
                 };
+                let (cmd_tx, cmd_rx) = mpsc::channel(MAX_PENDING_COMMANDS);
+                let bridge: Arc<dyn ExternalCommandBridge> =
+                    Arc::new(SocketExternalBridge { tx: cmd_tx });
                 let Ok(attachment) = self
                     .manager
-                    .attach_external(&expected_agent_id, profile_id, alias)
+                    .attach_external_with_bridge(&expected_agent_id, profile_id, alias, bridge)
                     .await
                 else {
                     return Reply::Denied {};
@@ -292,6 +412,7 @@ impl Service {
                     expected_agent: expected_agent_id,
                     credential,
                     attachment,
+                    cmd_rx,
                 });
                 Reply::Attached { generation }
             }
@@ -561,5 +682,114 @@ mod tests {
         );
         endpoint.shutdown().await;
         assert!(!socket.exists());
+    }
+
+    #[tokio::test]
+    async fn live_endpoint_forwards_typed_commands_over_same_user_socket() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let socket = root.join("agent-rpc.sock");
+        let manager = ChromeManager::open(
+            "fixture-agent".into(),
+            ExtensionContext::new("chrome", root),
+            None,
+        )
+        .await
+        .unwrap();
+        let endpoint = Endpoint::start(&socket, Arc::clone(&manager), Some("Fixture Agent"))
+            .await
+            .unwrap();
+        let mut peer = local::connect(&socket).await.unwrap();
+        let profile = Uuid::new_v4();
+        let nonce = local::approve(&socket).await.unwrap();
+        let Reply::Paired { credential } = request(
+            &mut peer,
+            Request::Pair {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                nonce,
+                alias: "Bridge Browser".into(),
+            },
+        )
+        .await
+        else {
+            panic!("pairing failed")
+        };
+        let Reply::Attached { generation } = request(
+            &mut peer,
+            Request::Attach {
+                profile_id: profile,
+                expected_agent_id: "fixture-agent".into(),
+                credential,
+            },
+        )
+        .await
+        else {
+            panic!("attach failed")
+        };
+        let local_tab = Uuid::new_v4();
+        assert!(matches!(
+            request(
+                &mut peer,
+                Request::Inventory {
+                    generation,
+                    tabs: vec![SharedTab {
+                        local_id: local_tab,
+                        origin: "https://bridge.example".into(),
+                        access: Access::Interactive,
+                    }],
+                },
+            )
+            .await,
+            Reply::Ack {}
+        ));
+        let inst = manager.list().await.pop().unwrap();
+        let chrome_id = inst.chrome_id;
+        let instance_id = inst.instance_id.unwrap();
+        let tab_id = inst.shared_tabs[0].handle.tab_id.clone();
+
+        // Spawn simulated extension responder handling Reply::Command -> Request::CommandReply
+        let peer_task = tokio::spawn(async move {
+            let incoming: Reply = timeout(local::DEADLINE, local::read_async(&mut peer))
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let Reply::Command {
+                call_id,
+                generation: cmd_gen,
+                command,
+            } = incoming
+            else {
+                panic!("expected Reply::Command");
+            };
+            assert_eq!(cmd_gen, generation);
+            assert!(
+                matches!(command, ExternalTabCommand::TabActivate { local_id } if local_id == local_tab)
+            );
+            let reply_frame = Request::CommandReply {
+                call_id,
+                generation,
+                reply: ExternalTabReply::TabActivated {
+                    url: "https://bridge.example/home".into(),
+                    origin: "https://bridge.example".into(),
+                    title: "Bridge Home".into(),
+                },
+            };
+            peer.write_all(&local::frame_request(&reply_frame).unwrap())
+                .await
+                .unwrap();
+            peer
+        });
+
+        let activated = manager
+            .tab_activate(&chrome_id, &instance_id, &tab_id)
+            .await
+            .unwrap();
+        assert_eq!(activated.title, "Bridge Home");
+        assert_eq!(activated.origin, "https://bridge.example");
+        let _peer = peer_task.await.unwrap();
+        endpoint.shutdown().await;
     }
 }

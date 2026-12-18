@@ -6,7 +6,9 @@ description = "Agent-owned Chrome runtime and multi-instance lifecycle extension
 
 [dependencies]
 nession-common = { path = "../nession-common" }
+nession-mcp = { path = "../nession-mcp" }
 nession-protocol = { path = "../nession-protocol" }
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true

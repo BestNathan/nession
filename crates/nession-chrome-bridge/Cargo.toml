@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+async-trait.workspace = true
 nession-chrome = { path = "../nession-chrome" }
 nession-common = { path = "../nession-common" }
 nix = { version = "0.27", features = ["user"] }

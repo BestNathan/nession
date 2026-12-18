@@ -1,3 +1,4 @@
+use nession_chrome::adapter::{ExternalTabCommand, ExternalTabReply};
 use nix::unistd::Uid;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -5,13 +6,14 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::Path;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 use url::Url;
 use uuid::Uuid;
 
-const FRAME_LIMIT: usize = 16 * 1024;
+pub(crate) const FRAME_LIMIT: usize = 16 * 1024;
+pub(crate) const COMMAND_REPLY_FRAME_LIMIT: usize = 6 * 1024 * 1024;
 const TAB_LIMIT: usize = 32;
 pub(crate) const DEADLINE: Duration = Duration::from_secs(4);
 
@@ -40,6 +42,11 @@ pub(crate) enum Request {
     },
     Unpair {
         generation: Uuid,
+    },
+    CommandReply {
+        call_id: Uuid,
+        generation: Uuid,
+        reply: ExternalTabReply,
     },
 }
 
@@ -76,6 +83,11 @@ pub(crate) enum Reply {
     },
     Ack {},
     Denied {},
+    Command {
+        call_id: Uuid,
+        generation: Uuid,
+        command: ExternalTabCommand,
+    },
 }
 
 pub(crate) fn rejected() -> io::Error {
@@ -132,6 +144,11 @@ impl Request {
                     })
             }
             Self::Unpair { generation } => !generation.is_nil(),
+            Self::CommandReply {
+                call_id,
+                generation,
+                ..
+            } => !call_id.is_nil() && !generation.is_nil(),
         }
     }
 
@@ -154,9 +171,9 @@ impl Request {
     }
 }
 
-fn frame_len(header: [u8; 4]) -> io::Result<usize> {
+fn frame_len_limit(header: [u8; 4], limit: usize) -> io::Result<usize> {
     let size = u32::from_ne_bytes(header) as usize;
-    if (1..=FRAME_LIMIT).contains(&size) {
+    if (1..=limit).contains(&size) {
         return Ok(size);
     }
     Err(rejected())
@@ -168,40 +185,82 @@ fn read_request(mut input: impl Read) -> io::Result<Option<Request>> {
         return Ok(None);
     }
     input.read_exact(&mut header[1..])?;
-    let mut bytes = vec![0; frame_len(header)?];
+    let size = frame_len_limit(header, COMMAND_REPLY_FRAME_LIMIT)?;
+    let mut bytes = vec![0; size];
     input.read_exact(&mut bytes)?;
     let request: Request = serde_json::from_slice(&bytes).map_err(|_| rejected())?;
+    if !matches!(request, Request::CommandReply { .. }) && size > FRAME_LIMIT {
+        return Err(rejected());
+    }
     if !request.valid() {
         return Err(rejected());
     }
     Ok(Some(request))
 }
 
-pub(crate) fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
+pub(crate) fn frame_with_limit(value: &impl Serialize, limit: usize) -> io::Result<Vec<u8>> {
     let bytes = serde_json::to_vec(value).map_err(|_| rejected())?;
     let header = u32::try_from(bytes.len())
         .map_err(|_| rejected())?
         .to_ne_bytes();
-    frame_len(header)?;
+    frame_len_limit(header, limit)?;
     let mut framed = Vec::with_capacity(4 + bytes.len());
     framed.extend_from_slice(&header);
     framed.extend_from_slice(&bytes);
     Ok(framed)
 }
 
-pub(crate) async fn read_async<T: serde::de::DeserializeOwned>(
-    socket: &mut UnixStream,
+pub(crate) fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    frame_with_limit(value, FRAME_LIMIT)
+}
+
+pub(crate) fn frame_request(request: &Request) -> io::Result<Vec<u8>> {
+    let limit = if matches!(request, Request::CommandReply { .. }) {
+        COMMAND_REPLY_FRAME_LIMIT
+    } else {
+        FRAME_LIMIT
+    };
+    frame_with_limit(request, limit)
+}
+
+pub(crate) async fn read_async_reader<T: serde::de::DeserializeOwned, R: AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
 ) -> io::Result<Option<T>> {
     let mut header = [0; 4];
-    if socket.read(&mut header[..1]).await? == 0 {
+    if reader.read(&mut header[..1]).await? == 0 {
         return Ok(None);
     }
-    socket.read_exact(&mut header[1..]).await?;
-    let mut bytes = vec![0; frame_len(header)?];
-    socket.read_exact(&mut bytes).await?;
+    reader.read_exact(&mut header[1..]).await?;
+    let mut bytes = vec![0; frame_len_limit(header, limit)?];
+    reader.read_exact(&mut bytes).await?;
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|_| rejected())
+}
+
+pub(crate) async fn read_async_request<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> io::Result<Option<Request>> {
+    let mut header = [0; 4];
+    if reader.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
+    }
+    reader.read_exact(&mut header[1..]).await?;
+    let size = frame_len_limit(header, COMMAND_REPLY_FRAME_LIMIT)?;
+    let mut bytes = vec![0; size];
+    reader.read_exact(&mut bytes).await?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(|_| rejected())?;
+    if !matches!(request, Request::CommandReply { .. }) && size > FRAME_LIMIT {
+        return Err(rejected());
+    }
+    Ok(Some(request))
+}
+
+pub(crate) async fn read_async<T: serde::de::DeserializeOwned>(
+    socket: &mut UnixStream,
+) -> io::Result<Option<T>> {
+    read_async_reader(socket, FRAME_LIMIT).await
 }
 
 async fn exchange(socket: &mut UnixStream, request: &Request) -> io::Result<Reply> {
@@ -262,47 +321,118 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let mut socket =
+    let socket =
         runtime.block_on(async { timeout(DEADLINE, connect(Path::new(socket))).await })??;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let mut generation = None;
-    while let Some(request) = read_request(&mut input)? {
-        let allowed = match &request {
-            Request::Status {} => true,
-            Request::Approve {} => false,
-            Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
-            Request::Inventory {
-                generation: expected,
-                ..
+    let (stdin_tx, mut stdin_rx) = tokio::sync::mpsc::channel::<io::Result<Request>>(16);
+    std::thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        loop {
+            match read_request(&mut input) {
+                Ok(Some(req)) => {
+                    if stdin_tx.blocking_send(Ok(req)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(err) => {
+                    let _ = stdin_tx.blocking_send(Err(err));
+                    break;
+                }
             }
-            | Request::Unpair {
-                generation: expected,
-            } => generation == Some(*expected),
-        };
-        let reply = if allowed {
-            runtime
-                .block_on(async { timeout(DEADLINE, exchange(&mut socket, &request)).await })??
-        } else {
-            Reply::Denied {}
-        };
-        match (&request, &reply) {
-            (
-                _,
-                Reply::Attached {
-                    generation: attached,
-                },
-            ) => generation = Some(*attached),
-            (Request::Unpair { .. }, Reply::Ack {})
-            | (Request::Inventory { .. } | Request::Unpair { .. }, Reply::Denied {}) => {
-                generation = None
-            }
-            _ => {}
         }
-        output.write_all(&frame(&reply)?)?;
-        output.flush()?;
+    });
+
+    #[derive(Clone, Copy)]
+    enum PendingControl {
+        Unpair,
+        Inventory,
+        Other,
     }
-    Ok(())
+
+    runtime.block_on(async move {
+        let (mut sock_read, mut sock_write) = socket.into_split();
+        let mut output = io::stdout().lock();
+        let mut generation = None;
+        let mut pending_control: Option<PendingControl> = None;
+
+        loop {
+            tokio::select! {
+                incoming = stdin_rx.recv() => {
+                    let Some(res) = incoming else {
+                        break;
+                    };
+                    let request = res?;
+                    let allowed = match &request {
+                        Request::Status {} => true,
+                        Request::Approve {} => false,
+                        Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
+                        Request::Inventory {
+                            generation: expected,
+                            ..
+                        }
+                        | Request::Unpair {
+                            generation: expected,
+                        }
+                        | Request::CommandReply {
+                            generation: expected,
+                            ..
+                        } => generation == Some(*expected),
+                    };
+                    if !allowed {
+                        if !matches!(request, Request::CommandReply { .. }) {
+                            output.write_all(&frame(&Reply::Denied {})?)?;
+                            output.flush()?;
+                        }
+                        continue;
+                    }
+                    let encoded = frame_request(&request)?;
+                    if !matches!(request, Request::CommandReply { .. }) {
+                        pending_control = Some(match request {
+                            Request::Unpair { .. } => PendingControl::Unpair,
+                            Request::Inventory { .. } => PendingControl::Inventory,
+                            _ => PendingControl::Other,
+                        });
+                    }
+                    timeout(DEADLINE, sock_write.write_all(&encoded)).await??;
+                }
+                reply_res = read_async_reader::<Reply, _>(&mut sock_read, FRAME_LIMIT) => {
+                    let Some(reply) = reply_res? else {
+                        break;
+                    };
+                    match &reply {
+                        Reply::Attached { generation: attached } => {
+                            generation = Some(*attached);
+                            pending_control = None;
+                        }
+                        Reply::Command { .. } => {
+                            // Reverse command from Agent to extension; does not consume control state.
+                        }
+                        Reply::Ack {} => {
+                            if matches!(pending_control, Some(PendingControl::Unpair)) {
+                                generation = None;
+                            }
+                            pending_control = None;
+                        }
+                        Reply::Denied {} => {
+                            if matches!(
+                                pending_control,
+                                Some(PendingControl::Unpair | PendingControl::Inventory)
+                            ) {
+                                generation = None;
+                            }
+                            pending_control = None;
+                        }
+                        _ => {
+                            pending_control = None;
+                        }
+                    }
+                    output.write_all(&frame(&reply)?)?;
+                    output.flush()?;
+                }
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Issue a one-time approval from the operator's local CLI.

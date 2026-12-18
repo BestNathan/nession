@@ -2469,9 +2469,11 @@ version = "1.4.6"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.21.7",
  "chrono",
  "libc",
  "nession-common",
+ "nession-mcp",
  "nession-protocol",
  "schemars",
  "serde",
@@ -2489,6 +2491,7 @@ dependencies = [
 name = "nession-chrome-bridge"
 version = "1.4.6"
 dependencies = [
+ "async-trait",
  "nession-chrome",
  "nession-common",
  "nix 0.27.1",
@@ -2543,6 +2546,7 @@ dependencies = [
  "keyring",
  "libc",
  "nession-agent",
+ "nession-chrome",
  "nession-chrome-bridge",
  "nession-client",
  "nession-common",

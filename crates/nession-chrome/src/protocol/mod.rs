@@ -1,23 +1,32 @@
-//! Provider-owned versioned Protocol Units for `nession-chrome` (#5307).
-//!
-//! ```text
-//! protocol/
-//!   list/v1        -> chrome.list
-//!   status/v1      -> chrome.status
-//!   create/v1      -> chrome.create
-//!   start/v1       -> chrome.start
-//!   stop/v1        -> chrome.stop
-//!   delete/v1      -> chrome.delete
-//!   disconnect/v1  -> chrome.disconnect
-//! ```
+//! Provider-owned versioned Protocol Units for `nession-chrome` (#5307, #5309).
 
+pub mod back;
+pub mod click;
 pub mod create;
 pub mod delete;
 pub mod disconnect;
+pub mod events;
+pub mod forward;
+pub mod lease_acquire;
+pub mod lease_release;
 pub mod list;
+pub mod navigate;
+pub mod press;
+pub mod reload;
+pub mod screenshot;
+pub mod scroll;
+pub mod snapshot;
 pub mod start;
 pub mod status;
 pub mod stop;
+pub mod tab_activate;
+pub mod tab_close;
+pub mod tab_open;
+pub mod tabs;
+pub mod type_text;
+pub mod view_frame;
+pub mod view_subscribe;
+pub mod view_unsubscribe;
 
 use nession_protocol::{ContractDescriptor, ContractVersion, IdentityError, ProtocolDescriptor};
 
@@ -43,6 +52,26 @@ pub fn descriptors() -> Result<Vec<ProtocolDescriptor>, IdentityError> {
         stop::descriptor()?,
         delete::descriptor()?,
         disconnect::descriptor()?,
+        tabs::descriptor()?,
+        tab_open::descriptor()?,
+        tab_close::descriptor()?,
+        tab_activate::descriptor()?,
+        navigate::descriptor()?,
+        reload::descriptor()?,
+        back::descriptor()?,
+        forward::descriptor()?,
+        snapshot::descriptor()?,
+        screenshot::descriptor()?,
+        click::descriptor()?,
+        type_text::descriptor()?,
+        press::descriptor()?,
+        scroll::descriptor()?,
+        lease_acquire::descriptor()?,
+        lease_release::descriptor()?,
+        view_subscribe::descriptor()?,
+        view_unsubscribe::descriptor()?,
+        view_frame::descriptor()?,
+        events::descriptor()?,
     ])
 }
 
@@ -56,7 +85,7 @@ mod tests {
             Ok(d) => d,
             Err(e) => panic!("nession-chrome descriptors should be valid: {e}"),
         };
-        assert_eq!(descs.len(), 7);
+        assert_eq!(descs.len(), 27);
         for d in descs {
             assert_eq!(d.owner, OWNER);
             assert_eq!(d.contracts.len(), 1);
