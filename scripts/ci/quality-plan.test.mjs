@@ -92,6 +92,31 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
 });
 
+test('protected architecture rejects a candidate shadow route even with a replacement checker',t=>{
+  const {plan,commit,write}=fixture(t);
+  const checker='scripts/ci/gate-architecture.mjs';
+  write(checker,'process.exit(0);');
+  commit();
+  assert.ok(plan().selectedIds.includes('gate-architecture'));
+  write('.github/actions/shadow/action.yml',
+    'runs:\n  using: composite\n  steps:\n    - run: bash scripts/ci/chrome-linux-canary/run.sh\n      shell: bash\n');
+  commit();
+  assert.throws(()=>plan(),/legacy adapter referenced outside its reviewed entrypoint/);
+});
+
+test('candidate Gate command metadata cannot erase a protected reusable check signature',t=>{
+  const {source,plan,commit,write}=fixture(t);
+  const gate='gates/checks/runtime-image-tools.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  const altered=original.replace("GATE_COMMAND='node scripts/runtime-image-tools.mjs'",
+    "GATE_COMMAND='node scripts/other.mjs'");
+  assert.notEqual(altered,original);
+  write(gate,altered);
+  write('.github/workflows/ci-shadow.yml','        run: node scripts/runtime-image-tools.mjs\n');
+  commit();
+  assert.throws(()=>plan(),/standalone reusable check node scripts\/runtime-image-tools.mjs/);
+});
+
 test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
   const {trusted,plan,commit,write}=fixture(t);
   const hook='gates/checks/dev-workspace-push.sh';
@@ -274,6 +299,21 @@ test('only an exact read-only new Gate and append-only existing Quality suite qu
   assert.throws(()=>classifyPolicyCandidate(source,active,control,malformed),/encoded data|UTF-8/);
 });
 
+test('protected policy preflight retains Gate command signatures across candidate metadata changes',t=>{
+  const {source,write,commit}=policyFixture(t);
+  const base=commit();
+  const gate='gates/checks/runtime-image-tools.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  const altered=original.replace("GATE_COMMAND='node scripts/runtime-image-tools.mjs'",
+    "GATE_COMMAND='node scripts/other.mjs'");
+  assert.notEqual(altered,original);
+  write(gate,altered);
+  write('.github/workflows/ci-shadow.yml','        run: node scripts/runtime-image-tools.mjs\n');
+  const head=commit();
+  assert.ok(compareBundles(source,base,head).blockers.some(blocker=>
+    blocker.id==='gate-architecture' && /standalone reusable check node scripts\/runtime-image-tools.mjs/.test(blocker.reason)));
+});
+
 test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{
   const {source,write,commit}=policyFixture(t);
   const baseline=commit();
@@ -281,6 +321,10 @@ test('independent preflight binds component modes, output producers and obligati
   assert.equal(bundle.revision,baseline);
   assert.match(bundle.manifestDigest,/^[a-f0-9]{64}$/);
   assert.deepEqual(compareBundles(source,baseline,baseline).blockers,[]);
+  const shadow='.github/actions/shadow/action.yml';
+  write(shadow,'run: bash scripts/ci/chrome-linux-canary/run.sh\n');
+  assert.ok(compareBundles(source,baseline,commit()).blockers.some(blocker=>blocker.id==='gate-architecture'));
+  fs.unlinkSync(path.join(source,shadow));
   assert.throws(()=>inspectBundle(source,'HEAD'),/full policy commit/);
   assert.throws(()=>inspectBundle(source,bundle.tree),/must be a commit/);
 
