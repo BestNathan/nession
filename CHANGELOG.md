@@ -1751,3 +1751,10 @@
 - Categories: architecture, ci, security, workflows
 - Reason: Record the foundational #5405/#5413 Chrome-only Ubuntu 24.04 AppArmor and non-root provisioning provenance behind the live native Gate receipts
 - Source: https://github.com/BestNathan/nession/issues/5405
+
+## 2026-12-18T17:15:00Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the #5449 / PR #5518 two-tier Store Governance Audit trust boundary (read-only GITHUB_TOKEN routine audit + on-demand Owner privileged bypass_actors audit with invalidation conditions) and live verification receipts
+- Source: https://github.com/BestNathan/nession/issues/5449
