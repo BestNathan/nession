@@ -153,7 +153,10 @@ function inspect(source,{quiet=false}={}) {
     }
   }
   // The explicit native acceptance dispatch runs inside the same matrix and
-  // may never publish an ordinary Rust/Web Quality alias.
+  // must skip ordinary Rust/Web compatibility jobs; only PR events can
+  // supply PR Quality evidence. Preserve their stable workflow identity.
+  assert.equal(yaml['run-name'],"${{ github.event_name == 'workflow_dispatch' && format('Chrome Linux extension {0}', inputs.candidate_sha) || 'CI / Quality Gate' }}",
+    'ordinary Quality workflow identity must remain stable');
   assert.deepEqual(Object.keys(yaml.on.workflow_dispatch.inputs).sort(),['candidate_sha','policy_sha']);
   assert.ok(yaml.concurrency.group.includes("github.event_name == 'workflow_dispatch'") &&
     yaml.concurrency.group.includes('inputs.candidate_sha'),'missing dedicated explicit dispatch concurrency');
@@ -178,7 +181,7 @@ function inspect(source,{quiet=false}={}) {
     ctx.github.event_name='workflow_dispatch';
     for (const name of Object.keys(compatibilitySteps).concat('web-check')) {
       assert.equal(evaluate(jobs[name].if,ctx),false,
-        'explicit Chrome dispatch must not publish ordinary '+name);
+        'explicit Chrome dispatch must skip ordinary '+name);
     }
   }
 
@@ -225,6 +228,9 @@ inspect(source);
 // Deterministic negative self-test: each reintroduction must be rejected by
 // the assertions above, so a green preflight cannot mean nothing was checked.
 const mutations=[
+  ['dynamic ordinary Quality run name', text=>text.replace(
+    "|| 'CI / Quality Gate' }}",' || github.event.pull_request.title }}'),
+    /ordinary Quality workflow identity must remain stable/],
   ['unexpected ordinary token exposure', text=>text.replace(
     "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.token || '' }}",
     "          QUALITY_PLAN_FILE: ${{ format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) }}\n          GH_TOKEN: ${{ github.token }}"),/candidate Quality Gate must not receive the explicit admission token/],
@@ -233,7 +239,7 @@ const mutations=[
     /explicit Chrome acceptance must authenticate the native Gate receipt/],
   ['ordinary Web status for explicit Chrome dispatch', text=>text.replace(
     "if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}",
-    'if: ${{ !cancelled() }}'),/explicit Chrome dispatch must not publish ordinary web-check/],
+    'if: ${{ !cancelled() }}'),/explicit Chrome dispatch must skip ordinary web-check/],
   ['standalone native executor', text=>text.replace('\n  gate:\n',
     '\n  native-macos-check:\n    runs-on: macos-14\n    steps:\n      - run: echo retired\n  gate:\n'),
   /retired standalone native executor/],
