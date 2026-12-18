@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTrustedReadContext } from '../../evidence/reader.mjs';
+import { confirmRunInProgress } from './ordinary-admission.mjs';
 
 import { contract } from '../../evidence/chrome-native-contract.mjs';
 const { repository, owner, workflow, candidate_pr:pull, candidate_sha:candidate } = contract;
@@ -11,7 +12,7 @@ const name = 'Chrome Linux extension ' + candidate;
 const fullSha = /^[a-f0-9]{40}$/;
 const positive = /^[1-9]\d*$/;
 
-export async function admitExtensionSource(input, reader) {
+export async function admitExtensionSource(input, reader, options = {}) {
   assert.match(input.policy, fullSha);
   assert.equal(input.candidate, candidate, 'unexpected extension candidate');
   assert.equal(input.actor, owner, 'dispatch actor is not the owner');
@@ -22,11 +23,14 @@ export async function admitExtensionSource(input, reader) {
   assert.match(String(input.run), positive);
   assert.equal(String(input.attempt), '1', 'use a fresh reviewed exact-source dispatch');
   const api = '/repos/' + repository + '/';
-  const [main, pr, run] = await Promise.all([
+  const runEndpoint = api + 'actions/runs/' + input.run;
+  const readRun = options.readRun ?? (endpoint => reader.getJson(endpoint));
+  const [main, pr, initialRun] = await Promise.all([
     reader.getJson(api + 'branches/main'),
     reader.getJson(api + 'pulls/' + pull),
-    reader.getJson(api + 'actions/runs/' + input.run),
+    reader.getJson(runEndpoint),
   ]);
+  const run = await confirmRunInProgress(initialRun, () => readRun(runEndpoint), options);
   assert.equal(main.protected, true, 'main is not protected');
   assert.equal(main.commit?.sha, input.policy, 'protected policy moved');
   assert.equal(pr.number, pull);
@@ -69,5 +73,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt } = process.env;
   console.log(JSON.stringify(await admitExtensionSource({
     policy,candidate,actor,triggeringActor,repository,event,ref,run,attempt,
-  }, createTrustedReadContext())));
+  }, createTrustedReadContext(), {
+    readRun: endpoint => createTrustedReadContext().getJson(endpoint),
+  })));
 }
