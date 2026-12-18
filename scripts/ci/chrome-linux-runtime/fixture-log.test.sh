@@ -34,3 +34,16 @@ if grep -Eq 'fixture assertion output|protected observer receipt' "$work/gate.lo
 fi
 grep -Fxq 'fixture assertion output' "$work/fixture.log"
 grep -Fxq 'protected observer receipt' "$work/receipt.log"
+
+# The rollout template must be data-identical to the registered declaration.
+# Exercise only its describe contract; do not run a native fixture locally.
+install -m 755 "$root/scripts/ci/chrome-linux-runtime/native-gate-template.sh" "$work/gates/checks/chrome-native-linux.sh"
+cp "$work/gates/checks/chrome-native-linux.sh" "$work/candidate-gate.sh"
+cmp "$root/scripts/ci/chrome-linux-runtime/native-gate-template.sh" "$work/candidate-gate.sh"
+"$work/gates/run" --describe chrome-native-linux > "$work/description.log"
+grep -Fxq 'id: chrome-native-linux' "$work/description.log"
+printf '\n# unexpected candidate change\n' >> "$work/candidate-gate.sh"
+if cmp -s "$root/scripts/ci/chrome-linux-runtime/native-gate-template.sh" "$work/candidate-gate.sh"; then
+    echo 'Modified candidate declaration incorrectly qualified' >&2
+    exit 1
+fi

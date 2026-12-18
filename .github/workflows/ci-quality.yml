@@ -85,8 +85,10 @@ jobs:
           set -euo pipefail
           pin="$RUNNER_TEMP/quality-policy/sha"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" &&
-               "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
+            [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
+            [[ "$GITHUB_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]] || exit 1
+            [[ "$GITHUB_TRIGGERING_ACTOR" == "$GITHUB_REPOSITORY_OWNER" ]] || exit 1
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
             policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
             [[ "$policy" == "$EXPLICIT_POLICY" && "$policy" == "$GITHUB_SHA" ]] || exit 1
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
@@ -433,18 +435,28 @@ jobs:
           NESSION_ANALYTICS_REPORT_PATH: ${{ matrix.kind == 'gate' && matrix.id == 'repository-analytics-verification' && format('{0}/repository-analytics-verification.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && "$GATE_ID" == chrome-native-linux ]]
+          if [[ "$GATE_ID" == chrome-native-linux ]]; then
+            [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]
+            [[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              test -x gates/checks/chrome-native-linux.sh
+            else
+              git fetch --no-tags https://github.com/BestNathan/nession.git "$EXACT_HEAD"
+              git ls-tree "$EXACT_HEAD" -- gates/checks/chrome-native-linux.sh | grep -Eq '^100755 blob [a-f0-9]{40}[[:space:]]gates/checks/chrome-native-linux.sh$'
+              git show "$EXACT_HEAD:gates/checks/chrome-native-linux.sh" > "$RUNNER_TEMP/native-gate-candidate.sh"
+              if [[ -f gates/checks/chrome-native-linux.sh ]]; then
+                cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"
+              else
+                # First registration executes the already-reviewed protected template,
+                # only after verifying that the exact candidate declaration is identical.
+                cmp scripts/ci/chrome-linux-runtime/native-gate-template.sh "$RUNNER_TEMP/native-gate-candidate.sh"
+                install -m 755 scripts/ci/chrome-linux-runtime/native-gate-template.sh gates/checks/chrome-native-linux.sh
+              fi
+            fi
             ./gates/run "$GATE_ID"
             cat "$QUALITY_NATIVE_RECEIPT_FILE"
-          elif [[ "$GATE_ID" == chrome-native-linux ]]; then
-            [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" && " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]
-            # The protected backend provisions the runner, authenticates the
-            # plan, and invokes canonical gates/run from the exact candidate
-            # as the dedicated non-root UID. No candidate executes here.
-            bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"
-            cat "$QUALITY_NATIVE_RECEIPT_FILE"
           else
+            [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]
             [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
             ./gates/run "$GATE_ID"
           fi

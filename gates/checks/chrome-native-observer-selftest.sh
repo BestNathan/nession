@@ -17,6 +17,7 @@ GATE_INPUTS=(
   'scripts/ci/chrome-linux-runtime/observe_test.py'
   'scripts/ci/chrome-linux-runtime/run-extension.sh'
   'scripts/ci/chrome-linux-runtime/run-fixture.sh'
+  'scripts/ci/chrome-linux-runtime/native-gate-template.sh'
   'scripts/ci/chrome-linux-runtime/fixture-log.test.sh'
   'scripts/ci/chrome-linux-runtime/uid-supervisor.sh'
   'scripts/ci/chrome-linux-runtime/uid-client.py'
