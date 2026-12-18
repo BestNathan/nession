@@ -189,7 +189,8 @@ workflow, composite action, hook and Justfile entrypoints, including shell-inter
 and supported environment-forwarder invocations. It follows static shell wrappers
 with cycle and depth bounds. Standalone reusable checks in CI, Git hook and
 Justfile routes are detected across those wrappers. The Pages build-artifact
-assertion has an exact job, step and inline-program binding; compile-only Rust
+assertion has an exact job, step and inline-program binding. The reviewed
+Prometheus provisioning version probe binds the complete Quality step; compile-only Rust
 commands remain build orchestration. Existing Store duplicate prerequisite
 checks are bound to their exact workflow, job, step, command, owner and
 expiry in the detector. The Store workflow owner must retire the duplicated

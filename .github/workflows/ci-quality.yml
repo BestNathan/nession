@@ -263,6 +263,22 @@ jobs:
           if ! command -v tmux >/dev/null; then
             if [[ "$RUNNER_OS" == macOS ]]; then brew install tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi
           fi
+      - name: Install pinned Prometheus for Rust integration and coverage
+        if: matrix.runsOn == 'ubuntu-24.04' && matrix.kind == 'gate' && (matrix.id == 'rust-test-integration' || matrix.id == 'rust-coverage')
+        run: |
+          set -euo pipefail
+          version=3.2.1
+          archive="prometheus-${version}.linux-amd64.tar.gz"
+          tools="$RUNNER_TEMP/quality-prometheus"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${version}/$archive"
+          echo "a622e3007c9109a7f470e1433cbd29bf392596715cf7eea8b81b37fa9d26b7be  $RUNNER_TEMP/$archive" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$tools" "prometheus-${version}.linux-amd64/prometheus"
+          chmod 755 "$tools/prometheus"
+          "$tools/prometheus" --version
+          echo "NESSION_PROMETHEUS_BIN=$tools/prometheus" >> "$GITHUB_ENV"
       - name: Install Web dependencies
         if: contains(matrix.requires, 'web-deps')
         working-directory: web

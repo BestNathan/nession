@@ -206,6 +206,21 @@ function blockingEntrypoint(file, source) {
     ci.some(row => row[1] === relative || row[3] === relative);
 }
 
+// #5501: the reviewed Quality provisioning step installs a pinned archive,
+// verifies its digest, and queries only the installed executable's version.
+// Bind the entire step so a candidate cannot repurpose the dynamic path.
+function pinnedPrometheusProbe(source, line) {
+  const lines = source.split('\n');
+  const step = '      - name: Install pinned Prometheus for Rust integration and coverage';
+  const start = lines.indexOf(step);
+  if (start < 0 || start !== lines.lastIndexOf(step)) return false;
+  const next = lines.findIndex((text,index) => index > start && /^      - /.test(text));
+  const end = next < 0 ? lines.length : next;
+  return line > start && line <= end &&
+    createHash('sha256').update(lines.slice(start,end).join('\n')).digest('hex') ===
+      '4f52364873d9adceabc840d5badae47468404cbc98af3094a52cb9ec4415ccd0';
+}
+
 function plannedSelector(file, job, step, recipe, selector) {
   if (file === quality && job === 'gate' && step === 'Execute Gate ${{ matrix.id }}' &&
       selector.length === 1 && selector[0] === '$GATE_ID') return true;
@@ -295,6 +310,10 @@ export function auditExecutionRoutes({entries, read, gates, protectedGates = [],
         continue;
       }
       const invocation = [command, ...args].join(' ');
+      if (file === quality && job === 'gate' &&
+          step === 'Install pinned Prometheus for Rust integration and coverage' &&
+          invocation === '$tools/prometheus --version' &&
+          pinnedPrometheusProbe(read(file).toString('utf8'), line)) continue;
       const analytics = file === quality && job === analyticsProducer.job &&
         step === analyticsProducer.step && invocation === analyticsProducer.command;
       const packageArgs = ['npm','npx'].includes(command) ? packageManagerArgs(args) : [];

@@ -230,3 +230,23 @@ test('existing Store duplicate checks are confined to their named expiring entry
   assert.match(auditRoutes({[file]:raw.replace('path-policy Gate','different step')}).join('\n'), /standalone reusable check/);
   assert.match(auditRoutes({[file]:raw},new Date('2027-02-01T00:00:00Z')).join('\n'), /expired standalone check exception/);
 });
+
+
+test('reviewed Prometheus provisioning version probe is bound to the complete Quality step', () => {
+  const source = fs.readFileSync(path.join(root,quality),'utf8').split('\n');
+  const name = '      - name: Install pinned Prometheus for Rust integration and coverage';
+  const begin = source.indexOf(name);
+  assert.ok(begin >= 0);
+  const end = source.findIndex((line,index)=>index > begin && /^      - /.test(line));
+  const step = source.slice(begin,end).join('\n');
+  const workflow = body => '  gate:\n'+body+'\n      - name: Next step\n        run: true';
+  assert.deepEqual(auditRoutes({[quality]:workflow(step)}), []);
+  for (const changed of [
+    step.replace('version=3.2.1','version=3.2.2'),
+    step.replace('Install pinned Prometheus','Different probe'),
+    step.replace('--version','--help'),
+  ]) {
+    assert.match(auditRoutes({[quality]:workflow(changed)}).join('\n'), /unresolved or standalone quality execution route/);
+  }
+  assert.match(auditRoutes({[quality]:workflow(step).replace('  gate:','  other:')}).join('\n'), /unresolved or standalone quality execution route/);
+});
