@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 21,
-    "entries": 2164,
-    "references": 1354,
+    "entries": 2167,
+    "references": 1357,
     "unresolved": 0
   },
   "crates": [
@@ -270,7 +270,7 @@
       "file": "crates/nession-agent/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 5325
+      "line": 5326
     },
     {
       "file": "crates/nession-agent/src/session_env.rs",
@@ -318,7 +318,7 @@
       "file": "crates/nession-agent/src/session/capture/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 351
+      "line": 361
     },
     {
       "file": "crates/nession-agent/src/session/capture/png.rs",
@@ -2121,6 +2121,12 @@
       "line": 1
     },
     {
+      "file": "crates/nession-mcp/src/annotations.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 71
+    },
+    {
       "file": "crates/nession-mcp/src/canonical.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2172,13 +2178,13 @@
       "file": "crates/nession-mcp/src/registry.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 176
+      "line": 188
     },
     {
       "file": "crates/nession-mcp/src/service.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1033
+      "line": 1060
     },
     {
       "file": "crates/nession-mcp/src/skill_assets.rs",
@@ -2190,7 +2196,7 @@
       "file": "crates/nession-mcp/src/skills.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1291
+      "line": 1301
     },
     {
       "file": "crates/nession-mcp/src/standalone.rs",
@@ -2202,7 +2208,7 @@
       "file": "crates/nession-mcp/src/tool.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 239
+      "line": 240
     },
     {
       "file": "crates/nession-mcp/src/tools/env_target.rs",
@@ -8485,6 +8491,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9786,6 +9797,11 @@
     },
     {
       "file": "web/src/app/fixture/__tests__/unit/fixtureTranscripts.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/mcp-apps/__tests__/unit/controller.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -11908,7 +11924,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6458,
+      "line": 6459,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11917,7 +11933,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6589,
+      "line": 6590,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -11926,7 +11942,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6923,
+      "line": 6924,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -11935,7 +11951,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7228,
+      "line": 7229,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11944,7 +11960,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7245,
+      "line": 7246,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11953,7 +11969,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7332,
+      "line": 7333,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11962,7 +11978,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7385,
+      "line": 7386,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11971,7 +11987,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8875,
+      "line": 8876,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -11980,7 +11996,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8893,
+      "line": 8894,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11989,7 +12005,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 9624,
+      "line": 9625,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12007,7 +12023,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/capture/mod.rs",
-      "line": 458,
+      "line": 468,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -16381,7 +16397,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/standalone.rs",
-      "line": 3608,
+      "line": 3639,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16390,7 +16406,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/standalone.rs",
-      "line": 4424,
+      "line": 4455,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20365,6 +20381,33 @@
       "disposition": "tooling-owned-root",
       "reference": "const content=execFileSync('git',['-C',repoRoot,'show',BASELINE_SHA+':pages/'+file],{",
       "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
+      "line": 30,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "execFileSync('npm', ['run', 'build:mcp'], { cwd: web, stdio: 'inherit' })",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
+      "line": 36,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
+      "line": 37,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "const log = execFileSync('cargo', [",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
     },
     {
       "file": "e2e/tests/browser/mcp-oauth-authorize-csp.spec.ts",

@@ -13,18 +13,18 @@ esac
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$output" "$work/web-dist" "$work/server-bin" "$work/agent-bin" "$work/mcp-bin"
+mkdir -p "$output" "$work/web-dist" "$work/mcp-apps" "$work/server-bin" "$work/agent-bin" "$work/mcp-bin"
 isolate=(--rm --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=4096 -e HOME=/tmp)
 docker run "${isolate[@]}" \
-  -v "$source_dir:/source:ro" -v "$work/web-dist:/out" \
+  -v "$source_dir:/source:ro" -v "$work/web-dist:/out" -v "$work/mcp-apps:/mcp-apps" \
   -e VITE_NESSION_TERMINAL_COLS="$TERMINAL_COLS" -e VITE_NESSION_TERMINAL_WEB_FONT_SIZE="$TERMINAL_FONT" \
-  node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7 bash -eo pipefail -uc 'cp -R /source /tmp/build; cd /tmp/build/web; npm ci; npm run build; cp -a dist/. /out/'
+  node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7 bash -eo pipefail -uc 'cp -R /source /tmp/build; cd /tmp/build/web; npm ci; npm run build; npm run build:mcp; cp -a dist/. /out/; cp -a dist-mcp/. /mcp-apps/'
 
 docker run "${isolate[@]}" \
-  -v "$source_dir:/source:ro" -v "$work/server-bin:/out/server-bin" \
+  -v "$source_dir:/source:ro" -v "$work/mcp-apps:/mcp-apps:ro" -v "$work/server-bin:/out/server-bin" \
   -v "$work/agent-bin:/out/agent-bin" -v "$work/mcp-bin:/out/mcp-bin" \
   -v "$PWD/scripts/ci/build-prebuilt-binaries.sh:/recipe.sh:ro" \
-  -e IMAGE_TAG="$SOURCE_SHA" -e BUILD_TIME -e RUSTC_WRAPPER= -e CARGO_HOME=/tmp/cargo-home \
+  -e NESSION_MCP_APPS_DIR=/mcp-apps -e NESSION_MCP_APPS_SOURCE_SHA="$SOURCE_SHA" -e IMAGE_TAG="$SOURCE_SHA" -e BUILD_TIME -e RUSTC_WRAPPER= -e CARGO_HOME=/tmp/cargo-home \
   rust:1.96.0-bullseye@sha256:7069898d5edfc11b0ba498ecefbcc5438f6390b3ce0be11a9750cf39cab7e02f \
   bash -eo pipefail -uc '
     case "$(uname -m)" in

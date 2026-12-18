@@ -107,3 +107,7 @@ prost.workspace = true
 
 [lints]
 workspace = true
+
+[build-dependencies]
+serde_json.workspace = true
+sha2.workspace = true

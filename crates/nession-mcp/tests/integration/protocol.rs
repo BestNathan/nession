@@ -2000,3 +2000,181 @@ fn supported_versions_are_exactly_the_claimed_pair() {
         &[MODERN, LEGACY]
     );
 }
+
+#[tokio::test]
+async fn standard_annotations_and_optional_apps_use_original_tool_descriptors() {
+    let harness = start(Arc::default()).await;
+    let plain = modern(
+        harness.addr,
+        "tools/list",
+        json!({"_meta": modern_meta(MODERN)}),
+        None,
+    )
+    .await
+    .json();
+    let tools = plain["result"]["tools"].as_array().expect("tool inventory");
+    for tool in tools {
+        for field in [
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        ] {
+            assert!(
+                tool["annotations"][field].is_boolean(),
+                "{} lacks {field}",
+                tool["name"]
+            );
+        }
+        assert!(tool["_meta"]["ui"].is_null());
+    }
+    let mut meta = modern_meta(MODERN);
+    meta["io.modelcontextprotocol/clientCapabilities"] = json!({"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}});
+    let with_ui = modern(harness.addr, "tools/list", json!({"_meta": meta}), None)
+        .await
+        .json();
+    let offered = with_ui["result"]["tools"]
+        .as_array()
+        .expect("tool inventory");
+    assert_eq!(offered.len(), tools.len());
+    let mut count = 0;
+    for (ordinary, app) in tools.iter().zip(offered) {
+        assert_eq!(ordinary["name"], app["name"]);
+        assert_eq!(ordinary["inputSchema"], app["inputSchema"]);
+        assert_eq!(ordinary["outputSchema"], app["outputSchema"]);
+        if let Some(uri) = app["_meta"]["ui"]["resourceUri"].as_str() {
+            count += 1;
+            assert_eq!(app["annotations"]["readOnlyHint"], true);
+            assert_eq!(app["_meta"]["ui"]["visibility"], json!(["model", "app"]));
+            let result = modern(
+                harness.addr,
+                "resources/read",
+                json!({"uri": uri, "_meta": meta}),
+                Some(uri),
+            )
+            .await
+            .json();
+            assert_eq!(
+                result["result"]["contents"][0]["mimeType"], "text/html;profile=mcp-app",
+                "resource response: {result}"
+            );
+            let html = result["result"]["contents"][0]["text"]
+                .as_str()
+                .expect("HTML body");
+            assert!(html.starts_with("<!doctype html>"));
+            assert!(!html.contains("<script src="));
+            let expected = uri.split_once("?sha256=").expect("content address").1;
+            use sha2::{Digest, Sha256};
+            assert_eq!(format!("{:x}", Sha256::digest(html.as_bytes())), expected);
+        }
+    }
+    let packaged = option_env!("NESSION_MCP_APPS_DIR").is_some();
+    assert_eq!(count, if packaged { 3 } else { 0 });
+    let invalid = modern(
+        harness.addr,
+        "resources/read",
+        json!({"uri":"ui://nession/missing.html", "_meta":meta}),
+        Some("ui://nession/missing.html"),
+    )
+    .await
+    .json();
+    assert!(invalid["error"].is_object());
+    let mut cursor = None;
+    let mut resources = Vec::new();
+    loop {
+        let mut params = json!({"_meta": meta});
+        if let Some(next) = cursor {
+            params["cursor"] = Value::String(next);
+        }
+        let page = modern(harness.addr, "resources/list", params, None)
+            .await
+            .json();
+        resources.extend(
+            page["result"]["resources"]
+                .as_array()
+                .expect("resource page")
+                .iter()
+                .filter_map(|resource| {
+                    resource["uri"]
+                        .as_str()
+                        .filter(|uri| uri.starts_with("ui://"))
+                        .map(str::to_owned)
+                }),
+        );
+        cursor = page["result"]["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    // The legacy lifecycle may negotiate the UI extension independently of
+    // the newer Skills surface. It must not enable Skills for that peer.
+    let init = request(harness.addr, "POST", &with_auth(Vec::new()), &json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": LEGACY, "clientInfo": {"name":"apps-host","version":"1"},
+            "capabilities": {"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}}
+    }).to_string()).await;
+    assert_eq!(init.status, 200);
+    let session = init
+        .header("mcp-session-id")
+        .expect("legacy session")
+        .to_string();
+    let headers = with_auth(vec![("Mcp-Session-Id", session)]);
+    let ready = request(
+        harness.addr,
+        "POST",
+        &headers,
+        &json!({
+            "jsonrpc":"2.0","method":"notifications/initialized"
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(ready.status, 202);
+    let list = request(
+        harness.addr,
+        "POST",
+        &headers,
+        &json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/list"
+        })
+        .to_string(),
+    )
+    .await
+    .json();
+    let legacy_apps: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .expect("legacy tools")
+        .iter()
+        .filter_map(|tool| tool["_meta"]["ui"]["resourceUri"].as_str())
+        .collect();
+    assert_eq!(legacy_apps.len(), count);
+    if let Some(uri) = legacy_apps.first() {
+        let read = request(
+            harness.addr,
+            "POST",
+            &headers,
+            &json!({
+                "jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":uri}
+            })
+            .to_string(),
+        )
+        .await
+        .json();
+        assert_eq!(
+            read["result"]["contents"][0]["mimeType"],
+            "text/html;profile=mcp-app"
+        );
+        let anonymous = request(
+            harness.addr,
+            "POST",
+            &[],
+            &json!({
+                "jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":uri}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(anonymous.status, 401);
+    }
+    assert_eq!(resources.len(), count);
+}

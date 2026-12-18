@@ -2937,6 +2937,13 @@ async fn session_capture_and_input_are_native_across_hosts() {
             "{label}: the readable text block must carry the screen"
         );
 
+        let before = shared_tmux
+            .list_sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .unwrap();
         let image_capture = call_tool(
             addr,
             token,
@@ -3003,6 +3010,30 @@ async fn session_capture_and_input_are_native_across_hosts() {
         assert_eq!(structured["image"]["mime_type"], "image/png", "{label}");
         let (_, bytes) = native_image(&both);
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{label}");
+        let after = shared_tmux
+            .list_sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .unwrap();
+        assert_eq!(
+            (
+                before.attached_clients,
+                before.window_count,
+                before.width,
+                before.height,
+                before.instance_id
+            ),
+            (
+                after.attached_clients,
+                after.window_count,
+                after.width,
+                after.height,
+                after.instance_id
+            ),
+            "{label}: capture changed Session state"
+        );
     }
 
     // A stale incarnation is the same classified conflict on every route.
