@@ -155,6 +155,15 @@ function inspect(source,{quiet=false}={}) {
   // The explicit native acceptance dispatch runs inside the same matrix and
   // must skip ordinary Rust/Web compatibility jobs; only PR events can
   // supply PR Quality evidence. Preserve their stable workflow identity.
+  const nativeMetadataJobs = ['scope','gate','atomic-receipts'];
+  assert.deepEqual(yaml.permissions,{contents:'read'},'Quality default permissions must remain read-only');
+  for (const [name,job] of Object.entries(jobs)) {
+    if (nativeMetadataJobs.includes(name)) {
+      assert.deepEqual(job.permissions,{contents:'read',actions:'read','pull-requests':'read'},
+        'native metadata permission must remain read-only and job-scoped');
+    } else assert.ok(!job.permissions?.['pull-requests'],'native metadata permission outside authenticated jobs');
+  }
+  assert.equal(jobs.gate['timeout-minutes'],60,'native Quality matrix must retain the established integer timeout ceiling');
   assert.equal(yaml['run-name'],"${{ github.event_name == 'workflow_dispatch' && format('Chrome Linux extension {0}', inputs.candidate_sha) || 'CI / Quality Gate' }}",
     'ordinary Quality workflow identity must remain stable');
   assert.deepEqual(Object.keys(yaml.on.workflow_dispatch.inputs).sort(),['candidate_sha','policy_sha']);
@@ -240,6 +249,10 @@ inspect(source);
 // Deterministic negative self-test: each reintroduction must be rejected by
 // the assertions above, so a green preflight cannot mean nothing was checked.
 const mutations=[
+  ['native PR write permission', text=>text.replace('pull-requests: read','pull-requests: write'),
+    /native metadata permission must remain read-only and job-scoped/],
+  ['dynamic native job timeout', text=>text.replace('timeout-minutes: 60',"timeout-minutes: ${{ contains(matrix.requires, 'native-chrome-linux') && 60 || 45 }}"),
+    /native Quality matrix must retain the established integer timeout ceiling/],
   ['dynamic ordinary Quality run name', text=>text.replace(
     "|| 'CI / Quality Gate' }}",' || github.event.pull_request.title }}'),
     /ordinary Quality workflow identity must remain stable/],
