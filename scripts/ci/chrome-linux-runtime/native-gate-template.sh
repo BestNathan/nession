@@ -44,7 +44,9 @@ GATE_INPUTS=(
   'scripts/evidence/chrome-native-*.mjs'
   '.github/workflows/ci-quality.yml'
 )
-GATE_REQUIRES=('bash' 'cargo' 'curl' 'git' 'jq' 'linux' 'native-chrome-linux' 'node' 'npm' 'python3' 'tmux')
+# The composite native capability provisions its own immutable, pinned Rust
+# toolchain. Generic cargo setup is intentionally outside this execution route.
+GATE_REQUIRES=('bash' 'curl' 'git' 'jq' 'linux' 'native-chrome-linux' 'node' 'npm' 'python3' 'tmux')
 
 gate_check() {
   gate_require_env EXACT_POLICY 'native Gate requires the reviewed protected policy' || return $?

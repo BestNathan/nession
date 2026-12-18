@@ -175,9 +175,13 @@ function inspect(source,{quiet=false}={}) {
   assert.equal(admission?.if,"github.event_name == 'workflow_dispatch'");
   assert.equal(admission?.['working-directory'],'trusted');
   assert.equal(admission?.run,'node scripts/ci/chrome-linux-runtime/admission.mjs');
-  const gateCheckout=jobs.gate.steps.find(step=>step.uses?.startsWith('actions/checkout@') && step.if==="matrix.kind == 'gate'");
-  assert.equal(gateCheckout?.with?.ref,"${{ contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head }}",
-    'native Chrome Gate must execute from protected policy');
+  const checkouts=jobs.gate.steps.filter(step=>step.uses?.startsWith('actions/checkout@'));
+  const nativeCheckout=checkouts.find(step=>step.if==="matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')");
+  const ordinaryCheckout=checkouts.find(step=>step.if==="matrix.kind == 'gate' && !contains(matrix.requires, 'native-chrome-linux')");
+  assert.deepEqual(nativeCheckout?.with,{path:'trusted',ref:'${{ needs.scope.outputs.policy }}','fetch-depth':0,'persist-credentials':false},
+    'native Chrome Gate must checkout protected policy separately');
+  assert.deepEqual(ordinaryCheckout?.with,{ref:'${{ needs.scope.outputs.head }}','fetch-depth':0,'persist-credentials':false},
+    'ordinary Gate must checkout exact source without retaining credentials');
   const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
   assert.equal(gateExecute?.env?.GH_TOKEN,"${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     'ordinary non-native candidate Gate must not receive the admission token');
@@ -196,7 +200,7 @@ function inspect(source,{quiet=false}={}) {
     gateExecute.run.indexOf(templateInstall) < nativeRun && nativeRun < nativeReceipt,
     'native Gate registration must verify and execute the protected template through gates/run');
   assert.ok(gateExecute?.run?.includes('test -x gates/checks/chrome-native-linux.sh') &&
-    gateExecute.run.includes('[[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]') &&
+    gateExecute.run.includes('cd trusted\n  [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]') &&
     gateExecute.run.includes('[[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
     'native Gate must bind protected policy, selector and capability');
   const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
@@ -278,8 +282,8 @@ const mutations=[
     'cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"','echo unchecked'),
     /native Gate registration must verify and execute the protected template through gates\/run/],
   ['native checkout candidate-controlled', text=>text.replace(
-    "contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head", 'needs.scope.outputs.head'),
-    /native Chrome Gate must execute from protected policy/],
+    "if: matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')\n        with:\n          path: trusted\n          ref: ${{ needs.scope.outputs.policy }}", "if: matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')\n        with:\n          path: trusted\n          ref: ${{ needs.scope.outputs.head }}"),
+    /native Chrome Gate must checkout protected policy separately/],
   ['explicit Chrome receipt bypass', text=>text.replace(
     'run: node scripts/ci/chrome-linux-runtime/verify-attempt.mjs','run: echo bypassed'),
     /explicit Chrome acceptance must authenticate the native Gate receipt/],

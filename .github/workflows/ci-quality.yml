@@ -272,9 +272,16 @@ jobs:
           ref: ${{ needs.scope.outputs.policy }}
           persist-credentials: false
       - uses: actions/checkout@v4
-        if: matrix.kind == 'gate'
+        if: matrix.kind == 'gate' && !contains(matrix.requires, 'native-chrome-linux')
         with:
-          ref: ${{ contains(matrix.requires, 'native-chrome-linux') && needs.scope.outputs.policy || needs.scope.outputs.head }}
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')
+        with:
+          path: trusted
+          ref: ${{ needs.scope.outputs.policy }}
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node
@@ -398,6 +405,7 @@ jobs:
                 test "$RUNNER_ENVIRONMENT" = github-hosted
                 test "$(uname -sm)" = 'Linux x86_64'
                 command -v apparmor_parser >/dev/null
+                command -v rustup >/dev/null
                 ;;
               *) echo "::error::Unsupported Gate capability"; exit 2 ;;
             esac
@@ -436,6 +444,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GATE_ID" == chrome-native-linux ]]; then
+            cd trusted
             [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]
             [[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]
             if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
