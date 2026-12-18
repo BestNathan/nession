@@ -1,0 +1,76 @@
+# Nession Chrome extension
+
+Pair a Chrome profile with the local Nession Agent, then choose which active
+pages to share. The popup shows whether the Agent is offline, requires pairing,
+or denied permission. A grant applies to one current page and can be read-only
+or interactive. Chrome shows its debugger indicator while a grant is active.
+Navigation, tab close, the browser's Cancel control, revocation and a lost
+connection discard the corresponding grants. Reconnect publishes an empty
+inventory and asks the user to share pages again.
+
+## Build and register
+
+Build the CLI and Agent from the same repository revision as the extension.
+
+```sh
+cargo build --locked -p nession-cli -p nession-agent
+npm ci --prefix extensions/chrome
+npm run build --prefix extensions/chrome
+nession chrome install --extension-dir extensions/chrome/dist
+nession chrome status
+nession chrome pair
+```
+
+Load the built `dist` directory in Chrome and paste the one-time approval code
+into the popup. `nession chrome uninstall` removes the selected registration and
+launcher. Chrome profiles are left in place. The installed manifest allowlists
+one extension origin and the launcher pins an absolute CLI executable and
+Agent runtime socket path. The CLI uses the supported user-level Chrome
+registration directory on Linux and macOS. `--chrome-data-dir` selects an
+explicit directory, for example a disposable profile used by a smoke test.
+
+The bundled public identity is chosen at build time. For local development,
+use `npm run build:development --prefix extensions/chrome` and
+`nession chrome --development install --extension-dir extensions/chrome/dist`.
+The development and release channels have separate extension IDs and native
+host names. These are unpacked bundles.
+
+## Authority and transport
+
+Chrome's [activeTab permission](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
+supplies the tab's URL after the toolbar action. The extension accepts only
+explicitly selected HTTP(S) pages, excludes incognito and browser-internal
+pages, and sends only approved origins, local grant identifiers and access
+modes. It can attach and detach its debugger for those tabs. The bridge
+carries pairing, authenticated inventory and unpairing messages. Page actions
+and streams belong to their separate contracts.
+
+The bridge verifies the launch origin, checks the private Unix endpoint and
+kernel peer UID, and exchanges at most one reply per request. The Agent
+independently checks inbound peer UID and binds credentials to its identity
+and the profile's durable installation ID. The approved code is single-use
+and expires after two minutes. Pairing credentials expire after 30 days and
+rotate on re-pair. The Agent stores credential digests under its Chrome
+extension data root. Chrome stores only its scoped local credential. The
+socket lives in the Agent's private process runtime directory.
+
+[Chrome Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+allows up to 1 MiB from the host and 64 MiB to the host. This adapter caps
+both directions at 16 KiB. The [Agent registry](../../docs/architecture/chrome-runtime.md)
+assigns instance generations and a new tab handle when a grant changes.
+
+## Disposable browser test
+
+```sh
+cargo test --locked -p nession-chrome-bridge
+npx --prefix extensions/chrome playwright install chromium
+npm run test:browser --prefix extensions/chrome
+```
+
+The browser fixture starts a real standalone Agent with a private runtime,
+registers the CLI native host into two disposable Chrome for Testing profiles,
+and launches Chromium with its sandbox enabled. A test-only CDP connection
+triggers Chrome's toolbar action to verify real active-tab permission.
+Playwright drives the packaged popup document and checks debugger access
+only on the disposable fixture tabs. The fixture also reloads the extension
+through Chrome’s extensions page and restarts the Agent and browser profiles.

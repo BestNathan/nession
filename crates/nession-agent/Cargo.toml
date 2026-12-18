@@ -26,6 +26,7 @@ nession-telemetry = { path = "../nession-telemetry" }
 nession-agy = { path = "../nession-agy" }
 nession-claude-code = { path = "../nession-claude-code" }
 nession-chrome = { path = "../nession-chrome" }
+nession-chrome-bridge = { path = "../nession-chrome-bridge" }
 nession-git = { path = "../nession-git" }
 nession-github = { path = "../nession-github" }
 nession-sandbox = { path = "../nession-sandbox" }

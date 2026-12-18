@@ -604,6 +604,28 @@ pub async fn run(
         .await
         .context("open durable Chrome registry")?
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let chrome_endpoint = {
+        use nession_chrome_bridge::endpoint::{socket_path, Endpoint};
+        let endpoint = match socket_path() {
+            Ok(path) => {
+                Endpoint::start(
+                    &path,
+                    Arc::clone(&chrome_manager),
+                    config.display_name.as_deref(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        match endpoint {
+            Ok(endpoint) => Some(endpoint),
+            Err(_) => {
+                warn!("Chrome Native Messaging endpoint unavailable");
+                None
+            }
+        }
+    };
     #[cfg(unix)]
     let chrome_reaper = chrome_manager.start_reaper();
     #[cfg(unix)]
@@ -1006,6 +1028,10 @@ pub async fn run(
     wait_for_shutdown().await?;
     info!("Shutdown signal received, stopping components...");
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(endpoint) = chrome_endpoint {
+        endpoint.shutdown().await;
+    }
     #[cfg(unix)]
     {
         chrome_reaper.abort();

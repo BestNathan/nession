@@ -2,6 +2,7 @@
 members = [
     "crates/nession-agy",
     "crates/nession-chrome",
+    "crates/nession-chrome-bridge",
     "crates/nession-claude-code",
     "crates/nession-coding-agent",
     "crates/nession-codex",

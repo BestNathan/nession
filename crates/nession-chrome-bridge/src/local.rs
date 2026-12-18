@@ -1,0 +1,412 @@
+use nix::unistd::Uid;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::path::Path;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::time::timeout;
+use url::Url;
+use uuid::Uuid;
+
+const FRAME_LIMIT: usize = 16 * 1024;
+const TAB_LIMIT: usize = 32;
+pub(crate) const DEADLINE: Duration = Duration::from_secs(4);
+
+// Private adapter transport. These identifiers do not address Protocol Kernel
+// resources. The registry integration maps a connection and its local tab keys
+// to its own opaque Chrome, instance and tab identities.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Request {
+    Approve {},
+    Status {},
+    Pair {
+        profile_id: Uuid,
+        expected_agent_id: String,
+        nonce: String,
+        alias: String,
+    },
+    Attach {
+        profile_id: Uuid,
+        expected_agent_id: String,
+        credential: String,
+    },
+    Inventory {
+        generation: Uuid,
+        tabs: Vec<SharedTab>,
+    },
+    Unpair {
+        generation: Uuid,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SharedTab {
+    pub local_id: Uuid,
+    pub origin: String,
+    pub access: Access,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Access {
+    ReadOnly,
+    Interactive,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Reply {
+    Approval {
+        nonce: String,
+    },
+    Status {
+        agent_id: String,
+        agent_name: String,
+    },
+    Paired {
+        credential: String,
+    },
+    Attached {
+        generation: Uuid,
+    },
+    Ack {},
+    Denied {},
+}
+
+pub(crate) fn rejected() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
+fn label(value: &str, max: usize) -> bool {
+    !value.trim().is_empty() && value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn secret(value: &str) -> bool {
+    (22..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn permitted_origin(value: &str) -> bool {
+    value.len() <= 256
+        && Url::parse(value).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https") && url.origin().ascii_serialization() == value
+        })
+}
+
+impl Request {
+    pub(crate) fn valid(&self) -> bool {
+        match self {
+            Self::Status {} => true,
+            Self::Approve {} => false,
+            Self::Pair {
+                profile_id,
+                expected_agent_id,
+                nonce,
+                alias,
+            } => {
+                !profile_id.is_nil()
+                    && label(expected_agent_id, 128)
+                    && secret(nonce)
+                    && label(alias, 64)
+            }
+            Self::Attach {
+                profile_id,
+                expected_agent_id,
+                credential,
+            } => !profile_id.is_nil() && label(expected_agent_id, 128) && secret(credential),
+            Self::Inventory { generation, tabs } => {
+                let mut seen = HashSet::new();
+                !generation.is_nil()
+                    && tabs.len() <= TAB_LIMIT
+                    && tabs.iter().all(|tab| {
+                        !tab.local_id.is_nil()
+                            && seen.insert(tab.local_id)
+                            && permitted_origin(&tab.origin)
+                    })
+            }
+            Self::Unpair { generation } => !generation.is_nil(),
+        }
+    }
+
+    fn accepts(&self, reply: &Reply) -> bool {
+        match (self, reply) {
+            (_, Reply::Denied {}) => true,
+            (Self::Approve {}, Reply::Approval { nonce }) => secret(nonce),
+            (
+                Self::Status {},
+                Reply::Status {
+                    agent_id,
+                    agent_name,
+                },
+            ) => label(agent_id, 128) && label(agent_name, 128),
+            (Self::Pair { .. }, Reply::Paired { credential }) => secret(credential),
+            (Self::Attach { .. }, Reply::Attached { generation }) => !generation.is_nil(),
+            (Self::Inventory { .. } | Self::Unpair { .. }, Reply::Ack {}) => true,
+            _ => false,
+        }
+    }
+}
+
+fn frame_len(header: [u8; 4]) -> io::Result<usize> {
+    let size = u32::from_ne_bytes(header) as usize;
+    if (1..=FRAME_LIMIT).contains(&size) {
+        return Ok(size);
+    }
+    Err(rejected())
+}
+
+fn read_request(mut input: impl Read) -> io::Result<Option<Request>> {
+    let mut header = [0; 4];
+    if input.read(&mut header[..1])? == 0 {
+        return Ok(None);
+    }
+    input.read_exact(&mut header[1..])?;
+    let mut bytes = vec![0; frame_len(header)?];
+    input.read_exact(&mut bytes)?;
+    let request: Request = serde_json::from_slice(&bytes).map_err(|_| rejected())?;
+    if !request.valid() {
+        return Err(rejected());
+    }
+    Ok(Some(request))
+}
+
+pub(crate) fn frame(value: &impl Serialize) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(value).map_err(|_| rejected())?;
+    let header = u32::try_from(bytes.len())
+        .map_err(|_| rejected())?
+        .to_ne_bytes();
+    frame_len(header)?;
+    let mut framed = Vec::with_capacity(4 + bytes.len());
+    framed.extend_from_slice(&header);
+    framed.extend_from_slice(&bytes);
+    Ok(framed)
+}
+
+pub(crate) async fn read_async<T: serde::de::DeserializeOwned>(
+    socket: &mut UnixStream,
+) -> io::Result<Option<T>> {
+    let mut header = [0; 4];
+    if socket.read(&mut header[..1]).await? == 0 {
+        return Ok(None);
+    }
+    socket.read_exact(&mut header[1..]).await?;
+    let mut bytes = vec![0; frame_len(header)?];
+    socket.read_exact(&mut bytes).await?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| rejected())
+}
+
+async fn exchange(socket: &mut UnixStream, request: &Request) -> io::Result<Reply> {
+    socket.write_all(&frame(request)?).await?;
+    let reply = read_async(socket).await?.ok_or_else(rejected)?;
+    if !request.accepts(&reply) {
+        return Err(rejected());
+    }
+    Ok(reply)
+}
+
+fn validate_origin(extension_id: &str, origin: &str) -> io::Result<()> {
+    if extension_id.len() == 32
+        && extension_id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+        && origin == format!("chrome-extension://{extension_id}/")
+    {
+        return Ok(());
+    }
+    Err(rejected())
+}
+
+pub(crate) async fn connect(path: &Path) -> io::Result<UnixStream> {
+    let uid = Uid::effective().as_raw();
+    let parent = path.parent().ok_or_else(rejected)?;
+    if !path.is_absolute() || parent.canonicalize()? != parent {
+        return Err(rejected());
+    }
+    let dir = parent.symlink_metadata()?;
+    let endpoint = path.symlink_metadata()?;
+    if !dir.is_dir()
+        || dir.uid() != uid
+        || dir.mode() & 0o777 != 0o700
+        || !endpoint.file_type().is_socket()
+        || endpoint.uid() != uid
+        || endpoint.mode() & 0o777 != 0o600
+    {
+        return Err(rejected());
+    }
+    let socket = UnixStream::connect(path).await?;
+    if socket.peer_cred()?.uid() != uid {
+        return Err(rejected());
+    }
+    Ok(socket)
+}
+
+pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
+    // The installed launcher pins the socket and extension ID, then appends
+    // Chrome's argv. On Linux and macOS Chrome supplies the origin as argv[1]
+    // of the launcher. No origin, path, or ID comes from a browser message.
+    let [socket, extension_id, origin] = args.as_slice() else {
+        return Err(rejected());
+    };
+    validate_origin(
+        extension_id.to_str().ok_or_else(rejected)?,
+        origin.to_str().ok_or_else(rejected)?,
+    )?;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut socket =
+        runtime.block_on(async { timeout(DEADLINE, connect(Path::new(socket))).await })??;
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut generation = None;
+    while let Some(request) = read_request(&mut input)? {
+        let allowed = match &request {
+            Request::Status {} => true,
+            Request::Approve {} => false,
+            Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
+            Request::Inventory {
+                generation: expected,
+                ..
+            }
+            | Request::Unpair {
+                generation: expected,
+            } => generation == Some(*expected),
+        };
+        let reply = if allowed {
+            runtime
+                .block_on(async { timeout(DEADLINE, exchange(&mut socket, &request)).await })??
+        } else {
+            Reply::Denied {}
+        };
+        match (&request, &reply) {
+            (
+                _,
+                Reply::Attached {
+                    generation: attached,
+                },
+            ) => generation = Some(*attached),
+            (Request::Unpair { .. }, Reply::Ack {})
+            | (Request::Inventory { .. } | Request::Unpair { .. }, Reply::Denied {}) => {
+                generation = None
+            }
+            _ => {}
+        }
+        output.write_all(&frame(&reply)?)?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+/// Issue a one-time approval from the operator's local CLI.
+pub async fn approve(path: &Path) -> io::Result<String> {
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &Request::Approve {}).await? {
+            Reply::Approval { nonce } => Ok(nonce),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
+}
+
+pub async fn agent_status(path: &Path) -> io::Result<(String, String)> {
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &Request::Status {}).await? {
+            Reply::Status {
+                agent_id,
+                agent_name,
+            } => Ok((agent_id, agent_name)),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_is_an_exact_extension_id() {
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        assert!(validate_origin(id, &format!("chrome-extension://{id}/")).is_ok());
+        assert!(validate_origin(id, &format!("chrome-extension://{id}/extra")).is_err());
+        assert!(
+            validate_origin(id, "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/").is_err()
+        );
+    }
+
+    #[test]
+    fn framing_rejects_bad_lengths_truncation_and_unknown_messages() {
+        assert!(read_request(&[][..]).unwrap().is_none());
+        assert!(matches!(
+            read_request(&frame(&Request::Status {}).unwrap()[..]),
+            Ok(Some(Request::Status {}))
+        ));
+        assert!(read_request(&[1, 0][..]).is_err());
+        assert!(read_request(&0_u32.to_ne_bytes()[..]).is_err());
+        assert!(read_request(&u32::try_from(FRAME_LIMIT + 1).unwrap().to_ne_bytes()[..]).is_err());
+        for json in [
+            r#"{"type":"status","extra":true}"#,
+            r#"{"type":"eval"}"#,
+            "{",
+        ] {
+            let mut header = u32::try_from(json.len()).unwrap().to_ne_bytes().to_vec();
+            header.extend_from_slice(json.as_bytes());
+            assert!(read_request(&header[..]).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn connects_only_to_a_private_same_user_socket() {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
+        let path = root.join("agent.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let client = connect(&path).await.unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        assert_eq!(
+            accepted.peer_cred().unwrap().uid(),
+            Uid::effective().as_raw()
+        );
+        drop(client);
+
+        fs::set_permissions(&path, Permissions::from_mode(0o660)).unwrap();
+        assert!(connect(&path).await.is_err());
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let link = root.join("link.sock");
+        symlink(&path, &link).unwrap();
+        assert!(connect(&link).await.is_err());
+
+        fs::set_permissions(&root, Permissions::from_mode(0o750)).unwrap();
+        assert!(connect(&path).await.is_err());
+    }
+
+    #[test]
+    fn inventory_excludes_internal_pages_and_browsing_paths() {
+        for origin in [
+            "chrome://settings",
+            "file:///test",
+            "https://fixture.test/private",
+            "https://a@fixture.test",
+        ] {
+            assert!(!permitted_origin(origin));
+        }
+        assert!(permitted_origin("http://127.0.0.1:8080"));
+        assert!(permitted_origin("https://fixture.test"));
+    }
+}

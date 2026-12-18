@@ -8,6 +8,8 @@
 
 pub mod agent;
 pub mod agents;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod chrome;
 pub mod config;
 pub mod image;
 pub mod install;
@@ -20,8 +22,8 @@ pub mod version;
 use anyhow::{Context, Result};
 
 use crate::args::{
-    AgentAction, AgentsAction, Cli, Commands, ConfigAction, ConfigSubAction, CredentialAction,
-    ImageAction, ProfileAction, ServerAction, SessionsAction, VersionAction,
+    AgentAction, AgentsAction, ChromeAction, Cli, Commands, ConfigAction, ConfigSubAction,
+    CredentialAction, ImageAction, ProfileAction, ServerAction, SessionsAction, VersionAction,
 };
 use crate::connection;
 
@@ -54,6 +56,7 @@ fn consumes_server_url(command: &Commands) -> bool {
         | Commands::Config { .. }
         | Commands::Install { .. }
         | Commands::Version { .. }
+        | Commands::Chrome { .. }
         | Commands::Update { .. } => false,
     }
 }
@@ -81,6 +84,7 @@ fn consumes_auth_token(command: &Commands) -> bool {
         | Commands::Config { .. }
         | Commands::Install { .. }
         | Commands::Version { .. }
+        | Commands::Chrome { .. }
         | Commands::Update { .. } => false,
     }
 }
@@ -119,6 +123,12 @@ fn command_path(command: &Commands) -> &'static str {
             AgentAction::Mounts { .. } => "agent mounts",
             AgentAction::Unmount { .. } => "agent unmount",
             AgentAction::MountStatus { .. } => "agent mount-status",
+        },
+        Commands::Chrome { action, .. } => match action {
+            ChromeAction::Install { .. } => "chrome install",
+            ChromeAction::Status => "chrome status",
+            ChromeAction::Uninstall => "chrome uninstall",
+            ChromeAction::Pair => "chrome pair",
         },
         Commands::Image { action } => match action {
             ImageAction::List { .. } => "image list",
@@ -356,6 +366,19 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                     .with_context(|| connection::failure_context(&ctx))?
             }
         },
+        Commands::Chrome {
+            action,
+            development,
+            chrome_data_dir,
+        } => {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            chrome::dispatch(action, development, chrome_data_dir.as_deref()).await?;
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = (action, development, chrome_data_dir);
+                anyhow::bail!("Chrome Native Messaging is available on Linux and macOS");
+            }
+        }
         Commands::Image { action } => {
             let ctx = connection::resolve_remote(connection::RemoteInputs {
                 server_url,
@@ -694,6 +717,10 @@ mod tests {
         "agent/uninstall_service.rs",
         "agent/unmount.rs",
         "agents/list.rs",
+        "chrome/install.rs",
+        "chrome/pair.rs",
+        "chrome/status.rs",
+        "chrome/uninstall.rs",
         "config/agent/init.rs",
         "config/agent/set.rs",
         "config/agent/show.rs",

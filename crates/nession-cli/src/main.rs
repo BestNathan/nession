@@ -1,20 +1,25 @@
 //! nession CLI entrypoint: version selection, startup and dispatch only.
 //!
-//! Command and argument definitions live in [`nession_cli::args`]; routing in
-//! [`nession_cli::commands`]; every leaf handler in its own module. Release
-//! selection happens before Clap so `nession +<version> …` / `NESSION_VERSION`
-//! can hand the command to an archived CLI without changing Current (#3173).
+//! Arguments live in [`nession_cli::args`] and handlers in [`nession_cli::commands`].
+//! Release selection happens before Clap so it can delegate to an archived CLI (#3173).
 
 use anyhow::Result;
 use clap::Parser;
 use nession_cli::args::Cli;
-use nession_cli::commands;
-use nession_cli::versions;
+use nession_cli::{commands, versions};
 use std::ffi::OsString;
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(result) = commands::chrome::native_host(&raw_args) {
+        return result;
+    }
+    run(raw_args)
+}
+
+#[tokio::main]
+async fn run(raw_args: Vec<OsString>) -> Result<()> {
     if nession_cli::update::transaction::activate_service_child(&raw_args).await? {
         return Ok(());
     }

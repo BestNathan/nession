@@ -1,0 +1,21 @@
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use nession_chrome_bridge::{endpoint, installation};
+
+pub fn run(directory: &Path, extension: &Path, identity: &installation::Identity) -> Result<()> {
+    let installed = installation::install(
+        directory,
+        &endpoint::socket_path()?,
+        &std::env::current_exe()?,
+        extension,
+        identity,
+    )
+    .context("could not install the selected Chrome native host")?;
+    println!(
+        "Installed {} ({})",
+        installed.extension_id, installed.version
+    );
+    println!("{}", installed.manifest.display());
+    Ok(())
+}

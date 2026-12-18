@@ -54,6 +54,9 @@ url.workspace = true
 
 tempfile = "3.10"
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nession-chrome-bridge = { path = "../nession-chrome-bridge" }
+
 [dev-dependencies]
 httptest = "0.16"
 # The real-CLI PTY integration test (#4872) attaches the binary to a local

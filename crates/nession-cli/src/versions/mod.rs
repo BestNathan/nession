@@ -572,7 +572,10 @@ pub fn should_skip_background_check(args: &[OsString]) -> bool {
     if std::env::var("NESSION_NO_UPDATE_CHECK").is_ok() {
         return true;
     }
-    if is_logs_invocation(args) || is_installer_invocation(args) {
+    if is_logs_invocation(args)
+        || is_installer_invocation(args)
+        || command_name(args).as_deref() == Some("chrome")
+    {
         return true;
     }
     args.iter().any(|arg| {

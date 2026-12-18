@@ -17,7 +17,7 @@ attachment from `ChromeManager::attach_external`, replaces its authorized tab
 inventory through that attachment, and retires it on disconnect. The registry
 maps local grant IDs to opaque tab handles. Replacing or retiring an attachment
 withdraws its inventory. External lifecycle operations cannot stop Chrome or
-remove browser data. [External adapter and user consent](https://github.com/BestNathan/nession/issues/5308)
+remove browser data. [Extension installation, local approval and tab grants](../../extensions/chrome/README.md)
 
 ## Managed browser
 

@@ -1,0 +1,20 @@
+[package]
+name = "nession-chrome-bridge"
+version.workspace = true
+edition.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+nession-chrome = { path = "../nession-chrome" }
+nession-common = { path = "../nession-common" }
+nix = { version = "0.27", features = ["user"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2.6"
+tempfile = "3.10"
+tokio.workspace = true
+uuid.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true
