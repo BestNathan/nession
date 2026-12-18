@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "browser", "agent", "lifecycle", "ownership"]
 status: verified
 created_at: 2026-12-16T12:56:12Z
-updated_at: 2026-12-18T12:27:30Z
-sources: ["https://github.com/BestNathan/nession/issues/5307", "https://github.com/BestNathan/nession/pull/5397", "https://github.com/BestNathan/nession/blob/5da328e853ac8fb36128fd5d2379c5320e454f84/docs/architecture/chrome-runtime.md", "https://github.com/BestNathan/nession/issues/5308", "https://github.com/BestNathan/nession/issues/5453", "https://github.com/BestNathan/nession/pull/5502", "https://github.com/BestNathan/nession/pull/5508", "https://github.com/BestNathan/nession/pull/5497", "https://github.com/BestNathan/nession/blob/13f5691b1bb09f1e76e2e5153e2288da7052456b/gates/checks/chrome-native-linux.sh", "https://github.com/BestNathan/nession/blob/1d59fc79d5fc68cd0538765264ad03f68292e815/docs/architecture/chrome-runtime.md"]
+updated_at: 2026-12-18T17:32:00Z
+sources: ["https://github.com/BestNathan/nession/issues/5307", "https://github.com/BestNathan/nession/pull/5397", "https://github.com/BestNathan/nession/blob/5da328e853ac8fb36128fd5d2379c5320e454f84/docs/architecture/chrome-runtime.md", "https://github.com/BestNathan/nession/issues/5308", "https://github.com/BestNathan/nession/issues/5453", "https://github.com/BestNathan/nession/pull/5502", "https://github.com/BestNathan/nession/pull/5508", "https://github.com/BestNathan/nession/pull/5497", "https://github.com/BestNathan/nession/blob/13f5691b1bb09f1e76e2e5153e2288da7052456b/gates/checks/chrome-native-linux.sh", "https://github.com/BestNathan/nession/blob/1d59fc79d5fc68cd0538765264ad03f68292e815/docs/architecture/chrome-runtime.md", "https://github.com/BestNathan/nession/issues/5310", "https://github.com/BestNathan/nession/pull/5517"]
 ---
 
 # Nession Agent-owned Chrome runtime and attachment generations
@@ -41,3 +41,4 @@ Related knowledge:
 
 - [Nession runtime directories and daemon process state ownership](nession-runtime-directories-and-daemon-process-state-ownership.md) describes the Agent installation’s process-state boundary.
 - [Nession Gate execution architecture integrity](../workflows/nession-gate-execution-architecture-integrity.md) records the canonical Gate routing guard and `chrome-native-linux` protected execution boundary.
+- [Chrome Workspace application and shared remote page control](../web/chrome-workspace-application-and-shared-remote-page-control.md) records the `#5310` Web/App Workspace capability UI, remote capture/input fencing, and human/AI control lease surface built on top of this runtime.

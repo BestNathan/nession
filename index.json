@@ -170,7 +170,7 @@
           "lifecycle",
           "ownership"
         ],
-        "updated_at": "2026-12-18T12:27:30Z"
+        "updated_at": "2026-12-18T17:32:00Z"
       },
       {
         "title": "Nession canonical hostname migration and cert-manager TLS consumption",
@@ -526,6 +526,21 @@
     ],
     "web": [
       {
+        "title": "Chrome Workspace application and shared remote page control",
+        "description": "Contextual Chrome Workspace capability across Web and App: Agent-scoped protocol ownership, remote capture without target iframes, observe-by-default human/AI lease fencing, and strict separation of mock prototype from production acceptance",
+        "path": "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
+        "status": "verified",
+        "categories": [
+          "web",
+          "app",
+          "browser",
+          "workspace",
+          "ownership",
+          "protocol"
+        ],
+        "updated_at": "2026-12-18T17:32:00Z"
+      },
+      {
         "title": "Files capability identity, creation context and safe mutation ownership",
         "description": "Agent-host Files is source-scoped: a FileRef names its provider, creation freezes one destination when the form opens, Terminal references resolve against the Session CWD at activation time, and mutations refuse silent overwrites or stale writes instead of trusting a path alone; the file root is a browse anchor, not an isolation boundary, and explicit-Agent directory discovery inherits that policy",
         "path": "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
@@ -808,6 +823,7 @@
     "app": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md",
       "topics/web/shared-content-region-visual-recipes.md",
@@ -856,7 +872,8 @@
       "topics/engineering/websocket-execution-budgets-and-backpressure.md"
     ],
     "browser": [
-      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md"
+      "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md"
     ],
     "bugs": [
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
@@ -1019,6 +1036,7 @@
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md",
@@ -1067,6 +1085,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
@@ -1217,6 +1236,7 @@
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md",
@@ -1246,7 +1266,8 @@
     ],
     "workspace": [
       "topics/engineering/global-erofs-image-manager.md",
-      "topics/engineering/project-declaration-and-workspace-location-ownership.md"
+      "topics/engineering/project-declaration-and-workspace-location-ownership.md",
+      "topics/web/chrome-workspace-application-and-shared-remote-page-control.md"
     ]
   }
 }

@@ -1758,3 +1758,18 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the #5449 / PR #5518 two-tier Store Governance Audit trust boundary (read-only GITHUB_TOKEN routine audit + on-demand Owner privileged bypass_actors audit with invalidation conditions) and live verification receipts
 - Source: https://github.com/BestNathan/nession/issues/5449
+
+
+## 2026-12-18T17:32:00Z | create | Chrome Workspace application and shared remote page control
+- Path: topics/web/chrome-workspace-application-and-shared-remote-page-control.md
+- Topic: web
+- Categories: web, app, browser, workspace, ownership, protocol
+- Reason: Record the delivered #5310 Chrome Workspace capability (PR #5517, merged main 7e0b24478b): provider/view binding ownership, exact instance/tab/frame addressing, remote capture without iframes, observe-by-default human/AI lease fencing, App single-header push stack, and prototype fidelity separation
+- Source: https://github.com/BestNathan/nession/issues/5310
+
+## 2026-12-18T17:32:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Cross-link the delivered #5310 Chrome Workspace application article (PR #5517) built on top of the Agent-owned Chrome runtime and attachment generations
+- Source: https://github.com/BestNathan/nession/issues/5310
