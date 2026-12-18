@@ -13,6 +13,7 @@ GATE_REPAIR='add tests for uncovered Web behavior and rerun the coverage gate'
 GATE_OWNER='scripts/filtered-web-test.sh + web/vite.config.ts'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
+  'gates/suites/quality-web-ci.gates'
   'scripts/repository-health-gate.sh'
   'scripts/collect-repo-health.mjs'
   'web/src/**'

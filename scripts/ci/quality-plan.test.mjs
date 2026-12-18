@@ -119,6 +119,19 @@ test('Web quality requires canonical coverage only when its inputs apply', t => 
   write(suite, fs.readFileSync(path.join(source, suite), 'utf8').replace(/^web-coverage\n/m, ''));
   commit();
   assert.throws(() => plan(base), /removed-suite-obligation/);
+
+  // The live suite is a coverage Gate input. An exact policy exercise on
+  // a suite-only change must independently qualify this required Gate.
+  git(source, 'checkout', '--detach', base);
+  write(suite, fs.readFileSync(path.join(source, suite), 'utf8') + '# Coverage route exercise\n');
+  const suiteHead = commit();
+  const baseline = plan(base);
+  const reference = atomicQualityPlan({ policyRoot: source, sourceRoot: source,
+    policySha: suiteHead, base, head: suiteHead, repo: 'fixture/nession',
+    event: 'pull_request', runId: '3', attempt: '1' });
+  assert.ok(reference.selectedIds.includes('web-coverage'));
+  const outputs = Object.fromEntries(Object.entries(qualityJobOutputs(reference)).map(([key, value]) => [key, String(value)]));
+  verifyPlannerExercise(reference, reference, outputs, baseline);
 });
 
 test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
