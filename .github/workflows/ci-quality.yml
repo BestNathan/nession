@@ -467,6 +467,7 @@ jobs:
           else
             [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ]]
             [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+            unset GH_TOKEN
             ./gates/run "$GATE_ID"
           fi
       - name: Preserve repository health measurement

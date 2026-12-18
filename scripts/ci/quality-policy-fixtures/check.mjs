@@ -185,6 +185,8 @@ function inspect(source,{quiet=false}={}) {
   const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
   assert.equal(gateExecute?.env?.GH_TOKEN,"${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     'ordinary non-native candidate Gate must not receive the admission token');
+  assert.ok(gateExecute?.run?.includes('unset GH_TOKEN\n  ./gates/run "$GATE_ID"'),
+    'ordinary non-native Gate must restore the credential-free environment');
   assert.equal(gateExecute?.env?.QUALITY_NATIVE_RECEIPT_FILE,"${{ format('{0}/chrome-native-receipt.log', runner.temp) }}",
     'native receipt must be confined to private runner storage');
   assert.equal((gateExecute?.run?.match(/cat "\$QUALITY_NATIVE_RECEIPT_FILE"/g)??[]).length,1,
@@ -273,6 +275,8 @@ const mutations=[
   ['unexpected ordinary token exposure', text=>text.replace(
     "GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
     "GH_TOKEN: ${{ github.token }}"),/ordinary non-native candidate Gate must not receive the admission token/],
+  ['empty credential variable reaches ordinary candidate', text=>text.replace('unset GH_TOKEN','true'),
+    /ordinary non-native Gate must restore the credential-free environment/],
   ['lost explicit native receipt', text=>text.replace('cat "$QUALITY_NATIVE_RECEIPT_FILE"','echo missing'),
     /native Gate must emit its trusted receipt after the canonical runner/],
   ['missing protected native template comparison', text=>text.replace(
