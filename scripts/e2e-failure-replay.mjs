@@ -93,6 +93,11 @@ export function resultReplay({plan,report,assertions,runId,attempt,observedMainS
     selected_ids:plan.selected.map(r=>r.id),rows,
     publication_authorized:false,closure_authorized:false};
 }
+function replayReportFailed(result) {
+  const staleMain=result.observed_main_sha!==result.target_sha;
+  return Boolean(result.report_error || result.rows.some(r=>r.selected&&r.current_relevance==='unverified'&&
+    !(staleMain&&!result.cancelled&&r.selected_result?.result==='Pass')));
+}
 function readJson(f){try{return JSON.parse(fs.readFileSync(f,'utf8'));}catch{return null;}}
 function git(root){return execFileSync('git',['-C',root,'rev-parse','HEAD'],{encoding:'utf8'}).trim();}
 function selfTest(){
@@ -120,6 +125,16 @@ function selfTest(){
   assert.equal(result.rows[0].current_relevance,'not-comparable');
   assert.equal(result.rows[0].closure_authorized,false);
   assert.equal(result.publication_authorized,false);
+  const stalePass=resultReplay({...context,report:passed,assertions:{...assertions,tests:[{...assertions.tests[0],status:'passed'}]},observedMainSha:old});
+  assert.equal(stalePass.rows[0].current_relevance,'unverified');
+  assert.equal(stalePass.rows[0].reason,'main advanced during replay');
+  assert.equal(stalePass.closure_authorized,false);
+  assert.equal(stalePass.publication_authorized,false);
+  assert.equal(replayReportFailed(stalePass),false);
+  assert.equal(replayReportFailed(resultReplay({...context,observedMainSha:old})),true);
+  assert.equal(replayReportFailed(resultReplay({...context,observedMainSha:old,assertions:null})),true);
+  assert.equal(replayReportFailed(resultReplay({...context,cancelled:true})),true);
+  assert.equal(replayReportFailed(resultReplay({...context,report:passed,assertions:{...assertions,tests:[{...assertions.tests[0],status:'passed',assertions:0}]},observedMainSha:old})),true);
   console.log('E2E selected replay: current exact fingerprint, missing evidence, non-comparable historical Pass, target advancement and cancellation fixtures passed');
 }
 function main(){
@@ -142,7 +157,7 @@ function main(){
       runId:Number(process.env.GITHUB_RUN_ID),attempt:Number(process.env.GITHUB_RUN_ATTEMPT),observedMainSha:current});
     fs.writeFileSync(out,JSON.stringify(result,null,2)+'\n',{flag:'wx'});
     console.log('E2E_FAILURE_SELECTED_REPLAY_V1 '+JSON.stringify(result));
-    if(result.report_error||result.rows.some(r=>r.selected&&r.current_relevance==='unverified'))process.exitCode=1;
+    if(replayReportFailed(result))process.exitCode=1;
   }else fail('usage: self-test | plan STORE OUT | report PLAN REPORT ASSERTIONS CURRENT_SHA OUT');
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
