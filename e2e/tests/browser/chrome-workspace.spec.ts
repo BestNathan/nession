@@ -51,14 +51,14 @@ test.describe('Chrome Workspace — Web 1180 (#5310 SC-01..SC-04)', () => {
     await expect(page.getByTestId('chrome-viewport-stage')).toHaveAttribute('data-input-allowed', 'true');
   });
 
-  test('enforces external disconnect-only safety and clears frame on revocation (SC-02, SC-04)', async ({
-    page,
-  }) => {
+  test('enforces external disconnect-only safety (SC-02)', async ({ page }) => {
     await openWebChrome(page, 'external');
     await expect(page.getByTestId('chrome-instance-disconnect-btn')).toBeVisible();
     await expect(page.getByTestId('chrome-instance-stop-btn')).toHaveCount(0);
     await expect(page.getByTestId('chrome-instance-delete-btn')).toHaveCount(0);
+  });
 
+  test('clears frame on revocation (SC-04)', async ({ page }) => {
     await openWebChrome(page, 'revoked');
     await expect(page.getByTestId('chrome-revoked-state')).toBeVisible();
     await expect(page.getByTestId('chrome-remote-frame-img')).toHaveCount(0);
