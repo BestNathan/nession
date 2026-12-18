@@ -130,6 +130,30 @@ function commandParts(words) {
   return tokens.slice(index);
 }
 
+function knownCommand(command) {
+  const name = path.posix.basename(command);
+  return tool.has(name) || ['cargo','npm','npx'].includes(name) ? name : command;
+}
+
+function packageManagerArgs(args) {
+  let index = 0;
+  for (; args[index]?.startsWith('-'); index++) {
+    const option = args[index];
+    if (option === '--') { index++; break; }
+    if (['--prefix','--workspace','-w','--cache','--loglevel','--registry'].includes(option)) {
+      if (!args[index+1]) return null;
+      index++;
+      continue;
+    }
+    if (/^--(?:prefix|workspace|cache|loglevel|registry)=.+$/.test(option)) continue;
+    if (['--yes','-y','--silent','-s','--quiet','-q','--no-install','--ignore-scripts',
+      '--workspaces','--include-workspace-root','--if-present','--global','-g'].includes(option)) continue;
+    // Unknown global options can change the command or its argument boundary.
+    return null;
+  }
+  return args.slice(index);
+}
+
 function shellRunner(command, args) {
   if (!['bash','sh'].includes(path.posix.basename(command))) return null;
   let index = 0;
@@ -191,8 +215,9 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
     for (const {line, words, job, step, recipe} of commands) {
       if (++routes > maxRoutes) throw Error('Gate architecture route budget exceeded');
       const parts = commandParts(words);
-      const [command, ...args] = parts.length ? shellRunner(parts[0],parts.slice(1)) ?? parts : [];
-      if (!command || command.startsWith('[[')) continue;
+      const [executable, ...args] = parts.length ? shellRunner(parts[0],parts.slice(1)) ?? parts : [];
+      if (!executable || executable.startsWith('[[')) continue;
+      const command = knownCommand(executable);
       const origin = `${file}:${line}`;
       const report = reason => problems.add([...chain, [origin, job, step].filter(Boolean).join(' / ')].join(' -> ') +
         ': ' + reason + '. Repair: route the reusable check through a registered Gate.');
@@ -231,10 +256,13 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
       const invocation = [command, ...args].join(' ');
       const analytics = file === quality && job === analyticsProducer.job &&
         step === analyticsProducer.step && invocation === analyticsProducer.command;
+      const packageArgs = ['npm','npx'].includes(command) ? packageManagerArgs(args) : [];
+      if (blocking && packageArgs === null) report('unresolved package manager execution options');
       const reusableTest = command === 'node' && args.includes('--test') ||
         command === 'cargo' && ['test','clippy','fmt'].includes(args[0]) &&
         !args.includes('--version') && !args.includes('--no-run') || ['npm','npx'].includes(command) &&
-        (args[0] === 'test' || args[0] === 'run' && ['test','lint','typecheck'].includes(args[1]));
+        (packageArgs?.[0] === 'test' ||
+          packageArgs?.[0] === 'run' && ['test','lint','typecheck'].includes(packageArgs[1]));
       if (command === 'eval' && (blocking || args.some(arg => gateRunners.has(normalized(arg))))) report('unresolved forwarding or shell execution route ' + invocation);
       if (blocking && (declaredChecks.has(invocation) || reusableTest) && !analytics) {
         report('standalone reusable check ' + invocation);

@@ -195,3 +195,16 @@ test('inline programs in new blocking entrypoints require a typed execution cont
   assert.match(findings, /inline shell interpreter requires a static repository wrapper/);
   assert.match(findings, /unclassified inline interpreter execution/);
 });
+
+
+test('absolute tool paths and package-manager global options cannot hide reusable checks', () => {
+  const findings = auditRoutes({
+    [quality]: '        run: |\n          /usr/bin/node --test scripts/new-check.test.mjs\n          bash scripts/absolute.sh\n          npm --prefix web run lint\n          /usr/bin/npm --prefix=web run typecheck\n          /bin/bash gates/checks/browser-test.sh',
+    'scripts/absolute.sh': '/usr/bin/node --test scripts/wrapped-check.test.mjs',
+  }).join('\n');
+  for (const phrase of ['new-check.test.mjs','wrapped-check.test.mjs','npm --prefix web run lint',
+    'npm --prefix=web run typecheck','direct Gate adapter invocation']) assert.ok(findings.includes(phrase), phrase);
+  assert.deepEqual(auditRoutes({
+    [quality]: '        run: /usr/bin/npm --prefix web ci --ignore-scripts',
+  }), []);
+});
