@@ -12,12 +12,14 @@ import {
 import { mapDomainState } from '@/product/session/model/domainState';
 import type { CapabilityId } from '@/product/capability';
 import { agyApi } from '@/capabilities/agy';
+import { chromeApi } from '@/capabilities/chrome';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { imagesApi } from '@/capabilities/images';
 import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
+import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
 import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
@@ -119,11 +121,12 @@ export function FixtureWorkspace() {
   }, [gitSessionScenario]);
   const sessions = agentProcessScenario ? FIXTURE_AGENT_PROCESS_SESSIONS : FIXTURE_SESSIONS;
   const agyOffline = capability === 'agy' && fixtureAgyScenario(search) === 'offline';
-  const agents = agentProcessScenario
+  const baseAgents = agentProcessScenario
     ? fixtureAgentProcessesAgents(agentProcessScenario)
     : agyOffline
       ? FIXTURE_AGENTS.map((a) => (a.agent_id === 'devbox-01' ? { ...a, status: 'offline' as const } : a))
       : FIXTURE_AGENTS;
+  const agents = withFixtureChromeAgents(baseAgents, search);
   // The controlled metadata routes (#2970, #3319) move between two Sessions on
   // the same Agent through the same in-place selection store; the capability
   // view observes a changed Session without remounting.
@@ -272,6 +275,10 @@ function installAgySurface(search: string): () => void {
   return agyApi.install(fixtureAgySurface(search));
 }
 
+function installChromeSurface(search: string): () => void {
+  return chromeApi.install(fixtureChromeSurface(search));
+}
+
 function installImagesSurface(search: string): () => void {
   return imagesApi.install(fixtureImagesSurface(search));
 }
@@ -349,6 +356,11 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
     installImagesSurface,
   );
   const agyReady = useFixtureSurface(capability === 'agy', search, installAgySurface);
+  const chromeReady = useFixtureSurface(
+    capability === 'chrome' || fixtureChromeScenario(search) !== null,
+    search,
+    installChromeSurface,
+  );
   const workspacesReady = useFixtureSurface(
     capability === 'sandbox',
     search,
@@ -356,6 +368,7 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
   );
   return [
     agyReady,
+    chromeReady,
     gitReady,
     githubReady,
     conversationReady,

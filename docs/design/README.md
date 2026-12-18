@@ -62,6 +62,7 @@ The key downstream interpretation of the Principles is:
 | [project.md](project.md) | Canonical | Project declaration semantics and Project/Workspace/Location/Session/Image ownership map |
 | [information-architecture.md](information-architecture.md) | Canonical | Session-first IA, progressive disclosure, contextual capability presence, Workspace depth |
 | [workspace.md](workspace.md) | Canonical | Logical Workspace semantics, locations, capability contribution and visibility rules |
+| [chrome-workspace.md](chrome-workspace.md) | Canonical | Chrome Workspace capability ownership, Web/App layout, remote capture, lease fencing, and prototype fidelity boundary (#5310) |
 | [capability-emergence.md](capability-emergence.md) | Canonical | Progressive capability disclosure across Terminal and Workspace; Peek / Workspace depth and context-preserving deepening |
 | [interaction/web.md](interaction/web.md) | Canonical | Web realization of the product model |
 | [interaction/app.md](interaction/app.md) | Canonical | App spatial model, gestures, capsule, contextual capability surfaces |

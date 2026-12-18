@@ -281,6 +281,30 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
     ],
   },
   {
+    capability: 'chrome',
+    routes: [
+      {
+        route: 'instances',
+        mode: 'bounded',
+        scrollers: ['chrome-app-instances'],
+        scenario: 'chrome-workspace/instances',
+      },
+      {
+        route: 'tabs',
+        mode: 'bounded',
+        scrollers: ['chrome-app-tabs'],
+        scenario: 'chrome-workspace/tabs',
+      },
+      {
+        route: 'page',
+        mode: 'bounded',
+        scrollers: ['chrome-viewport-stage', 'chrome-semantic-inspector'],
+        fixed: ['chrome-input-bar'],
+        scenario: 'chrome-workspace/page',
+      },
+    ],
+  },
+  {
     capability: 'project',
     routes: [
       { route: 'detail', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/project' },

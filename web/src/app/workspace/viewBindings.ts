@@ -1,5 +1,6 @@
 import { FileCog, FileText, FolderKanban, Settings2, Shield, UserRound, type LucideIcon } from 'lucide-react';
 import { agyView } from '@/capabilities/agy';
+import { chromeView } from '@/capabilities/chrome';
 import { claudeCodeView } from '@/capabilities/claude-code';
 import { gitView } from '@/capabilities/git';
 import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
@@ -57,6 +58,7 @@ export const WORKSPACE_VIEW_BINDINGS: readonly WorkspaceViewBinding[] = [
   agyView,
   claudeCodeView,
   gitView,
+  chromeView,
   {
     id: PROJECT_CAPABILITY_ID,
     icon: FolderKanban,

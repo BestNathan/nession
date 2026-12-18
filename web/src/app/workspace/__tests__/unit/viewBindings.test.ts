@@ -50,7 +50,7 @@ describe('workspace view bindings', () => {
       .filter((view) => view.appScroll === 'bounded')
       .map((view) => view.id)
       .sort();
-    expect(bounded).toEqual(['claude-code', 'env', 'files', 'git']);
+    expect(bounded).toEqual(['chrome', 'claude-code', 'env', 'files', 'git']);
   });
 
   it('binds only capabilities the workspace actually provides', () => {

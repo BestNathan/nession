@@ -21,12 +21,14 @@ import { FIXTURE_CLIENT_SESSION_ID } from '@/app/fixture/fixtureData';
 import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
 import { agyApi } from '@/capabilities/agy';
+import { chromeApi } from '@/capabilities/chrome';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi } from '@/capabilities/sandbox';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { fixtureAgySurface } from './fixtureAgy';
+import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
 import { fixtureAgents } from './fixtureAgents';
 import { fixtureCommandsSurface } from './fixtureCommands';
 import { useFixtureAgentDirectory } from './fixtureAgentDirectory';
@@ -362,6 +364,12 @@ function fixtureAppSelection({
  */
 function useFixtureAppSurfaces(search: string): void {
   useEffect(() => sandboxApi.install(fixtureSandboxSurface(search)), [search]);
+  useEffect(() => {
+    if (fixtureChromeScenario(search) === null) {
+      return undefined;
+    }
+    return chromeApi.install(fixtureChromeSurface(search));
+  }, [search]);
   useEffect(() => installWorkspaceSurface(), []);
 }
 
@@ -445,7 +453,7 @@ export function FixtureApp() {
   // what the runtime answered and the surface decides what to draw.
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
   const sessions = useFixtureSessions(search);
-  const agents = useMemo(() => fixtureAgents(search), [search]);
+  const agents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
   // The shipped details/edit owner (#2875), against the deterministic stub.
   const sessionDetails = useFixtureSessionDetails(agents, staleAgents);
   const connectionStatus = fixtureConnection(search);
