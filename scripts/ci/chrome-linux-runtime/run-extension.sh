@@ -132,11 +132,11 @@ printf '%s  %s\n' "$browser_sha" "$browser" | sha256sum --check --status
 sudo -n apparmor_parser --add "$profile"
 profile_loaded=true
 
-sudo -n useradd --home-dir "$work/home" --create-home --shell /usr/sbin/nologin "$account"
+sudo -n useradd --home-dir "$root/home" --create-home --shell /usr/sbin/nologin "$account"
 account_created=true
 uid="$(id -u "$account")"
 gid="$(id -g "$account")"
-sudo -n chmod 700 "$work/home"
+sudo -n chmod 700 "$root/home"
 [[ "$uid" -gt 0 ]] || die 'fixture account is root'
 if sudo -n -u "$account" sudo -n -l >/dev/null 2>&1; then die 'fixture account has sudo access'; fi
 if sudo -n -u "$account" test -w /var/run/docker.sock; then die 'fixture account can access Docker control'; fi
@@ -172,16 +172,16 @@ sudo -n install -m 644 "$uid_client" "$root/uid-client.py"
 mkdir "$work/source"
 git archive --format=tar "$candidate" | tar -xf - -C "$work/source"
 sudo -n chown -R "$uid:$gid" "$work/source"
-sudo -n -u "$account" mkdir -m 700 "$work/home/tmp"
+sudo -n -u "$account" mkdir -m 700 "$root/home/tmp"
 
 run_fixture() (
     cd "$work/source"
     timeout --kill-after=10s "$1" sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gid" \
         --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i \
-        PATH="$root/node/bin:$root/rust/bin:/usr/bin:/bin" HOME="$work/home" LANG=C.UTF-8 \
-        CARGO_HOME="$work/home/cargo" CARGO_TARGET_DIR="$work/home/target" TMPDIR="$work/home/tmp" \
+        PATH="$root/node/bin:$root/rust/bin:/usr/bin:/bin" HOME="$root/home" LANG=C.UTF-8 \
+        CARGO_HOME="$root/home/cargo" CARGO_TARGET_DIR="$root/home/target" TMPDIR="$root/home/tmp" \
         NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" NESSION_CHROME_FIXTURE_KIND="$fixture" \
-        NESSION_CHROME_FIXTURE_LOG="$work/home/native-fixture.log" \
+        NESSION_CHROME_FIXTURE_LOG="$root/home/native-fixture.log" \
         NESSION_CHROME_TEST_CLI="$root/bin/nession" NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
         "${@:2}"
 )
@@ -196,9 +196,9 @@ run_ordinary_fixture() {
         sleep 0.5
     done
     if pgrep -u "$uid" >/dev/null; then return 1; fi
-    run_fixture 20s /usr/bin/test -f "$work/home/native-fixture.log" || return 1
-    run_fixture 20s /usr/bin/test ! -L "$work/home/native-fixture.log" || return 1
-    (ulimit -f 16384; run_fixture 20s /bin/cat "$work/home/native-fixture.log") > "$work/test.log"
+    run_fixture 20s /usr/bin/test -f "$root/home/native-fixture.log" || return 1
+    run_fixture 20s /usr/bin/test ! -L "$root/home/native-fixture.log" || return 1
+    (ulimit -f 16384; run_fixture 20s /bin/cat "$root/home/native-fixture.log") > "$work/test.log"
 }
 
 wait_observer_ready() {
@@ -219,7 +219,7 @@ if [[ "$fixture" == managed ]]; then
     fi
     if pgrep -u "$uid" >/dev/null; then die 'candidate build left a live process'; fi
     sudo -n /usr/bin/python3 -B "$root/observe.py" --mode managed --uid "$uid" --browser "$browser" \
-        --fixture-root "$work/home/tmp" --seconds 120 --ready "$work/observer-ready" --output "$work/observations.json" &
+        --fixture-root "$root/home/tmp" --seconds 120 --ready "$work/observer-ready" --output "$work/observations.json" &
     observer_pid="$!"
     wait_observer_ready || die 'trusted observer was not ready before managed fixture'
     if ! run_ordinary_fixture; then
@@ -261,14 +261,14 @@ sudo -n install -d -m 755 "$root/bin"
 for binary in nession nession-agent; do
     # Copy bytes as the fixture UID; the privileged installer never follows a
     # candidate-controlled path or symlink.
-    if ! (ulimit -f 1048576; run_fixture 30s /usr/bin/cat "$work/home/target/debug/$binary") > "$work/$binary"; then
+    if ! (ulimit -f 1048576; run_fixture 30s /usr/bin/cat "$root/home/target/debug/$binary") > "$work/$binary"; then
         die 'could not materialize bounded fixture binary'
     fi
     sudo -n install -m 755 "$work/$binary" "$root/bin/$binary"
 done
 
 sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser" \
-    --agent "$root/bin/nession-agent" --host "$root/bin/nession" --fixture-root "$work/home/tmp" \
+    --agent "$root/bin/nession-agent" --host "$root/bin/nession" --fixture-root "$root/home/tmp" \
     --seconds 120 --ready "$work/observer-ready" --output "$work/observations.json" &
 observer_pid="$!"
 wait_observer_ready || die 'trusted observer was not ready before extension fixture'
