@@ -152,6 +152,76 @@ function inspect(source,{quiet=false}={}) {
         'obsolete applicability consumer '+flag);
     }
   }
+  // The explicit native acceptance dispatch runs inside the same matrix and
+  // must skip ordinary Rust/Web compatibility jobs; only PR events can
+  // supply PR Quality evidence. Preserve their stable workflow identity.
+  const nativeMetadataJobs = ['scope','gate','atomic-receipts'];
+  assert.deepEqual(yaml.permissions,{contents:'read'},'Quality default permissions must remain read-only');
+  for (const [name,job] of Object.entries(jobs)) {
+    if (nativeMetadataJobs.includes(name)) {
+      assert.deepEqual(job.permissions,{contents:'read',actions:'read','pull-requests':'read'},
+        'native metadata permission must remain read-only and job-scoped');
+    } else assert.ok(!job.permissions?.['pull-requests'],'native metadata permission outside authenticated jobs');
+  }
+  assert.equal(jobs.gate['timeout-minutes'],60,'native Quality matrix must retain the established integer timeout ceiling');
+  assert.equal(yaml['run-name'],"${{ github.event_name == 'workflow_dispatch' && format('Chrome Linux extension {0}', inputs.candidate_sha) || 'CI / Quality Gate' }}",
+    'ordinary Quality workflow identity must remain stable');
+  assert.deepEqual(Object.keys(yaml.on.workflow_dispatch.inputs).sort(),['candidate_sha','policy_sha']);
+  assert.ok(yaml.concurrency.group.includes("github.event_name == 'workflow_dispatch'") &&
+    yaml.concurrency.group.includes('inputs.candidate_sha'),'missing dedicated explicit dispatch concurrency');
+  assert.ok(!evaluate(yaml.concurrency['cancel-in-progress'],{github:{event_name:'workflow_dispatch'}}),
+    'explicit Chrome runs must not cancel each other');
+  const admission=jobs.scope.steps.find(item=>item.name==='Authenticate exact Chrome extension admission');
+  assert.equal(admission?.if,"github.event_name == 'workflow_dispatch'");
+  assert.equal(admission?.['working-directory'],'trusted');
+  assert.equal(admission?.run,'node scripts/ci/chrome-linux-runtime/admission.mjs');
+  const checkouts=jobs.gate.steps.filter(step=>step.uses?.startsWith('actions/checkout@'));
+  const nativeCheckout=checkouts.find(step=>step.if==="matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')");
+  const ordinaryCheckout=checkouts.find(step=>step.if==="matrix.kind == 'gate' && !contains(matrix.requires, 'native-chrome-linux')");
+  assert.deepEqual(nativeCheckout?.with,{path:'trusted',ref:'${{ needs.scope.outputs.policy }}','fetch-depth':0,'persist-credentials':false},
+    'native Chrome Gate must checkout protected policy separately');
+  assert.deepEqual(ordinaryCheckout?.with,{ref:'${{ needs.scope.outputs.head }}','fetch-depth':0,'persist-credentials':false},
+    'ordinary Gate must checkout exact source without retaining credentials');
+  const gateExecute=jobs.gate.steps.find(step=>step.name==='Execute Gate ${{ matrix.id }}');
+  assert.equal(gateExecute?.env?.GH_TOKEN,"${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
+    'ordinary non-native candidate Gate must not receive the admission token');
+  assert.ok(gateExecute?.run?.includes('unset GH_TOKEN\n  ./gates/run "$GATE_ID"'),
+    'ordinary non-native Gate must restore the credential-free environment');
+  assert.equal(gateExecute?.env?.QUALITY_NATIVE_RECEIPT_FILE,"${{ format('{0}/chrome-native-receipt.log', runner.temp) }}",
+    'native receipt must be confined to private runner storage');
+  assert.equal((gateExecute?.run?.match(/cat "\$QUALITY_NATIVE_RECEIPT_FILE"/g)??[]).length,1,
+    'native Gate must emit its trusted receipt after the canonical runner');
+  const templateComparison='cmp scripts/ci/chrome-linux-runtime/native-gate-template.sh "$RUNNER_TEMP/native-gate-candidate.sh"';
+  const templateInstall='install -m 755 scripts/ci/chrome-linux-runtime/native-gate-template.sh gates/checks/chrome-native-linux.sh';
+  const registeredComparison='cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"';
+  const nativeRun=gateExecute?.run?.indexOf('./gates/run "$GATE_ID"');
+  const nativeReceipt=gateExecute?.run?.indexOf('cat "$QUALITY_NATIVE_RECEIPT_FILE"');
+  assert.ok(gateExecute?.run?.includes(registeredComparison) &&
+    gateExecute.run.indexOf(templateComparison) >= 0 &&
+    gateExecute.run.indexOf(templateComparison) < gateExecute.run.indexOf(templateInstall) &&
+    gateExecute.run.indexOf(templateInstall) < nativeRun && nativeRun < nativeReceipt,
+    'native Gate registration must verify and execute the protected template through gates/run');
+  assert.ok(gateExecute?.run?.includes('test -x gates/checks/chrome-native-linux.sh') &&
+    gateExecute.run.includes('cd trusted\n  [[ "$(git rev-parse HEAD)" == "$EXACT_POLICY" ]]') &&
+    gateExecute.run.includes('[[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
+    'native Gate must bind protected policy, selector and capability');
+  const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
+    step.with?.name==='quality-impact-${{ github.run_id }}-${{ github.run_attempt }}');
+  assert.equal(ordinaryPlan?.if,"github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')",
+    'ordinary native Gate must consume exact-attempt Quality plan');
+  const explicitReceipt=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate explicit Chrome acceptance Gate');
+  assert.equal(explicitReceipt?.if,"github.event_name == 'workflow_dispatch'");
+  assert.equal(explicitReceipt?.run,'node scripts/ci/chrome-linux-runtime/verify-attempt.mjs',
+    'explicit Chrome acceptance must authenticate the native Gate receipt');
+  for (const result of ['success','failure']) {
+    const ctx=contextFor(outputsFor(['rust-format'],true),result);
+    ctx.github.event_name='workflow_dispatch';
+    for (const name of Object.keys(compatibilitySteps).concat('web-check')) {
+      assert.equal(evaluate(jobs[name].if,ctx),false,
+        'explicit Chrome dispatch must skip ordinary '+name);
+    }
+  }
+
   const gateSteps=jobs.gate.steps.map(step=>step.name);
   for (const name of artifactTransport) assert.ok(gateSteps.includes(name),'missing artifact transport '+name);
 
@@ -195,6 +265,35 @@ inspect(source);
 // Deterministic negative self-test: each reintroduction must be rejected by
 // the assertions above, so a green preflight cannot mean nothing was checked.
 const mutations=[
+  ['native PR write permission', text=>text.replace('pull-requests: read','pull-requests: write'),
+    /native metadata permission must remain read-only and job-scoped/],
+  ['dynamic native job timeout', text=>text.replace('timeout-minutes: 60',"timeout-minutes: ${{ contains(matrix.requires, 'native-chrome-linux') && 60 || 45 }}"),
+    /native Quality matrix must retain the established integer timeout ceiling/],
+  ['dynamic ordinary Quality run name', text=>text.replace(
+    "|| 'CI / Quality Gate' }}",' || github.event.pull_request.title }}'),
+    /ordinary Quality workflow identity must remain stable/],
+  ['unexpected ordinary token exposure', text=>text.replace(
+    "GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}",
+    "GH_TOKEN: ${{ github.token }}"),/ordinary non-native candidate Gate must not receive the admission token/],
+  ['empty credential variable reaches ordinary candidate', text=>text.replace('unset GH_TOKEN','true'),
+    /ordinary non-native Gate must restore the credential-free environment/],
+  ['lost explicit native receipt', text=>text.replace('cat "$QUALITY_NATIVE_RECEIPT_FILE"','echo missing'),
+    /native Gate must emit its trusted receipt after the canonical runner/],
+  ['missing protected native template comparison', text=>text.replace(
+    'cmp scripts/ci/chrome-linux-runtime/native-gate-template.sh "$RUNNER_TEMP/native-gate-candidate.sh"', 'echo unchecked'),
+    /native Gate registration must verify and execute the protected template through gates\/run/],
+  ['missing protected registered Gate comparison', text=>text.replace(
+    'cmp gates/checks/chrome-native-linux.sh "$RUNNER_TEMP/native-gate-candidate.sh"','echo unchecked'),
+    /native Gate registration must verify and execute the protected template through gates\/run/],
+  ['native checkout candidate-controlled', text=>text.replace(
+    "if: matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')\n        with:\n          path: trusted\n          ref: ${{ needs.scope.outputs.policy }}", "if: matrix.kind == 'gate' && contains(matrix.requires, 'native-chrome-linux')\n        with:\n          path: trusted\n          ref: ${{ needs.scope.outputs.head }}"),
+    /native Chrome Gate must checkout protected policy separately/],
+  ['explicit Chrome receipt bypass', text=>text.replace(
+    'run: node scripts/ci/chrome-linux-runtime/verify-attempt.mjs','run: echo bypassed'),
+    /explicit Chrome acceptance must authenticate the native Gate receipt/],
+  ['ordinary Web status for explicit Chrome dispatch', text=>text.replace(
+    "if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}",
+    'if: ${{ !cancelled() }}'),/explicit Chrome dispatch must skip ordinary web-check/],
   ['standalone native executor', text=>text.replace('\n  gate:\n',
     '\n  native-macos-check:\n    runs-on: macos-14\n    steps:\n      - run: echo retired\n  gate:\n'),
   /retired standalone native executor/],

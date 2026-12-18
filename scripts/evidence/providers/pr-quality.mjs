@@ -5,6 +5,7 @@
 
 import {readQualifiedQualityAttemptJobs} from '../quality-attempt.mjs';
 import {IncompleteAttemptJobs} from '../reader.mjs';
+import {readOrdinaryChromeExtensionEvidence} from './chrome-native-extension.mjs';
 import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import {
   attestPrRequiredQuality,
@@ -252,6 +253,15 @@ export function createPrQualityProvider() {
               steps: steps.steps,
             },
           }));
+        }
+      }
+
+      if (jobsArray && !jobsError) {
+        try {
+          const native = await readOrdinaryChromeExtensionEvidence(reader,query,run,jobsArray);
+          if (native) evidence.push(native);
+        } catch (error) {
+          jobsError = error instanceof Error ? error.message : String(error);
         }
       }
 
