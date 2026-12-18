@@ -96,3 +96,4 @@ agent-plugin-package
 agent-plugin-install-smoke
 repository-analytics-grammar
 repository-analytics-verification
+chrome-native-observer-selftest

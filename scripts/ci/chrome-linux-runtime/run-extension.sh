@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# Trusted-main backend for the separately reviewed exact-source extension Gate.
+# The caller must authenticate the current protected policy, candidate PR and
+# execution route before invoking this script. Never invoke from candidate code.
+set -euo pipefail
+
+die() { printf '%s\n' "$1" >&2; exit 1; }
+[[ "$#" == 2 && "$1" =~ ^[a-f0-9]{40}$ && "$2" =~ ^[a-f0-9]{40}$ ]] || die 'expected policy and candidate SHAs'
+policy="$1"
+candidate="$2"
+[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${RUNNER_ARCH:-}" == X64 &&
+   "${GITHUB_REPOSITORY:-}" == BestNathan/nession && "${GITHUB_REF:-}" == refs/heads/main &&
+   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch &&
+   "${GITHUB_ACTOR:-}" == BestNathan && "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan ]] ||
+    die 'expected an owner-dispatched trusted-main hosted runner'
+[[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]] || die 'expected non-root Ubuntu x86_64 provisioner'
+[[ "$policy" == "${GITHUB_SHA:-}" && "$(git rev-parse HEAD)" == "$policy" ]] || die 'wrong checked-out policy'
+contract=scripts/ci/chrome-linux-runtime/contract.json
+[[ "$candidate" == "$(jq -er .candidate_sha "$contract")" ]] || die 'candidate outside explicit extension proof scope'
+pull="$(jq -er .candidate_pr "$contract")"
+[[ "$pull" =~ ^[1-9][0-9]*$ ]] || die 'invalid reviewed product PR'
+CANDIDATE_SHA="$candidate" node scripts/ci/chrome-linux-runtime/admission.mjs
+unset GH_TOKEN GITHUB_TOKEN
+
+# Read the already reviewed pin from its existing owner. The exact legacy
+# path and hashes remain unchanged during the replacement's review.
+legacy=scripts/ci/chrome-linux-canary/run.sh
+version="$(sed -nE 's/^version=([0-9.]+)$/\1/p' "$legacy")"
+archive_sha="$(sed -nE 's/^archive_sha=([a-f0-9]{64})$/\1/p' "$legacy")"
+browser_sha="$(sed -nE 's/^browser_sha=([a-f0-9]{64})$/\1/p' "$legacy")"
+[[ "$version" == "$(jq -er .browser_version "$contract")" &&
+   "$archive_sha" == "$(jq -er .archive_sha256 "$contract")" &&
+   "$browser_sha" == "$(jq -er .browser_sha256 "$contract")" ]] ||
+    die 'missing or changed reviewed Chrome pin'
+root=/var/lib/nession-ci
+browser="$root/chrome-$version/chrome"
+profile="$(realpath scripts/ci/chrome-linux-canary/chrome.apparmor)"
+observer="$(realpath scripts/ci/chrome-linux-runtime/observe.py)"
+uid_supervisor="$(realpath scripts/ci/chrome-linux-runtime/uid-supervisor.sh)"
+account=nession-chrome-ci
+for parent in / /var /var/lib; do
+    [[ -d "$parent" && ! -L "$parent" ]] || die 'invalid Chrome provisioning ancestry'
+    [[ -z "$(find "$parent" -maxdepth 0 \( ! -uid 0 -o -perm /022 \) -print)" ]] ||
+        die 'untrusted Chrome provisioning ancestry'
+done
+
+work="$(mktemp -d /var/tmp/nession-chrome-extension.XXXXXXXX)"
+root_created=false
+account_created=false
+profile_loaded=false
+uid=
+observer_pid=
+cleanup() {
+    local result=0
+    if [[ -n "$observer_pid" ]]; then
+        kill "$observer_pid" 2>/dev/null || :
+        wait "$observer_pid" 2>/dev/null || :
+    fi
+    if [[ "$account_created" == true ]]; then
+        if [[ "$uid" =~ ^[1-9][0-9]*$ ]] && pgrep -u "$uid" >/dev/null; then
+            sudo -n pkill -KILL -u "$uid" || result=1
+        fi
+        sudo -n userdel "$account" || result=1
+    fi
+    if [[ "$profile_loaded" == true ]]; then sudo -n apparmor_parser --remove "$profile" || result=1; fi
+    if [[ "$root_created" == true ]]; then sudo -n rm -r -- "$root" || result=1; fi
+    sudo -n rm -r -- "$work" || result=1
+    return "$result"
+}
+trap cleanup EXIT
+chmod 755 "$work"
+
+curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --connect-timeout 15 --max-time 150 --output "$work/chrome.zip" \
+    "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip"
+sudo -n mkdir -m 755 "$root"
+root_created=true
+sudo -n install -d -m 700 "$root/staging"
+sudo -n install -m 600 "$work/chrome.zip" "$root/staging/chrome.zip"
+printf '%s  %s\n' "$archive_sha" "$root/staging/chrome.zip" | sudo -n sha256sum --check --status
+sudo -n /bin/sh -c 'umask 0022 && exec /usr/bin/unzip -q "$1" -d "$2"' sh \
+    "$root/staging/chrome.zip" "$root/staging"
+sudo -n mv -T "$root/staging/chrome-linux64" "$root/chrome-$version"
+printf '%s  %s\n' "$browser_sha" "$browser" | sha256sum --check --status
+[[ -z "$(find "$root/chrome-$version" \( ! \( -type f -o -type d \) -o ! -uid 0 -o -perm /6022 \) -print)" &&
+   -x "$browser" ]] || die 'Chrome tree is not immutable'
+sudo -n apparmor_parser --add "$profile"
+profile_loaded=true
+
+sudo -n useradd --home-dir "$work/home" --create-home --shell /usr/sbin/nologin "$account"
+account_created=true
+uid="$(id -u "$account")"
+gid="$(id -g "$account")"
+sudo -n chmod 700 "$work/home"
+[[ "$uid" -gt 0 ]] || die 'fixture account is root'
+if sudo -n -u "$account" sudo -n -l >/dev/null 2>&1; then die 'fixture account has sudo access'; fi
+
+# No candidate receives checkout or Actions credentials. Protect the disposable
+# hosted runner's home and command files before starting any candidate code.
+[[ "$(realpath "$HOME")" == /home/runner &&
+   "$(realpath "${RUNNER_TEMP:?expected runner private temp}")" == /home/runner/work/_temp ]] ||
+    die 'unexpected private hosted runner directories'
+chmod 700 "$HOME" "$RUNNER_TEMP"
+for private in "$HOME" "$RUNNER_TEMP"; do
+    if sudo -n -u "$account" test -x "$private"; then die 'fixture account can access runner private state'; fi
+done
+
+rustup toolchain install 1.96.0 --profile minimal
+toolchain="$(dirname "$(dirname "$(rustup which --toolchain 1.96.0 cargo)")")"
+sudo -n cp -a -- "$toolchain" "$root/rust"
+sudo -n chown -R root:root "$root/rust"
+sudo -n chmod -R go-w "$root/rust"
+node_path="$(realpath "$(command -v node)")"
+node_prefix="$(dirname "$(dirname "$node_path")")"
+case "$node_prefix" in
+    /opt/hostedtoolcache/node/24.*/x64) ;;
+    *) die 'expected the hosted runner Node 24 toolchain' ;;
+esac
+sudo -n cp -a -- "$node_prefix" "$root/node"
+sudo -n chown -R root:root "$root/node"
+sudo -n chmod -R go-w "$root/node"
+sudo -n install -m 644 "$observer" "$root/observe.py"
+sudo -n install -m 755 "$uid_supervisor" "$root/uid-supervisor.sh"
+
+git fetch --no-tags https://github.com/BestNathan/nession.git "refs/pull/$pull/head"
+[[ "$(git rev-parse FETCH_HEAD)" == "$candidate" ]] || die 'candidate head moved'
+mkdir "$work/source"
+git archive --format=tar "$candidate" | tar -xf - -C "$work/source"
+sudo -n chown -R "$uid:$gid" "$work/source"
+sudo -n -u "$account" mkdir -m 700 "$work/home/tmp"
+
+run_fixture() (
+    cd "$work/source"
+    timeout --kill-after=10s "$1" sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gid" \
+        --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i \
+        PATH="$root/node/bin:$root/rust/bin:/usr/bin:/bin" HOME="$work/home" LANG=C.UTF-8 \
+        CARGO_HOME="$work/home/cargo" CARGO_TARGET_DIR="$work/home/target" TMPDIR="$work/home/tmp" \
+        NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" \
+        NESSION_CHROME_TEST_CLI="$root/bin/nession" NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
+        "${@:2}"
+)
+if ! run_fixture 30m cargo build --locked -p nession-agent -p nession-cli > "$work/build.log" 2>&1; then
+    die 'exact candidate failed locked Agent/CLI build'
+fi
+if ! run_fixture 4m npm ci --prefix extensions/chrome --ignore-scripts > "$work/npm.log" 2>&1 ||
+   ! run_fixture 2m npm --prefix extensions/chrome run build >> "$work/npm.log" 2>&1; then
+    die 'exact candidate failed locked extension build'
+fi
+if pgrep -u "$uid" >/dev/null; then die 'candidate build left a live process'; fi
+sudo -n install -d -m 755 "$root/bin"
+for binary in nession nession-agent; do
+    # Copy bytes as the fixture UID; the privileged installer never follows a
+    # candidate-controlled path or symlink.
+    if ! (ulimit -f 1048576; run_fixture 30s /usr/bin/cat "$work/home/target/debug/$binary") > "$work/$binary"; then
+        die 'could not materialize bounded fixture binary'
+    fi
+    sudo -n install -m 755 "$work/$binary" "$root/bin/$binary"
+done
+
+sudo -n /usr/bin/python3 -B "$root/observe.py" --uid "$uid" --browser "$browser" \
+    --agent "$root/bin/nession-agent" --host "$root/bin/nession" --fixture-root "$work/home/tmp" \
+    --seconds 120 --output "$work/observations.json" &
+observer_pid="$!"
+if ! run_fixture 3m npm --prefix extensions/chrome run test:browser > "$work/test.log" 2>&1; then
+    die 'real extension/native-host/Agent fixture failed'
+fi
+wait "$observer_pid" || die 'trusted observer did not witness both browsers, sandboxed renderers and native hosts'
+observer_pid=
+grep -Fxq '# pass 1' "$work/test.log" || die 'missing completed extension test'
+grep -Fxq '# fail 0' "$work/test.log" || die 'extension test reported failure'
+for _ in {1..10}; do
+    if ! pgrep -u "$uid" >/dev/null; then break; fi
+    sleep 0.5
+done
+if pgrep -u "$uid" >/dev/null; then die 'fixture account still owns processes after teardown'; fi
+
+# A separate credential-free container runs the existing UID fixture at its
+# original 1000/1001 identities without borrowing a hosted runner's actual UID.
+# Candidate build code runs non-root; only the reviewed supervisor can change
+# UIDs in the network-isolated execution container.
+uid_image=rust:1.96.0-bookworm@sha256:5e2214abe154fe26e39f64488952e5c991eeed1d6d6da7cc8381ae83927f0cfc
+sudo -n install -d -m 755 -o 1000 -g 1000 "$work/uid-build"
+if ! docker run --rm --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+    --mount "type=bind,src=$work/source,dst=/source,readonly" \
+    --mount "type=bind,src=$work/uid-build,dst=/build" --workdir /source \
+    --env HOME=/tmp --env CARGO_HOME=/build/cargo --env CARGO_TARGET_DIR=/build/target \
+    "$uid_image" timeout --kill-after=10s 12m cargo build --locked -p nession-chrome-bridge \
+    --example uid_probe > "$work/uid-build.log" 2>&1; then
+    die 'exact candidate UID fixture build failed'
+fi
+if ! docker run --rm --network none --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID \
+    --security-opt no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,mode=1777 \
+    --mount "type=bind,src=$work/uid-build,dst=/build,readonly" \
+    --mount "type=bind,src=$root/uid-supervisor.sh,dst=/trusted-supervisor.sh,readonly" \
+    "$uid_image" timeout --kill-after=5s 90s bash /trusted-supervisor.sh /build/target/debug/examples/uid_probe \
+    > "$work/uid-test.log" 2>&1; then
+    die 'isolated Linux different-UID fixture failed'
+fi
+grep -Fxq 'Both isolated Linux UID boundary controls executed' "$work/uid-test.log" ||
+    die 'missing completed UID controls'
+
+observed="$(sudo -n cat "$work/observations.json")"
+log_sha="$(sha256sum "$work/test.log" | cut -d ' ' -f 1)"
+uid_log_sha="$(sha256sum "$work/uid-test.log" | cut -d ' ' -f 1)"
+cleanup
+trap - EXIT
+jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
+    --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg log "$log_sha" \
+    --arg kernel "$(uname -r)" --argjson observed "$observed" --arg uid_log "$uid_log_sha" \
+    '{candidate:$candidate,policy:$policy,run:($run|tonumber),attempt:($attempt|tonumber),
+      os:"linux",arch:"x86_64",kernel:$kernel,browser_sha256:$browser,log_sha256:$log,
+      extension_fixture_executed:1,uid_fixture_executed:1,uid_log_sha256:$uid_log,
+      observation:$observed,teardown:true}' |
+    sed 's/^/NESSION_CHROME_EXTENSION_V1 /'
