@@ -31,7 +31,6 @@ permissions:
 jobs:
   observe:
     if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
-    environment: store-governance-audit
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,29 +74,19 @@ jobs:
       # This remains an alert until independent administrator and write-denial
       # proof is available; the three legacy and fourth agent-store histories
       # are separately checked against explicitly unanchored Git baselines.
-      # It fetches GitHub refs and full Git ancestry through read-only
-      # GITHUB_TOKEN. GitHub omits Ruleset bypass_actors unless the requesting
-      # credential has repository Administration:write, so when the main-only
-      # store-governance-audit Environment supplies a dedicated readback App
-      # (Administration:write + Metadata:read only, zero Contents permissions),
-      # mint a short-lived token solely for GET /rulesets inspection. When
-      # unconfigured, the audit falls back to read-only GITHUB_TOKEN and fails
-      # closed with RUN_STORE_POLICY_OBSERVABILITY_V1 (Pending, never Pass).
-      - name: Mint scoped Ruleset audit token when configured
-        id: ruleset_audit_app
-        if: vars.STORE_GOVERNANCE_AUDIT_APP_ID != ''
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
-        with:
-          app-id: ${{ vars.STORE_GOVERNANCE_AUDIT_APP_ID }}
-          private-key: ${{ secrets.STORE_GOVERNANCE_AUDIT_APP_PRIVATE_KEY }}
-          owner: BestNathan
-          repositories: nession
-          permission-administration: write
-          permission-metadata: read
+      # Routine automated audit runs solely with read-only GITHUB_TOKEN (no
+      # high-privilege App, no long-lived Secret, no privileged Environment).
+      # It verifies 4-store orphan Git ancestry and all observable Ruleset
+      # properties (active enforcement, exact 4-ref coverage, 5 required rules,
+      # and GraphQL updateAllowsFetchAndMerge=false), failing closed on any
+      # observable violation. Because GitHub omits bypass_actors for read-only
+      # tokens, a passing routine check keeps protected_by_server_ruleset=false
+      # and emits RUN_STORE_POLICY_OBSERVABILITY_V1 (maximum_supported_result:
+      # Pending); privileged bypass_actors verification is run on-demand by the
+      # Owner's existing admin identity via owner-bypass-audit.
       - name: Independently audit orphan Git ancestry and live App Rulesets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RULESET_AUDIT_TOKEN: ${{ steps.ruleset_audit_app.outputs.token }}
           STORE_WRITER_APP_ID: ${{ vars.RUN_STORE_WRITER_APP_ID }}
         run: |
           set -euo pipefail

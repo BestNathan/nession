@@ -624,12 +624,13 @@ export async function collectStorePolicyObservability(repo,sha,runs,
   const candidates=runs.filter(r=>r?.name===POLICY_WORKFLOW_NAME&&
     String(r.path??'').replace(/@refs\/heads\/[^\s]+$/,'')===POLICY_WORKFLOW&&
     POLICY_TRIGGER_EVENTS.includes(r.event)&&r.head_sha===sha&&r.head_branch==='main'&&
-    r.status==='completed'&&r.conclusion==='failure')
+    r.status==='completed'&&(r.conclusion==='failure'||r.conclusion==='success'))
     .sort((a,b)=>b.id-a.id).slice(0,4);
   const evidence=[];
   for(const candidate of candidates){
     const run=await request('/repos/'+repo+'/actions/runs/'+candidate.id);
-    if(run?.id!==candidate.id||run.head_sha!==sha||run.conclusion!=='failure'||
+    if(run?.id!==candidate.id||run.head_sha!==sha||
+       (run.conclusion!=='failure'&&run.conclusion!=='success')||
        !Number.isSafeInteger(run.run_attempt)||run.run_attempt<1)
       throw Error('unverified store policy observability recipient selection');
     const jobs=await request('/repos/'+repo+'/actions/runs/'+candidate.id+
@@ -637,7 +638,7 @@ export async function collectStorePolicyObservability(repo,sha,runs,
     if(!Array.isArray(jobs?.jobs)||jobs.jobs.length>100)
       throw Error('unverified store policy observability recipient jobs');
     const matches=jobs.jobs.filter(j=>j.name===POLICY_OBSERVE_JOB);
-    if(matches.length!==1||matches[0].conclusion!=='failure')continue;
+    if(matches.length!==1||matches[0].conclusion!==run.conclusion)continue;
     let log;
     try{log=await getText('/repos/'+repo+'/actions/jobs/'+matches[0].id+'/logs');}
     catch{continue;} // Missing/expired log cannot be counted as evidence.
@@ -2142,9 +2143,19 @@ async function selfTest() {
   assert.equal(observed[0].maximum_supported_result,'Pending');
   assert.deepEqual(observed[0].unobservable_capabilities,
     [UNOBSERVABLE_CAPABILITIES.bypass]);
-  // A successful governance run is not this channel's business.
+  // A routine read-only success run carrying the observability receipt is also
+  // attested, and its ceiling remains Pending (never Pass). A cancelled run or
+  // a success run without a receipt produces no observability evidence.
+  const routinePassObserved=await collectStorePolicyObservability(denialRepo,policySha,
+    [{...policyRun,conclusion:'success'}],
+    async p=>p.endsWith('/actions/runs/911')?{...policyRun,conclusion:'success'}
+      :{jobs:[{...policyJobs.jobs[0],conclusion:'success'}]},
+    async()=>policyLog);
+  assert.equal(routinePassObserved.length,1);
+  assert.equal(routinePassObserved[0].protection_established,false);
+  assert.equal(routinePassObserved[0].maximum_supported_result,'Pending');
   assert.deepEqual(await collectStorePolicyObservability(denialRepo,policySha,
-    [{...policyRun,conclusion:'success'}],policyRequest,async()=>policyLog),[]);
+    [{...policyRun,conclusion:'cancelled'}],policyRequest,async()=>policyLog),[]);
   // A run at another SHA, another workflow, or an event the audit does not
   // declare is not evidence.
   assert.deepEqual(await collectStorePolicyObservability(denialRepo,policySha,

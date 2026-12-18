@@ -118,19 +118,25 @@ export function validatePolicyObservabilityReceipt(receipt){
   return receipt;
 }
 // The receipt is an untrusted claim until GitHub REST independently binds it to
-// the exact run/attempt/SHA and to the fail-closed observe job that produced it.
+// the exact run/attempt/SHA and to the observe job that produced it. Both
+// historical fail-closed runs (`failure`) and routine read-only runs where
+// observable Ruleset rules + 4-store Git ancestry passed while bypass_actors
+// remained unobservable (`success`) may emit this receipt; in BOTH cases the
+// attested result is pinned to protection_established=false and
+// maximum_supported_result='Pending' (never Pass).
 export function attestPolicyObservability(receipt,run,job){
   validatePolicyObservabilityReceipt(receipt);
+  const validConclusion=run?.conclusion==='failure'||run?.conclusion==='success';
   if(run?.id!==receipt.run_id||run?.run_attempt!==receipt.run_attempt||
      run?.head_sha!==receipt.sha||run?.head_branch!=='main'||
      run?.name!==POLICY_WORKFLOW_NAME||
      String(run?.path??'').replace(/@refs\/heads\/[^\s]+$/,'')!==POLICY_WORKFLOW||
      run?.repository?.full_name!==REPO||
      run?.head_repository?.full_name!==REPO||
-     run?.status!=='completed'||run?.conclusion!=='failure'||
+     run?.status!=='completed'||!validConclusion||
      job?.name!==POLICY_OBSERVE_JOB||job?.run_id!==receipt.run_id||
      job?.run_attempt!==receipt.run_attempt||job?.head_sha!==receipt.sha||
-     job?.status!=='completed'||job?.conclusion!=='failure')
+     job?.status!=='completed'||job?.conclusion!==run.conclusion)
     throw Error('Run Store policy observability Run/Attempt/job provenance mismatch');
   return Object.freeze({
     kind:'verified_run_store_policy_observability',
@@ -186,10 +192,17 @@ function selfTest(){
   assert.equal(attestPolicyObservability(receipt,
     {...run,path:POLICY_WORKFLOW+'@refs/heads/main'},job).protection_established,
     false);
+  // Routine read-only pass (both run and observe job succeeded) carrying the
+  // observability receipt still attests strictly Pending, never Pass.
+  const routinePass=attestPolicyObservability(receipt,
+    {...run,conclusion:'success'},{...job,conclusion:'success'});
+  assert.equal(routinePass.protection_established,false);
+  assert.equal(routinePass.maximum_supported_result,'Pending');
   const reject=(rr,rn,jb)=>assert.throws(
     ()=>attestPolicyObservability(rr,rn,jb),/mismatch|invalid|unexpected/);
   reject(receipt,{...run,head_sha:'b'.repeat(40)},job);
   reject(receipt,{...run,conclusion:'success'},job);
+  reject(receipt,{...run,conclusion:'cancelled'},{...job,conclusion:'cancelled'});
   reject(receipt,{...run,head_branch:'feature'},job);
   reject(receipt,{...run,name:'Store / Receipt Readback',
     path:'.github/workflows/store-receipt-readback.yml'},job);
