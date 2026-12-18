@@ -69,6 +69,16 @@ pub(crate) fn validate_request(mode: SessionCaptureMode, history_lines: u32) -> 
         .map_err(|error| anyhow::anyhow!("invalid: {error}"))
 }
 
+/// Capture may only use an existing durable instance. A missing or invalid
+/// identity cannot authorize observing a same-name successor.
+async fn observe_instance(tmux: &SessionManager, name: &str) -> Result<String> {
+    let stored = tmux.observed_instance_id(name).await?;
+    stored
+        .and_then(|value| uuid::Uuid::parse_str(value.trim()).ok())
+        .map(|id| id.to_string())
+        .ok_or_else(|| anyhow::anyhow!("conflict: Session instance identity is unavailable"))
+}
+
 /// Capture one Session's active pane.
 pub(crate) async fn capture(
     tmux: &SessionManager,
@@ -85,7 +95,7 @@ pub(crate) async fn capture(
     // Resolve the durable incarnation from the *primary* manager first. A
     // same-name replacement must be refused before a single byte is read.
     let instance = bounded(
-        tmux.session_instance_id(&payload.name),
+        observe_instance(tmux, &payload.name),
         "reading the Session's instance identity",
     )
     .await
@@ -95,7 +105,7 @@ pub(crate) async fn capture(
     let mut last_mismatch = None;
     for _ in 0..SNAPSHOT_ATTEMPTS {
         let before = bounded(
-            ops.pane_observation(&payload.name),
+            ops.pane_observation_observing(&payload.name),
             "observing the active pane",
         )
         .await
@@ -120,13 +130,13 @@ pub(crate) async fn capture(
             format!("-{wanted_history}")
         };
         let bytes = bounded(
-            ops.capture_pane_styled(&payload.name, &from),
+            ops.capture_pane_styled_observing(&payload.name, &from),
             "capturing the active pane",
         )
         .await
         .map_err(classify_session_error)?;
         let after = bounded(
-            ops.pane_observation(&payload.name),
+            ops.pane_observation_observing(&payload.name),
             "re-observing the active pane",
         )
         .await
@@ -143,7 +153,7 @@ pub(crate) async fn capture(
         // The capture reads by Session name; the incarnation read after the
         // bytes proves the same Session answered for the whole snapshot.
         let current = bounded(
-            tmux.session_instance_id(&payload.name),
+            observe_instance(tmux, &payload.name),
             "re-reading the Session's instance identity",
         )
         .await
@@ -465,6 +475,30 @@ mod tests {
             .await
             .expect("the created Session has a durable instance");
         (session, instance)
+    }
+
+    #[tokio::test]
+    async fn capture_refuses_invalid_identity_without_repairing_it() {
+        let tmux = SessionManager::new();
+        let (session, instance) = create_real_session(&tmux, "capture-invalid-id").await;
+        let ops = tmux.tmux_dep().ops();
+        ops.set_option(session.name(), "@nession_instance_id", "invalid")
+            .await
+            .expect("set up invalid identity");
+        let error = capture(
+            &tmux,
+            &payload(session.name(), &instance, SessionCaptureMode::Text, 0),
+        )
+        .await
+        .expect_err("identity must be refused");
+        assert!(error.to_string().starts_with("conflict:"));
+        assert_eq!(
+            tmux.observed_instance_id(session.name())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("invalid")
+        );
     }
 
     async fn capture_until(

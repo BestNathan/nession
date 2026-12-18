@@ -1,0 +1,76 @@
+import { describe, expect, it, vi } from 'vitest'
+import { WorkspaceController } from '../../controller'
+import type { ToolResult } from '@/platform/mcp-apps/bridge'
+
+const args = { agent_id: 'a', name: 'build', expected_instance_id: 'i' }
+const snapshot = (text: string): ToolResult => ({
+  content: [],
+  structuredContent: {
+    agent_id: 'a', name: 'build', instance_id: 'i', snapshot_id: text,
+    captured_at: '2026-12-18T00:00:00Z', rows: 24, cols: 80,
+    text: { screen: text, history: '', history_omitted: false },
+  },
+})
+const fail = (text: string): ToolResult => ({ isError: true, content: [{ type: 'text', text }] })
+
+describe('read-only MCP Workspace', () => {
+  it('retains an atomic snapshot after error, stops on instance conflict and discards state on teardown', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(snapshot('next'))
+      .mockResolvedValueOnce(fail('timeout'))
+      .mockResolvedValueOnce(fail('conflict: instance replaced'))
+    const state = new WorkspaceController('session-capture', call, vi.fn())
+    state.input(args)
+    state.result(snapshot('initial'))
+    state.refresh(200)
+    state.refresh()
+    expect(call).toHaveBeenCalledTimes(1)
+    expect(call).toHaveBeenCalledWith('nession_agent_session_capture', { ...args, mode: 'both', history_lines: 200 })
+    await vi.waitFor(() => expect(state.current.pending).toBe(false))
+    const latest = state.current.data
+    state.refresh()
+    await vi.waitFor(() => expect(state.current.error).toBe('timeout'))
+    expect(state.current.data).toBe(latest)
+    state.refresh()
+    await vi.waitFor(() => expect(state.current.stopped).toBe(true))
+    state.refresh()
+    expect(call).toHaveBeenCalledTimes(3)
+    state.teardown()
+    expect(state.active).toBe(false)
+    expect(state.current.data).toBeUndefined()
+  })
+
+  it('ignores responses after a different initial scope or popped navigation', async () => {
+    let reply: (value: ToolResult) => void = () => {}
+    const call = vi.fn(() => new Promise<ToolResult>(resolve => { reply = resolve }))
+    const state = new WorkspaceController('agent-list', call, vi.fn())
+    state.input({})
+    state.result({ content: [], structuredContent: { agents: [] } })
+    const parent = state.current
+    state.navigate('session-capture', args)
+    expect(state.canBack).toBe(true)
+    state.back()
+    reply(snapshot('old'))
+    await Promise.resolve()
+    expect(state.current).toBe(parent)
+    state.navigate('session-capture', args)
+    state.input({})
+    state.result({ content: [], structuredContent: { agents: [] } })
+    reply(snapshot('superseded'))
+    await Promise.resolve()
+    expect(state.current.data?.kind).toBe('agent-list')
+    expect(state.canBack).toBe(false)
+  })
+
+  it('rejects unsafe initial capture scope and unavailable list scope', () => {
+    const state = new WorkspaceController('session-capture', vi.fn(), vi.fn())
+    state.input({ ...args, expected_instance_id: 'other' })
+    state.result(snapshot('wrong'))
+    expect(state.current.stopped).toBe(true)
+    expect(state.current.data).toBeUndefined()
+    const list = new WorkspaceController('session-list', vi.fn(), vi.fn())
+    list.input({ agent_id: 'b' })
+    list.result({ content: [], structuredContent: { sessions: [{ session_id: 'a:build' }] } })
+    expect(list.current.error).toContain('scope')
+  })
+})

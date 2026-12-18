@@ -31,6 +31,7 @@ node_modules/
 
 # Web build outputs & caches
 web/dist/
+web/dist-mcp/
 web/dist-ssr/
 *.tsbuildinfo
 

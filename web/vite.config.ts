@@ -3,6 +3,7 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
+import { viteSingleFile } from 'vite-plugin-singlefile'
 import {
   TERMINAL_COLS_ENV,
   TERMINAL_WEB_FONT_SIZE_ENV,
@@ -15,7 +16,22 @@ function devWsProxyTarget(mode: string): string {
   return env.NESSION_DEV_WS_PROXY ?? 'http://localhost:19090'
 }
 
+function mcpConfig(mcpTarget: string) {
+    if (!['agent-list', 'session-list', 'session-capture'].includes(mcpTarget)) {
+      throw new Error('Unknown MCP app target')
+    }
+    return {
+      root: path.resolve(__dirname, 'src/app/mcp-apps', mcpTarget),
+      resolve: { alias: { '@': path.resolve(__dirname, 'src') } },
+      plugins: [tailwindcss(), react(), viteSingleFile()],
+      build: { outDir: path.resolve(__dirname, 'dist-mcp', mcpTarget), emptyOutDir: true },
+    }
+}
+
 export default defineConfig(({ mode }) => {
+  if (process.env.NESSION_MCP_APP_TARGET) {
+    return mcpConfig(process.env.NESSION_MCP_APP_TARGET)
+  }
   const devWsProxy = devWsProxyTarget(mode)
 
   // #2487 SC-07: validate the optional fixed-cols / Web-max-font build inputs
