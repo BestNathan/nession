@@ -105,6 +105,30 @@ class ManagedObservationTests(unittest.TestCase):
         self.assertEqual(set(result), {"profiles"})
         self.assertNotIn("native_host_pid", result["profiles"][0])
 
+    def test_recognizes_linux_zygote_space_separated_renderer_cmdline(self):
+        processes = self.processes()
+        processes[22] = replace(
+            processes[22],
+            args=("/var/lib/nession-ci/chrome-151.0.7922.34/chrome --type=renderer --crashpad-handler-pid=21",),
+        )
+        processes[32] = replace(
+            processes[32],
+            args=("/var/lib/nession-ci/chrome-151.0.7922.34/chrome --type=renderer --field-trial-handle=3",),
+        )
+        result = managed_observations(processes, CHROME, ROOT)
+        self.assertIsNotNone(result)
+        self.assertEqual([item["renderer_pid"] for item in result["profiles"]], [22, 32])
+
+        # An unsandboxed sibling with space-separated setproctitle cmdline must still fail closed.
+        unsandboxed = dict(processes)
+        unsandboxed[24] = process(24, 21, CHROME, ("/var/lib/nession-ci/chrome --type=renderer --foo",), 1, 0, 0)
+        self.assertIsNone(managed_observations(unsandboxed, CHROME, ROOT))
+
+        # Substring inside another flag must not be mistaken for a renderer switch.
+        spoofed = dict(processes)
+        spoofed[22] = replace(spoofed[22], args=("/var/lib/nession-ci/chrome --user-data-dir=/tmp/--type=renderer",))
+        self.assertIsNone(managed_observations(spoofed, CHROME, ROOT))
+
     def test_diagnostics_identify_incomplete_observation_without_passing(self):
         processes = self.processes()
         counts = {}
