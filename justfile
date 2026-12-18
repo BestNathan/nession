@@ -193,9 +193,9 @@ tokens-gen:
 tokens-check:
     node design/scripts/generate-tokens.mjs --check
 
-# UI contract unit tests (node --test; tokens + contracts + inventory + gate helpers)
+# UI contract tests via their canonical design-system Gate
 design-test:
-    node --test design/scripts/*.test.mjs
+    ./gates/run design-system-fast
 
 contracts-gen:
     node design/scripts/resolve-contracts.mjs

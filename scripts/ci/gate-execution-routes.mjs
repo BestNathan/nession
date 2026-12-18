@@ -1,15 +1,17 @@
 // Static route contracts for the supported execution syntax. Expressions and
 // computed calls are not executed or interpreted.
 import path from 'node:path';
-import {resolveWorkflowPath, reusableReferences} from '../workflow-conventions.mjs';
+import {createHash} from 'node:crypto';
+import {CATALOG, resolveWorkflowPath, reusableReferences, workflowName} from '../workflow-conventions.mjs';
 
 const quality = resolveWorkflowPath('ci-quality');
 const preflight = resolveWorkflowPath('ci-quality-policy-preflight');
 const chromeRoute = 'scripts/ci/chrome-linux-canary/run.sh';
 const tool = new Set(['bash', 'sh', 'node', 'python3', 'source', '.']);
 const forwarding = new Set(['exec', 'command', 'env', 'time']);
+const gateRunners = new Set(['gates/run', 'gates/route', 'scripts/ci/quality-lightweight.sh']);
 const relativeShell = /^\.\/[\w./-]+\.sh$/;
-const scriptPath = /^(?:(?:trusted|control|source)\/)?(?:\.\/)?(?:scripts|design\/scripts|e2e)\/[\w./-]+\.(?:sh|mjs|js|py)$/;
+const scriptPath = /^(?:(?:trusted|control|source|target)\/)?(?:\.\/)?(?:scripts|design\/scripts|e2e)\/[\w./-]+\.(?:sh|mjs|js|py)$/;
 const staticId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const maxDepth = 12;
 const maxRoutes = 100000;
@@ -20,7 +22,7 @@ const analyticsProducer = {
 };
 
 function normalized(file) {
-  return path.posix.normalize(file.replace(/^(?:trusted|control|source)\//, '').replace(/^\.\//, ''));
+  return path.posix.normalize(file.replace(/^(?:trusted|control|source|target)\//, '').replace(/^\.\//, ''));
 }
 
 function entryCommands(source, yaml) {
@@ -29,7 +31,18 @@ function entryCommands(source, yaml) {
   let job;
   let step;
   let continued = '';
-  return source.split('\n').flatMap((line, index) => {
+  let inline;
+  const commands = source.split('\n').flatMap((line, index) => {
+    if (inline) {
+      if (line.trim() !== inline.delimiter) {
+        inline.body.push(line);
+        return [];
+      }
+      const {body, delimiter, ...origin} = inline;
+      const hash = createHash('sha256').update(body.join('\n')).digest('hex');
+      inline = undefined;
+      return [{...origin, words:['inline-program', origin.interpreter, hash, origin.quoted ? 'quoted' : 'expanding']}];
+    }
     const recipeMatch = /^([a-z][\w-]*)(?: [^:]*)?:/.exec(line);
     if (!yaml && recipeMatch) recipe = recipeMatch[1];
     const jobMatch = /^  ([\w-]+):\s*$/.exec(line);
@@ -65,6 +78,11 @@ function entryCommands(source, yaml) {
     continued = '';
     const shell = line.trim();
     if (!shell || shell.startsWith('#')) return [];
+    const program = /^(node|bash|sh|python3)\s+-?\s*<<(['"]?)([A-Za-z_]\w*)\2$/.exec(shell);
+    if (program) {
+      inline = {line:index+1, job, step, recipe, interpreter:program[1], delimiter:program[3], quoted:program[2] !== '', body:[]};
+      return [];
+    }
     // This grammar recognizes ordinary commands and shell control prefixes.
     // Quoted data is kept as a unit so an echo can never become an invocation.
     const words = shell.match(/[A-Za-z_][A-Za-z0-9_]*="?\$\([^)]*\)"?|\[\[[^\n]*?\]\]|"(?:[^"\\]|\\.)*"|'[^']*'|&&|\|\||[;|]|[^\s;|]+/g) ?? [];
@@ -79,13 +97,64 @@ function entryCommands(source, yaml) {
     if (current.length) commands.push(current);
     return commands.map(words => ({line: index+1, words, job, step, recipe}));
   });
+  if (inline) commands.push({...inline, words:['eval','unterminated inline program']});
+  return commands;
 }
 
 function commandParts(words) {
-  let i = 0;
-  while (['if','elif','then','else','do','!','{'].includes(words[i]) ||
-    forwarding.has(words[i]) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] ?? '')) i++;
-  return words.slice(i).map(word => word.replace(/^(["'])(.*)\1$/, '$2'));
+  const tokens = words.map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
+  let index = 0;
+  while (index < tokens.length) {
+    const word = tokens[index];
+    if (['if','elif','then','else','do','!','{'].includes(word) ||
+        /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      index++;
+      continue;
+    }
+    const forwarder = path.posix.basename(word);
+    if (!forwarding.has(forwarder)) break;
+    index++;
+    if (forwarder === 'command' && ['-v','-V'].includes(tokens[index])) return [];
+    for (; tokens[index]?.startsWith('-'); index++) {
+      const option = tokens[index];
+      if (option === '--') { index++; break; }
+      if (forwarder === 'env' && ['-i','--ignore-environment','-0','--null'].includes(option)) continue;
+      if (forwarder === 'env' && (/^--unset=/.test(option) || /^-u.+/.test(option))) continue;
+      if (forwarder === 'env' && ['-u','--unset'].includes(option) && tokens[index+1]) { index++; continue; }
+      if (forwarder === 'time' && option === '-p') continue;
+      // Changing the cwd or interpreting split strings requires separate
+      // execution semantics. Quality routes must not guess the command.
+      return ['eval', ...tokens.slice(index)];
+    }
+  }
+  return tokens.slice(index);
+}
+
+function shellRunner(command, args) {
+  if (!['bash','sh'].includes(path.posix.basename(command))) return null;
+  let index = 0;
+  for (; args[index]?.startsWith('-'); index++) {
+    const option = args[index];
+    if (option === '--') { index++; break; }
+    if (/^-[euxv]+$/.test(option)) continue;
+    if (option === '-o' && ['errexit','nounset','pipefail','xtrace'].includes(args[index+1])) {
+      index++; continue;
+    }
+    if (args.some(arg => gateRunners.has(normalized(arg)))) return ['eval', ...args];
+    return null;
+  }
+  const target = args[index];
+  if (!target || !gateRunners.has(normalized(target))) return null;
+  return [target, ...args.slice(index+1)];
+}
+
+function blockingEntrypoint(file, source) {
+  if (file === 'justfile' || file.startsWith('.githooks/')) return true;
+  if (!file.startsWith('.github/workflows/')) return false;
+  const ci = CATALOG.filter(row => row[5] === 'ci');
+  const relative = file.slice('.github/workflows/'.length);
+  return relative.startsWith('ci-') || workflowName(source)?.startsWith('CI / ') ||
+    ci.some(row => row[1] === relative || row[3] === relative);
 }
 
 function plannedSelector(file, job, step, recipe, selector) {
@@ -105,7 +174,7 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
   const cache = new Map();
   let routes = 0;
 
-  function visit(file, chain, restrict) {
+  function visit(file, chain, restrict, blocking) {
     if (chain.length > maxDepth) {
       problems.add(chain.join(' -> ') + ': execution route exceeds the supported depth');
       return;
@@ -121,12 +190,27 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
     }
     for (const {line, words, job, step, recipe} of commands) {
       if (++routes > maxRoutes) throw Error('Gate architecture route budget exceeded');
-      const [command, ...args] = commandParts(words);
+      const parts = commandParts(words);
+      const [command, ...args] = parts.length ? shellRunner(parts[0],parts.slice(1)) ?? parts : [];
       if (!command || command.startsWith('[[')) continue;
       const origin = `${file}:${line}`;
       const report = reason => problems.add([...chain, [origin, job, step].filter(Boolean).join(' / ')].join(' -> ') +
         ': ' + reason + '. Repair: route the reusable check through a registered Gate.');
       const location = normalized(command);
+      if (command === 'inline-program') {
+        const pagesArtifactProof = file === '.github/workflows/ci-pages.yml' &&
+          job === 'standalone-pages' && step === 'Verify output, compiled closure and null semantics' &&
+          args[0] === 'node' && args[2] === 'quoted' &&
+          args[1] === '4e25d11ad0c0a57c191a6acbee7a12b3e4f97d84354195801501aa3c135712dc';
+        if (blocking && !pagesArtifactProof) report('unclassified inline execution program');
+        continue;
+      }
+      if (location === 'gates/route') {
+        const hook = path.posix.basename(file);
+        if (!['.githooks/pre-commit','.githooks/pre-push'].includes(file) ||
+            args.length !== 1 || args[0] !== hook) report('unregistered hook routing selector');
+        continue;
+      }
       if (location === 'gates/run' || location === 'scripts/ci/quality-lightweight.sh') {
         if (location.endsWith('quality-lightweight.sh') && args[0] === 'prepare') continue;
         const raw = location === 'gates/run' ? args : args.slice(1);
@@ -149,13 +233,27 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
         step === analyticsProducer.step && invocation === analyticsProducer.command;
       const reusableTest = command === 'node' && args.includes('--test') ||
         command === 'cargo' && ['test','clippy','fmt'].includes(args[0]) &&
-        !args.includes('--version') || ['npm','npx'].includes(command) &&
+        !args.includes('--version') && !args.includes('--no-run') || ['npm','npx'].includes(command) &&
         (args[0] === 'test' || args[0] === 'run' && ['test','lint','typecheck'].includes(args[1]));
-      if (restrict && (declaredChecks.has(invocation) || reusableTest) && !analytics) {
+      if (command === 'eval' && (blocking || args.some(arg => gateRunners.has(normalized(arg))))) report('unresolved forwarding or shell execution route ' + invocation);
+      if (blocking && (declaredChecks.has(invocation) || reusableTest) && !analytics) {
         report('standalone reusable check ' + invocation);
       }
-      if (restrict && ['bash','sh'].includes(command) && args.some(arg => /^-[a-z]*c[a-z]*$/.test(arg))) {
+      if (blocking && ['bash','sh'].includes(path.posix.basename(command)) && args.some(arg => /^-[a-z]*c[a-z]*$/.test(arg))) {
         report('inline shell interpreter requires a static repository wrapper');
+        continue;
+      }
+      if (blocking && ['node','python3'].includes(path.posix.basename(command)) &&
+          args.some(arg => ['-e','--eval','-c'].includes(arg))) {
+        const browserProbe = file === quality && job === 'gate' &&
+          step === 'Verify required execution capabilities' &&
+          invocation === "node -e require('node:fs').accessSync(require('playwright').chromium.executablePath(),1) )";
+        // The separately protected Quality workflow preflight owns the stable
+        // aggregate assertion's body and verifies its negative fixtures.
+        const webAggregate = file === quality && job === 'web-check' &&
+          step === 'Enforce applicable Quality results at the stable check name' &&
+          invocation === "node --input-type=module -e '";
+        if (!browserProbe && !webAggregate) report('unclassified inline interpreter execution');
         continue;
       }
       const target = tool.has(command) ? args.find(arg => scriptPath.test(arg) || relativeShell.test(arg) || normalized(arg).startsWith('gates/checks/')) : command;
@@ -177,10 +275,11 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
         if ([...chain, origin].some(mark => mark.startsWith(repositoryPath + ':'))) {
           if (restrict) report('cyclic quality execution route ' + repositoryPath);
         } else if (repositoryPath.endsWith('.sh') && (restrict || read(repositoryPath))) {
-          visit(repositoryPath, [...chain, origin], restrict);
+          visit(repositoryPath, [...chain, origin], restrict, blocking);
         }
-      } else if (restrict && (
-        /^(?:\$|\x60|\.\.?\/)|[/.].*\$/.test(command) || command === 'eval' ||
+      } else if ((restrict || (blocking && chain.length === 0)) && (
+        /^(?:\$|\x60)|[/.].*\$/.test(command) ||
+        (restrict && /^\.\.?\//.test(command)) || command === 'eval' ||
         (tool.has(command) && args.some(arg => /^\$/.test(arg)) && !target)
       )) {
         report('unresolved or standalone quality execution route ' + [command,...args].join(' '));
@@ -189,20 +288,26 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
   }
 
   const restricted = new Set([quality, preflight]);
-  for (const file of restricted) {
-    if (!entries.has(file)) continue;
-    const source = read(file)?.toString('utf8') ?? '';
-    for (const name of reusableReferences(source)) restricted.add('.github/workflows/' + name);
-    for (const match of source.matchAll(/^\s+(?:- )?uses:\s*['"]?\.\/(\.github\/actions\/[\w./-]+)/gm)) {
-      const action = ['action.yml', 'action.yaml'].map(name => path.posix.join(match[1], name))
-        .find(name => entries.has(name));
-      if (action) restricted.add(action);
-      else problems.add(`${file} -> ${match[1]}: unresolved composite action`);
+  const blocking = new Set([...entries].filter(file =>
+    blockingEntrypoint(file, read(file)?.toString('utf8') ?? '')));
+  function inheritRoutes(roots, requireResolved) {
+    for (const file of roots) {
+      if (!entries.has(file)) continue;
+      const source = read(file)?.toString('utf8') ?? '';
+      for (const name of reusableReferences(source)) roots.add('.github/workflows/' + name);
+      for (const match of source.matchAll(/^\s+(?:- )?uses:\s*['"]?\.\/(\.github\/actions\/[\w./-]+)/gm)) {
+        const action = ['action.yml', 'action.yaml'].map(name => path.posix.join(match[1], name))
+          .find(name => entries.has(name));
+        if (action) roots.add(action);
+        else if (requireResolved) problems.add(`${file} -> ${match[1]}: unresolved composite action`);
+      }
     }
   }
+  inheritRoutes(restricted, true);
+  inheritRoutes(blocking, true);
   for (const file of entries) {
     const source = read(file)?.toString('utf8') ?? '';
-    visit(file, [], restricted.has(file));
+    visit(file, [], restricted.has(file), blocking.has(file) || restricted.has(file));
     if (file.startsWith('.github/workflows/')) {
       for (const target of reusableReferences(source).map(name => '.github/workflows/' + name)) {
         if (!entries.has(target)) problems.add(`${file} -> ${target}: unresolved reusable workflow`);

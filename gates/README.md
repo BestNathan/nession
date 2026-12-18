@@ -185,8 +185,12 @@ post-cutover consumer inventory.
 ### Gate execution routes
 
 The `gate-architecture` Gate checks literal Gate and suite selectors in
-workflow, composite action, hook and Justfile entrypoints. It follows static
-shell wrappers with cycle and depth bounds. Protected Quality and preflight
+workflow, composite action, hook and Justfile entrypoints, including shell-interpreter
+and supported environment-forwarder invocations. It follows static shell wrappers
+with cycle and depth bounds. Standalone reusable checks in CI, Git hook and
+Justfile routes are detected across those wrappers. The Pages build-artifact
+assertion has an exact job, step and inline-program binding; compile-only Rust
+commands remain build orchestration. Protected Quality and preflight
 routes reject computed commands, direct Gate adapters, duplicated planner or
 receipt entrypoints, and standalone checks recognized by the Gate catalog.
 Reusable workflows and composite actions called by protected Quality inherit

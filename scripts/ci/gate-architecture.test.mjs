@@ -148,3 +148,50 @@ test('quoted workflow commands and a new unregistered blocking test are classifi
   assert.match(findings, /unknown Gate ID unknown-id/);
   assert.match(findings, /standalone reusable check node --test scripts\/new-check.test.mjs/);
 });
+
+
+test('interpreter and environment forwarding retain Gate selectors and blocking commands', () => {
+  const problems = auditRoutes({
+    [quality]: '        run: bash ./gates/run interpreter-missing && env -i node --test scripts/new-check.test.mjs',
+    '.github/workflows/ci-new.yml': '        run: /bin/sh -e ./gates/run suite-missing',
+    '.github/workflows/e2e-tests.yml': '        run: env --unset=LC_ALL bash -o pipefail ./gates/run e2e-missing',
+  }).join('\n');
+  for (const id of ['interpreter-missing','suite-missing','e2e-missing']) {
+    assert.match(problems, new RegExp('unknown Gate ID '+id));
+  }
+  assert.match(problems, /standalone reusable check node --test scripts\/new-check.test.mjs/);
+  assert.deepEqual(auditRoutes({
+    [quality]: '        run: env -i bash -e ./gates/run browser-test',
+  }), []);
+});
+
+test('new CI, hooks and Just recipes reject standalone checks while build and explicit E2E remain valid', () => {
+  const raw = 'node --test scripts/new-check.test.mjs';
+  const problems = auditRoutes({
+    '.github/workflows/ci-new.yml': '        run: '+raw,
+    '.github/workflows/future.yml': 'name: CI / Future\n        run: '+raw,
+    '.githooks/pre-push': raw,
+    'justfile': 'new-check:\n    '+raw,
+    '.github/workflows/e2e-tests.yml': '        run: '+raw,
+  });
+  assert.equal(problems.length, 4);
+  for (const file of ['ci-new.yml', 'future.yml', 'pre-push', 'justfile']) {
+    assert.ok(problems.some(problem => problem.includes(file)), file);
+  }
+  assert.deepEqual(auditRoutes({
+    'justfile': 'compile-tests:\n    cargo test --workspace --no-run',
+    '.github/workflows/e2e-tests.yml': '        run: '+raw,
+  }), []);
+});
+
+
+test('inline programs in new blocking entrypoints require a typed execution contract', () => {
+  const findings = auditRoutes({
+    '.github/workflows/ci-new.yml': "        run: |\n          node - <<'NODE'\n          process.exit(0)\n          NODE",
+    'justfile': 'new-check:\n    env --split-string="node --test scripts/new-check.test.mjs"\n    bash -c "node --test scripts/new-check.test.mjs"\n    node -e "process.exit(0)"',
+  }).join('\n');
+  assert.match(findings, /unclassified inline execution program/);
+  assert.match(findings, /unresolved forwarding or shell execution route/);
+  assert.match(findings, /inline shell interpreter requires a static repository wrapper/);
+  assert.match(findings, /unclassified inline interpreter execution/);
+});
