@@ -227,7 +227,7 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
-      - run: cd web && npm ci && npm run build
+      - run: cd web && npm ci && npm run build && npm run build:mcp
         env:
           VITE_NESSION_TERMINAL_COLS: ${{ needs.version-check.outputs.terminal_cols }}
           VITE_NESSION_TERMINAL_WEB_FONT_SIZE: ${{ needs.version-check.outputs.terminal_web_font_size }}
@@ -237,11 +237,18 @@ jobs:
           path: web/dist/
           retention-days: 1
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-apps
+          path: web/dist-mcp/
+          if-no-files-found: error
+          retention-days: 1
+
   # ═══════════════════════════════════════════════════════════════════
   # Native binaries — Linux amd64 (also used for Docker)
   # ═══════════════════════════════════════════════════════════════════
   build-linux-amd64:
-    needs: [version-check, rust-check, web-check]
+    needs: [version-check, rust-check, web-check, build-web]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -279,7 +286,12 @@ jobs:
           command -v cargo-zigbuild
           cargo-zigbuild --version
 
+      - uses: actions/download-artifact@v4
+        with: { name: mcp-apps, path: /tmp/mcp-apps }
       - name: cargo zigbuild (release)
+        env:
+          NESSION_MCP_APPS_DIR: /tmp/mcp-apps
+          NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}
         run: |
           cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 --bin nession-server --bin nession-agent --bin nession --bin nession-mcp
 
@@ -331,7 +343,7 @@ jobs:
   # Native binaries — Linux arm64 (also used for Docker)
   # ═══════════════════════════════════════════════════════════════════
   build-linux-arm64:
-    needs: [version-check, rust-check, web-check]
+    needs: [version-check, rust-check, web-check, build-web]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
@@ -369,7 +381,12 @@ jobs:
           command -v cargo-zigbuild
           cargo-zigbuild --version
 
+      - uses: actions/download-artifact@v4
+        with: { name: mcp-apps, path: /tmp/mcp-apps }
       - name: cargo zigbuild (release)
+        env:
+          NESSION_MCP_APPS_DIR: /tmp/mcp-apps
+          NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}
         run: |
           cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 --bin nession-server --bin nession-agent --bin nession --bin nession-mcp
 

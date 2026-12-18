@@ -25,6 +25,9 @@ pub enum RegistryError {
     /// Two Tool modules claim the same MCP name.
     #[error("duplicate MCP Tool registration: `{0}` is registered more than once")]
     Duplicate(String),
+    /// A Tool failed to declare the four behavior hints.
+    #[error("MCP Tool `{0}` lacks explicit standard behavior annotations")]
+    MissingAnnotations(String),
     /// A Tool declared no output schema at all.
     #[error("MCP Tool `{0}` declares no outputSchema; every Nession Tool must provide one")]
     MissingOutputSchema(String),
@@ -91,6 +94,15 @@ impl ToolRegistry {
             let name = handler.name();
             if positions.insert(name.to_string(), position).is_some() {
                 return Err(RegistryError::Duplicate(name.to_string()));
+            }
+            let complete = handler.definition().annotations.is_some_and(|metadata| {
+                metadata.read_only_hint.is_some()
+                    && metadata.destructive_hint.is_some()
+                    && metadata.idempotent_hint.is_some()
+                    && metadata.open_world_hint.is_some()
+            });
+            if !complete {
+                return Err(RegistryError::MissingAnnotations(name.to_string()));
             }
             let output = handler.output_schema();
             if output.is_empty() {
@@ -215,6 +227,41 @@ mod tests {
         ) -> Result<Value, ToolError> {
             Ok(json!({ "echo": self.0 }))
         }
+    }
+
+    struct MissingAnnotations;
+
+    #[async_trait]
+    impl ToolHandler for MissingAnnotations {
+        fn name(&self) -> &str {
+            "missing_annotations"
+        }
+        fn description(&self) -> &str {
+            "missing annotations fixture"
+        }
+        fn input_schema(&self) -> Map<String, Value> {
+            schema_for::<EmptyArgs>()
+        }
+        fn output_schema(&self) -> Map<String, Value> {
+            schema_for::<EchoOutput>()
+        }
+        fn definition(&self) -> Tool {
+            Tool::new(
+                self.name().to_string(),
+                self.description().to_string(),
+                self.input_schema(),
+            )
+            .with_raw_output_schema(Arc::new(self.output_schema()))
+        }
+        async fn call(&self, _: &ToolContext, _: Map<String, Value>) -> Result<Value, ToolError> {
+            Ok(json!({"echo": "fixture"}))
+        }
+    }
+
+    #[test]
+    fn a_tool_without_annotations_cannot_register() {
+        let result = ToolRegistry::build([Arc::new(MissingAnnotations) as Arc<dyn ToolHandler>]);
+        assert!(matches!(result, Err(RegistryError::MissingAnnotations(_))));
     }
 
     /// A Tool that declares no output contract at all.

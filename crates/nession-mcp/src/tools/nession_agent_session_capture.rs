@@ -165,7 +165,7 @@ impl ToolHandler for NessionAgentSessionCapture {
         "Capture one tmux Session's active pane on an explicitly named Agent node. \
          `agent_id`, `name` and `expected_instance_id` are required. `mode` is `text` \
          (default normalized text), `image` (a deterministic PNG of the visible screen) or \
-         `both` (same snapshot). `history_lines` returns bounded scrollback above the visible \
+         `both` (same snapshot; choose this for human screen viewing). `history_lines` returns bounded scrollback above the visible \
          screen; it must be 0 for image-only mode and is omitted while an alternate screen is \
          active. The image is returned as a native MCP image block and its base64 never appears \
          in structuredContent. The call is read-only: it never attaches to, resizes or takes \

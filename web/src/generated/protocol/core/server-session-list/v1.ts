@@ -31,7 +31,13 @@ agent_id?: string | null,
  * than answering from the registry. Slower, and the reason `stale_agents`
  * exists.
  */
-force: boolean, };
+force: boolean, 
+/**
+ * Ask one Agent for its current inventory without writing registry or binding state.
+ * Mutually exclusive with force. Older Servers ignore this field and return a
+ * cached list, so callers must verify the observed_live acknowledgement.
+ */
+observe_live?: boolean | null, };
 export type ServerSessionListReply = WebSessionsListResponse | SessionRefusal;
 export type WebSessionsListResponse = { sessions: Array<WebSessionInfo>, 
 /**
@@ -39,7 +45,11 @@ export type WebSessionsListResponse = { sessions: Array<WebSessionInfo>,
  * list may be incomplete rather than complete-but-empty. Always on this
  * branch, and never declared until now.
  */
-stale_agents: Array<string>, };
+stale_agents: Array<string>, 
+/**
+ * Present only when the Server answered a scoped observation without reconciliation.
+ */
+observed_live?: boolean | null, };
 export type WebSessionInfo = { session_id: string, agent_id: string, session_name: string, status: string, window_count: number, attached_clients: number, 
 /**
  * The active pane's current command. Runtime observation: it changes as
@@ -197,7 +207,13 @@ agent_id?: string | null,
  * than answering from the registry. Slower, and the reason `stale_agents`
  * exists.
  */
-force: boolean, };
+force: boolean, 
+/**
+ * Ask one Agent for its current inventory without writing registry or binding state.
+ * Mutually exclusive with force. Older Servers ignore this field and return a
+ * cached list, so callers must verify the observed_live acknowledgement.
+ */
+observe_live?: boolean | null, };
 
 /** The payload the provider answers with. */
 export type SessionListReply = WebSessionsListResponse | SessionRefusal;

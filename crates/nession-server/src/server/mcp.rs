@@ -578,12 +578,18 @@ impl NodeBackend for ServerNodeBackend {
 
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         self.require_online(agent_id).await?;
-        // The canonical `server.session.list` route with `force: true` asks
-        // the named Agent for its live tmux state and joins the Server-owned
-        // Project association for the same Session incarnation. Reading the
-        // Agent command directly would return Agent truth without the Server
-        // metadata the Tool now promises.
-        let listed = list_sessions_via(self.handler.clone(), Some(agent_id), true).await?;
+        let listed = match dispatch_typed::<ServerSessionListReply>(
+            self.handler.clone(),
+            "server.session.list",
+            json!({"agent_id": agent_id, "force": false, "observe_live": true}),
+        )
+        .await?
+        {
+            ServerSessionListReply::Listed(listed) => listed,
+            ServerSessionListReply::Refused(SessionRefusal { status, message }) => {
+                return Err(ToolError::backend(format!("{status}: {message}")))
+            }
+        };
         Ok(SessionListOutput::from_web_sessions(
             &listed.sessions,
             listed.stale_agents,

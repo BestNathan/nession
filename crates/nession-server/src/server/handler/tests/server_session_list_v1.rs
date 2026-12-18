@@ -238,3 +238,56 @@ async fn session_list_reports_the_durable_instance_identity() {
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0]["instance_id"], "instance-b");
 }
+
+#[tokio::test]
+async fn scoped_observation_does_not_reconcile_registry() {
+    let mut h = handler_with_online_agent().await;
+    add_session(&mut h, "a1", "ghost").await;
+    let mut binding = crate::env::BindingRecord::empty("a1:ghost", "a1");
+    binding.desired_revision = 1;
+    assert!(h
+        .env_service
+        .bindings
+        .compare_and_swap(&binding, 0)
+        .await
+        .unwrap());
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let observed_generation = h.session_registry.agent_generation("a1");
+    let list = h.handle_message(proto_msg(
+        "server.session.list",
+        json!({
+            "agent_id": "a1", "observe_live": true, "force": false
+        }),
+    ));
+    let report = async move {
+        let message = rx.recv().await.unwrap().message;
+        let parsed: serde_json::Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+        assert_eq!(parsed["msg_type"], "agent.session.report");
+        broker.resolve_command("a1", parsed["payload"]["request_id"].as_str().unwrap(),
+            json!({"success":true,"sessions":[{"name":"real","window_count":1,"attached_clients":0}]})).await;
+    };
+    let (action, ()) = tokio::join!(list, report);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["observed_live"], true);
+    assert_eq!(reply["payload"]["sessions"][0]["session_id"], "a1:real");
+    let stored = h.session_registry.list_by_agent("a1").await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].session_name, "ghost");
+    assert_eq!(
+        h.session_registry.agent_generation("a1"),
+        observed_generation
+    );
+    assert_eq!(
+        h.env_service
+            .bindings
+            .get("a1:ghost")
+            .await
+            .unwrap()
+            .unwrap()
+            .desired_revision,
+        1
+    );
+}

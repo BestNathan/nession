@@ -152,7 +152,7 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
-      - run: cd web && npm ci && npm run build
+      - run: cd web && npm ci && npm run build && npm run build:mcp
         env:
           VITE_NESSION_TERMINAL_COLS: ${{ needs.versions.outputs.terminal_cols }}
           VITE_NESSION_TERMINAL_WEB_FONT_SIZE: ${{ needs.versions.outputs.terminal_web_font_size }}
@@ -161,9 +161,16 @@ jobs:
           name: web-dist
           path: web/dist/
           retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcp-apps
+          path: web/dist-mcp/
+          if-no-files-found: error
+          retention-days: 1
+
 
   build-amd64:
-    needs: versions
+    needs: [versions, build-web]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -198,8 +205,12 @@ jobs:
           command -v cargo-zigbuild
           cargo-zigbuild --version
 
+      - uses: actions/download-artifact@v4
+        with: { name: mcp-apps, path: /tmp/mcp-apps }
       - name: cargo zigbuild (release)
         env:
+          NESSION_MCP_APPS_DIR: /tmp/mcp-apps
+          NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}
           IMAGE_TAG: ${{ needs.versions.outputs.short_sha }}
           # head_commit is absent on workflow_dispatch — fall back to run start.
           BUILD_TIME: ${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
@@ -223,7 +234,7 @@ jobs:
           retention-days: 1
 
   build-arm64:
-    needs: versions
+    needs: [versions, build-web]
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
@@ -258,8 +269,12 @@ jobs:
           command -v cargo-zigbuild
           cargo-zigbuild --version
 
+      - uses: actions/download-artifact@v4
+        with: { name: mcp-apps, path: /tmp/mcp-apps }
       - name: cargo zigbuild (release)
         env:
+          NESSION_MCP_APPS_DIR: /tmp/mcp-apps
+          NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}
           IMAGE_TAG: ${{ needs.versions.outputs.short_sha }}
           # head_commit is absent on workflow_dispatch — fall back to run start.
           BUILD_TIME: ${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
