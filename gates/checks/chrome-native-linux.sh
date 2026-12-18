@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Reviewed transition source for the first native Gate registration. The
+# registered Gate becomes authoritative after protected merge; remove the
+# transition template once that registration is protected.
 set -euo pipefail
 
 GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -6,11 +9,11 @@ source "$GATE_DIR/../lib/common.sh"
 
 GATE_ID='chrome-native-linux'
 GATE_NAME='Real Linux Chrome sandbox and local runtime isolation'
-GATE_COMMAND='bash scripts/ci/chrome-linux-runtime/run-fixture.sh'
+GATE_COMMAND='bash scripts/ci/chrome-linux-runtime/run-extension.sh'
 GATE_SUCCESS='real disposable browser lifecycle and available extension fixtures execute under the isolated native runner'
 GATE_FAILURE='native Chrome lifecycle, extension fixture or isolation assertion failed'
 GATE_REPAIR='inspect the exact candidate and protected native runner receipt; repair the product or runner without weakening isolation'
-GATE_OWNER='scripts/ci/chrome-linux-runtime/run-fixture.sh'
+GATE_OWNER='scripts/ci/chrome-linux-runtime/run-extension.sh'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'Cargo.toml'
@@ -44,14 +47,10 @@ GATE_INPUTS=(
 GATE_REQUIRES=('bash' 'cargo' 'curl' 'git' 'jq' 'linux' 'native-chrome-linux' 'node' 'npm' 'python3' 'tmux')
 
 gate_check() {
-  if [[ "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && -z "${NESSION_CHROME_FIXTURE_KIND:-}" ]]; then
-    gate_require_env EXACT_POLICY 'the protected explicit native Gate must bind its policy revision' || return $?
-    gate_require_env CANDIDATE_SHA 'the protected explicit native Gate must bind its candidate revision' || return $?
-    gate_run_invariant bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$CANDIDATE_SHA"
-  else
-    gate_require_env NESSION_CHROME_FIXTURE_KIND 'execute through the protected ordinary native Chrome runner' || return $?
-    gate_run_invariant bash scripts/ci/chrome-linux-runtime/run-fixture.sh
-  fi
+  gate_require_env EXACT_POLICY 'native Gate requires the reviewed protected policy' || return $?
+  gate_require_env EXACT_HEAD 'native Gate requires an authenticated exact candidate' || return $?
+  gate_require_env QUALITY_NATIVE_RECEIPT_FILE 'native Gate requires private runner receipt storage' || return $?
+  gate_run_invariant bash scripts/ci/chrome-linux-runtime/run-extension.sh "$EXACT_POLICY" "$EXACT_HEAD"
 }
 
 gate_main "$@"
