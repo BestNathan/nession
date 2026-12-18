@@ -26,5 +26,6 @@ web-eslint
 web-typecheck
 web-test-unit
 web-test-integration
+web-coverage
 acceptance-runtime-contract
 acceptance-cases-contract

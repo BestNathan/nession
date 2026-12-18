@@ -92,6 +92,35 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
 });
 
+test('Web quality requires canonical coverage only when its inputs apply', t => {
+  const { plan, commit, write, source } = fixture(t);
+  const base = git(source, 'rev-parse', 'HEAD');
+  write('web/src/App.tsx', '// Web-only input');
+  const webHead = commit();
+  const web = plan(base);
+  assert.ok(web.selectedIds.includes('web-coverage'));
+  assert.ok(web.selectedIds.includes('web-test-unit'));
+  assert.ok(web.selectedIds.includes('web-test-integration'));
+  assert.equal(web.flags.web, true);
+  assert.ok(web.groups.some(group => group.ids.includes('web-coverage') && group.requires.includes('web-deps')));
+
+  git(source, 'checkout', '--detach', base);
+  write('crates/nession-runtime/src/lib.rs', '// Rust-only input');
+  commit();
+  assert.ok(!plan(base).selectedIds.includes('web-coverage'));
+
+  git(source, 'checkout', '--detach', base);
+  write('scripts/evidence/providers/ci-actions.mjs', '// Tooling-only input');
+  commit();
+  assert.ok(!plan(base).selectedIds.includes('web-coverage'));
+
+  git(source, 'checkout', '--detach', webHead);
+  const suite = 'gates/suites/quality-web-ci.gates';
+  write(suite, fs.readFileSync(path.join(source, suite), 'utf8').replace(/^web-coverage\n/m, ''));
+  commit();
+  assert.throws(() => plan(base), /removed-suite-obligation/);
+});
+
 test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
   const {trusted,plan,commit,write}=fixture(t);
   const hook='gates/checks/dev-workspace-push.sh';
@@ -1228,6 +1257,13 @@ test('registry activation exercise re-qualifies Gates changed after the protecte
   fs.mkdirSync(path.join(trusted,path.dirname(workflow)),{recursive:true});
   fs.copyFileSync(path.join(root,workflow),path.join(trusted,workflow));
   git(trusted,'init','-q');
+  // Reconstruct the pre-#4068 policy where coverage existed in the catalog
+  // but was not an ordinary Web suite obligation. This historical fixture
+  // specifically tests re-qualification of a changed, otherwise unselected Gate.
+  for (const suite of ['quality-web-ci.gates', 'quality-web.gates', 'quality.gates']) {
+    const file = path.join(trusted, 'gates/suites', suite);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^web-coverage\n/m, ''));
+  }
   const coverage='gates/checks/web-coverage.sh';
   const current=fs.readFileSync(path.join(trusted,coverage),'utf8');
   const legacy=current.replace("  'scripts/repository-health-gate.sh'\n  'scripts/collect-repo-health.mjs'\n",'');
