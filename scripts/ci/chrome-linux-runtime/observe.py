@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import time
+import uuid
 from dataclasses import dataclass
 
 
@@ -82,15 +83,19 @@ def descends_from(process: Process, ancestor: Process, processes: dict[int, Proc
     return False
 
 
-def browser_profile(process: Process, fixture_root: Path) -> Path | None:
+def profile_argument(process: Process) -> Path | None:
     if any(arg.startswith("--type=") for arg in process.args):
         return None
     paths = [Path(arg.removeprefix("--user-data-dir=")) for arg in process.args
              if arg.startswith("--user-data-dir=")]
     if len(paths) != 1:
         return None
-    profile = paths[0]
-    if (profile.is_absolute() and profile.parent.parent == fixture_root
+    return paths[0] if paths[0].is_absolute() else None
+
+
+def browser_profile(process: Process, fixture_root: Path) -> Path | None:
+    profile = profile_argument(process)
+    if (profile is not None and profile.is_absolute() and profile.parent.parent == fixture_root
             and profile.parent.name.startswith("nx-") and profile.name in {"profile-a", "profile-b"}):
         return profile
     return None
@@ -119,6 +124,51 @@ def sandbox_observation(browser: Process, renderer: Process) -> dict | None:
     }
 
 
+def observed_renderers(browser: Process, chrome: tuple[int, int],
+                       processes: dict[int, Process]) -> dict | None:
+    renderers = [proc for proc in processes.values() if proc.executable == chrome
+                 and "--type=renderer" in proc.args and descends_from(proc, browser, processes)]
+    observations = [sandbox_observation(browser, proc) for proc in renderers]
+    if not observations or any(observation is None for observation in observations):
+        return None
+    return observations[0]
+
+
+def managed_profile(process: Process, fixture_root: Path) -> Path | None:
+    profile = profile_argument(process)
+    if profile is None:
+        return None
+    try:
+        fixture, instances, chrome_id, leaf = profile.relative_to(fixture_root).parts
+        if (fixture.startswith(".tmp") and instances == "instances" and leaf == "profile"
+                and str(uuid.UUID(chrome_id)) == chrome_id):
+            return profile
+    except ValueError:
+        pass
+    return None
+
+
+def managed_observations(processes: dict[int, Process], chrome: tuple[int, int],
+                         fixture_root: Path) -> dict | None:
+    browsers = {}
+    for proc in processes.values():
+        if proc.executable != chrome:
+            continue
+        profile = managed_profile(proc, fixture_root)
+        if profile is None:
+            continue
+        if profile in browsers:
+            return None
+        browsers[profile] = proc
+    if len(browsers) != 2 or len({profile.parents[2] for profile in browsers}) != 1:
+        return None
+    result = [observed_renderers(browser, chrome, processes)
+              for browser in browsers.values()]
+    if any(observation is None for observation in result):
+        return None
+    return {"profiles": result}
+
+
 def extension_observations(processes: dict[int, Process], chrome: tuple[int, int],
                            agent: tuple[int, int], host: tuple[int, int],
                            fixture_root: Path) -> dict | None:
@@ -143,14 +193,11 @@ def extension_observations(processes: dict[int, Process], chrome: tuple[int, int
     for profile_name in ("profile-a", "profile-b"):
         _, browser = browsers[profile_name]
         children = [proc for proc in processes.values() if descends_from(proc, browser, processes)]
-        renderers = [proc for proc in children if proc.executable == chrome and "--type=renderer" in proc.args]
-        observations = [observation for proc in renderers
-                        if (observation := sandbox_observation(browser, proc)) is not None]
+        observation = observed_renderers(browser, chrome, processes)
         hosts = [proc for proc in children if proc.executable == host and "__chrome-native" in proc.args]
-        if (not observations or len(observations) != len(renderers)
-                or len(hosts) != 1 or not unprivileged(hosts[0])):
+        if observation is None or len(hosts) != 1 or not unprivileged(hosts[0]):
             return None
-        result.append(dict(observations[0], native_host_pid=hosts[0].pid,
+        result.append(dict(observation, native_host_pid=hosts[0].pid,
                            native_host_start=hosts[0].start,
                            native_host_cap_eff=hosts[0].effective_capabilities,
                            native_host_no_new_privs=hosts[0].no_new_privs))
@@ -163,22 +210,32 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uid", required=True, type=int)
     parser.add_argument("--browser", required=True, type=Path)
-    parser.add_argument("--agent", required=True, type=Path)
-    parser.add_argument("--host", required=True, type=Path)
+    parser.add_argument("--mode", choices=("extension", "managed"), default="extension")
+    parser.add_argument("--agent", type=Path)
+    parser.add_argument("--host", type=Path)
     parser.add_argument("--fixture-root", required=True, type=Path)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if os.geteuid() != 0 or args.uid <= 0 or not 0 < args.seconds <= 180:
         parser.error("the trusted observer requires root and a bounded non-root test identity")
-    chrome, agent, host = map(identity, (args.browser, args.agent, args.host))
-    if len({chrome, agent, host}) != 3:
-        parser.error("expected distinct Chrome, Agent and native host executables")
+    chrome = identity(args.browser)
+    if args.mode == "extension":
+        if args.agent is None or args.host is None:
+            parser.error("extension mode requires exact Agent and native host executables")
+        agent, host = map(identity, (args.agent, args.host))
+        if len({chrome, agent, host}) != 3:
+            parser.error("expected distinct Chrome, Agent and native host executables")
+    elif args.agent is not None or args.host is not None:
+        parser.error("managed mode does not accept external host identities")
     fixture_root = args.fixture_root.resolve(strict=True)
     deadline = time.monotonic() + args.seconds
     while time.monotonic() < deadline:
-        observed = extension_observations(snapshot(args.uid, {chrome, agent, host}),
-                                          chrome, agent, host, fixture_root)
+        if args.mode == "extension":
+            observed = extension_observations(snapshot(args.uid, {chrome, agent, host}),
+                                              chrome, agent, host, fixture_root)
+        else:
+            observed = managed_observations(snapshot(args.uid, {chrome}), chrome, fixture_root)
         if observed is not None:
             record = json.dumps(dict(observed, fixture_uid=args.uid), separators=(",", ":"))
             if args.output is None:
@@ -189,7 +246,7 @@ def main() -> None:
                     output.write(record + "\n")
             return
         time.sleep(0.1)
-    raise SystemExit("no complete two-profile sandbox and native host observation")
+    raise SystemExit(f"no complete two-profile {args.mode} sandbox observation")
 
 
 if __name__ == "__main__":

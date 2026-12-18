@@ -3,7 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import unittest
 
-from observe import Process, extension_observations
+from observe import Process, extension_observations, managed_observations
 
 CHROME = (1, 11)
 AGENT = (1, 12)
@@ -85,6 +85,39 @@ class ObservationTests(unittest.TestCase):
                 processes = complete()
                 processes[40] = replace(processes[pid], pid=40, start=400)
                 self.assertIsNone(self.evaluate(processes))
+
+
+class ManagedObservationTests(unittest.TestCase):
+    def processes(self):
+        processes = complete()
+        for index, browser in enumerate((20, 30), 1):
+            profile = (ROOT / ".tmp-bounded" / "instances" /
+                       f"00000000-0000-4000-8000-{index:012d}" / "profile")
+            processes[browser] = replace(processes[browser], args=(f"--user-data-dir={profile}",))
+        return processes
+
+    def test_managed_profiles_have_distinct_sandboxed_process_trees(self):
+        processes = self.processes()
+        result = managed_observations(processes, CHROME, ROOT)
+        self.assertEqual([item["renderer_pid"] for item in result["profiles"]], [22, 32])
+        # A managed receipt does not imply any Agent/native-host evidence.
+        self.assertEqual(set(result), {"profiles"})
+        self.assertNotIn("native_host_pid", result["profiles"][0])
+
+    def test_managed_observation_rejects_foreign_duplicate_and_unsafe_profiles(self):
+        for args in (
+            ("--user-data-dir=/var/tmp/foreign/.tmp-bounded/instances/00000000-0000-4000-8000-000000000002/profile",),
+            ("--user-data-dir=/var/tmp/disposable/.tmp-other/instances/00000000-0000-4000-8000-000000000002/profile",),
+            ("--user-data-dir=/var/tmp/disposable/.tmp-bounded/instances/invalid/profile",),
+            self.processes()[20].args,
+        ):
+            with self.subTest(args=args):
+                processes = self.processes()
+                processes[30] = replace(processes[30], args=args)
+                self.assertIsNone(managed_observations(processes, CHROME, ROOT))
+        processes = self.processes()
+        processes[34] = process(34, 30, CHROME, ("--type=renderer",), 1, 0, 0)
+        self.assertIsNone(managed_observations(processes, CHROME, ROOT))
 
 
 if __name__ == "__main__":
