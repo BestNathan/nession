@@ -190,7 +190,10 @@ and supported environment-forwarder invocations. It follows static shell wrapper
 with cycle and depth bounds. Standalone reusable checks in CI, Git hook and
 Justfile routes are detected across those wrappers. The Pages build-artifact
 assertion has an exact job, step and inline-program binding; compile-only Rust
-commands remain build orchestration. Protected Quality and preflight
+commands remain build orchestration. Existing Store duplicate prerequisite
+checks are bound to their exact workflow, job, step, command, owner and
+expiry in the detector. The Store workflow owner must retire the duplicated
+calls through the reviewed workflow path. Protected Quality and preflight
 routes reject computed commands, direct Gate adapters, duplicated planner or
 receipt entrypoints, and standalone checks recognized by the Gate catalog.
 Reusable workflows and composite actions called by protected Quality inherit

@@ -223,10 +223,10 @@ design-check profile="full":
     ./gates/run "design-system-{{profile}}"
 
 check-design-tokens:
-    ./scripts/check-design-tokens.sh
+    ./gates/run design-system-fast
 
 check-design-tokens-selftest:
-    ./scripts/check-design-tokens-selftest.sh
+    ./gates/run design-token-boundary-selftest
 
 # ── Web ─────────────────────────────────────────────────────────────────────
 

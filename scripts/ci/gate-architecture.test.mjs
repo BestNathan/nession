@@ -72,14 +72,16 @@ test('an active protected exception cannot be removed by deleting the whole rout
   assert.equal(auditLegacyChrome(new Set(), () => null, {now: beforeExpiry, requireChrome: true}).length, 3);
 });
 
-function auditRoutes(routes) {
+function auditRoutes(routes, now = beforeExpiry) {
   const files = new Map(Object.entries(routes).map(([file, body]) => [file, Buffer.from(body)]));
   return auditExecutionRoutes({
     entries: new Set([...files.keys()].filter(file => !file.startsWith('scripts/'))),
     read: file => files.get(file),
-    gates: [{id:'browser-test', command:'node scripts/browser.mjs self-test'}],
+    gates: [{id:'browser-test', command:'node scripts/browser.mjs self-test'},
+      {id:'instruction-contract', command:'node --test scripts/instruction-contract.test.mjs && node scripts/instruction-contract.mjs'},
+      {id:'run-store-integrity', command:'node scripts/run-store-sigstore-checkpoint.mjs self-test && node scripts/run-store-fixture-evidence-selftest.mjs'}],
     suites: ['quality-tooling'],
-    legacyEntrypoint: workflow,
+    legacyEntrypoint: workflow, now,
   });
 }
 
@@ -207,4 +209,24 @@ test('absolute tool paths and package-manager global options cannot hide reusabl
   assert.deepEqual(auditRoutes({
     [quality]: '        run: /usr/bin/npm --prefix web ci --ignore-scripts',
   }), []);
+});
+
+
+test('compound Gate checks and common literal forwarding preserve the blocking contract', () => {
+  const problems = auditRoutes({
+    [quality]: '        run: |\n          node scripts/instruction-contract.mjs\n          timeout 30s node --test scripts/new-check.test.mjs\n          timeout --signal=TERM 30s ./gates/run missing-gate\n          cargo +stable test\n          npx vitest run\n          npm --prefix web run coverage',
+  }).join('\n');
+  for (const phrase of ['instruction-contract.mjs','new-check.test.mjs','unknown Gate ID missing-gate',
+    'cargo +stable test','npx vitest run','npm --prefix web run coverage']) assert.ok(problems.includes(phrase), phrase);
+  assert.deepEqual(auditRoutes({
+    [quality]: '        run: timeout 30s ./gates/run browser-test',
+  }), []);
+});
+
+test('existing Store duplicate checks are confined to their named expiring entrypoint', () => {
+  const file = '.github/workflows/ci-run-store-anchor.yml';
+  const raw = '  anchor:\n      - name: Verify canonical checkpoint contract and path-policy Gate\n        run: node scripts/run-store-sigstore-checkpoint.mjs self-test';
+  assert.deepEqual(auditRoutes({[file]:raw}), []);
+  assert.match(auditRoutes({[file]:raw.replace('path-policy Gate','different step')}).join('\n'), /standalone reusable check/);
+  assert.match(auditRoutes({[file]:raw},new Date('2027-02-01T00:00:00Z')).join('\n'), /expired standalone check exception/);
 });

@@ -8,7 +8,7 @@ const quality = resolveWorkflowPath('ci-quality');
 const preflight = resolveWorkflowPath('ci-quality-policy-preflight');
 const chromeRoute = 'scripts/ci/chrome-linux-canary/run.sh';
 const tool = new Set(['bash', 'sh', 'node', 'python3', 'source', '.']);
-const forwarding = new Set(['exec', 'command', 'env', 'time']);
+const forwarding = new Set(['exec', 'command', 'env', 'time', 'timeout']);
 const gateRunners = new Set(['gates/run', 'gates/route', 'scripts/ci/quality-lightweight.sh']);
 const relativeShell = /^\.\/[\w./-]+\.sh$/;
 const scriptPath = /^(?:(?:trusted|control|source|target)\/)?(?:\.\/)?(?:scripts|design\/scripts|e2e)\/[\w./-]+\.(?:sh|mjs|js|py)$/;
@@ -20,6 +20,20 @@ const analyticsProducer = {
   step: 'Verify locked native repository analytics grammars',
   command: 'node --test scripts/repository-analytics/native-parser-check.mjs',
 };
+
+// Existing duplicate prerequisites of authenticated Store workflows. Their
+// canonical Gate already includes these tests; retire the extra calls through
+// the separately reviewed workflow owner.
+const legacyDuplicates = [
+  {file: '.github/workflows/ci-run-store-anchor.yml', job: 'anchor',
+    step: 'Verify canonical checkpoint contract and path-policy Gate',
+    command: 'node scripts/run-store-sigstore-checkpoint.mjs self-test',
+    owner: 'CI / Run Store Signed Checkpoint', issue: '#5451', expires: '2027-02-01'},
+  {file: '.github/workflows/ci-run-store-fixture-evidence.yml', job: 'verify',
+    step: 'Verify main-owned read-only fixture Workflow contract',
+    command: 'node scripts/run-store-fixture-evidence-selftest.mjs',
+    owner: 'CI / Run Store Fixture Evidence', issue: '#5451', expires: '2027-02-01'},
+];
 
 function normalized(file) {
   return path.posix.normalize(file.replace(/^(?:trusted|control|source|target)\//, '').replace(/^\.\//, ''));
@@ -122,9 +136,20 @@ function commandParts(words) {
       if (forwarder === 'env' && (/^--unset=/.test(option) || /^-u.+/.test(option))) continue;
       if (forwarder === 'env' && ['-u','--unset'].includes(option) && tokens[index+1]) { index++; continue; }
       if (forwarder === 'time' && option === '-p') continue;
+      if (forwarder === 'timeout') {
+        if (['--preserve-status','--foreground','--verbose','-v'].includes(option)) continue;
+        if (/^--(?:signal|kill-after)=.+$/.test(option)) continue;
+        if (['-s','--signal','-k','--kill-after'].includes(option) && tokens[index+1]) {
+          index++; continue;
+        }
+      }
       // Changing the cwd or interpreting split strings requires separate
       // execution semantics. Quality routes must not guess the command.
       return ['eval', ...tokens.slice(index)];
+    }
+    if (forwarder === 'timeout') {
+      if (!/^\d+(?:\.\d+)?[smhd]?$/.test(tokens[index] ?? '')) return ['eval', ...tokens.slice(index)];
+      index++;
     }
   }
   return tokens.slice(index);
@@ -190,10 +215,23 @@ function plannedSelector(file, job, step, recipe, selector) {
   ]).get(recipe) === selector.join(' ');
 }
 
-export function auditExecutionRoutes({entries, read, gates, suites, legacyEntrypoint}) {
+export function auditExecutionRoutes({entries, read, gates, suites, legacyEntrypoint, now = new Date()}) {
   const knownIds = new Set(gates.map(({id}) => id));
   const knownSuites = new Set(suites);
-  const declaredChecks = new Set(gates.map(({command}) => command).filter(Boolean));
+  const declaredChecks = new Set();
+  for (const {command} of gates) {
+    if (!command) continue;
+    for (const {words} of entryCommands(command, false)) {
+      const [executable, ...args] = commandParts(words);
+      if (!executable) continue;
+      const toolName = knownCommand(executable);
+      // Shell setup in a compound Gate command is shared orchestration.
+      if (tool.has(toolName) || ['cargo','npm','npx'].includes(toolName) ||
+          scriptPath.test(executable) || relativeShell.test(executable)) {
+        declaredChecks.add([toolName, ...args].join(' '));
+      }
+    }
+  }
   const problems = new Set();
   const cache = new Map();
   let routes = 0;
@@ -258,14 +296,22 @@ export function auditExecutionRoutes({entries, read, gates, suites, legacyEntryp
         step === analyticsProducer.step && invocation === analyticsProducer.command;
       const packageArgs = ['npm','npx'].includes(command) ? packageManagerArgs(args) : [];
       if (blocking && packageArgs === null) report('unresolved package manager execution options');
+      const cargoArgs = command === 'cargo' && /^\+[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(args[0] ?? '') ? args.slice(1) : args;
       const reusableTest = command === 'node' && args.includes('--test') ||
-        command === 'cargo' && ['test','clippy','fmt'].includes(args[0]) &&
+        command === 'cargo' && ['test','clippy','fmt'].includes(cargoArgs[0]) &&
         !args.includes('--version') && !args.includes('--no-run') || ['npm','npx'].includes(command) &&
         (packageArgs?.[0] === 'test' ||
-          packageArgs?.[0] === 'run' && ['test','lint','typecheck'].includes(packageArgs[1]));
+          packageArgs?.[0] === 'run' && ['test','lint','typecheck','coverage'].includes(packageArgs[1]) ||
+          command === 'npx' && (['vitest','eslint'].includes(packageArgs?.[0]) ||
+            packageArgs?.[0] === 'tsc' && packageArgs.includes('--noEmit')));
       if (command === 'eval' && (blocking || args.some(arg => gateRunners.has(normalized(arg))))) report('unresolved forwarding or shell execution route ' + invocation);
       if (blocking && (declaredChecks.has(invocation) || reusableTest) && !analytics) {
-        report('standalone reusable check ' + invocation);
+        const exception = legacyDuplicates.find(item => item.file === file && item.job === job &&
+          item.step === step && item.command === invocation && chain.length === 0);
+        if (!exception) report('standalone reusable check ' + invocation);
+        else if (now.toISOString().slice(0,10) >= exception.expires) {
+          report(`expired standalone check exception ${exception.issue} for ${exception.owner}: ${invocation}`);
+        }
       }
       if (blocking && ['bash','sh'].includes(path.posix.basename(command)) && args.some(arg => /^-[a-z]*c[a-z]*$/.test(arg))) {
         report('inline shell interpreter requires a static repository wrapper');
