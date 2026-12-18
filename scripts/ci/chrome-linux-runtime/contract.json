@@ -4,7 +4,7 @@
   "candidate_pr": 5497,
   "candidate_sha": "e06a343c2997d0b02a1497b92195042ba5de8a93",
   "workflow": "ci-quality.yml",
-  "gate": "chrome-extension-native",
+  "gate": "chrome-native-linux",
   "browser_version": "151.0.7922.34",
   "archive_sha256": "ae8736ac28bc69278551500f219fc749575648263c43ec5990749eff43b9fcf8",
   "browser_sha256": "0b20b130e7edd9dd51873be867761295fe0cfad490c2b9a64f95bd3cfc08fa71"
