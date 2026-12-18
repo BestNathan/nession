@@ -20,6 +20,7 @@ import {
 } from '../orchestration/result-artifact.mjs';
 import { readWorkerZipMember } from '../orchestration/worker-zip.mjs';
 import { validateQwenPublisherIntent } from '../publisher/store-intent.mjs';
+import { validateQwenRepairPublisherIntent } from '../publisher/qwen-repair-intent.mjs';
 
 const SHA40 = /^[a-f0-9]{40}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -373,6 +374,21 @@ async function roleFact({ ports, state, action, facts, role, now }) {
 function mapFactToObservation(role, action, fact) {
   if (fact == null || action == null) return null;
   if (fact.kind === 'running') {
+    if (role === 'reviewer') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: fact.status, outcome: null, head_sha: null,
+        evidence_generation: null, digest: null, findings: [], verified: true,
+      };
+    }
+    if (role === 'publisher') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: fact.status, outcome: null, pr: null,
+        failure: null, readback: null, verified: true,
+      };
+    }
+    if (role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: fact.status, outcome: null, target_sha: null,
@@ -380,6 +396,26 @@ function mapFactToObservation(role, action, fact) {
     };
   }
   if (fact.kind === 'terminal_failure') {
+    if (role === 'reviewer') {
+      const outcome = ['runtime_failure', 'invalid_result', 'cancelled', 'timeout']
+        .includes(fact.outcome) ? fact.outcome : 'runtime_failure';
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: 'completed', outcome, head_sha: action.sha,
+        evidence_generation: action.evidence_generation,
+        digest: createHash('sha256').update(JSON.stringify([fact.category, fact.code])).digest('hex'),
+        findings: [], verified: true,
+      };
+    }
+    if (role === 'publisher') {
+      return {
+        action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
+        status: 'completed', outcome: 'failed', pr: null,
+        failure: { category: fact.category, code: fact.code },
+        readback: null, verified: true,
+      };
+    }
+    if (role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: 'completed', outcome: fact.outcome, target_sha: action.sha,
@@ -395,6 +431,7 @@ function mapFactToObservation(role, action, fact) {
         evidence_generation: null, digest: null, findings: [], verified: true,
       };
     }
+    if (role === 'publisher' || role === 'acceptor') return null;
     return {
       action_id: action.id, run_id: fact.run.id, attempt: fact.run.attempt,
       status: 'completed', outcome: 'uningested', target_sha: null,
@@ -715,16 +752,24 @@ export function createProductionObserverPorts({
             SHA40.test(receipt.head_sha ?? '') && receipt.pr != null) {
           return receipt;
         }
-        if (receipt?.kind !== 'trusted_qwen_publisher_write_ahead_intent') continue;
-        let intent;
-        try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+        let intent = null;
+        let branch = null;
+        if (receipt?.kind === 'trusted_qwen_publisher_write_ahead_intent') {
+          try { intent = validateQwenPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch;
+        } else if (receipt?.kind === 'trusted_qwen_repair_publisher_write_ahead') {
+          try { intent = validateQwenRepairPublisherIntent(receipt); } catch { continue; }
+          branch = intent.branch.replace(/^refs\/heads\//, '');
+        } else {
+          continue;
+        }
         if (intent.issue !== issue || intent.publisher_run_id !== runId) continue;
         const pulls = await fetchGitHub(
           'pulls?state=all&per_page=10&head=' +
-          encodeURIComponent('BestNathan:' + intent.branch));
+          encodeURIComponent('BestNathan:' + branch));
         if (!Array.isArray(pulls) || pulls.length !== 1) return null;
         const pull = pulls[0];
-        if (pull?.head?.ref !== intent.branch || !SHA40.test(pull?.head?.sha ?? '') ||
+        if (pull?.head?.ref !== branch || !SHA40.test(pull?.head?.sha ?? '') ||
             !SHA40.test(pull?.base?.sha ?? '') || !positive(pull?.number) ||
             pull?.base?.repo?.full_name !== repository ||
             pull?.head?.repo?.full_name !== repository) return null;
@@ -742,7 +787,7 @@ export function createProductionObserverPorts({
       }
       return null;
     },
-    async readAcceptance({ issue, actionId, runId, attempt }) {
+    async readAcceptance({ issue, actionId, runId, attempt, gate }) {
       const receipts = listReceipts(storeRoot, issue, ['verification-results']);
       for (const receipt of receipts) {
         if (receipt?.issue === issue && receipt?.action_id === actionId &&
@@ -766,7 +811,45 @@ export function createProductionObserverPorts({
           };
         }
       }
-      return null;
+      // Fallback: authenticate the canonical acceptance-result artifact from
+      // the completed Agent / SC Acceptance Run directly.
+      const stage = gate === 'merged' ? 'post-merge' : 'pr';
+      const expectedName = 'acceptance-result-' + issue + '-' + stage + '-' +
+        runId + '-' + attempt;
+      const listing = await artifactReader.listRunArtifacts(runId);
+      if (!Array.isArray(listing?.artifacts)) return null;
+      const art = listing.artifacts.find((a) =>
+        a.name === expectedName && a.expired === false);
+      if (!art || !positive(art.id) || !/^sha256:[a-f0-9]{64}$/.test(art.digest ?? '')) {
+        return null;
+      }
+      const zip = await artifactReader.downloadZip(art.id);
+      if (!Buffer.isBuffer(zip) || zip.length !== art.size_in_bytes ||
+          createHash('sha256').update(zip).digest('hex') !== art.digest.slice(7)) {
+        reject('acceptance artifact digest mismatch');
+      }
+      const raw = decodeResultZip(zip, 'acceptance-result.json');
+      const doc = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(raw));
+      if (doc?.issue !== issue || doc?.stage !== stage ||
+          Number(doc?.run_id) !== runId ||
+          !SHA40.test(doc?.target_ref ?? '') ||
+          !HEX64.test(doc?.contract_sha256 ?? '') ||
+          !Array.isArray(doc?.criteria)) {
+        return null;
+      }
+      const failedCriteria = doc.criteria
+        .filter((c) => c?.result === 'Fail' && /^SC-[0-9]{2}$/.test(c?.criterion ?? ''))
+        .map((c) => c.criterion);
+      const hasPending = doc.criteria.some((c) => c?.result === 'Pending');
+      const outcome = failedCriteria.length > 0 ? 'failed' :
+        (hasPending ? 'pending' : 'passed');
+      return {
+        issue, action_id: actionId, run_id: runId, run_attempt: attempt,
+        head_sha: doc.target_ref,
+        outcome,
+        digest: doc.contract_sha256,
+        failed_criteria: failedCriteria,
+      };
     },
     async readCheckpoint({ issue, role, agentId }) {
       const relativeHead = 'roles/' + role + '/' + agentId +
@@ -786,7 +869,7 @@ export function createProductionObserverPorts({
       const checkpointFile = safeJoin(storeRoot, headRecord.checkpoint_path);
       const checkpointStat = fs.lstatSync(checkpointFile);
       if (!checkpointStat.isFile() || checkpointStat.isSymbolicLink() ||
-          checkpointStat.size > 256 * 1024) return null;
+          checkpointStat.size > 16 * 1024 * 1024) return null;
       const checkpoint = JSON.parse(fs.readFileSync(checkpointFile, 'utf8'));
       if (checkpoint?.version !== headRecord.version ||
           checkpoint?.ciphertext_sha256 !== headRecord.ciphertext_sha256 ||
@@ -798,7 +881,7 @@ export function createProductionObserverPorts({
       let commit;
       try {
         commit = execFileSync('git', ['-C', storeRoot, 'log', '-1',
-          '--format=%H', 'HEAD', '--', relativeHead], {
+          '--format=%H', 'HEAD', '--', headRecord.checkpoint_path], {
           encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000,
           env: { ...process.env, GIT_TERMINAL_PROMPT: '0',
             GIT_NO_REPLACE_OBJECTS: '1' },

@@ -19,8 +19,8 @@ const legacyChrome = {
   adapter: 'scripts/ci/chrome-linux-canary/run.sh',
   files: {
     '.github/workflows/ci-chrome-linux-canary.yml': '35bca432179ce1596b4c8c795c033416a5ed8187',
-    'scripts/ci/chrome-linux-canary/run.sh': '3fbe9f56635807e4e62a8ae5de6c6198b509e34f',
-    'scripts/ci/chrome-linux-canary/chrome.apparmor': '5630e2eb4e9bc65519e1daf85facc426ddd6a9b3',
+    'scripts/ci/chrome-linux-canary/run.sh': 'f690b8ef9b39f1df4f1cfc679e4a35a0a1d515b2',
+    'scripts/ci/chrome-linux-canary/chrome.apparmor': '4664ab4d507908a3ff092917e0a5f3bc2feb830f',
   },
 };
 

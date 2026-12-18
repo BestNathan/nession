@@ -13,8 +13,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use nession_agent::agy_session_host::{load_or_create_scope_key, AgySessionHost};
 use nession_agent::tmux::manager::SessionManager;
-use nession_agy::accounts::{NATIVE_APP_DATA_DIR_ENV_KEY, NATIVE_GEMINI_DIR_ENV_KEY};
-use nession_agy::agent::AgyAgentExtension;
+use nession_agy::accounts::{
+    AgyAccountStore, NATIVE_APP_DATA_DIR_ENV_KEY, NATIVE_GEMINI_DIR_ENV_KEY,
+};
+use nession_agy::agent::{AgyAgentExtension, AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY};
 use nession_agy::provider::{
     AgyControlMode, AgyHost, AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
 };
@@ -46,15 +48,23 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
         .parent()
         .expect("agy binary parent dir")
         .to_path_buf();
-    let user_home = std::env::var("HOME").expect("HOME must be set for local auth reuse");
+    let store_dir =
+        PathBuf::from(std::env::var("NESSION_AGY_SC06_STORE_DIR").expect(
+            "NESSION_AGY_SC06_STORE_DIR must point to the enrolled nession-agy plugin store",
+        ));
+    let account_alias =
+        std::env::var("NESSION_AGY_SC06_ALIAS").unwrap_or_else(|_| "sc06-acceptance".to_string());
 
     let dir = tempfile::tempdir().expect("tempdir");
+    let iso_home = dir.path().join("iso-home");
     let work_dir = dir.path().join("work");
     let iso_gemini = dir.path().join("iso-gemini");
     let ext_data = dir.path().join("agy-ext-data");
+    std::fs::create_dir_all(&iso_home).expect("mkdir iso-home");
     std::fs::create_dir_all(&work_dir).expect("mkdir work");
     std::fs::create_dir_all(&iso_gemini).expect("mkdir iso-gemini");
     std::fs::create_dir_all(&ext_data).expect("mkdir ext-data");
+    let iso_home_str = iso_home.to_string_lossy().to_string();
 
     let key = load_or_create_scope_key(&dir.path().join("agy-scope-key")).expect("scope key");
     let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
@@ -78,6 +88,15 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
     let iso_gemini_canon = std::fs::canonicalize(&iso_gemini).expect("canonical iso_gemini");
     let iso_app_data = iso_gemini_canon.join("antigravity-cli");
 
+    // Stage the owner-enrolled file-backed OAuth token from AgyAccountStore into
+    // this run's disposable `iso_app_data` (0700 dir / 0600 file, UID + O_NOFOLLOW
+    // verified). Fails closed if the enrolled alias is missing, logged out, or
+    // revoked — never falls back to Keychain or interactive login.
+    let account_store = AgyAccountStore::new(store_dir).expect("open enrolled AgyAccountStore");
+    let _staged_token_filename = account_store
+        .stage_verified_token_into_isolated_dir(&account_alias, &iso_app_data)
+        .expect("stage verified file-backed token for enrolled SC-06 alias");
+
     // 0. Verify no silent runtime switching: default Session without
     //    NESSION_AGY_CONTROL_MODE=acp resolves to AgyControlMode::Tui.
     tmux.create_session(
@@ -86,7 +105,7 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
         24,
         &work_dir.to_string_lossy(),
         &[
-            ("HOME".to_string(), user_home.clone()),
+            ("HOME".to_string(), iso_home_str.clone()),
             ("PATH".to_string(), path_val.clone()),
             (
                 NATIVE_GEMINI_DIR_ENV_KEY.to_string(),
@@ -118,14 +137,15 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
     let _ = tmux.kill_session(&tui_sess).await;
 
     // 1. Create explicitly selected Managed ACP Session with strictly isolated
-    //    ANTIGRAVITY_GEMINI_DIR + ANTIGRAVITY_APP_DATA_DIR.
+    //    HOME, ANTIGRAVITY_GEMINI_DIR, ANTIGRAVITY_APP_DATA_DIR, and
+    //    AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true (no Keychain dependency).
     tmux.create_session(
         &acp_sess,
         100,
         30,
         &work_dir.to_string_lossy(),
         &[
-            ("HOME".to_string(), user_home),
+            ("HOME".to_string(), iso_home_str),
             ("PATH".to_string(), path_val),
             (
                 NATIVE_GEMINI_DIR_ENV_KEY.to_string(),
@@ -136,6 +156,10 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
                 iso_app_data.to_string_lossy().to_string(),
             ),
             (AGY_CONTROL_MODE_ENV_KEY.to_string(), "acp".to_string()),
+            (
+                AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY.to_string(),
+                "true".to_string(),
+            ),
         ],
     )
     .await
@@ -165,9 +189,9 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
         .expect("set session NESSION_AGY_CONTROL_MODE");
     tmux.tmux_dep()
         .ops()
-        .set_environment(&acp_sess, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
+        .set_environment(&acp_sess, AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY, "true")
         .await
-        .expect("clear AGY_CLI_FORCE_FILE_TOKEN_STORAGE");
+        .expect("set session AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true");
 
     let session_ref = SessionRef {
         agent_id: "agent-1".to_string(),

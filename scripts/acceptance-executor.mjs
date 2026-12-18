@@ -27,6 +27,7 @@ import {
 import { acceptanceModelView } from './lib/agent/tasks/acceptance.mjs';
 import {
   FULL_SHA_PATTERN,
+  buildEvidenceModelSummary,
   collectCanonicalEvidence,
   createTrustedReadContext,
   formatCollectionDiagnostics,
@@ -1645,7 +1646,19 @@ async function selfTest() {
   });
   assert.equal(guardedClosure.qualified, false);
 
-  await selfTestChromeCanary();
+  const { query: chromeQuery, fact: chromeFact } = await selfTestChromeCanary();
+  const chromeSummary = buildEvidenceModelSummary({ query: chromeQuery, evidence: [chromeFact] });
+  assert.deepEqual(chromeSummary.facts[0].facts.receipt, chromeFact.payload.receipt);
+  assert.equal(chromeSummary.facts[0].establishes_sc_verdict, false);
+  const unauthorizedChromeFacts = buildEvidenceModelSummary({
+    query: chromeQuery,
+    evidence: [
+      { ...chromeFact, authoritative: false },
+      { ...chromeFact, payload: { ...chromeFact.payload,
+        receipt: { ...chromeFact.payload.receipt, candidate: 'd'.repeat(40) } } },
+    ],
+  });
+  assert.ok(unauthorizedChromeFacts.facts.every(entry => !entry.facts.receipt));
   await selfTestFullFailureIntakeProof();
   // Exercise the actual projector and closure gate, not just the predicate.
   const intakeSha = '5758f9340517b1c91e4e77f650dd5e8707a7af06';

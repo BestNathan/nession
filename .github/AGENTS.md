@@ -94,7 +94,11 @@ scope job's steps and the exact push run/attempt must agree.
 
 ## External scheduler orphan branch (#5378)
 
-Scheduled GitHub Actions triggers are moving to AWS EventBridge Scheduler managed on the permanent parentless orphan branch `scheduler` (`Automation / Scheduler Reconcile`). `scheduler` owns **when** schedules fire (one YAML per schedule, no central task list); `main` owns **what/how** runs, authorization, exact-SHA evidence, admission, and Stores. Do not merge `scheduler` into `main`, do not trigger `main` CI/release from `scheduler`-only changes, and do not reintroduce native `schedule:` triggers outside the temporary migration allowlist enforced by `scripts/scheduler-contract.mjs` (under the `workflow-conventions` Gate).
+All scheduled GitHub Actions triggers have completed cutover to AWS EventBridge Scheduler + shared Lambda dispatcher managed on the permanent parentless orphan branch `scheduler` (`Automation / Scheduler Reconcile`, `ap-southeast-2`). `scheduler` owns **when** schedules fire (one YAML per schedule under `schedules/<task-id>.yaml`, no central task list); `main` owns **what/how** runs, authorization, exact-SHA evidence, admission, concurrency, and Run Store writes.
+
+- Zero native `schedule:` triggers are permitted on `main` (`NATIVE_SCHEDULE_MIGRATION_ALLOWLIST` in `scripts/scheduler-contract.mjs` is empty, with no migration exceptions, enforced by the `workflow-conventions` Gate).
+- Do not merge or rebase `scheduler` from `main`, and do not trigger `main` CI/release from `scheduler`-only changes.
+- For adding, changing, pausing, removing, debugging, or verifying scheduled workflows, load [nession-scheduler](../.claude/skills/nession-scheduler/SKILL.md).
 
 ## Change discipline
 

@@ -14,6 +14,7 @@ import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
 import { gitApi, githubApi } from '@/capabilities/git';
+import { chromeApi } from '@/capabilities/chrome';
 import { projectsApi } from '@/product/project';
 import { imagesApi } from '@/capabilities/images';
 import { terminalServerApi } from '@/product/terminal';
@@ -47,6 +48,7 @@ const SERVER_PLUGINS = [
   codingAgentApi,
   gitApi,
   githubApi,
+  chromeApi,
   commandsApi,
   projectsApi,
   imagesApi,

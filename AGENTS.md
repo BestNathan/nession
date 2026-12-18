@@ -83,6 +83,7 @@ Skills are task-local workflows. Load only what the task needs.
 | Gate design/use/failure repair | [nession-gates](.claude/skills/nession-gates/SKILL.md) |
 | code/architecture/runtime review | [nession-code-review](.claude/skills/nession-code-review/SKILL.md) |
 | GitHub Actions workflow taxonomy, naming, acceptance orchestration boundaries and migrations | [nession-workflows](.claude/skills/nession-workflows/SKILL.md) |
+| scheduled GitHub Actions lifecycle, AWS EventBridge Scheduler orphan branch and dispatch contracts | [nession-scheduler](.claude/skills/nession-scheduler/SKILL.md) |
 | CI, staging, release, deployment | [nession-cicd](.claude/skills/nession-cicd/SKILL.md) |
 | versioned Shell Toolchain recipes, EROFS OCI packaging, GHCR release/readback | [nession-toolchain-release](.claude/skills/nession-toolchain-release/SKILL.md) |
 | Agent workflow telemetry, persistence, aggregation | [nession-agent-workflow-metrics](.claude/skills/nession-agent-workflow-metrics/SKILL.md) |

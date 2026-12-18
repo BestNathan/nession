@@ -41,6 +41,21 @@ test('changes to the runner or profile and additional workflow or composite call
   }
 });
 
+test('the reviewed extraction and executable ancestry repair is required', () => {
+  for (const file of [script, profile]) {
+    const original = reviewed.get(file).toString('utf8');
+    assert.match(original, /\/var\/lib\/nession-ci/);
+    const files = new Map(reviewed);
+    files.set(file, Buffer.from(original.replaceAll('/var/lib/nession-ci', '/opt/nession-ci')));
+    assert.match(audit(files).join('\n'), new RegExp('reviewed execution contract changed at ' + file));
+  }
+  const runner = reviewed.get(script).toString('utf8');
+  assert.match(runner, /umask 0022/);
+  const files = new Map(reviewed);
+  files.set(script, Buffer.from(runner.replace('umask 0022', 'umask 0002')));
+  assert.match(audit(files).join('\n'), /reviewed execution contract changed/);
+});
+
 test('the exception fails at its UTC expiry', () => {
   assert.match(audit(reviewed, new Date('2027-02-01T00:00:00Z')).join('\n'), /expired/);
 });

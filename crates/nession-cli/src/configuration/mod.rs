@@ -439,6 +439,10 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::OptionalString,
     },
     FieldSpec {
+        key: "chrome.executable",
+        kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
         key: "git.max_child_processes",
         kind: FieldKind::UsizeNonZero,
     },
@@ -1427,7 +1431,9 @@ mod tests {
     /// added here, or this test fails.
     #[test]
     fn every_serialized_field_has_a_schema_entry() {
-        let agent = toml::Value::try_from(AgentConfig::default()).expect("agent defaults");
+        let mut config = AgentConfig::default();
+        config.chrome.executable = Some(PathBuf::from("/absolute/browser"));
+        let agent = toml::Value::try_from(config).expect("agent config");
         let agent_table = agent.as_table().expect("agent table");
         for key in agent_table.keys().filter(|key| {
             *key != "logging"
@@ -1438,6 +1444,7 @@ mod tests {
                 && *key != "session_env"
                 && *key != "tmux"
                 && *key != "git"
+                && *key != "chrome"
                 && *key != "telemetry"
         }) {
             assert!(
@@ -1495,6 +1502,17 @@ mod tests {
             .expect("agent git table");
         for key in agent_git.keys() {
             let dotted = format!("git.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_chrome = agent_table
+            .get("chrome")
+            .and_then(toml::Value::as_table)
+            .expect("agent chrome table");
+        for key in agent_chrome.keys() {
+            let dotted = format!("chrome.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

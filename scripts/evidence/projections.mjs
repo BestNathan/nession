@@ -3,6 +3,8 @@
 // EvidenceCollection (never independently querying GitHub), and builds the
 // bounded model-facing evidence_summary for acceptanceModelView.
 
+import { validChromeCanaryReceipt } from './providers/chrome-canary.mjs';
+
 const MAX_SUMMARY_FACTS = 64;
 
 function withDerivedProvenance(attestation, evidenceIds) {
@@ -104,7 +106,7 @@ export function projectLegacyPrQualityViews(collection, { visualTriad = false } 
   };
 }
 
-function summarizePayload(item) {
+function summarizePayload(item, targetSha) {
   const p = item.payload ?? {};
   if (item.kind === 'workflow.execution') {
     return {
@@ -148,6 +150,26 @@ function summarizePayload(item) {
       status: p.status,
       conclusion: p.conclusion ?? null,
       attested: p.attested === true,
+    };
+  }
+  if (item.kind === 'source.observation' && item.producer === 'ci.chrome-canary' &&
+      p.observation_type === 'chrome_linux_canary' && item.authoritative === true &&
+      item.relation?.kind === 'exact_target' && item.relation.target_sha === targetSha &&
+      item.subject?.sha === targetSha && validChromeCanaryReceipt(p.receipt, targetSha)) {
+    const { candidate, policy, run, attempt, job_id, step, os, arch, kernel,
+      browser_sha256, log_sha256, executed, lifecycle, teardown, sandboxed_renderers } = p.receipt;
+    return {
+      observation_type: p.observation_type,
+      status: p.status,
+      receipt: {
+        candidate, policy, run, attempt, job_id, step, os, arch, kernel,
+        browser_sha256, log_sha256, executed, lifecycle, teardown,
+        sandboxed_renderers: sandboxed_renderers.map(({
+          browser_pid_depth, renderer_pid_depth, browser_filters, renderer_filters, seccomp, no_new_privs,
+        }) => ({
+          browser_pid_depth, renderer_pid_depth, browser_filters, renderer_filters, seccomp, no_new_privs,
+        })),
+      },
     };
   }
   if (item.kind === 'source.observation' && p.observation_type === 'pr_ci_triad_attestation') {
@@ -194,7 +216,7 @@ export function buildEvidenceModelSummary(collection) {
     relation: item.relation,
     authoritative: item.authoritative,
     establishes_sc_verdict: false,
-    facts: summarizePayload(item),
+    facts: summarizePayload(item, collection.query?.target_sha),
   }));
 
   return {

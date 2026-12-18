@@ -147,7 +147,7 @@ function confirmStore(root,record){
   if(isV2){
     const cp=state.thread?.checkpoint;
     const devTx=[...(state.transitions??[])].reverse().find(t=>
-      t.kind==='developer'&&positive(t.run_id));
+      t.kind==='developer'&&['implementation_ready','yielded'].includes(t.outcome)&&positive(t.run_id));
     if(!['developing','publishing'].includes(state.phase)||
         state.thread?.head_sha!==record.source_sha||
         state.assignments?.developer!=='dev-qwen-01'||

@@ -196,7 +196,9 @@ remain outside its coverage.
 
 The Gate also tracks the standalone Chrome lifecycle check under [#5451](https://github.com/BestNathan/nession/issues/5451). Its
 exception binds the approved [#5413](https://github.com/BestNathan/nession/pull/5413)
-workflow and runner policy by exact Git blob IDs and rejects additional direct
+workflow and runner policy, including the reviewed extraction and executable
+ancestry repairs ([#5476](https://github.com/BestNathan/nession/pull/5476) and
+[#5490](https://github.com/BestNathan/nession/pull/5490)), by exact Git blob IDs and rejects additional direct
 execution entrypoints. The protected Quality planner and policy preflight
 apply their own copy of the rule to candidate Git objects.
 

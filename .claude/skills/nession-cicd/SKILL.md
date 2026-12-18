@@ -11,6 +11,8 @@ For **cross-workflow taxonomy, `Agent /` vs `Acceptance /` naming, Metrics/Task 
 
 For version-pinned **Toolchain** filesystem recipes and their native EROFS-backed OCI publishing to GHCR, load [nession-toolchain-release](../nession-toolchain-release/SKILL.md); the generic [Release / Toolchains Workflow](../../../.github/workflows/release-toolchains.yml) delegates payload preparation to [scripts/toolchains](../../../scripts/toolchains/README.md). The normal Docker/GitOps release path below is a separate pipeline.
 
+For **scheduled GitHub Actions** (adding, changing, pausing, removing, or debugging periodic triggers), load [nession-scheduler](../nession-scheduler/SKILL.md). Keep **`main` workflow PRs** (receiving contracts, authorization, admission, idempotency, zero native `schedule:`) strictly separated from **`scheduler`-only isolated worktrees** (one YAML per schedule, independent protected `Automation / Scheduler Reconcile` in `scheduler-aws`; never merge/rebase `scheduler` from `main`).
+
 Read `.github/AGENTS.md` before editing workflows and `nession-gates` when changing Gate routing. If a workflow invokes an AI/Agent runtime, also load `nession-agent-workflow-metrics`; canonical execution telemetry is mandatory for Agent workflows.
 
 ## 1. First classify the problem
@@ -67,12 +69,21 @@ trusted convergence synchronization PRs retain merge commits and their own
 protected targets. Rebase merges are outside repository policy.
 
 The 2026-12-16 decision in [#5383](https://github.com/BestNathan/nession/issues/5383)
-supersedes blanket pre-merge deployment and acceptance from #5029. Read
-effective protection and the publishers for the current PR. Applicable
-protected build and Quality checks govern integration. Issue SCs and selected
-E2E govern closure. Review, optional owner preview, Knowledge publication,
-periodic Full Regression and release remain independent of ordinary merge
-admission. Preserve protected checks and trusted exact-source evidence.
+supersedes blanket pre-merge deployment and acceptance from #5029, and the
+2026-12-17 owner decision distinguishes **ordinary Session PRs** from
+**automated managed Agent Workflow PRs** by trusted source (`nession-publisher[bot]`
+and/or durable `agent-store` binding, never untrusted PR text/labels):
+- **Ordinary Session PRs:** applicable protected build/Quality checks and a
+  conflict-free, up-to-date `main` head govern integration; no Reviewer,
+  PR Adoption, or second GitHub account is required.
+- **Automated managed Agent Workflow PRs:** retain independent Reviewer,
+  feedback-to-Developer repair loop, and latest-HEAD review approval before
+  merge; managed PRs cannot downgrade to ordinary to bypass review.
+
+Issue SCs and selected E2E govern closure. Optional owner preview, Knowledge
+publication, periodic Full Regression and release remain independent of
+ordinary merge admission. Preserve protected checks and trusted exact-source
+evidence.
 
 ## 3. Current workflow owners
 

@@ -257,9 +257,73 @@ where
     }
 }
 
+fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_chrome::model::{
+        ChromeConnectionState, ChromeDiagnostics, ChromeInstanceView, ChromeLifecycleState,
+        ChromeMode, ChromeOperation, ChromeOutcomeCode, ChromeOwnership, ChromePersistence,
+        ChromeRuntimeAvailability, ChromeSharedTab, ChromeTabAccess, ChromeTabHandle,
+        ChromeTransport,
+    };
+    use nession_chrome::protocol::{create, delete, disconnect, list, start, status, stop};
+
+    macro_rules! unit {
+        ($operation:ident, $request:ident, $reply:ident $(, $decl:ident)*) => {{
+            use $operation::v1::{ $request, $reply };
+            let wire = $operation::WIRE;
+            Unit {
+                owner: "chrome",
+                id: wire,
+                version: 1,
+                wires: &[$operation::WIRE],
+                decls: vec![decl_of::<$request>(cfg), decl_of::<$reply>(cfg), $(decl_of::<$decl>(cfg)),*],
+                request: Some(("ChromeRequest", $request::inline, schema_of::<$request>)),
+                response: Some(("ChromeResponse", $reply::inline, schema_of::<$reply>)),
+            }
+        }};
+    }
+
+    macro_rules! instance_unit {
+        ($operation:ident, $request:ident, $reply:ident $(, $extra:ident)*) => {
+            unit!($operation, $request, $reply, ChromeInstanceView, ChromeOutcomeCode,
+                ChromeOwnership, ChromeMode, ChromeTransport, ChromePersistence, ChromeLifecycleState,
+                ChromeConnectionState, ChromeOperation, ChromeDiagnostics, ChromeSharedTab,
+                ChromeTabAccess, ChromeTabHandle $(, $extra)*)
+        };
+    }
+
+    vec![
+        instance_unit!(
+            list,
+            ChromeListRequestV1,
+            ChromeListResponseV1,
+            ChromeRuntimeAvailability
+        ),
+        instance_unit!(
+            status,
+            ChromeStatusRequestV1,
+            ChromeStatusResponseV1,
+            ChromeRuntimeAvailability
+        ),
+        instance_unit!(create, ChromeCreateRequestV1, ChromeCreateResponseV1),
+        instance_unit!(start, ChromeStartRequestV1, ChromeStartResponseV1),
+        instance_unit!(stop, ChromeStopRequestV1, ChromeStopResponseV1),
+        instance_unit!(
+            disconnect,
+            ChromeDisconnectRequestV1,
+            ChromeDisconnectResponseV1
+        ),
+        unit!(
+            delete,
+            ChromeDeleteRequestV1,
+            ChromeDeleteResponseV1,
+            ChromeOutcomeCode
+        ),
+    ]
+}
+
 /// Every contract this workspace serves, and the types each one carries.
 pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
-    vec![
+    let mut result = vec![
         coding_agent_unit::<nession_coding_agent::protocol::providers::v1::ProvidersRequestV1, nession_coding_agent::protocol::providers::v1::ProvidersResponseV1>(
             cfg,
             1,
@@ -5077,5 +5141,7 @@ wires: &["agent.file.cwd"],
         // shape, it was the category. `docs/architecture/protocol.md` is where
         // the three are defined, and `scripts/protocol-gate.mjs` is what holds
         // every runtime to handling all of them.
-    ]
+    ];
+    result.extend(chrome_units(cfg));
+    result
 }
