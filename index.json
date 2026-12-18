@@ -715,7 +715,20 @@
           "e2e",
           "release"
         ],
-        "updated_at": "2026-12-16T17:10:26Z"
+        "updated_at": "2026-12-18T07:17:25Z"
+      },
+      {
+        "title": "Nession Gate execution architecture integrity",
+        "description": "One canonical Gate catalog for reusable blocking checks, protected route inspection, and evidence-bound native exceptions",
+        "path": "topics/workflows/nession-gate-execution-architecture-integrity.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "ci",
+          "security",
+          "workflows"
+        ],
+        "updated_at": "2026-12-18T07:17:25Z"
       },
       {
         "title": "Nession GitHub Actions workflow domains and trust boundaries",
@@ -835,6 +848,7 @@
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
+      "topics/workflows/nession-gate-execution-architecture-integrity.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
     ],
@@ -856,6 +870,7 @@
     "ci": [
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md",
+      "topics/workflows/nession-gate-execution-architecture-integrity.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
     ],
@@ -1128,6 +1143,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
+      "topics/workflows/nession-gate-execution-architecture-integrity.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md",
       "topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md"
@@ -1224,6 +1240,7 @@
     "workflows": [
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
+      "topics/workflows/nession-gate-execution-architecture-integrity.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
     ],

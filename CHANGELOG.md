@@ -1709,3 +1709,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record the owner-approved standard MCP Apps and tool annotation contract at the exact #5196 implementation source, with real-host evidence pending
 - Source: https://github.com/BestNathan/nession/issues/5196
+
+## 2026-12-18T07:17:25Z | create | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record the merged architecture Guard and the exact-source native qualification boundary
+- Source: https://github.com/BestNathan/nession/issues/5451
+
+## 2026-12-18T07:17:25Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Link the canonical Gate execution architecture owner and native exception evidence boundary
+- Source: https://github.com/BestNathan/nession/issues/5451
