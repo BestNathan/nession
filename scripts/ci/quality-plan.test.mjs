@@ -1527,10 +1527,21 @@ test('Quality governance stays registry-free and admits producer changes only th
       name+' reintroduced a live registry dependency');
   }
   // Ordinary Quality pins the current protected Main revision and preserves
-  // that exact revision across retries. No squash lookup permission remains.
+  // that exact revision across retries. Native source admission requires
+  // read-only PR metadata; keep it scoped to the three authenticated jobs.
   assert.match(quality,/Pin protected Main policy for the Quality run/);
   assert.match(quality,/git\/ref\/heads\/main/);
-  assert.ok(!/pull-requests:\s*read/.test(quality),'retired squash lookup permission remains');
+  const nativeMetadataJobs = ['scope','gate','atomic-receipts'];
+  for (const name of nativeMetadataJobs) {
+    const start = quality.indexOf('\n  '+name+':\n');
+    assert.ok(start >= 0,'missing native source admission job '+name);
+    const body = quality.slice(start+1).split(/\n  [a-zA-Z_][\w-]*:\s*\n/,1)[0];
+    assert.match(body,/^      pull-requests: read$/m,'missing exact read-only native metadata access');
+  }
+  assert.equal((quality.match(/^\s+pull-requests: read$/gm)??[]).length,nativeMetadataJobs.length,
+    'PR metadata permission outside the authenticated native route');
+  assert.ok(!/pull-requests:\s*write/.test(quality),'Quality may not write PR metadata');
+  assert.ok(!/squash[_-](?:lookup|resolve)|QUALITY_POLICY_REGISTRY/.test(quality),'retired squash lookup returned');
   // The required convergence verdict is owned by the protected preflight
   // alone; no stage result or maintenance output can defer it.
   assert.ok(convergence.includes('finish_quality_preflight:\n    needs: [classify_pr, quality_preflight]'));

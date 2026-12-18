@@ -244,7 +244,7 @@ jobs:
     name: ${{ matrix.kind == 'group' && format('Gate group {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || matrix.id && format('Gate {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || 'No Gates planned' }}
     runs-on: ${{ matrix.runsOn }}
     # One budget per matrix job, with room for cold builds and native Gates.
-    timeout-minutes: ${{ contains(matrix.requires, 'native-chrome-linux') && 65 || 45 }}
+    timeout-minutes: 60
     env:
       REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
       EXACT_HEAD: ${{ needs.scope.outputs.head }}
