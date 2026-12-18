@@ -231,6 +231,34 @@ that exact revision, while the required convergence verdict comes only from
 the protected preflight. See
 [quality-policy-governance-automatic](../docs/engineering/quality-policy-governance-automatic.md).
 
+### Recovering a transient PR Quality failure
+
+A failed-jobs rerun can reuse a successful scope job from an earlier attempt,
+so the new attempt has no corresponding `quality-impact-<run>-<attempt>`
+plan. A full rerun also requires the original immutable
+`quality-policy-<run>` artifact. If either receipt is unavailable, the failed
+attempt is ineligible for protected admission.
+
+The supported recovery in this case is a fresh `pull_request` event on the
+same PR. For an authorized PR owner, closing and reopening the PR without
+deleting or changing its branch emits a new `reopened` event at the same head.
+Record the exact head and failed run before reopening. Confirm the new run
+has a different run ID, attempt 1, the same PR head and intended base, and
+executes scope and the full selected plan. If main has advanced so the PR must
+be updated, record the new head and obtain all applicable checks for it.
+
+The replacement run must publish its own protected policy pin and attempt
+plan and pass the canonical atomic receipt aggregator and applicable required
+checks. Inspect these via the run's artifacts, job/step conclusions and
+protected status contexts. The new run pins current protected Main for its
+own execution; it does not reconstruct or replace the old run's pin. Missing,
+mismatched or failed receipts remain red. Do not reuse earlier successful jobs
+as evidence for a different attempt or manually publish a passing context.
+
+For a managed PR, coordinate the new event through the existing workflow
+owner and retain the managed review/merge contract. A deterministic failure
+requires repairing its owner instead of retrying the same input.
+
 ### Retired: Quality policy registry (2026-12-14)
 
 The append-only `quality-policy-state` branch, its historical GitHub

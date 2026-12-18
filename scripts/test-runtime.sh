@@ -112,26 +112,26 @@ nession_test_runtime_export() {
     # Build/toolchain caches are read-only shared infrastructure, not mutable
     # test state. Keep the developer's cargo and rustup homes so the run uses
     # the same registry/toolchain instead of downloading a second copy.
-    if [ -z "${CARGO_HOME:-}" ] && [ -n "${NESSON_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
-        CARGO_HOME="$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.cargo"
+    if [ -z "${CARGO_HOME:-}" ] && [ -n "${NESSION_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
+        CARGO_HOME="$NESSION_TEST_RUNTIME_ORIGINAL_HOME/.cargo"
     fi
-    if [ -z "${RUSTUP_HOME:-}" ] && [ -n "${NESSON_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
-        RUSTUP_HOME="$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.rustup"
+    if [ -z "${RUSTUP_HOME:-}" ] && [ -n "${NESSION_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
+        RUSTUP_HOME="$NESSION_TEST_RUNTIME_ORIGINAL_HOME/.rustup"
     fi
-    if [ -z "${SCCACHE_DIR:-}" ] && [ -n "${NESSON_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
+    if [ -z "${SCCACHE_DIR:-}" ] && [ -n "${NESSION_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
         # Keep the shared build cache: it is explicitly read-only build
         # infrastructure, and a fresh cache per run would make every run cold.
         if [ "$(uname -s)" = "Darwin" ]; then
-            SCCACHE_DIR="$NESSON_TEST_RUNTIME_ORIGINAL_HOME/Library/Caches/Mozilla.sccache"
+            SCCACHE_DIR="$NESSION_TEST_RUNTIME_ORIGINAL_HOME/Library/Caches/Mozilla.sccache"
         else
-            SCCACHE_DIR="${ORIGINAL_XDG_CACHE_HOME:-$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.cache}/sccache"
+            SCCACHE_DIR="${ORIGINAL_XDG_CACHE_HOME:-$NESSION_TEST_RUNTIME_ORIGINAL_HOME/.cache}/sccache"
         fi
     fi
-    if [ -z "${NSESSION_BUILD_CACHE_HOME:-}" ] && [ -n "${NESSON_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
+    if [ -z "${NSESSION_BUILD_CACHE_HOME:-}" ] && [ -n "${NESSION_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
         # The pinned private compiler cache is read-only build infrastructure too.
         # Without this, the run-owned HOME would hide the pinned tool and every
         # build would silently fall back to plain rustc.
-        NSESSION_BUILD_CACHE_HOME="$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.nession/build-cache/nession"
+        NSESSION_BUILD_CACHE_HOME="$NESSION_TEST_RUNTIME_ORIGINAL_HOME/.nession/build-cache/nession"
     fi
     : >"$root/gitconfig"
     : >"$root/gitconfig-system"

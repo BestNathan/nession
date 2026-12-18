@@ -5,7 +5,7 @@
   "summary": {
     "crates": 21,
     "entries": 2164,
-    "references": 1352,
+    "references": 1354,
     "unresolved": 0
   },
   "crates": [
@@ -20873,6 +20873,24 @@
     {
       "file": "scripts/check-test-isolation-selftest.sh",
       "line": 196,
+      "kind": "tmux-socket",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "-u NESION_HOME -u NESION_RUNTIME_DIR -u NESION_TMUX_SOCKET \\",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-test-isolation-selftest.sh",
+      "line": 213,
+      "kind": "tmux-socket",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "-u NESION_HOME -u NESION_RUNTIME_DIR -u NESION_TMUX_SOCKET \\",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-test-isolation-selftest.sh",
+      "line": 240,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
