@@ -14,12 +14,13 @@ candidate="$2"
    "${GITHUB_ACTOR:-}" == BestNathan && "${GITHUB_TRIGGERING_ACTOR:-}" == BestNathan ]] ||
     die 'expected an owner-dispatched trusted-main hosted runner'
 [[ "$(uname -sm)" == 'Linux x86_64' && $(id -u) != 0 ]] || die 'expected non-root Ubuntu x86_64 provisioner'
+[[ "${QUALITY_PLAN_DIGEST:-}" =~ ^[a-f0-9]{64}$ ]] || die 'missing explicit protected plan digest'
 [[ "$policy" == "${GITHUB_SHA:-}" && "$(git rev-parse HEAD)" == "$policy" ]] || die 'wrong checked-out policy'
 contract=scripts/ci/chrome-linux-runtime/contract.json
 [[ "$candidate" == "$(jq -er .candidate_sha "$contract")" ]] || die 'candidate outside explicit extension proof scope'
 pull="$(jq -er .candidate_pr "$contract")"
 [[ "$pull" =~ ^[1-9][0-9]*$ ]] || die 'invalid reviewed product PR'
-CANDIDATE_SHA="$candidate" node scripts/ci/chrome-linux-runtime/admission.mjs
+CANDIDATE_SHA="$candidate" node scripts/ci/chrome-linux-runtime/plan.mjs verify "${QUALITY_PLAN_FILE:?expected protected plan file}"
 unset GH_TOKEN GITHUB_TOKEN
 
 # Read the already reviewed pin from its existing owner. The exact legacy
@@ -207,8 +208,9 @@ trap - EXIT
 jq -cn --arg candidate "$candidate" --arg policy "$policy" --arg browser "$browser_sha" \
     --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg log "$log_sha" \
     --arg kernel "$(uname -r)" --argjson observed "$observed" --arg uid_log "$uid_log_sha" \
+    --arg plan "$QUALITY_PLAN_DIGEST" \
     '{candidate:$candidate,policy:$policy,run:($run|tonumber),attempt:($attempt|tonumber),
       os:"linux",arch:"x86_64",kernel:$kernel,browser_sha256:$browser,log_sha256:$log,
-      extension_fixture_executed:1,uid_fixture_executed:1,uid_log_sha256:$uid_log,
+      plan_digest:$plan,extension_fixture_executed:1,uid_fixture_executed:1,uid_log_sha256:$uid_log,
       observation:$observed,teardown:true}' |
     sed 's/^/NESSION_CHROME_EXTENSION_V1 /'

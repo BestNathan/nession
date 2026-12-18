@@ -6,7 +6,7 @@ source "$GATE_DIR/../lib/common.sh"
 
 GATE_ID='chrome-native-observer-selftest'
 GATE_NAME='Trusted native Chrome observation contract'
-GATE_COMMAND='python3 -B scripts/ci/chrome-linux-runtime/observe_test.py && bash -n scripts/ci/chrome-linux-runtime/run-extension.sh && bash -n scripts/ci/chrome-linux-runtime/uid-supervisor.sh && node --test scripts/ci/chrome-linux-runtime/admission.test.mjs scripts/ci/chrome-linux-runtime/receipt.test.mjs'
+GATE_COMMAND='python3 -B scripts/ci/chrome-linux-runtime/observe_test.py && bash -n scripts/ci/chrome-linux-runtime/run-extension.sh && bash -n scripts/ci/chrome-linux-runtime/uid-supervisor.sh && node --test scripts/ci/chrome-linux-runtime/admission.test.mjs scripts/ci/chrome-linux-runtime/plan.test.mjs scripts/ci/chrome-linux-runtime/receipt.test.mjs'
 GATE_SUCCESS='the observer requires two distinct Chrome process trees, native hosts, the Agent, and kernel sandbox facts'
 GATE_FAILURE='the observer accepted an incomplete or foreign process observation'
 GATE_REPAIR='repair the independent observer or its fixtures without weakening process and kernel identity checks'
@@ -20,6 +20,9 @@ GATE_INPUTS=(
   'scripts/ci/chrome-linux-runtime/contract.json'
   'scripts/ci/chrome-linux-runtime/admission.mjs'
   'scripts/ci/chrome-linux-runtime/admission.test.mjs'
+  'scripts/ci/chrome-linux-runtime/plan.mjs'
+  'scripts/ci/chrome-linux-runtime/plan.test.mjs'
+  'scripts/ci/quality-execution.mjs'
   'scripts/ci/chrome-linux-runtime/receipt.mjs'
   'scripts/ci/chrome-linux-runtime/receipt.test.mjs'
   'scripts/evidence/reader.mjs'
@@ -34,7 +37,7 @@ gate_check() {
   gate_run_invariant python3 -B scripts/ci/chrome-linux-runtime/observe_test.py || return $?
   gate_run_invariant bash -n scripts/ci/chrome-linux-runtime/run-extension.sh || return $?
   gate_run_invariant bash -n scripts/ci/chrome-linux-runtime/uid-supervisor.sh || return $?
-  gate_run_invariant node --test scripts/ci/chrome-linux-runtime/admission.test.mjs scripts/ci/chrome-linux-runtime/receipt.test.mjs
+  gate_run_invariant node --test scripts/ci/chrome-linux-runtime/admission.test.mjs scripts/ci/chrome-linux-runtime/plan.test.mjs scripts/ci/chrome-linux-runtime/receipt.test.mjs
 }
 
 gate_main "$@"
