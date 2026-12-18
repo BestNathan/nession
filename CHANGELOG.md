@@ -1730,3 +1730,17 @@
 - Categories: architecture, ci, security, workflows
 - Reason: Record the merged chrome-native-linux Gate registration (#5508) and real Ubuntu 24.04 NESSION_CHROME_MANAGED_V1 receipt
 - Source: https://github.com/BestNathan/nession/issues/5451
+
+## 2026-12-18T12:27:30Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record the merged #5453 chrome-native-linux observer/Gate contract, #5497 extension pairing merge, and real Ubuntu 24.04 managed/extension receipts
+- Source: https://github.com/BestNathan/nession/issues/5453
+
+## 2026-12-18T12:27:30Z | update | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record #5511/#5512/#5513 runner follow-ups, #5497 merge, real Linux NESSION_CHROME_EXTENSION_V1 receipts, and cross-link Chrome runtime ownership
+- Source: https://github.com/BestNathan/nession/issues/5453

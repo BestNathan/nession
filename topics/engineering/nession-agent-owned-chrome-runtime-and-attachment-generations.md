@@ -3,10 +3,10 @@ title: "Nession Agent-owned Chrome runtime and attachment generations"
 description: "Managed Chrome profile ownership, opaque Agent-scoped generations and the authorized external attachment boundary"
 topic: engineering
 categories: ["architecture", "browser", "agent", "lifecycle", "ownership"]
-status: candidate
+status: verified
 created_at: 2026-12-16T12:56:12Z
-updated_at: 2026-12-16T12:56:12Z
-sources: ["https://github.com/BestNathan/nession/issues/5307", "https://github.com/BestNathan/nession/pull/5397", "https://github.com/BestNathan/nession/blob/5da328e853ac8fb36128fd5d2379c5320e454f84/docs/architecture/chrome-runtime.md"]
+updated_at: 2026-12-18T12:27:30Z
+sources: ["https://github.com/BestNathan/nession/issues/5307", "https://github.com/BestNathan/nession/pull/5397", "https://github.com/BestNathan/nession/blob/5da328e853ac8fb36128fd5d2379c5320e454f84/docs/architecture/chrome-runtime.md", "https://github.com/BestNathan/nession/issues/5308", "https://github.com/BestNathan/nession/issues/5453", "https://github.com/BestNathan/nession/pull/5502", "https://github.com/BestNathan/nession/pull/5508", "https://github.com/BestNathan/nession/pull/5497", "https://github.com/BestNathan/nession/blob/13f5691b1bb09f1e76e2e5153e2288da7052456b/gates/checks/chrome-native-linux.sh", "https://github.com/BestNathan/nession/blob/1d59fc79d5fc68cd0538765264ad03f68292e815/docs/architecture/chrome-runtime.md"]
 ---
 
 # Nession Agent-owned Chrome runtime and attachment generations
@@ -33,12 +33,11 @@ user’s Chrome remains open.
 
 ## Evidence and limits
 
-PR #5397 pins the runtime and protocol source. A disposable macOS fixture
-started two sandboxed Chrome processes and confirmed process separation,
-persistent profile retention and ephemeral cleanup. The approved Linux
-sandbox and trusted acceptance receipts remain pending. The pairing transport,
-local approval and Chrome popup belong to #5308.
+- Runtime and protocol foundation (#5307): PR [#5397](https://github.com/BestNathan/nession/pull/5397) (`fc71f3154d49db5ec01121a60bdd68534e8d7dbd`) established the managed runtime, generation fencing, and local macOS fixture proof.
+- Trusted Linux observer and registered native Gate (#5453): [#5502](https://github.com/BestNathan/nession/pull/5502) (`6ab3505e9637a62b5ec1993e21d96704e1cf98a1`), observer/admission repairs [#5507](https://github.com/BestNathan/nession/pull/5507), [#5509](https://github.com/BestNathan/nession/pull/5509), [#5510](https://github.com/BestNathan/nession/pull/5510), and registration [#5508](https://github.com/BestNathan/nession/pull/5508) (`13f5691b1bb09f1e76e2e5153e2288da7052456b`) landed `chrome-native-linux` on Ubuntu 24.04 x86_64 with pinned immutable Chrome (`0b20b130e7edd9dd51873be867761295fe0cfad490c2b9a64f95bd3cfc08fa71`), exact-path AppArmor confinement, unprivileged fixture identity (`fixture_uid=1002`), independent kernel observer verification (`renderer_pid_depth=3`, `seccomp=2`, `renderer_filters=1`, `no_new_privs=1`, `cap_eff=0`, `teardown=true`), and exact-source `NESSION_CHROME_MANAGED_V1` receipt ([run 50268205885](https://github.com/BestNathan/nession/actions/runs/50268205885/attempts/1), job `155043828553`).
+- Extension pairing and two-UID isolation (#5308): Runner follow-ups [#5511](https://github.com/BestNathan/nession/pull/5511), [#5512](https://github.com/BestNathan/nession/pull/5512), [#5513](https://github.com/BestNathan/nession/pull/5513) and product PR [#5497](https://github.com/BestNathan/nession/pull/5497) (`1d59fc79d5fc68cd0538765264ad03f68292e815`) proved real Linux Ubuntu 24.04 x86_64 extension pairing, cross-profile/two-UID denial, and teardown with authenticated `NESSION_CHROME_EXTENSION_V1` receipts ([explicit run 50282877781](https://github.com/BestNathan/nession/actions/runs/50282877781/attempts/1), job `155093836065`; [ordinary PR run 50290592997](https://github.com/BestNathan/nession/actions/runs/50290592997/attempts/1), job `155119724802`).
 
 Related knowledge:
 
 - [Nession runtime directories and daemon process state ownership](nession-runtime-directories-and-daemon-process-state-ownership.md) describes the Agent installation’s process-state boundary.
+- [Nession Gate execution architecture integrity](../workflows/nession-gate-execution-architecture-integrity.md) records the canonical Gate routing guard and `chrome-native-linux` protected execution boundary.
