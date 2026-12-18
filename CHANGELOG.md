@@ -1702,3 +1702,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record #5488 managed-PR latest-HEAD Reviewer enforcement on nession/convergence-qualification (PRs #5489/#5491) and supersession of ordinary-PR Adoption (#5484/#5485)
 - Source: https://github.com/BestNathan/nession/issues/5488
+
+## 2026-12-18T04:14:43Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record the owner-approved standard MCP Apps and tool annotation contract at the exact #5196 implementation source, with real-host evidence pending
+- Source: https://github.com/BestNathan/nession/issues/5196

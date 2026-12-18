@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "integration", "ownership"]
 status: verified
 created_at: 2026-11-11T13:15:17Z
-updated_at: 2026-12-04T02:39:34Z
-sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/canonical.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/catalog/mcp-owner-contracts.v1.json", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4860", "https://github.com/BestNathan/nession/pull/4866", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-mcp/src/tool.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/capture/mod.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/scoped_input.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-common/src/logging.rs"]
+updated_at: 2026-12-18T04:14:43Z
+sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/canonical.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/catalog/mcp-owner-contracts.v1.json", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4860", "https://github.com/BestNathan/nession/pull/4866", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-mcp/src/tool.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/capture/mod.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/scoped_input.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-common/src/logging.rs", "https://github.com/BestNathan/nession/issues/5196", "https://github.com/BestNathan/nession/blob/d239d76297b9e68846e12abe221cddef60f71870/docs/architecture/mcp.md"]
 ---
 
 # Nession MCP access layer semantic tool ownership and protocol versions
@@ -197,10 +197,38 @@ inbound authentication.
 The [Coding Agent Runtime integration standard](coding-agent-runtime-integration-standard.md) applies this
 ownership model to the proposed provider-neutral Session extension in #4949.
 
+## Standard MCP Apps and explicit behavior metadata (#5196)
+
+The owner approved the three read-only embedded views in the published
+prototype. The source-pinned implementation under PR review extends the
+existing Agent list, Agent-scoped Session list and Session capture Tools
+with optional standard MCP Apps resource metadata. Tool annotations carry
+four explicit standard booleans and are reviewed against reachable handler
+effects. Annotations do not grant authorization.
+
+A read-only capture observes existing durable tmux identity; it never
+initializes a missing identity. A Server-routed Session observation uses
+the existing scoped query without registry reconciliation or ENV binding
+cleanup. The prior force-reconciliation behavior remains available to
+existing Web and Project callers. Older Servers that cannot acknowledge
+the read-only live observation are reported unavailable.
+
+The same Web installation builds three independently inlined HTML
+resources. The complete manifest ties the bytes to the source SHA; the
+MCP binary embeds only the matching verified build. Artifact-free source
+builds advertise no Apps resources. Standard host capability negotiation,
+resource MIME/CSP and content-addressed URIs govern optional UI. A view
+uses the same original Tools for local navigation and refresh, preserving
+exact Session identity and discarding state on teardown.
+
+The [canonical architecture](https://github.com/BestNathan/nession/blob/d239d76297b9e68846e12abe221cddef60f71870/docs/architecture/mcp.md#mcp-apps-and-behavior-annotations-5196)
+records the handler inventory, build ownership and source proof boundaries.
+The implementation is under PR review. Real ChatGPT compatibility requires
+separate authorized staging host evidence and has not been established.
+
 ## Limits and when to revisit
 
-- The service does not advertise or implement Nession Resources, Prompts,
-  Tasks, MRTR, subscriptions, terminal PTY streaming, preview or attach flows.
+- The service publishes first-party Skill resource files and the optional MCP Apps resources described above. Prompts, Tasks, MRTR, subscriptions, live terminal PTY streaming and attach flows remain outside the MCP surface.
   Only the base semantics of the two claimed versions are supported.
 - The `Mcp-Param-{Name}` header mechanism (from `x-mcp-header` schema
   annotations) is implemented and tested, but no baseline Tool annotates a
