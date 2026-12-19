@@ -41,7 +41,7 @@ const artifactTransport=['Publish the WS runtime baseline artifact',
   'Record the WS runtime baseline in the run summary',
   'Publish independent repository analytics verification'];
 
-const identity={head:'1'.repeat(40),base:'2'.repeat(40),policy:'3'.repeat(40)};
+const identity={head:'1'.repeat(40),base:'2'.repeat(40),policy:'3'.repeat(40),plan_attempt:'1'};
 function outputsFor(ids,applicable) {
   const flags=Object.fromEntries(applicabilityFlags.map(name=>[name,applicable]));
   const report={schemaVersion:1,enforcement:'atomic',flags,selectedIds:ids,
@@ -51,7 +51,7 @@ function outputsFor(ids,applicable) {
 function contextFor(plan,result='success') {
   const outputs=Object.fromEntries(Object.entries(plan).map(([name,value])=>[name,String(value)]));
   return {needs:{scope:{result,outputs:{...identity,...outputs}},'atomic-receipts':{result}},
-    matrix:{},steps:{plan:{outputs},changed:{outputs:identity},policy:{outputs:{sha:identity.policy}}},
+    matrix:{},steps:{plan:{outputs},changed:{outputs:identity},policy:{outputs:{sha:identity.policy,plan_attempt:identity.plan_attempt}}},
     github:{event_name:'pull_request',ref:'refs/pull/1/merge'}};
 }
 function walk(value,visit,key='') {
@@ -206,7 +206,8 @@ function inspect(source,{quiet=false}={}) {
     gateExecute.run.includes('[[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
     'native Gate must bind protected policy, selector and capability');
   const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
-    step.with?.name==='quality-impact-${{ github.run_id }}-${{ github.run_attempt }}');
+    ['quality-impact-${{ github.run_id }}-${{ github.run_attempt }}',
+      'quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}'].includes(step.with?.name));
   assert.equal(ordinaryPlan?.if,"github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')",
     'ordinary native Gate must consume exact-attempt Quality plan');
   const explicitReceipt=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate explicit Chrome acceptance Gate');

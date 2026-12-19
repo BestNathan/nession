@@ -6,7 +6,7 @@ import {HISTORICAL_QUALITY_PR_SOURCES} from './bindings.mjs';
 import {readAttemptJobs} from './reader.mjs';
 import {approveAutomaticallyQualifiedWorkflow} from './quality-preflight.mjs';
 import {readQualityArtifact} from './quality-artifact.mjs';
-import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
+import {resolvePlanArtifact,verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
 export {verifyJobArtifact};
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 
@@ -250,13 +250,19 @@ function associatedMergedPulls(run, read, exact) {
   });
 }
 
+async function readPriorAttemptScope(run, planAttempt, read) {
+  if (String(planAttempt) === String(run.run_attempt)) return undefined;
+  const {jobs} = await readAttemptJobs(read,
+    'actions/runs/' + run.id + '/attempts/' + planAttempt + '/jobs?per_page=100');
+  return only(jobs.filter(job => job.name === 'scope'), 'prior-attempt scope job');
+}
+
 // A pull_request Quality plan seals the event base in the authenticated
 // attempt artifact. The live PR object can expose only a later base after the
 // target branch advanced, so recover the exact event base from the seal.
 async function readSealedPlanBase(run, identity, read, readArtifact) {
   const artifacts = await read('actions/runs/'+run.id+'/artifacts?per_page=100');
-  const artifact = verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
-    identity.scope,run,{head:run.head_sha});
+  const {artifact, planAttempt} = resolvePlanArtifact(artifacts, identity.scope, run, run.head_sha);
   const report = await readArtifact(artifact,'quality-impact.json');
   assert.equal(report.reportDigest,identity.digest,'historical Quality plan digest differs');
   const {reportDigest,...payload} = report;
@@ -264,7 +270,7 @@ async function readSealedPlanBase(run, identity, read, readArtifact) {
   assert.equal(report.repo,run.repository.full_name,'historical Quality plan repository differs');
   assert.equal(report.event,run.event,'historical Quality plan event differs');
   assert.equal(String(report.runId),String(run.id),'historical Quality plan run differs');
-  assert.equal(String(report.attempt),String(run.run_attempt),'historical Quality plan attempt differs');
+  assert.equal(String(report.attempt),planAttempt,'historical Quality plan attempt differs');
   assert.equal(report.head,run.head_sha,'historical Quality plan head differs');
   assert.equal(report.policySha,identity.policySha,'historical Quality policy pin differs');
   assert.match(report.base,sha);
@@ -497,13 +503,14 @@ async function readCurrentMergedPr(run,read) {
 
 async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact) {
   const repo=run.repository.full_name;
-  const expected={repo,event:run.event,head:run.head_sha,base:pr.base.sha,policySha:identity.policySha,
-    runId:String(run.id),attempt:String(run.run_attempt),reportDigest:identity.digest};
   const artifacts=await read('actions/runs/'+run.id+'/artifacts?per_page=100');
-  const artifact=verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
-    identity.scope,run,expected);
+  const {artifact,planAttempt}=resolvePlanArtifact(artifacts,identity.scope,run,run.head_sha);
+  const expected={repo,event:run.event,head:run.head_sha,base:pr.base.sha,policySha:identity.policySha,
+    runId:String(run.id),attempt:String(run.run_attempt),planAttempt,reportDigest:identity.digest};
   const report=await readArtifact(artifact,'quality-impact.json');
-  const receipt=verifyCompletedAttempt({report,expected,run,jobs,artifacts});
+  assert.equal(String(report.attempt),planAttempt,'plan does not match trusted attempt');
+  const priorScope=await readPriorAttemptScope(run,planAttempt,read);
+  const receipt=verifyCompletedAttempt({report,expected,run,jobs,artifacts,priorScope});
   const verifier=only(jobs.filter(job=>job.id===receipt.verifierId),'merged Quality verifier');
   assert.ok(Date.parse(verifier.completed_at)<=Date.parse(pr.merged_at),
     'Quality attempt finished after the merge');
@@ -513,8 +520,6 @@ async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact
 
 async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifact) {
   const repo=run.repository.full_name;
-  const expected={repo,event:run.event,head:run.head_sha,base,policySha:identity.policySha,
-    runId:String(run.id),attempt:String(run.run_attempt),reportDigest:identity.digest};
   let artifacts;
   try {
     artifacts=await read('actions/runs/'+run.id+'/artifacts?per_page=100');
@@ -522,10 +527,13 @@ async function verifyOpenPrQualityAttempt(run,jobs,identity,base,read,readArtifa
     return;
   }
   if (!Array.isArray(artifacts?.artifacts)) return;
-  const artifact=verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
-    identity.scope,run,expected);
+  const {artifact,planAttempt}=resolvePlanArtifact(artifacts,identity.scope,run,run.head_sha);
+  const expected={repo,event:run.event,head:run.head_sha,base,policySha:identity.policySha,
+    runId:String(run.id),attempt:String(run.run_attempt),planAttempt,reportDigest:identity.digest};
   const report=await readArtifact(artifact,'quality-impact.json');
-  verifyCompletedAttempt({report,expected,run,jobs,artifacts});
+  assert.equal(String(report.attempt),planAttempt,'plan does not match trusted attempt');
+  const priorScope=await readPriorAttemptScope(run,planAttempt,read);
+  verifyCompletedAttempt({report,expected,run,jobs,artifacts,priorScope});
   recordVerifiedPlan(jobs,run,identity,report);
 }
 

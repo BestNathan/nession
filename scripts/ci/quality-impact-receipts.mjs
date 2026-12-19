@@ -32,11 +32,11 @@ export function verifyGateResults(requiredIds, log, reportDigest) {
   return observed;
 }
 
-export function qualityArtifactNames(report) {
+export function qualityArtifactNames(report, webDistAttempt = report.attempt) {
   return {
     'ws-runtime-baseline':'ws-runtime-baseline-'+report.head,
     'analytics-verification':'repository-analytics-verification',
-    'main-web-dist':'nession-web-dist-'+report.attempt,
+    'main-web-dist':'nession-web-dist-'+webDistAttempt,
   };
 }
 
@@ -51,6 +51,38 @@ export function verifyJobArtifact(artifacts,name,job,run,report) {
   assert.ok(created >= Date.parse(job.started_at) && created <= Date.parse(job.completed_at),
     name+' was not created during the authenticated job attempt');
   return artifact;
+}
+
+// Resolve an attempt-suffixed artifact (e.g. quality-impact-<run>-<attempt> or
+// nession-web-dist-<attempt>) bound to a specific job execution window. On a
+// failed-jobs rerun, GitHub clones already-succeeded jobs with their original
+// started_at/completed_at while incrementing run_attempt; matching strictly on
+// the job's execution window and attempt <= run.run_attempt prevents stale,
+// expired, foreign or future-attempt artifact substitution.
+export function resolveAttemptArtifact(artifacts, prefix, job, run, head) {
+  assert.equal(artifacts.total_count, artifacts.artifacts.length, 'incomplete artifacts');
+  const start = Date.parse(job.started_at);
+  const end = Date.parse(job.completed_at);
+  assert.ok(Number.isFinite(start) && Number.isFinite(end) && end >= start, 'invalid job execution window');
+  const matches = [];
+  for (const artifact of artifacts.artifacts) {
+    if (typeof artifact.name !== 'string' || !artifact.name.startsWith(prefix)) continue;
+    const suffix = artifact.name.slice(prefix.length);
+    if (!/^[1-9]\d*$/.test(suffix)) continue;
+    const attemptNum = Number(suffix);
+    if (attemptNum > run.run_attempt) continue;
+    const created = Date.parse(artifact.created_at);
+    if (created < start || created > end) continue;
+    matches.push({artifact, attempt: suffix});
+  }
+  const matched = unique(matches, 'missing/duplicate artifact ' + prefix + '<attempt>');
+  verifyJobArtifact(artifacts, matched.artifact.name, job, run, {head});
+  return matched;
+}
+
+export function resolvePlanArtifact(artifacts, scope, run, head) {
+  const {artifact, attempt} = resolveAttemptArtifact(artifacts, 'quality-impact-' + run.id + '-', scope, run, head);
+  return {artifact, planAttempt: attempt};
 }
 
 // Callbacks supply the existing authenticated GitHub API read surfaces for the

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planFromRevisions } from '../quality-plan.mjs';
+import { verifyReusedScope } from '../quality-atomic-receipts.mjs';
 import { repositoryGit } from '../../../gates/lib/impact.mjs';
 import { readAttemptJobs, createTrustedReadContext } from '../../evidence/reader.mjs';
 import { successfulJob, completedStep, only, authenticatePolicy, workflowSources } from '../../evidence/quality-attempt.mjs';
@@ -13,13 +14,16 @@ import { readQualityArtifact } from '../../evidence/quality-artifact.mjs';
 import { contract } from '../../evidence/chrome-native-contract.mjs';
 
 export function verifyOrdinaryNativePlan(report, expected, reconstruct) {
+  const planAttempt = expected.planAttempt ?? expected.attempt;
+  assert.match(String(planAttempt), /^[1-9][0-9]*$/);
+  assert.ok(Number(planAttempt) <= Number(expected.attempt), 'native Gate plan attempt exceeds run attempt');
   assert.deepEqual(report, reconstruct(), 'native Gate plan differs from protected reconstruction');
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.enforcement, 'atomic');
   assert.equal(report.repo, contract.repository);
   assert.equal(report.event, expected.event);
   assert.equal(report.runId, expected.runId);
-  assert.equal(report.attempt, expected.attempt);
+  assert.equal(report.attempt, planAttempt);
   assert.equal(report.base, expected.base);
   assert.equal(report.head, expected.head);
   assert.equal(report.policySha, expected.policySha);
@@ -52,9 +56,11 @@ export async function confirmRunInProgress(initialRun, readRun, {
 
 export async function authenticateOrdinarySource(expected, reader, mergeBase, options = {}) {
   const {event,runId,attempt,policySha,head,base} = expected;
+  const planAttempt = expected.planAttempt ?? attempt;
   assert.ok(['pull_request','push'].includes(event));
   for (const sha of [policySha,head,base]) assert.match(sha,/^[a-f0-9]{40}$/);
-  for (const id of [runId,attempt]) assert.match(id,/^[1-9][0-9]*$/);
+  for (const id of [runId,attempt,planAttempt]) assert.match(id,/^[1-9][0-9]*$/);
+  assert.ok(Number(planAttempt) <= Number(attempt), 'native Gate plan attempt exceeds run attempt');
   assert.match(expected.digest,/^[a-f0-9]{64}$/);
   const api = '/repos/' + contract.repository + '/';
   const runEndpoint = api + 'actions/runs/' + runId;
@@ -92,21 +98,30 @@ export async function authenticateOrdinarySource(expected, reader, mergeBase, op
   completedStep(scope,'Bind protected Quality policy ['+policySha+']');
   completedStep(scope,'Preserve exact-source Quality plan ['+expected.digest+']');
   completedStep(scope,'Assert single live Quality pipeline');
+  if (planAttempt !== attempt) {
+    const prior = await readAttemptJobs(reader.getJson,
+      api + 'actions/runs/' + runId + '/attempts/' + planAttempt + '/jobs?per_page=100');
+    const priorScope = only(prior.jobs.filter(job => job.name === 'scope'), 'prior-attempt native Gate scope');
+    verifyReusedScope({scope, run, planAttempt, policySha, reportDigest: expected.digest, priorScope});
+  }
   return run;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [file] = process.argv.slice(2);
   const {GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,
+    QUALITY_PLAN_ATTEMPT:rawPlanAttempt,
     QUALITY_BASE_SHA:base,EXACT_HEAD:head,EXACT_POLICY:policySha,QUALITY_PLAN_DIGEST:digest} = process.env;
   assert.equal(repo,contract.repository);
+  const planAttempt = rawPlanAttempt || attempt;
   const root = fileURLToPath(new URL('../../../',import.meta.url));
   const git = (...args) => repositoryGit(root,args).toString('utf8').trim();
   assert.equal(git('rev-parse','HEAD'),policySha,'protected checkout moved');
-  const expected = {repo,event,runId,attempt,base,head,policySha,digest};
+  const expected = {repo,event,runId,attempt,planAttempt,base,head,policySha,digest};
   await authenticateOrdinarySource(expected,createTrustedReadContext(),(a,b)=>git('merge-base',a,b),{
     readRun:endpoint=>createTrustedReadContext().getJson(endpoint),
   });
-  verifyOrdinaryNativePlan(JSON.parse(fs.readFileSync(file,'utf8')),expected,()=>planFromRevisions({...expected,policyRoot:root,sourceRoot:root}));
+  verifyOrdinaryNativePlan(JSON.parse(fs.readFileSync(file,'utf8')),expected,
+    ()=>planFromRevisions({...expected,attempt:planAttempt,policyRoot:root,sourceRoot:root}));
   console.log('Authenticated ordinary protected native Gate source and matrix');
 }
