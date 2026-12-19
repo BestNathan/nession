@@ -1787,3 +1787,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Record non-production Agent Recreate convergence (#5519, gitops 6a62814660), production promotion boundary, and offline Agent session_count reset + opt-in TTL governance (#5523, PR #5526, 948c2b720c3ffd0df75120a8dc8a72cf3ba3918c)
 - Source: https://github.com/BestNathan/nession/issues/5523
+
+## 2026-12-19T03:00:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record resolution and real staging acceptance of #5521 (PR #5524, f631bdcdac5840895a5fce9e5f5badae2fc718ac): Server-relayed MCP native image content preservation, MIME/size/privacy validation bounds, and live staging verification via staging-mcp-nession.bestnathan.top/mcp
+- Source: https://github.com/BestNathan/nession/issues/5521
