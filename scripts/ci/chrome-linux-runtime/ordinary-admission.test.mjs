@@ -25,8 +25,10 @@ test('the ordinary native matrix must match protected reconstruction', () => {
 const repository = {full_name:contract.repository};
 const run = {id:17,run_attempt:1,repository,head_repository:repository,event:'pull_request',head_sha:head,
   status:'in_progress',path:'.github/workflows/ci-quality.yml',pull_requests:[{head:{sha:head},base:{ref:'main',sha:base}}]};
-const scope = {id:18,name:'scope',run_id:17,run_attempt:1,head_sha:head,status:'completed',conclusion:'success',steps:[
-  'Bind protected Quality policy ['+policy+']','Preserve exact-source Quality plan ['+digest+']','Assert single live Quality pipeline',
+const scope = {id:18,name:'scope',run_id:17,run_attempt:1,head_sha:head,status:'completed',conclusion:'success',
+  started_at:'2026-12-01T12:00:00Z',completed_at:'2026-12-01T12:01:00Z',steps:[
+  'Bind protected Quality policy ['+policy+']','Plan exact-source Quality Gates and producers',
+  'Preserve exact-source Quality plan ['+digest+']','Assert single live Quality pipeline',
 ].map(name=>({name,status:'completed',conclusion:'success'}))};
 
 function reader(overrides={}) {
@@ -46,6 +48,7 @@ function reader(overrides={}) {
     if (endpoint.includes('/git/trees/')) return {truncated:false,tree:objects.get(endpoint.split('/').at(-1))};
     if (endpoint.includes('/compare/')) return {merge_base_commit:{sha:overrides.ancestor??policy}};
     if (endpoint.endsWith('/actions/runs/17')) return overrides.run??run;
+    if (endpoint.includes('/attempts/1/jobs?')) return {total_count:1,jobs:[overrides.priorScope??overrides.scope??scope]};
     if (endpoint.includes('/jobs?')) return {total_count:1,jobs:[overrides.scope??scope]};
     throw Error('unexpected endpoint '+endpoint);
   }};
@@ -108,4 +111,28 @@ test('ordinary admission waits boundedly for queued -> in_progress propagation u
     },
   ));
   assert.deepEqual(completedSleeps, []);
+});
+
+test('ordinary native admission authenticates failed-jobs rerun with cloned prior scope and rejects tampered planAttempt (#5529)', async () => {
+  const rerunExpected = {...expected, attempt:'2', planAttempt:'1'};
+  const rerunRun = {...run, run_attempt:2};
+  const clonedScope = {...scope, id:28, run_attempt:2};
+  assert.deepEqual(verifyOrdinaryNativePlan(report, rerunExpected, () => report), job);
+  assert.deepEqual(
+    await authenticateOrdinarySource(rerunExpected, reader({run:rerunRun, scope:clonedScope, priorScope:scope}), () => base),
+    rerunRun,
+  );
+  // Negative: future planAttempt > attempt fails closed.
+  assert.throws(() => verifyOrdinaryNativePlan(report, {...expected, attempt:'1', planAttempt:'2'}, () => report));
+  await assert.rejects(
+    authenticateOrdinarySource({...expected, attempt:'1', planAttempt:'2'}, reader(), () => base),
+    /plan attempt exceeds run attempt/);
+  // Negative: priorScope timestamp mismatch fails closed.
+  await assert.rejects(
+    authenticateOrdinarySource(
+      rerunExpected,
+      reader({run:rerunRun, scope:clonedScope, priorScope:{...scope, started_at:'2026-12-01T11:00:00Z'}}),
+      () => base,
+    ),
+    /cloned scope started_at does not match/);
 });

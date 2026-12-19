@@ -6,7 +6,8 @@ import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs, readQualifiedQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
 import { automaticWorkflowReceipt } from '../evidence/quality-preflight.mjs';
 import { readProtectedPreflightReplay } from '../evidence/quality-preflight-replay.mjs';
-import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { resolveAttemptArtifact, resolvePlanArtifact } from './quality-impact-receipts.mjs';
+import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix, verifyReusedScope } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -465,7 +466,7 @@ test('a missing Actions mapping is recoverable from the exact protected merge an
   await assert.rejects(readQualifiedQualityAttemptJobs(request,f.run,prefix+route,
     ()=>({...f.report,base:tip})),/corrupt plan/);
   artifact.name='quality-impact-100-1';
-  await assert.rejects(observe(),/missing\/duplicate artifact/);
+  await assert.rejects(observe(),/plan does not match trusted attempt/);
   artifact.name='quality-impact-100-2';
   committed.tree.sha=tip;
   await assert.rejects(observe(),/merge tree differs/);
@@ -1204,4 +1205,126 @@ test('sealed affected Rust and inventory quality receipt enforces selected rows 
   await assert.rejects(
     readQualifiedQualityAttemptJobs(makeRequest(baseJobs()), run, prefix + route, () => ({ ...report, reportDigest: 'f'.repeat(64) })),
     /corrupt plan/);
+});
+
+test('cross-attempt failed-jobs rerun authenticates reused scope and plan artifact while failing closed on tampering (#5529)', () => {
+  // Build an attempt-1 sealed plan reused in attempt 2 (failed-jobs / single-job rerun).
+  const ids = ['alpha', 'beta'];
+  const baseIdentity = { ...identity, attempt: '1' };
+  const nested = { repo: baseIdentity.repo, base: baseIdentity.base, head: baseIdentity.head, selectedIds: ids };
+  const rawReport = {
+    schemaVersion: 1, enforcement: 'atomic', ...baseIdentity, selectedIds: ids,
+    baseline: { ...nested, policySha: baseIdentity.policySha },
+    candidate: { ...nested, policySha: baseIdentity.head },
+    comparison: { blockers: [], changes: [] },
+    matrix: { include: ids.map(gateId => ({ kind: 'gate', ids: [gateId], id: gateId, runsOn: 'ubuntu-24.04' })) },
+    inline: [
+      { id: 'web-aggregate', job: 'web-check', steps: ['Enforce results'], decision: 'required' },
+      { id: 'main-web-dist', job: 'web-dist', steps: ['Build Web dist'], decision: 'required' },
+    ],
+  };
+  const reportDigest = digest(rawReport);
+  const report = { ...rawReport, reportDigest };
+  const expected = { ...identity, attempt: '2', planAttempt: '1', reportDigest };
+  const run = {
+    id: 100, run_attempt: 2, head_sha: report.head, repository: { full_name: report.repo },
+    path: '.github/workflows/ci-quality.yml', event: report.event, status: 'completed', conclusion: 'success',
+  };
+  const makeJob = (name, ordinal, steps, attemptNum, startedAt, completedAt) => ({
+    id: ordinal, name, run_id: 100, run_attempt: attemptNum, head_sha: report.head,
+    status: 'completed', conclusion: 'success', labels: ['ubuntu-24.04'],
+    started_at: startedAt, completed_at: completedAt,
+    steps: steps.map((stepName, i) => ({
+      name: stepName, number: i + 1, status: 'completed', conclusion: 'success',
+      started_at: startedAt, completed_at: completedAt,
+    })),
+  });
+  const scopeSteps = [
+    `Bind protected Quality policy [${identity.policySha}]`,
+    'Plan exact-source Quality Gates and producers',
+    `Preserve exact-source Quality plan [${reportDigest}]`,
+  ];
+  const priorScope = makeJob('scope', 10, scopeSteps, 1, '2026-12-01T12:00:00Z', '2026-12-01T12:02:00Z');
+  const clonedScope = makeJob('scope', 210, scopeSteps, 2, '2026-12-01T12:00:00Z', '2026-12-01T12:02:00Z');
+  const jobs = [
+    clonedScope,
+    makeJob(`Gate alpha [${reportDigest}]`, 211, ['Verify required execution capabilities', 'Execute Gate alpha'], 2, '2026-12-01T12:02:10Z', '2026-12-01T12:04:00Z'),
+    makeJob(`Gate beta [${reportDigest}]`, 212, ['Verify required execution capabilities', 'Execute Gate beta'], 2, '2026-12-01T12:10:00Z', '2026-12-01T12:12:00Z'),
+    makeJob('atomic-receipts', 999, ['Authenticate planned Gate jobs'], 2, '2026-12-01T12:12:10Z', '2026-12-01T12:12:30Z'),
+    makeJob('web-check', 1000, ['Enforce results'], 2, '2026-12-01T12:12:35Z', '2026-12-01T12:12:40Z'),
+    makeJob('web-dist', 1001, ['Build Web dist'], 2, '2026-12-01T12:12:45Z', '2026-12-01T12:14:00Z'),
+  ];
+  const artifacts = {
+    total_count: 2,
+    artifacts: [
+      {
+        id: 501, name: 'quality-impact-100-1', expired: false, size_in_bytes: 1024,
+        workflow_run: { id: 100, head_sha: report.head },
+        created_at: '2026-12-01T12:01:30Z', digest: 'sha256:' + 'a'.repeat(64),
+      },
+      {
+        id: 502, name: 'nession-web-dist-2', expired: false, size_in_bytes: 2048,
+        workflow_run: { id: 100, head_sha: report.head },
+        created_at: '2026-12-01T12:13:30Z', digest: 'sha256:' + 'b'.repeat(64),
+      },
+    ],
+  };
+
+  // Positive 1: resolvePlanArtifact & verifyCompletedAttempt succeed for reused scope (attempt 1 -> 2).
+  const resolved = resolvePlanArtifact(artifacts, clonedScope, run, report.head);
+  assert.equal(resolved.planAttempt, '1');
+  assert.equal(resolved.artifact.id, 501);
+  const completed = verifyCompletedAttempt({ report, expected, run, jobs, artifacts, priorScope });
+  assert.equal(completed.executedCount, 2);
+  assert.deepEqual(completed.artifacts.map(a => a.name).sort(), ['nession-web-dist-2', 'quality-impact-100-1']);
+
+  // Negative 1: missing priorScope fails closed when planAttempt < run.run_attempt.
+  assert.throws(
+    () => verifyMatrix({ report, expected, run, jobs }),
+    /missing authenticated prior-attempt scope job/);
+
+  // Negative 2: future planAttempt (> run.run_attempt) fails closed.
+  assert.throws(
+    () => verifyReusedScope({ scope: clonedScope, run, planAttempt: '3', policySha: identity.policySha, reportDigest, priorScope }),
+    /reused Quality plan attempt must precede/);
+
+  // Negative 3: priorScope timestamp mismatch (scope actually re-ran, not cloned) fails closed.
+  assert.throws(
+    () => verifyMatrix({ report, expected, run, jobs, priorScope: { ...priorScope, started_at: '2026-12-01T11:59:00Z' } }),
+    /cloned scope started_at does not match/);
+  assert.throws(
+    () => verifyMatrix({ report, expected, run, jobs, priorScope: { ...priorScope, completed_at: '2026-12-01T12:02:01Z' } }),
+    /cloned scope completed_at does not match/);
+
+  // Negative 4: priorScope policy or digest mismatch fails closed.
+  assert.throws(
+    () => verifyMatrix({
+      report, expected, run, jobs,
+      priorScope: { ...priorScope, steps: priorScope.steps.slice(1) },
+    }),
+    /Bind protected Quality policy/);
+
+  // Negative 5: stale attempt-1 artifact rejected when scope re-ran in attempt 2 (newer window).
+  const freshAttempt2Scope = makeJob('scope', 210, scopeSteps, 2, '2026-12-01T12:15:00Z', '2026-12-01T12:16:00Z');
+  assert.throws(
+    () => resolvePlanArtifact(artifacts, freshAttempt2Scope, run, report.head),
+    /missing\/duplicate artifact quality-impact-100-<attempt>/);
+
+  // Negative 6: expired artifact fails closed.
+  const expiredArtifacts = {
+    total_count: 1,
+    artifacts: [{ ...artifacts.artifacts[0], expired: true }],
+  };
+  assert.throws(
+    () => resolvePlanArtifact(expiredArtifacts, clonedScope, run, report.head),
+    /ERR_ASSERTION/);
+
+  // Negative 7: future-attempt artifact suffix ignored/rejected by resolveAttemptArtifact.
+  const futureArtifact = {
+    total_count: 1,
+    artifacts: [{ ...artifacts.artifacts[0], name: 'quality-impact-100-3' }],
+  };
+  assert.throws(
+    () => resolveAttemptArtifact(futureArtifact, 'quality-impact-100-', clonedScope, run, report.head),
+    /missing\/duplicate artifact quality-impact-100-<attempt>/);
 });

@@ -9,7 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,duration,executedSteps,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
-import {qualityArtifactNames,verifyJobArtifact} from './quality-impact-receipts.mjs';
+import {qualityArtifactNames,resolveAttemptArtifact,verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {workflow} from './quality-impact.mjs';
 import {automaticWorkflowReceipt} from '../evidence/quality-preflight.mjs';
 // The owner review reader consumes these receipt exports. Load the dependency
@@ -149,16 +149,45 @@ function verifyUnifiedInline({report, run, jobs, receipt, required, verifyArtifa
   return obligations;
 }
 
-function verifyPlanIdentity({report, expected, run, jobs}) {
+export function verifyReusedScope({scope, run, planAttempt, policySha, reportDigest, priorScope}) {
+  if (String(planAttempt) === String(run.run_attempt)) return;
+  assert.match(String(planAttempt), gitHubId, 'invalid Quality plan attempt');
+  const priorNum = Number(planAttempt);
+  assert.ok(priorNum >= 1 && priorNum < run.run_attempt,
+    'reused Quality plan attempt must precede the current run attempt');
+  assert.ok(priorScope && typeof priorScope === 'object',
+    'missing authenticated prior-attempt scope job for reused plan');
+  assert.equal(priorScope.name, 'scope', 'foreign prior-attempt scope job');
+  assert.equal(priorScope.run_id, run.id, 'foreign prior-attempt scope run');
+  assert.equal(priorScope.run_attempt, priorNum, 'prior-attempt scope run_attempt mismatch');
+  assert.equal(priorScope.head_sha, run.head_sha, 'foreign prior-attempt scope head');
+  assert.equal(priorScope.status, 'completed', 'unfinished prior-attempt scope job');
+  assert.equal(priorScope.conclusion, 'success', 'unsuccessful prior-attempt scope job');
+  assert.ok(Array.isArray(priorScope.steps), 'missing steps for prior-attempt scope job');
+  assert.equal(priorScope.started_at, scope.started_at,
+    'cloned scope started_at does not match prior-attempt scope');
+  assert.equal(priorScope.completed_at, scope.completed_at,
+    'cloned scope completed_at does not match prior-attempt scope');
+  completedStep(priorScope, 'Bind protected Quality policy [' + policySha + ']');
+  completedStep(priorScope, 'Plan exact-source Quality Gates and producers');
+  completedStep(priorScope, 'Preserve exact-source Quality plan [' + reportDigest + ']');
+}
+
+function verifyPlanIdentity({report, expected, run, jobs, priorScope}) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.enforcement, 'atomic');
   const {reportDigest, ...payload} = report;
   assert.match(reportDigest, /^[a-f0-9]{64}$/);
   assert.equal(reportDigest, digest(payload), 'corrupt plan');
-  for (const key of ['repo','event','runId','attempt','head','base','policySha','reportDigest']) {
+  const planAttempt = expected.planAttempt ?? expected.attempt;
+  assert.ok(typeof planAttempt === 'string' && gitHubId.test(planAttempt), 'missing trusted planAttempt');
+  for (const key of ['repo','event','runId','head','base','policySha','reportDigest']) {
     assert.ok(typeof expected[key] === 'string' && expected[key].length > 0, 'missing trusted ' + key);
     assert.equal(report[key], expected[key], 'plan does not match trusted ' + key);
   }
+  assert.ok(typeof expected.attempt === 'string' && gitHubId.test(expected.attempt), 'missing trusted attempt');
+  assert.equal(report.attempt, planAttempt, 'plan does not match trusted attempt');
+  assert.ok(Number(planAttempt) <= Number(expected.attempt), 'plan attempt exceeds current attempt');
   assert.ok(['pull_request', 'push'].includes(report.event));
   for (const key of ['head','base','policySha']) assert.match(report[key], sha);
   assert.match(report.runId, gitHubId);
@@ -168,16 +197,17 @@ function verifyPlanIdentity({report, expected, run, jobs}) {
   assert.equal(run.event, report.event);
   assert.equal(run.head_sha, report.head);
   assert.equal(String(run.id), report.runId);
-  assert.equal(String(run.run_attempt), report.attempt);
+  assert.equal(String(run.run_attempt), expected.attempt);
   const scope = only(jobs.filter(j => j.name === 'scope'), 'scope job');
   successfulJob(scope, run);
   completedStep(scope, 'Plan exact-source Quality Gates and producers');
   completedStep(scope, 'Preserve exact-source Quality plan ['+reportDigest+']');
+  verifyReusedScope({scope, run, planAttempt, policySha: expected.policySha, reportDigest, priorScope});
   return scope;
 }
 
-export function verifyMatrix({report, expected, run, jobs}) {
-  const scope = verifyPlanIdentity({report,expected,run,jobs});
+export function verifyMatrix({report, expected, run, jobs, priorScope}) {
+  const scope = verifyPlanIdentity({report,expected,run,jobs,priorScope});
   if (hasUnifiedMarker(scope)) {
     completedStep(scope, unifiedMarker);
     assertNoRetiredNativeJob(jobs);
@@ -285,16 +315,18 @@ export function verifyInlineEvidence(input,required) {
 
 // Offline SC/readback also verifies the final aggregate and downstream inline
 // producers. Their jobs cannot yet have completed when the in-run matrix guard runs.
-export function verifyCompletedAttempt({report, expected, run, jobs, artifacts}) {
+export function verifyCompletedAttempt({report, expected, run, jobs, artifacts, priorScope}) {
   assert.equal(run.status,'completed','Quality attempt has not completed');
-  const receipt = verifyMatrix({report,expected,run,jobs});
+  const receipt = verifyMatrix({report,expected,run,jobs,priorScope});
   const jobFor = name => only(jobs.filter(job => job.name === name), name);
   const verifier = jobFor('atomic-receipts');
   successfulJob(verifier,run);
   completedStep(verifier,'Authenticate planned Gate jobs');
   const proof = [];
   const verifyArtifact = (name,job) => {
-    const item = verifyJobArtifact(artifacts,name,job,run,report);
+    const item = name === 'nession-web-dist-' + report.attempt && String(run.run_attempt) !== report.attempt
+      ? resolveAttemptArtifact(artifacts, 'nession-web-dist-', job, run, report.head).artifact
+      : verifyJobArtifact(artifacts,name,job,run,report);
     proof.push({id:item.id,name:item.name,digest:item.digest,jobId:job.id});
   };
   verifyArtifact('quality-impact-'+report.runId+'-'+report.attempt,jobFor('scope'));
@@ -452,7 +484,8 @@ async function main([command, file, ...rest]) {
   let expected, workflowSha;
   if (command === 'verify-matrix') {
     expected = {repo:e.GITHUB_REPOSITORY,event:e.GITHUB_EVENT_NAME,runId:e.GITHUB_RUN_ID,
-      attempt:e.GITHUB_RUN_ATTEMPT,head:e.QUALITY_HEAD,base:e.QUALITY_BASE,
+      attempt:e.GITHUB_RUN_ATTEMPT,planAttempt:e.QUALITY_PLAN_ATTEMPT || e.GITHUB_RUN_ATTEMPT,
+      head:e.QUALITY_HEAD,base:e.QUALITY_BASE,
       policySha:e.QUALITY_POLICY_SHA,reportDigest:e.QUALITY_PLAN_DIGEST};
     workflowSha = e.GITHUB_WORKFLOW_SHA;
   } else {
@@ -460,16 +493,25 @@ async function main([command, file, ...rest]) {
     // GitHub job name in the attempt, including the authenticated scope below.
     expected = Object.fromEntries(['repo','event','runId','attempt','head','base','policySha','reportDigest']
       .map(key => [key,report[key]]));
+    expected.planAttempt = report.attempt;
     workflowSha = expected.head;
   }
   assert.match(expected.runId,gitHubId);
   assert.match(expected.attempt,gitHubId);
+  assert.match(expected.planAttempt,gitHubId);
   assert.match(expected.repo,/^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/);
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
   const read = () => api(expected.repo,attempt);
   const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
   const readJobs = async () => (await readQualityJobInventory(
     resource => api(expected.repo,resource), attempt+'/jobs?per_page=100')).jobs;
+  const readPriorScope = async () => {
+    if (expected.planAttempt === expected.attempt) return undefined;
+    const priorJobs = (await readQualityJobInventory(
+      resource => api(expected.repo,resource),
+      'actions/runs/' + expected.runId + '/attempts/' + expected.planAttempt + '/jobs?per_page=100')).jobs;
+    return only(priorJobs.filter(job => job.name === 'scope'), 'prior-attempt scope job');
+  };
   const readResource=resource=>api(expected.repo,resource);
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
@@ -477,14 +519,15 @@ async function main([command, file, ...rest]) {
     // producer migration needs an independent preflight for that exact pair.
     await authenticatePolicy(expected,workflowSources(run),api,readWorkflowForRun(expected,run,readResource));
     const artifacts = api(expected.repo,'actions/runs/'+expected.runId+'/artifacts?per_page=100');
-    const jobs = await readJobs();
-    console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts})));
+    const [jobs, priorScope] = await Promise.all([readJobs(), readPriorScope()]);
+    console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts,priorScope})));
   } else {
     await authenticatePolicy(expected,workflowSha,api,({actual})=>{
       const pr=JSON.parse(fs.readFileSync(e.GITHUB_EVENT_PATH,'utf8')).pull_request;
       return authenticateLiveWorkflowChange({expected,run,pr,workflowSha,actual},readResource);
     });
-    const receipt = await verifyLiveMatrix({report,expected,run}, readJobs);
+    const priorScope = await readPriorScope();
+    const receipt = await verifyLiveMatrix({report,expected,run,priorScope}, readJobs);
     console.log(`Authenticated ${receipt.executedCount} of ${receipt.selectedCount} planned Gate jobs for ${report.head} (${receipt.decision})`);
   }
 }
