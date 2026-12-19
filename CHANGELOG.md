@@ -1780,3 +1780,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Record real staging deployment and acceptance evidence for 7e0b24478b4b722cd1bbcf2613bf844ddd1403a6 (27 protocols, 23 MCP tools, Recreate single-PVC lock constraint #5519, and live follow-ups #5521/#5522)
 - Source: https://github.com/BestNathan/nession/issues/5520
+
+## 2026-12-19T02:46:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record non-production Agent Recreate convergence (#5519, gitops 6a62814660), production promotion boundary, and offline Agent session_count reset + opt-in TTL governance (#5523, PR #5526, 948c2b720c3ffd0df75120a8dc8a72cf3ba3918c)
+- Source: https://github.com/BestNathan/nession/issues/5523
