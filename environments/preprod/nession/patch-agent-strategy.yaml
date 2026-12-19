@@ -1,0 +1,13 @@
+# Non-production Agent Recreate rollout strategy (#5519).
+#
+# The Agent holds an exclusive lifetime lock on /data/agent/plugins/chrome/
+# (#5307/#5397) and EROFS mount manager on the single-PVC /data mount.
+# Recreate ensures the previous pod exits before the replacement starts.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  strategy:
+    type: Recreate

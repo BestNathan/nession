@@ -35,4 +35,5 @@ patchesStrategicMerge:
 patches:
 - path: patch-ingress.yaml
 - path: patch-agent-env.yaml
+- path: patch-agent-strategy.yaml
 - path: patch-server-env.yaml
