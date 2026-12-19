@@ -928,15 +928,16 @@ impl ChromeManager {
                     TabTarget::External {
                         bridge, local_id, ..
                     } => {
-                        let (x, y) = fallback_point.ok_or_else(|| {
-                            Fault::new(Code::Stale, "chrome_element_bounds_missing")
-                        })?;
+                        if backend_node_id.is_none() && fallback_point.is_none() {
+                            return Err(Fault::new(Code::Stale, "chrome_element_bounds_missing"));
+                        }
                         map_ext_action(
                             bridge
                                 .execute(ExternalTabCommand::Click {
                                     local_id,
-                                    x,
-                                    y,
+                                    backend_node_id,
+                                    x: fallback_point.map(|p| p.0),
+                                    y: fallback_point.map(|p| p.1),
                                     button: btn_owned,
                                     click_count: count,
                                 })
@@ -998,6 +999,7 @@ impl ChromeManager {
                         bridge
                             .execute(ExternalTabCommand::Type {
                                 local_id,
+                                backend_node_id,
                                 x: fallback_point.map(|p| p.0),
                                 y: fallback_point.map(|p| p.1),
                                 text: text_owned,
@@ -1358,10 +1360,29 @@ impl ChromeManager {
     }
 }
 
+fn map_ext_denied_message(message: &str) -> &'static str {
+    match message {
+        "chrome_tab_not_found" => "chrome_tab_not_found",
+        "chrome_tab_origin_changed" => "chrome_tab_origin_changed",
+        "chrome_forbidden_url_scheme" => "chrome_forbidden_url_scheme",
+        "chrome_tab_read_only" => "chrome_tab_read_only",
+        "chrome_history_boundary" => "chrome_history_boundary",
+        "chrome_screenshot_too_large" => "chrome_screenshot_too_large",
+        "chrome_element_ref_stale" => "chrome_element_ref_stale",
+        "chrome_element_not_visible" => "chrome_element_not_visible",
+        "chrome_element_bounds_missing" => "chrome_element_bounds_missing",
+        "chrome_tab_not_authorized" => "chrome_tab_not_authorized",
+        "chrome_invalid_tab_id" => "chrome_invalid_tab_id",
+        _ => "chrome_extension_denied",
+    }
+}
+
 fn map_ext_action(reply: ExternalTabReply) -> Result<AdapterActionOutcome> {
     match reply {
         ExternalTabReply::Action(outcome) => Ok(outcome),
-        ExternalTabReply::Denied { code, .. } => Err(Fault::new(code, "chrome_extension_denied")),
+        ExternalTabReply::Denied { code, message } => {
+            Err(Fault::new(code, map_ext_denied_message(&message)))
+        }
         _ => Err(Fault::new(Code::Unavailable, "chrome_extension_bad_reply")),
     }
 }
