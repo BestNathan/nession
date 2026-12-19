@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "workflow_dispatch",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 50447075859,
+    "run_attempt": 1,
+    "target_sha": "5a3a538c9a088c6185a4eac5104cdd78fd4089a7",
+    "completed_at": "2026-12-19T05:42:31Z",
+    "acceptance_record_path": "runs/5a3a538c9a088c6185a4eac5104cdd78fd4089a7/full-regression/50447075859-1.json"
+  },
+  "artifact": {
+    "id": 17293728720,
+    "digest": "sha256:4f23dcd3f4ba8dbec258cb7a77f5ba94a15f55c4012e675e8b3bd5dbe9790082"
+  },
+  "fingerprint": null,
+  "classification": "setup_or_ci_error",
+  "observed_at": "2026-12-19T05:42:31Z",
+  "result_ids": [
+    "full-regression-report"
+  ],
+  "acceptance_record_path": "runs/5a3a538c9a088c6185a4eac5104cdd78fd4089a7/full-regression/50447075859-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "full-regression-report",
+      "kind": "environment_error",
+      "actionable": false,
+      "signature": null
+    }
+  ]
+}
