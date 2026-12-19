@@ -1801,3 +1801,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Record resolution and real staging regression acceptance of #5522 (PR #5525, 5a3a538c9a088c6185a4eac5104cdd78fd4089a7): Paired Extension snapshot bounds, same-origin iframe frame_id, live backend_node_id scroll-into-view click/type resolution, DOM-backed password redaction, and fail-closed negative enforcement
 - Source: https://github.com/BestNathan/nession/issues/5522
+
+## 2026-12-19T04:56:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record unified staging deployment 5a3a538c9a088c6185a4eac5104cdd78fd4089a7 (#5524/#5525/#5526) and live verification of relayed MCP image blocks, Paired Extension element_ref click, offline session_count reset, and surgical test-agent cleanup
+- Source: https://github.com/BestNathan/nession/issues/5523
