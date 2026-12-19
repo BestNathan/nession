@@ -180,14 +180,22 @@ pub enum ExternalTabCommand {
     },
     Click {
         local_id: uuid::Uuid,
-        x: f64,
-        y: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend_node_id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<f64>,
         button: String,
         click_count: u8,
     },
     Type {
         local_id: uuid::Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend_node_id: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         x: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         y: Option<f64>,
         text: String,
         submit: bool,

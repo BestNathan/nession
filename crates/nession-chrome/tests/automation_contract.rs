@@ -13,8 +13,8 @@ use nession_chrome::adapter::{
 use nession_chrome::agent::ChromeExtension;
 use nession_chrome::manager::{AuthorizedTab, ChromeManager, Fault};
 use nession_chrome::model::{
-    ChromeEventKind, ChromeMode, ChromeOutcomeCode, ChromePersistence, ChromeSnapshotElement,
-    ChromeTabAccess, ChromeViewportMetrics,
+    ChromeElementBounds, ChromeEventKind, ChromeMode, ChromeOutcomeCode, ChromePersistence,
+    ChromeSnapshotElement, ChromeTabAccess, ChromeViewportMetrics,
 };
 use nession_chrome::tools::ChromeTools;
 use nession_common::extension::{AgentExtension, ExtensionContext};
@@ -1134,4 +1134,601 @@ async fn sc02_sc04_managed_cdp_real_browser() {
     manager.stop(&chrome_id, Some(&instance_id)).await.unwrap();
     manager.delete(&chrome_id, None, true).await.unwrap();
     server.abort();
+}
+
+type RecordedClick = (Option<i64>, Option<f64>, Option<f64>);
+type RecordedType = (Option<i64>, Option<f64>, Option<f64>, String);
+
+struct RecordingExtensionBridge {
+    origin: String,
+    url: String,
+    clicks: tokio::sync::Mutex<Vec<RecordedClick>>,
+    types: tokio::sync::Mutex<Vec<RecordedType>>,
+    stale_backend_id: i64,
+    invisible_backend_id: i64,
+}
+
+#[async_trait]
+impl ExternalCommandBridge for RecordingExtensionBridge {
+    async fn execute(&self, command: ExternalTabCommand) -> Result<ExternalTabReply, Fault> {
+        match command {
+            ExternalTabCommand::Snapshot { .. } => {
+                Ok(ExternalTabReply::Snapshot(AdapterSnapshot {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    title: "Paired Bounds Fixture".into(),
+                    viewport: Some(ChromeViewportMetrics {
+                        width: 1024.0,
+                        height: 768.0,
+                        scroll_x: 0.0,
+                        scroll_y: 240.0,
+                        device_scale_factor: 1.0,
+                    }),
+                    elements: vec![
+                        ChromeSnapshotElement {
+                            ref_id: "e1".into(),
+                            role: "button".into(),
+                            name: "Submit".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 40.0,
+                                y: 80.0,
+                                width: 120.0,
+                                height: 40.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e2".into(),
+                            role: "button".into(),
+                            name: "Iframe Action".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-sub-1".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 130.0,
+                                y: 240.0,
+                                width: 100.0,
+                                height: 30.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e3".into(),
+                            role: "button".into(),
+                            name: "No Geometry".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: None,
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e4".into(),
+                            role: "button".into(),
+                            name: "Vanished".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 20.0,
+                                y: 20.0,
+                                width: 80.0,
+                                height: 30.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e5".into(),
+                            role: "button".into(),
+                            name: "Offscreen".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 20.0,
+                                y: 60.0,
+                                width: 80.0,
+                                height: 30.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e6".into(),
+                            role: "button".into(),
+                            name: "Disabled".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: true,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 20.0,
+                                y: 100.0,
+                                width: 80.0,
+                                height: 30.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e7".into(),
+                            role: "textbox".into(),
+                            name: "[REDACTED]".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: true,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 20.0,
+                                y: 150.0,
+                                width: 160.0,
+                                height: 30.0,
+                            }),
+                        },
+                        ChromeSnapshotElement {
+                            ref_id: "e8".into(),
+                            role: "textbox".into(),
+                            name: "Username".into(),
+                            tag: None,
+                            interactive: true,
+                            disabled: false,
+                            redacted: false,
+                            frame_id: Some("frame-main".into()),
+                            bounds: Some(ChromeElementBounds {
+                                x: 20.0,
+                                y: 200.0,
+                                width: 160.0,
+                                height: 30.0,
+                            }),
+                        },
+                    ],
+                    readable_text: "Paired Bounds Fixture".into(),
+                    truncated: false,
+                    backend_node_ids: HashMap::from([
+                        ("e1".into(), 101),
+                        ("e2".into(), 202),
+                        // e3 intentionally omits backend_node_id AND bounds
+                        ("e4".into(), self.stale_backend_id),
+                        ("e5".into(), self.invisible_backend_id),
+                        ("e6".into(), 606),
+                        ("e7".into(), 707),
+                        ("e8".into(), 808),
+                    ]),
+                }))
+            }
+            ExternalTabCommand::Click {
+                backend_node_id,
+                x,
+                y,
+                ..
+            } => {
+                if backend_node_id == Some(self.stale_backend_id) {
+                    return Ok(ExternalTabReply::Denied {
+                        code: ChromeOutcomeCode::Stale,
+                        message: "chrome_element_ref_stale".into(),
+                    });
+                }
+                if backend_node_id == Some(self.invisible_backend_id) {
+                    return Ok(ExternalTabReply::Denied {
+                        code: ChromeOutcomeCode::Stale,
+                        message: "chrome_element_not_visible".into(),
+                    });
+                }
+                self.clicks.lock().await.push((backend_node_id, x, y));
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    navigated: false,
+                }))
+            }
+            ExternalTabCommand::Type {
+                backend_node_id,
+                x,
+                y,
+                text,
+                ..
+            } => {
+                self.types.lock().await.push((backend_node_id, x, y, text));
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url: self.url.clone(),
+                    origin: self.origin.clone(),
+                    navigated: false,
+                }))
+            }
+            ExternalTabCommand::Navigate { url, .. } => {
+                Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                    url,
+                    origin: self.origin.clone(),
+                    navigated: true,
+                }))
+            }
+            _ => Ok(ExternalTabReply::Action(AdapterActionOutcome {
+                url: self.url.clone(),
+                origin: self.origin.clone(),
+                navigated: false,
+            })),
+        }
+    }
+}
+
+#[tokio::test]
+async fn paired_extension_element_ref_bounds_and_negative_cases_5522() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::set_permissions(&root, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let manager = ChromeManager::open(
+        "agent-5522".into(),
+        ExtensionContext::new("chrome", root),
+        None,
+    )
+    .await
+    .unwrap();
+    let bridge = Arc::new(RecordingExtensionBridge {
+        origin: "https://fixture.example".into(),
+        url: "https://fixture.example/form".into(),
+        clicks: tokio::sync::Mutex::new(Vec::new()),
+        types: tokio::sync::Mutex::new(Vec::new()),
+        stale_backend_id: 404,
+        invisible_backend_id: 405,
+    });
+    let attachment = manager
+        .attach_external_with_bridge(
+            "agent-5522",
+            Uuid::new_v4(),
+            "Paired Browser 5522",
+            Arc::clone(&bridge) as Arc<dyn ExternalCommandBridge>,
+        )
+        .await
+        .unwrap();
+    manager
+        .replace_inventory(
+            &attachment,
+            vec![AuthorizedTab {
+                local_id: Uuid::new_v4(),
+                origin: "https://fixture.example".into(),
+                access: ChromeTabAccess::Interactive,
+            }],
+        )
+        .await
+        .unwrap();
+    let instance = manager.list().await.into_iter().next().unwrap();
+    let chrome_id = instance.chrome_id;
+    let instance_id = instance.instance_id.unwrap();
+    let tab_id = instance.shared_tabs[0].handle.tab_id.clone();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    // Acquire exclusive lease
+    let lease: Value = ext
+        .handle_command(
+            "chrome.lease-acquire",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "holder_kind": "agent",
+                "holder_id": "agent-5522-client"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lease["outcome"], "ok");
+    let lease_id = lease["lease"]["lease_id"].as_str().unwrap().to_owned();
+    let lease_gen = lease["lease"]["lease_generation"].as_u64().unwrap();
+
+    // Snapshot returns viewport scroll + element bounds + redacted password
+    let snap: Value = ext
+        .handle_command(
+            "chrome.snapshot",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap["outcome"], "ok");
+    assert_eq!(snap["snapshot"]["viewport"]["scroll_y"], 240.0);
+    let snap_id = snap["snapshot"]["snapshot_id"].as_str().unwrap().to_owned();
+    let doc_epoch = snap["snapshot"]["document_epoch"].as_u64().unwrap();
+    let elements = snap["snapshot"]["elements"].as_array().unwrap();
+    let e1 = elements.iter().find(|e| e["ref_id"] == "e1").unwrap();
+    assert_eq!(e1["bounds"]["x"], 40.0);
+    assert_eq!(e1["bounds"]["y"], 80.0);
+    assert_eq!(e1["bounds"]["width"], 120.0);
+    assert_eq!(e1["bounds"]["height"], 40.0);
+    let pwd = elements.iter().find(|e| e["ref_id"] == "e7").unwrap();
+    assert_eq!(pwd["redacted"], true);
+    assert_eq!(pwd["name"], "[REDACTED]");
+
+    // 1. element_ref click succeeds and forwards backend_node_id + bounds center (100, 100)
+    let click_ok: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e1"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(click_ok["outcome"], "ok", "click_ok: {click_ok}");
+    assert_eq!(
+        *bridge.clicks.lock().await,
+        vec![(Some(101), Some(100.0), Some(100.0))]
+    );
+
+    // 2. Same-origin iframe element_ref click succeeds with matching frame_id
+    let click_iframe: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e2",
+                    "frame_id": "frame-sub-1"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        click_iframe["outcome"], "ok",
+        "click_iframe: {click_iframe}"
+    );
+
+    // 3. Mismatched frame_id fails closed as stale
+    let frame_mismatch: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e2",
+                    "frame_id": "frame-other"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(frame_mismatch["outcome"], "stale");
+    assert_eq!(frame_mismatch["error"], "chrome_frame_ref_mismatch");
+
+    // 4. element_ref type forwards backend_node_id + bounds center
+    let typed: Value = ext
+        .handle_command(
+            "chrome.type",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e8"
+                },
+                "text": "alice",
+                "submit": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(typed["outcome"], "ok", "typed: {typed}");
+    assert_eq!(
+        *bridge.types.lock().await,
+        vec![(Some(808), Some(100.0), Some(215.0), "alice".to_owned())]
+    );
+
+    // 5. Element missing both bounds and backend_node_id -> chrome_element_bounds_missing
+    let no_geom: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e3"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(no_geom["outcome"], "stale");
+    assert_eq!(no_geom["error"], "chrome_element_bounds_missing");
+
+    // 6. Vanished DOM element -> chrome_element_ref_stale
+    let vanished: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e4"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(vanished["outcome"], "stale");
+    assert_eq!(vanished["error"], "chrome_element_ref_stale");
+
+    // 7. Invisible/offscreen DOM element -> chrome_element_not_visible
+    let invisible: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e5"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invisible["outcome"], "stale");
+    assert_eq!(invisible["error"], "chrome_element_not_visible");
+
+    // 8. Disabled element -> conflict
+    let disabled: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e6"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(disabled["outcome"], "conflict");
+    assert_eq!(disabled["error"], "chrome_element_disabled");
+
+    // 9. Stale lease generation & stale instance_id fencing
+    let fenced_lease: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen + 99,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e1"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fenced_lease["outcome"], "stale");
+
+    let fenced_instance: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": Uuid::new_v4().to_string(),
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e1"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fenced_instance["outcome"], "stale");
+
+    // 10. Navigation bumps document_epoch and invalidates previous snapshot_id
+    let nav: Value = ext
+        .handle_command(
+            "chrome.navigate",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": doc_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "url": "https://fixture.example/next"
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(nav["outcome"], "ok");
+    let new_epoch = nav["receipt"]["document_epoch"].as_u64().unwrap();
+    assert!(new_epoch > doc_epoch);
+
+    let stale_doc: Value = ext
+        .handle_command(
+            "chrome.click",
+            json!({
+                "agent_id": "agent-5522",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "expected_document_epoch": new_epoch,
+                "lease_id": lease_id,
+                "lease_generation": lease_gen,
+                "target": {
+                    "snapshot_id": snap_id,
+                    "element_ref": "e1"
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stale_doc["outcome"], "stale");
+    assert_eq!(stale_doc["error"], "chrome_snapshot_ref_stale");
 }

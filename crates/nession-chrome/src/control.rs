@@ -313,9 +313,19 @@ impl TabState {
             if resolved.disabled {
                 return Err(Fault::new(Code::Conflict, "chrome_element_disabled"));
             }
-            let fallback = resolved
-                .bounds
-                .map(|b| (b.x + b.width / 2.0, b.y + b.height / 2.0));
+            let fallback = resolved.bounds.and_then(|b| {
+                if b.x.is_finite()
+                    && b.y.is_finite()
+                    && b.width.is_finite()
+                    && b.height.is_finite()
+                    && b.width > 0.0
+                    && b.height > 0.0
+                {
+                    Some((b.x + b.width / 2.0, b.y + b.height / 2.0))
+                } else {
+                    None
+                }
+            });
             return Ok((resolved.backend_node_id, fallback));
         }
         if let Some(coord) = target.coordinate {

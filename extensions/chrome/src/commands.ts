@@ -4,6 +4,21 @@ const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const MAX_SNAPSHOT_ELEMENTS = 256;
 const MAX_SNAPSHOT_TEXT_BYTES = 16 * 1024;
 
+export type ElementBounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+export type ViewportMetrics = {
+  width: number;
+  height: number;
+  scroll_x: number;
+  scroll_y: number;
+  device_scale_factor: number;
+};
+
 export type ExternalTabCommand =
   | { op: "tab_activate"; local_id: string }
   | { op: "navigate"; local_id: string; url: string }
@@ -12,8 +27,24 @@ export type ExternalTabCommand =
   | { op: "forward"; local_id: string }
   | { op: "snapshot"; local_id: string; max_elements: number; max_text_bytes: number }
   | { op: "screenshot"; local_id: string; full_page: boolean }
-  | { op: "click"; local_id: string; x: number; y: number; button: string; click_count: number }
-  | { op: "type"; local_id: string; x?: number | null; y?: number | null; text: string; submit: boolean }
+  | {
+      op: "click";
+      local_id: string;
+      backend_node_id?: number | null;
+      x?: number | null;
+      y?: number | null;
+      button: string;
+      click_count: number;
+    }
+  | {
+      op: "type";
+      local_id: string;
+      backend_node_id?: number | null;
+      x?: number | null;
+      y?: number | null;
+      text: string;
+      submit: boolean;
+    }
   | { op: "press"; local_id: string; key: string; modifiers: string[] }
   | { op: "scroll"; local_id: string; x: number; y: number; delta_x: number; delta_y: number };
 
@@ -24,7 +55,7 @@ export type ExternalTabReply =
       url: string;
       origin: string;
       title: string;
-      viewport?: { width: number; height: number; scroll_x: number; scroll_y: number; device_scale_factor: number };
+      viewport?: ViewportMetrics;
       elements: Array<{
         ref_id: string;
         role: string;
@@ -32,6 +63,8 @@ export type ExternalTabReply =
         interactive: boolean;
         disabled: boolean;
         redacted: boolean;
+        frame_id?: string;
+        bounds?: ElementBounds;
       }>;
       readable_text: string;
       truncated: boolean;
@@ -45,7 +78,7 @@ export type ExternalTabReply =
       width_px: number;
       height_px: number;
       byte_length: number;
-      viewport?: { width: number; height: number; scroll_x: number; scroll_y: number; device_scale_factor: number };
+      viewport?: ViewportMetrics;
       image_b64: string;
     }
   | { kind: "tab_activated"; url: string; origin: string; title: string }
@@ -144,12 +177,18 @@ const KEY_CODES: Record<string, [string, string, number]> = {
   Space: [" ", "Space", 32],
 };
 
-function isPasswordNode(node: Record<string, unknown>): boolean {
+const MAX_SAME_ORIGIN_FRAMES = 16;
+
+function isPasswordNode(node: Record<string, unknown>, name: string): boolean {
   const role = ((node.role as { value?: string } | undefined)?.value ?? "").toLowerCase();
   if (role.includes("password")) return true;
+  const lowerName = name.toLowerCase();
+  if (lowerName.includes("password") || lowerName.includes("passcode")) return true;
   const props = Array.isArray(node.properties) ? node.properties : [];
   for (const p of props) {
-    if (p && typeof p === "object" && (p as { name?: string }).name === "inputType") {
+    if (!p || typeof p !== "object") continue;
+    const pname = (p as { name?: string }).name;
+    if (pname === "inputType" || pname === "type") {
       const v = ((p as { value?: { value?: string } }).value?.value ?? "").toLowerCase();
       if (v === "password") return true;
     }
@@ -157,8 +196,160 @@ function isPasswordNode(node: Record<string, unknown>): boolean {
   return false;
 }
 
+function quadToBounds(quad: unknown): ElementBounds | undefined {
+  if (!Array.isArray(quad) || quad.length < 8) return undefined;
+  const xs = [quad[0], quad[2], quad[4], quad[6]];
+  const ys = [quad[1], quad[3], quad[5], quad[7]];
+  if (!xs.every((v): v is number => typeof v === "number" && Number.isFinite(v))) return undefined;
+  if (!ys.every((v): v is number => typeof v === "number" && Number.isFinite(v))) return undefined;
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const width = maxX - minX;
+  const height = maxY - minY;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 0.5 || height < 0.5) {
+    return undefined;
+  }
+  return { x: minX, y: minY, width, height };
+}
+
+async function readViewportMetrics(tabId: number): Promise<ViewportMetrics | undefined> {
+  try {
+    const layout = await sendCdp<{
+      cssVisualViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number; scale?: number };
+      visualViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number; scale?: number };
+      cssLayoutViewport?: { clientWidth?: number; clientHeight?: number; pageX?: number; pageY?: number };
+    }>(tabId, "Page.getLayoutMetrics");
+    const css = layout.cssVisualViewport ?? layout.visualViewport ?? layout.cssLayoutViewport;
+    const width = css?.clientWidth;
+    const height = css?.clientHeight;
+    if (typeof width !== "number" || typeof height !== "number" || width <= 0 || height <= 0) {
+      return undefined;
+    }
+    const rawScale = (layout.cssVisualViewport ?? layout.visualViewport)?.scale;
+    const device_scale_factor =
+      typeof rawScale === "number" && Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+    const scroll_x = typeof css?.pageX === "number" && Number.isFinite(css.pageX) ? css.pageX : 0;
+    const scroll_y = typeof css?.pageY === "number" && Number.isFinite(css.pageY) ? css.pageY : 0;
+    return { width, height, scroll_x, scroll_y, device_scale_factor };
+  } catch {
+    return undefined;
+  }
+}
+
+async function readBoxModelBounds(
+  tabId: number,
+  backendNodeId: number,
+  preferContent: boolean,
+): Promise<ElementBounds | undefined> {
+  const res = await sendCdp<{
+    model?: { content?: unknown; border?: unknown };
+  }>(tabId, "DOM.getBoxModel", { backendNodeId });
+  const primary = preferContent ? res.model?.content : res.model?.border;
+  const secondary = preferContent ? res.model?.border : res.model?.content;
+  return quadToBounds(primary) ?? quadToBounds(secondary);
+}
+
+async function isPasswordDomNode(tabId: number, backendNodeId: number): Promise<boolean> {
+  try {
+    const desc = await sendCdp<{
+      node?: { nodeName?: string; attributes?: string[] };
+    }>(tabId, "DOM.describeNode", { backendNodeId });
+    const attrs = desc.node?.attributes;
+    if (!Array.isArray(attrs)) return false;
+    for (let i = 0; i + 1 < attrs.length; i += 2) {
+      if (attrs[i]?.toLowerCase() === "type" && attrs[i + 1]?.toLowerCase() === "password") {
+        return true;
+      }
+    }
+  } catch {
+    // Best-effort DOM attribute check; AX redaction still applies.
+  }
+  return false;
+}
+
+type FrameTreeNode = {
+  frame?: { id?: string; url?: string };
+  childFrames?: FrameTreeNode[];
+};
+
+function isSameOriginFrameUrl(url: string | undefined, currentOrigin: string): boolean {
+  if (!url || url === "about:blank" || url === "about:srcdoc") return true;
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.origin === currentOrigin;
+  } catch {
+    return false;
+  }
+}
+
+async function collectSameOriginAxNodes(
+  tabId: number,
+  currentOrigin: string,
+): Promise<Array<Record<string, unknown>>> {
+  const frameIds: string[] = [];
+  try {
+    const tree = await sendCdp<{ frameTree?: FrameTreeNode }>(tabId, "Page.getFrameTree");
+    const root = tree.frameTree;
+    if (root?.frame?.id) {
+      frameIds.push(root.frame.id);
+      const queue: FrameTreeNode[] = Array.isArray(root.childFrames) ? [...root.childFrames] : [];
+      while (queue.length > 0 && frameIds.length < MAX_SAME_ORIGIN_FRAMES) {
+        const current = queue.shift()!;
+        const frameId = current.frame?.id;
+        if (frameId && isSameOriginFrameUrl(current.frame?.url, currentOrigin)) {
+          frameIds.push(frameId);
+          if (Array.isArray(current.childFrames)) {
+            queue.push(...current.childFrames);
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to main-frame getFullAXTree below.
+  }
+
+  if (frameIds.length === 0) {
+    const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
+      tabId,
+      "Accessibility.getFullAXTree",
+      { depth: 6 },
+    );
+    return Array.isArray(ax.nodes) ? ax.nodes : [];
+  }
+
+  const combined: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < frameIds.length; i++) {
+    const frameId = frameIds[i];
+    try {
+      const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
+        tabId,
+        "Accessibility.getFullAXTree",
+        { frameId, depth: 6 },
+      );
+      const nodes = Array.isArray(ax.nodes) ? ax.nodes : [];
+      for (const node of nodes) {
+        combined.push(typeof node.frameId === "string" ? node : { ...node, frameId });
+      }
+    } catch {
+      if (i === 0) {
+        const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
+          tabId,
+          "Accessibility.getFullAXTree",
+          { depth: 6 },
+        );
+        if (Array.isArray(ax.nodes)) {
+          combined.push(...ax.nodes);
+        }
+      }
+    }
+  }
+  return combined;
+}
+
 function buildSnapshot(
-  axResult: { nodes?: Array<Record<string, unknown>> },
+  nodes: Array<Record<string, unknown>>,
   maxElements: number,
   maxTextBytes: number,
 ) {
@@ -167,7 +358,6 @@ function buildSnapshot(
     Math.max(256, maxTextBytes || MAX_SNAPSHOT_TEXT_BYTES),
     MAX_SNAPSHOT_TEXT_BYTES,
   );
-  const nodes = Array.isArray(axResult.nodes) ? axResult.nodes : [];
   const elements: Array<{
     ref_id: string;
     role: string;
@@ -175,6 +365,8 @@ function buildSnapshot(
     interactive: boolean;
     disabled: boolean;
     redacted: boolean;
+    frame_id?: string;
+    bounds?: ElementBounds;
   }> = [];
   const backend_node_ids: Record<string, number> = {};
   const lines: string[] = [];
@@ -187,7 +379,7 @@ function buildSnapshot(
     const role = (node.role as { value?: string } | undefined)?.value ?? "";
     if (!role || role === "none" || role === "generic" || role === "RootWebArea") continue;
     const name = String((node.name as { value?: unknown } | undefined)?.value ?? "").trim();
-    const password = isPasswordNode(node);
+    const password = isPasswordNode(node, name);
     const rawValue = (node.value as { value?: unknown } | undefined)?.value;
     const value = password
       ? "[REDACTED]"
@@ -224,6 +416,7 @@ function buildSnapshot(
     if (typeof node.backendDOMNodeId === "number") {
       backend_node_ids[ref_id] = node.backendDOMNodeId;
     }
+    const frame_id = typeof node.frameId === "string" ? node.frameId : undefined;
     const interactive = [
       "button",
       "link",
@@ -244,6 +437,7 @@ function buildSnapshot(
       interactive,
       disabled: propBool("disabled"),
       redacted: password,
+      ...(frame_id ? { frame_id } : {}),
     });
   }
 
@@ -333,26 +527,32 @@ export async function executeTabCommand(
         return { kind: "action", url: nextUrl, origin: nextOrigin, navigated: true };
       }
       case "snapshot": {
-        const layout = await sendCdp<{
-          cssLayoutViewport?: { clientWidth?: number; clientHeight?: number };
-          visualViewport?: { scale?: number };
-        }>(tabId, "Page.getLayoutMetrics");
-        const viewport =
-          layout.cssLayoutViewport?.clientWidth && layout.cssLayoutViewport?.clientHeight
-            ? {
-                width: layout.cssLayoutViewport.clientWidth,
-                height: layout.cssLayoutViewport.clientHeight,
-                scroll_x: 0,
-                scroll_y: 0,
-                device_scale_factor: layout.visualViewport?.scale ?? 1,
+        const viewport = await readViewportMetrics(tabId);
+        await sendCdp(tabId, "Accessibility.enable").catch(() => {});
+        await sendCdp(tabId, "DOM.enable").catch(() => {});
+        const axNodes = await collectSameOriginAxNodes(tabId, currentOrigin);
+        const built = buildSnapshot(axNodes, command.max_elements, command.max_text_bytes);
+        for (const el of built.elements) {
+          const bid = built.backend_node_ids[el.ref_id];
+          if (typeof bid !== "number") continue;
+          const lowerRole = el.role.toLowerCase();
+          if (!el.redacted && (lowerRole === "textbox" || lowerRole === "searchbox")) {
+            if (await isPasswordDomNode(tabId, bid)) {
+              el.redacted = true;
+              el.name = "[REDACTED]";
+            }
+          }
+          if (el.interactive) {
+            try {
+              const bounds = await readBoxModelBounds(tabId, bid, false);
+              if (bounds) {
+                el.bounds = bounds;
               }
-            : undefined;
-        const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
-          tabId,
-          "Accessibility.getFullAXTree",
-          { depth: 6 },
-        );
-        const built = buildSnapshot(ax, command.max_elements, command.max_text_bytes);
+            } catch {
+              // Hidden or detached nodes omit bounds; click fails closed as stale.
+            }
+          }
+        }
         return {
           kind: "snapshot",
           url: tab.url,
@@ -363,6 +563,7 @@ export async function executeTabCommand(
         };
       }
       case "screenshot": {
+        const viewport = await readViewportMetrics(tabId);
         const shot = await sendCdp<{ data?: string }>(tabId, "Page.captureScreenshot", {
           format: "png",
           fromSurface: true,
@@ -382,33 +583,94 @@ export async function executeTabCommand(
           width_px: dims.width,
           height_px: dims.height,
           byte_length,
+          viewport,
           image_b64,
         };
       }
       case "click": {
         const btn = command.button === "right" ? "right" : command.button === "middle" ? "middle" : "left";
         const count = Math.min(Math.max(1, command.click_count || 1), 3);
-        await sendCdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: command.x, y: command.y });
+        let x: number;
+        let y: number;
+        if (typeof command.backend_node_id === "number") {
+          await sendCdp(tabId, "DOM.enable").catch(() => {});
+          await sendCdp(tabId, "DOM.scrollIntoViewIfNeeded", {
+            backendNodeId: command.backend_node_id,
+          }).catch(() => {});
+          let box: ElementBounds | undefined;
+          try {
+            box = await readBoxModelBounds(tabId, command.backend_node_id, true);
+          } catch {
+            return denied("stale", "chrome_element_ref_stale");
+          }
+          if (!box) {
+            return denied("stale", "chrome_element_not_visible");
+          }
+          x = box.x + box.width / 2;
+          y = box.y + box.height / 2;
+          const viewport = await readViewportMetrics(tabId);
+          if (viewport && (x < 0 || y < 0 || x > viewport.width || y > viewport.height)) {
+            return denied("stale", "chrome_element_not_visible");
+          }
+        } else if (
+          typeof command.x === "number" &&
+          typeof command.y === "number" &&
+          Number.isFinite(command.x) &&
+          Number.isFinite(command.y)
+        ) {
+          x = command.x;
+          y = command.y;
+        } else {
+          return denied("stale", "chrome_element_bounds_missing");
+        }
+        await sendCdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
         await sendCdp(tabId, "Input.dispatchMouseEvent", {
           type: "mousePressed",
-          x: command.x,
-          y: command.y,
+          x,
+          y,
           button: btn,
           clickCount: count,
         });
         await sendCdp(tabId, "Input.dispatchMouseEvent", {
           type: "mouseReleased",
-          x: command.x,
-          y: command.y,
+          x,
+          y,
           button: btn,
           clickCount: count,
         });
         return { kind: "action", url: tab.url, origin: currentOrigin, navigated: false };
       }
       case "type": {
-        if (typeof command.x === "number" && typeof command.y === "number") {
-          await sendCdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: command.x, y: command.y, button: "left", clickCount: 1 });
-          await sendCdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: command.x, y: command.y, button: "left", clickCount: 1 });
+        if (typeof command.backend_node_id === "number") {
+          await sendCdp(tabId, "DOM.enable").catch(() => {});
+          await sendCdp(tabId, "DOM.scrollIntoViewIfNeeded", {
+            backendNodeId: command.backend_node_id,
+          }).catch(() => {});
+          try {
+            await sendCdp(tabId, "DOM.focus", { backendNodeId: command.backend_node_id });
+          } catch {
+            return denied("stale", "chrome_element_ref_stale");
+          }
+        } else if (
+          typeof command.x === "number" &&
+          typeof command.y === "number" &&
+          Number.isFinite(command.x) &&
+          Number.isFinite(command.y)
+        ) {
+          await sendCdp(tabId, "Input.dispatchMouseEvent", {
+            type: "mousePressed",
+            x: command.x,
+            y: command.y,
+            button: "left",
+            clickCount: 1,
+          });
+          await sendCdp(tabId, "Input.dispatchMouseEvent", {
+            type: "mouseReleased",
+            x: command.x,
+            y: command.y,
+            button: "left",
+            clickCount: 1,
+          });
         }
         await sendCdp(tabId, "Input.insertText", { text: command.text });
         if (command.submit) {
