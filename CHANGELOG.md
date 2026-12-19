@@ -1773,3 +1773,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Cross-link the delivered #5310 Chrome Workspace application article (PR #5517) built on top of the Agent-owned Chrome runtime and attachment generations
 - Source: https://github.com/BestNathan/nession/issues/5310
+
+## 2026-12-19T00:35:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record real staging deployment and acceptance evidence for 7e0b24478b4b722cd1bbcf2613bf844ddd1403a6 (27 protocols, 23 MCP tools, Recreate single-PVC lock constraint #5519, and live follow-ups #5521/#5522)
+- Source: https://github.com/BestNathan/nession/issues/5520
