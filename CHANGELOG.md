@@ -1794,3 +1794,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Record resolution and real staging acceptance of #5521 (PR #5524, f631bdcdac5840895a5fce9e5f5badae2fc718ac): Server-relayed MCP native image content preservation, MIME/size/privacy validation bounds, and live staging verification via staging-mcp-nession.bestnathan.top/mcp
 - Source: https://github.com/BestNathan/nession/issues/5521
+
+## 2026-12-19T03:16:00Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record resolution and real staging regression acceptance of #5522 (PR #5525, 5a3a538c9a088c6185a4eac5104cdd78fd4089a7): Paired Extension snapshot bounds, same-origin iframe frame_id, live backend_node_id scroll-into-view click/type resolution, DOM-backed password redaction, and fail-closed negative enforcement
+- Source: https://github.com/BestNathan/nession/issues/5522
