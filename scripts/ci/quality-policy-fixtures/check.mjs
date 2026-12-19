@@ -97,6 +97,7 @@ function inspect(source,{quiet=false}={}) {
   'atomic-receipts must invoke quality-atomic-receipts.mjs verify-matrix');
   for (const [envKey,expectedExpr] of [
     ['QUALITY_PLAN_DIGEST','${{ needs.scope.outputs.receipt_digest }}'],
+    ['QUALITY_PLAN_ATTEMPT','${{ needs.scope.outputs.plan_attempt }}'],
     ['QUALITY_HEAD','${{ needs.scope.outputs.head }}'],
     ['QUALITY_BASE','${{ needs.scope.outputs.base }}'],
     ['QUALITY_POLICY_SHA','${{ needs.scope.outputs.policy }}'],
@@ -104,6 +105,12 @@ function inspect(source,{quiet=false}={}) {
     assert.equal(receiptStep.env?.[envKey],expectedExpr,
       'atomic-receipts missing exact-SHA binding '+envKey);
   }
+  const receiptPlanDownload=jobs['atomic-receipts'].steps.find(step=>step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(receiptPlanDownload?.with?.name,'quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}',
+    'atomic-receipts must download scope plan_attempt artifact');
+  assert.ok(!jobs.scope.steps.some(step=>step.uses?.startsWith('actions/download-artifact@') &&
+    step.with?.name==='quality-policy-${{ github.run_id }}'),
+    'scope must not depend on quality-policy artifact download across full reruns');
   // Required status contexts rust-check and web-check must fail closed on
   // scope/atomic-receipts failure and cannot turn self-green.
   assert.deepEqual([...jobs['rust-check'].needs].sort(),['atomic-receipts','scope'],
@@ -206,10 +213,9 @@ function inspect(source,{quiet=false}={}) {
     gateExecute.run.includes('[[ " $REQUIRED_CAPABILITIES " == *" native-chrome-linux "* ]]'),
     'native Gate must bind protected policy, selector and capability');
   const ordinaryPlan = jobs.gate.steps.find(step=>step.uses?.startsWith('actions/download-artifact@') &&
-    ['quality-impact-${{ github.run_id }}-${{ github.run_attempt }}',
-      'quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}'].includes(step.with?.name));
+    step.with?.name==='quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}');
   assert.equal(ordinaryPlan?.if,"github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')",
-    'ordinary native Gate must consume exact-attempt Quality plan');
+    'ordinary native Gate must consume scope plan_attempt Quality plan');
   const explicitReceipt=jobs['atomic-receipts'].steps.find(step=>step.name==='Authenticate explicit Chrome acceptance Gate');
   assert.equal(explicitReceipt?.if,"github.event_name == 'workflow_dispatch'");
   assert.equal(explicitReceipt?.run,'node scripts/ci/chrome-linux-runtime/verify-attempt.mjs',

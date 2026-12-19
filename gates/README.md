@@ -266,33 +266,34 @@ that exact revision, while the required convergence verdict comes only from
 the protected preflight. See
 [quality-policy-governance-automatic](../docs/engineering/quality-policy-governance-automatic.md).
 
-### Recovering a transient PR Quality failure
+### Recovering a transient Quality failure (#5529)
 
-A failed-jobs rerun can reuse a successful scope job from an earlier attempt,
-so the new attempt has no corresponding `quality-impact-<run>-<attempt>`
-plan. A full rerun also requires the original immutable
-`quality-policy-<run>` artifact. If either receipt is unavailable, the failed
-attempt is ineligible for protected admission.
+`CI / Quality Gate` supports both GitHub Actions rerun modes fail-closed:
 
-The supported recovery in this case is a fresh `pull_request` event on the
-same PR. For an authorized PR owner, closing and reopening the PR without
-deleting or changing its branch emits a new `reopened` event at the same head.
-Record the exact head and failed run before reopening. Confirm the new run
-has a different run ID, attempt 1, the same PR head and intended base, and
-executes scope and the full selected plan. If main has advanced so the PR must
-be updated, record the new head and obtain all applicable checks for it.
+- **Failed-jobs / single-job rerun (`gh run rerun --failed` / `--job`)**:
+  GitHub reuses the already-succeeded `scope` job (preserving its outputs and
+  `quality-impact-<run>-<plan_attempt>` artifact) while incrementing
+  `github.run_attempt`. Downstream matrix jobs and `atomic-receipts` consume
+  `needs.scope.outputs.plan_attempt` (`QUALITY_PLAN_ATTEMPT`) and verify
+  `1 <= plan_attempt <= run_attempt`, artifact creation strictly within
+  `[scope.started_at, scope.completed_at]`, and (when `plan_attempt < run_attempt`)
+  an exact match against GitHub's immutable Attempt `plan_attempt` `scope` job
+  (`started_at`, `completed_at`, `head_sha`, `Bind protected Quality policy`,
+  and `Preserve exact-source Quality plan`).
+- **Full rerun (`gh run rerun <run_id>` / Re-run all jobs)**: GitHub clears
+  prior-attempt artifacts and re-executes `scope` and the entire planned matrix
+  under the new `github.run_attempt` (`plan_attempt == run_attempt`). On `push`,
+  `scope` pins `$GITHUB_SHA` directly; on `pull_request` (`run_attempt > 1`),
+  `scope` recovers the immutable Attempt 1 policy SHA from GitHub's immutable
+  `/actions/runs/<run>/attempts/1` + `/attempts/1/jobs` (`Bind protected Quality
+  policy [<sha>]`) and re-verifies protected `main` ancestry.
 
-The replacement run must publish its own protected policy pin and attempt
-plan and pass the canonical atomic receipt aggregator and applicable required
-checks. Inspect these via the run's artifacts, job/step conclusions and
-protected status contexts. The new run pins current protected Main for its
-own execution; it does not reconstruct or replace the old run's pin. Missing,
-mismatched or failed receipts remain red. Do not reuse earlier successful jobs
-as evidence for a different attempt or manually publish a passing context.
-
-For a managed PR, coordinate the new event through the existing workflow
-owner and retain the managed review/merge contract. A deterministic failure
-requires repairing its owner instead of retrying the same input.
+If Attempt 1's `scope` failed before binding a protected policy pin, or if a
+needed plan artifact has expired, reruns fail closed. In that case, trigger a
+fresh `pull_request` event (e.g. close/reopen the PR at the same head) so the
+new run pins current protected `main` at attempt 1 and executes the full plan.
+A deterministic failure always requires repairing its owner instead of retrying
+the same input.
 
 ### Retired: Quality policy registry (2026-12-14)
 
