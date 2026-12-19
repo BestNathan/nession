@@ -1808,3 +1808,10 @@
 - Categories: architecture, browser, agent, lifecycle, ownership
 - Reason: Record unified staging deployment 5a3a538c9a088c6185a4eac5104cdd78fd4089a7 (#5524/#5525/#5526) and live verification of relayed MCP image blocks, Paired Extension element_ref click, offline session_count reset, and surgical test-agent cleanup
 - Source: https://github.com/BestNathan/nession/issues/5523
+
+## 2026-12-19T10:05:00Z | update | Nession Gate execution architecture integrity
+- Path: topics/workflows/nession-gate-execution-architecture-integrity.md
+- Topic: workflows
+- Categories: architecture, ci, security, workflows
+- Reason: Record #5529 fail-closed cross-attempt CI / Quality Gate rerun contract (plan_attempt binding for reused-scope failed-jobs/single-job reruns, immutable Attempt 1 API policy pin recovery for full reruns, 32 MiB reader maxBuffer) and verified live main run 50468138376 attempts 1, 2, and 3
+- Source: https://github.com/BestNathan/nession/issues/5529
