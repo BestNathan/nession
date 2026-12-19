@@ -28,20 +28,23 @@ function inspectRouting(dispatch) {
   const match = /^  scope:\n[\s\S]*?^    outputs:\n((?:      [^\n]+\n)+)    steps:$/m.exec(dispatch);
   assert.ok(match,'missing scope output contract');
   const sources = {base:'changed.outputs.base',head:'changed.outputs.head',policy:'policy.outputs.sha'};
+  const optionalSources = {plan_attempt:'policy.outputs.plan_attempt'};
   for (const name of planOutputs) sources[name]='plan.outputs.'+name;
+  const allowedSources = {...sources, ...optionalSources};
   const declared = new Set();
   for (const line of match[1].trimEnd().split('\n')) {
     const field = /^      (\w+): \$\{\{ steps\.(\w+\.outputs\.\w+) \}\}$/.exec(line);
     assert.ok(field,'unrecognized scope output declaration');
     assert.ok(!declared.has(field[1]),'duplicate scope output '+field[1]);
-    assert.equal(field[2],sources[field[1]],'wrong producer for '+field[1]);
+    assert.equal(field[2],allowedSources[field[1]],'wrong producer for '+field[1]);
     declared.add(field[1]);
   }
-  assert.deepEqual([...declared].sort(),Object.keys(sources).sort(),'incomplete scope output contract');
+  const requiredDeclared = [...declared].filter(name => !Object.hasOwn(optionalSources, name)).sort();
+  assert.deepEqual(requiredDeclared,Object.keys(sources).sort(),'incomplete scope output contract');
   for (const reference of dispatch.matchAll(/needs\.scope\.outputs\.(\w+)/g)) {
     assert.ok(declared.has(reference[1]),'undeclared scope output '+reference[1]);
   }
-  return sources;
+  return Object.fromEntries([...declared].sort().map(name => [name, allowedSources[name]]));
 }
 
 export function inspectBundle(root, revision) {
