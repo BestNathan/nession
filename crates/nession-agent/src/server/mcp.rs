@@ -712,6 +712,17 @@ impl NodeBackend for AgentNodeBackend {
         tool: &str,
         arguments: serde_json::Map<String, serde_json::Value>,
     ) -> Result<serde_json::Value, ToolError> {
+        self.call_extension_tool_reply(agent_id, tool, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_extension_tool_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<nession_mcp::tool::ToolReply, ToolError> {
         if agent_id == self.agent_id {
             return Err(ToolError::invalid_argument(
                 "the local Agent's own contributed Tool executes through its owning handler; \
@@ -719,7 +730,11 @@ impl NodeBackend for AgentNodeBackend {
             ));
         }
         match &self.remote {
-            Some(remote) => remote.call_extension_tool(agent_id, tool, arguments).await,
+            Some(remote) => {
+                remote
+                    .call_extension_tool_reply(agent_id, tool, arguments)
+                    .await
+            }
             None => Err(ToolError::unavailable(format!(
                 "this standalone Agent has no Server route to Agent '{agent_id}'"
             ))),

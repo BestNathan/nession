@@ -2,7 +2,9 @@
 //! Route identity, version and policy are owned by `routes.rs`.
 
 use super::{current_timestamp, ConnectionHandler, HandlerAction, ProtocolMessage, WsFrame};
-use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply};
+use nession_protocol::contracts::mcp::v1::{
+    McpToolCallPayload, McpToolCallReply, McpToolContentBlock,
+};
 use serde_json::{json, Value};
 
 impl ConnectionHandler {
@@ -66,7 +68,7 @@ impl ConnectionHandler {
             );
         };
         match tools
-            .call_with_contract(
+            .call_reply_with_contract(
                 &call.agent_id,
                 &call.tool,
                 call.contract.as_deref(),
@@ -74,7 +76,14 @@ impl ConnectionHandler {
             )
             .await
         {
-            Ok(result) => McpToolCallReply::success(result),
+            Ok(reply) => {
+                let content = reply
+                    .content
+                    .into_iter()
+                    .map(McpToolContentBlock::from)
+                    .collect();
+                McpToolCallReply::success_with_content(reply.structured, content)
+            }
             Err(error) => McpToolCallReply::failure_with_reason(
                 error.kind.as_str(),
                 error.reason,

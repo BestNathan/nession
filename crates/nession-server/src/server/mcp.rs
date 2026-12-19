@@ -863,6 +863,17 @@ impl NodeBackend for ServerNodeBackend {
     ) -> Result<Value, ToolError> {
         self.extension_tools.call(agent_id, tool, arguments).await
     }
+
+    async fn call_extension_tool_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: serde_json::Map<String, Value>,
+    ) -> Result<nession_mcp::tool::ToolReply, ToolError> {
+        self.extension_tools
+            .call_reply(agent_id, tool, arguments)
+            .await
+    }
 }
 
 fn now_millis() -> u64 {

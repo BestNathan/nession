@@ -3250,6 +3250,7 @@ wires: &["agent.env.delete"],
             decls: vec![
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallPayload>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallReply>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolContentBlock>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallError>(cfg),
             ],
             request: Some((
@@ -3379,6 +3380,7 @@ wires: &["server.info"],
             decls: vec![
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallPayload>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallReply>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolContentBlock>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallError>(cfg),
             ],
             request: Some((
