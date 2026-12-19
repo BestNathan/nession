@@ -438,6 +438,131 @@ pub struct McpToolCallPayload {
     pub arguments: serde_json::Value,
 }
 
+/// Maximum number of additional native MCP content blocks carried by a single
+/// relayed Tool reply (`#5521`).
+pub const MAX_TOOL_CONTENT_BLOCKS: usize = 8;
+
+/// Maximum byte length of one relayed text content block (`#5521`).
+pub const MAX_TOOL_TEXT_CONTENT_BYTES: usize = 1024 * 1024;
+
+/// Maximum decoded byte length of one relayed native image block (`#5521`).
+///
+/// Matches the 4 MiB Chrome screenshot budget so every valid screenshot passes
+/// through the Agent -> Server -> MCP relay while oversized frames fail closed.
+pub const MAX_TOOL_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum base64-encoded byte length of one relayed native image block
+/// (`ceil(MAX_TOOL_IMAGE_BYTES / 3) * 4`).
+pub const MAX_TOOL_IMAGE_BASE64_BYTES: usize = MAX_TOOL_IMAGE_BYTES.div_ceil(3) * 4;
+
+/// Maximum combined encoded byte length across all relayed content blocks in
+/// one Tool reply (`#5521`).
+pub const MAX_TOOL_CONTENT_TOTAL_BYTES: usize =
+    MAX_TOOL_IMAGE_BASE64_BYTES + MAX_TOOL_TEXT_CONTENT_BYTES;
+
+/// Allowed raster image MIME types for relayed native MCP image blocks
+/// (`#5521`). Active/scriptable formats such as `image/svg+xml` are refused.
+pub const ALLOWED_TOOL_IMAGE_MIME_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// One additional native MCP content block carried alongside a contributed
+/// Tool's structured JSON reply (`#5521`).
+///
+/// Structured output stays in `McpToolCallReply::result` (projected as MCP
+/// `structuredContent`); binary bytes such as screenshots travel here as
+/// native MCP image blocks and never enter `structuredContent`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpToolContentBlock {
+    /// A text commentary block accompanying the structured reply.
+    Text {
+        /// UTF-8 text content.
+        text: String,
+    },
+    /// A native MCP image content block, base64-encoded.
+    Image {
+        /// Base64-encoded image bytes (standard alphabet, no whitespace).
+        data: String,
+        /// Exact raster image MIME type from [`ALLOWED_TOOL_IMAGE_MIME_TYPES`].
+        mime_type: String,
+    },
+}
+
+/// Validate relayed [`McpToolContentBlock`] entries against the canonical
+/// count, MIME type, base64 encoding and size bounds (`#5521`).
+///
+/// Enforced at every relay boundary (Agent emit, Server relay, standalone MCP
+/// host decode) so invalid MIME types, corrupt base64 or oversized images fail
+/// closed rather than traversing the relay.
+pub fn validate_tool_content_blocks(blocks: &[McpToolContentBlock]) -> Result<(), String> {
+    use base64::Engine as _;
+
+    if blocks.len() > MAX_TOOL_CONTENT_BLOCKS {
+        return Err(format!(
+            "tool reply carries {} content blocks, above the {MAX_TOOL_CONTENT_BLOCKS} block limit",
+            blocks.len()
+        ));
+    }
+    let mut total_bytes: usize = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let block_bytes = match block {
+            McpToolContentBlock::Text { text } => {
+                if text.len() > MAX_TOOL_TEXT_CONTENT_BYTES {
+                    return Err(format!(
+                        "content block {index} text is {} bytes, above the {MAX_TOOL_TEXT_CONTENT_BYTES} byte limit",
+                        text.len()
+                    ));
+                }
+                text.len()
+            }
+            McpToolContentBlock::Image { data, mime_type } => {
+                if !ALLOWED_TOOL_IMAGE_MIME_TYPES.contains(&mime_type.as_str()) {
+                    return Err(format!(
+                        "content block {index} has unsupported image mime_type `{mime_type}`"
+                    ));
+                }
+                if data.is_empty() {
+                    return Err(format!(
+                        "content block {index} image data must not be empty"
+                    ));
+                }
+                if data.len() > MAX_TOOL_IMAGE_BASE64_BYTES {
+                    return Err(format!(
+                        "content block {index} base64 image is {} bytes, above the {MAX_TOOL_IMAGE_BASE64_BYTES} byte limit",
+                        data.len()
+                    ));
+                }
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|error| {
+                        format!("content block {index} image data is not valid base64: {error}")
+                    })?;
+                if decoded.is_empty() {
+                    return Err(format!(
+                        "content block {index} decoded image must not be empty"
+                    ));
+                }
+                if decoded.len() > MAX_TOOL_IMAGE_BYTES {
+                    return Err(format!(
+                        "content block {index} decoded image is {} bytes, above the {MAX_TOOL_IMAGE_BYTES} byte limit",
+                        decoded.len()
+                    ));
+                }
+                data.len()
+            }
+        };
+        total_bytes = total_bytes.saturating_add(block_bytes);
+        if total_bytes > MAX_TOOL_CONTENT_TOTAL_BYTES {
+            return Err(format!(
+                "tool reply content is {total_bytes} bytes, above the {MAX_TOOL_CONTENT_TOTAL_BYTES} byte total limit"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The owner's answer to one contributed Tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -449,6 +574,13 @@ pub struct McpToolCallReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
     pub result: Option<serde_json::Value>,
+    /// Additional native MCP content blocks (such as bounded PNG screenshots)
+    /// returned alongside `result` when `success` (`#5521`).
+    ///
+    /// Optional and additive: omitted when empty so pre-#5521 peers stay
+    /// wire-compatible, and never duplicated into `result` / `structuredContent`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<McpToolContentBlock>,
     /// A stable refusal, when not `success`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<McpToolCallError>,
@@ -457,9 +589,18 @@ pub struct McpToolCallReply {
 impl McpToolCallReply {
     /// A successful Tool result.
     pub fn success(result: serde_json::Value) -> Self {
+        Self::success_with_content(result, Vec::new())
+    }
+
+    /// A successful Tool result carrying additional native MCP content blocks.
+    pub fn success_with_content(
+        result: serde_json::Value,
+        content: Vec<McpToolContentBlock>,
+    ) -> Self {
         Self {
             success: true,
             result: Some(result),
+            content,
             error: None,
         }
     }
@@ -479,6 +620,7 @@ impl McpToolCallReply {
         Self {
             success: false,
             result: None,
+            content: Vec::new(),
             error: Some(McpToolCallError {
                 kind: kind.into(),
                 reason: reason.map(Into::into),
@@ -617,5 +759,128 @@ impl McpSkillPackageReply {
                 message: message.into(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine as _;
+
+    #[test]
+    fn mcp_tool_call_reply_omits_empty_content_and_deserializes_legacy_payloads() {
+        let reply = McpToolCallReply::success(serde_json::json!({ "ok": true }));
+        let serialized = serde_json::to_value(&reply).expect("serialize");
+        assert!(
+            serialized.get("content").is_none(),
+            "empty content must be omitted for wire compatibility: {serialized}"
+        );
+
+        let legacy: McpToolCallReply = serde_json::from_value(
+            serde_json::json!({ "success": true, "result": { "ok": true } }),
+        )
+        .expect("deserialize legacy reply");
+        assert!(legacy.content.is_empty());
+    }
+
+    #[test]
+    fn mcp_tool_call_reply_round_trips_native_image_content_without_touching_result() {
+        let png = b"\x89PNG\r\n\x1a\nfake-png-bytes";
+        let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+        let reply = McpToolCallReply::success_with_content(
+            serde_json::json!({
+                "outcome": "ok",
+                "mime_type": "image/png",
+                "byte_length": png.len(),
+            }),
+            vec![McpToolContentBlock::Image {
+                data: encoded.clone(),
+                mime_type: "image/png".to_string(),
+            }],
+        );
+        let wire = serde_json::to_value(&reply).expect("serialize");
+        assert!(wire["result"].get("image_b64").is_none());
+        let decoded: McpToolCallReply = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(decoded, reply);
+        assert_eq!(
+            decoded.content,
+            vec![McpToolContentBlock::Image {
+                data: encoded,
+                mime_type: "image/png".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn validate_tool_content_blocks_accepts_allowed_mimes_and_exact_size_boundary() {
+        let max_image = vec![0u8; MAX_TOOL_IMAGE_BYTES];
+        let encoded_max = base64::engine::general_purpose::STANDARD.encode(&max_image);
+        assert_eq!(encoded_max.len(), MAX_TOOL_IMAGE_BASE64_BYTES);
+        validate_tool_content_blocks(&[McpToolContentBlock::Image {
+            data: encoded_max,
+            mime_type: "image/png".to_string(),
+        }])
+        .expect("exact MAX_TOOL_IMAGE_BYTES image is valid");
+
+        let tiny = base64::engine::general_purpose::STANDARD.encode(b"ok");
+        for mime in ALLOWED_TOOL_IMAGE_MIME_TYPES {
+            validate_tool_content_blocks(&[McpToolContentBlock::Image {
+                data: tiny.clone(),
+                mime_type: (*mime).to_string(),
+            }])
+            .unwrap_or_else(|e| panic!("expected {mime} to be accepted, got {e}"));
+        }
+    }
+
+    #[test]
+    fn validate_tool_content_blocks_rejects_disallowed_mime_invalid_base64_and_oversized_images() {
+        let tiny = base64::engine::general_purpose::STANDARD.encode(b"ok");
+        for bad_mime in [
+            "",
+            "image/svg+xml",
+            "text/html",
+            "application/octet-stream",
+            "IMAGE/PNG",
+            "image/png; charset=utf-8",
+        ] {
+            let err = validate_tool_content_blocks(&[McpToolContentBlock::Image {
+                data: tiny.clone(),
+                mime_type: bad_mime.to_string(),
+            }])
+            .expect_err("disallowed MIME must be rejected");
+            assert!(err.contains("mime_type"), "{bad_mime}: {err}");
+        }
+
+        assert!(validate_tool_content_blocks(&[McpToolContentBlock::Image {
+            data: String::new(),
+            mime_type: "image/png".to_string(),
+        }])
+        .is_err());
+
+        assert!(validate_tool_content_blocks(&[McpToolContentBlock::Image {
+            data: "not-valid-base64!!!".to_string(),
+            mime_type: "image/png".to_string(),
+        }])
+        .is_err());
+
+        let over_image = vec![0u8; MAX_TOOL_IMAGE_BYTES + 1];
+        let encoded_over = base64::engine::general_purpose::STANDARD.encode(&over_image);
+        assert!(validate_tool_content_blocks(&[McpToolContentBlock::Image {
+            data: encoded_over,
+            mime_type: "image/png".to_string(),
+        }])
+        .is_err());
+
+        let too_many = (0..=MAX_TOOL_CONTENT_BLOCKS)
+            .map(|i| McpToolContentBlock::Text {
+                text: format!("block-{i}"),
+            })
+            .collect::<Vec<_>>();
+        assert!(validate_tool_content_blocks(&too_many).is_err());
+
+        assert!(validate_tool_content_blocks(&[McpToolContentBlock::Text {
+            text: "a".repeat(MAX_TOOL_TEXT_CONTENT_BYTES + 1),
+        }])
+        .is_err());
     }
 }
