@@ -1,0 +1,17 @@
+# Staging-only Agent Recreate rollout strategy (#5519).
+#
+# The Agent owns an exclusive lifetime lock on its durable Chrome registry
+# (/data/agent/plugins/chrome/, #5307/#5397) and EROFS mount manager on the
+# shared /data/agent PVC. Under default RollingUpdate, the replacement pod
+# starts while the previous pod still holds the lock, failing closed and
+# deadlocking rollout (same class as #3454 for Server).
+#
+# Scoped to staging only so production is untouched pending separate approval.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  strategy:
+    type: Recreate
