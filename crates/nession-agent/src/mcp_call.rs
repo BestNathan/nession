@@ -17,7 +17,9 @@
 //! target-side half that closes the check-to-execute race.
 
 use nession_mcp::{McpCatalog, ToolContext};
-use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply};
+use nession_protocol::contracts::mcp::v1::{
+    validate_tool_content_blocks, McpToolCallPayload, McpToolCallReply, McpToolContentBlock,
+};
 
 /// Execute one contributed Tool call against this Agent's composed catalog.
 pub async fn execute_contributed_tool(
@@ -63,8 +65,31 @@ pub async fn execute_contributed_tool(
     let Some(arguments) = call.arguments.as_object().cloned() else {
         return McpToolCallReply::failure("invalid_argument", "`arguments` must be an object");
     };
-    match snapshot.call(context, &call.tool, Some(arguments)).await {
-        Ok(value) => McpToolCallReply::success(value),
+    match snapshot
+        .call_reply(context, &call.tool, Some(arguments))
+        .await
+    {
+        Ok(reply) => {
+            let content: Vec<McpToolContentBlock> = if reply.is_error {
+                Vec::new()
+            } else {
+                reply
+                    .content
+                    .into_iter()
+                    .map(McpToolContentBlock::from)
+                    .collect()
+            };
+            if let Err(problem) = validate_tool_content_blocks(&content) {
+                return McpToolCallReply::failure(
+                    "backend",
+                    format!(
+                        "contributed Tool `{}` produced invalid content blocks: {problem}",
+                        call.tool
+                    ),
+                );
+            }
+            McpToolCallReply::success_with_content(reply.structured, content)
+        }
         Err(error) => McpToolCallReply::failure_with_reason(
             error.kind.as_str(),
             error.reason.clone(),
@@ -235,5 +260,151 @@ mod tests {
         assert!(!reply.success);
         assert_eq!(reply.error.expect("refusal").kind, "invalid_argument");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    struct ImageTool {
+        mode: &'static str,
+    }
+
+    #[async_trait]
+    impl ToolHandler for ImageTool {
+        fn name(&self) -> &'static str {
+            "fixture_screenshot"
+        }
+
+        fn description(&self) -> &'static str {
+            "return screenshot metadata and a native image block"
+        }
+
+        fn input_schema(&self) -> Map<String, Value> {
+            schema_for::<EchoInput>()
+        }
+
+        fn output_schema(&self) -> Map<String, Value> {
+            schema_for::<EchoOutput>()
+        }
+
+        async fn call(
+            &self,
+            _context: &ToolContext,
+            arguments: Map<String, Value>,
+        ) -> Result<Value, ToolError> {
+            let input = parse_arguments::<EchoInput>(arguments)?;
+            reply_value(&EchoOutput {
+                message: input.message,
+            })
+        }
+
+        async fn call_reply(
+            &self,
+            _context: &ToolContext,
+            arguments: Map<String, Value>,
+        ) -> Result<nession_mcp::tool::ToolReply, ToolError> {
+            use base64::Engine as _;
+            use nession_mcp::tool::{ToolContent, ToolReply};
+
+            let input = parse_arguments::<EchoInput>(arguments)?;
+            match self.mode {
+                "ok" => {
+                    let structured = reply_value(&EchoOutput {
+                        message: input.message,
+                    })?;
+                    let png_b64 =
+                        base64::engine::general_purpose::STANDARD.encode(b"\x89PNG\r\n\x1a\nok");
+                    Ok(
+                        ToolReply::from_value(structured).with_content(ToolContent::Image {
+                            data: png_b64,
+                            mime_type: "image/png".to_string(),
+                        }),
+                    )
+                }
+                "bad_mime" => {
+                    let structured = reply_value(&EchoOutput {
+                        message: input.message,
+                    })?;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg/>");
+                    Ok(
+                        ToolReply::from_value(structured).with_content(ToolContent::Image {
+                            data: b64,
+                            mime_type: "image/svg+xml".to_string(),
+                        }),
+                    )
+                }
+                "refusal_with_image" => {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(b"secret-pixels");
+                    Ok(ToolReply {
+                        structured: json!({ "status": "error", "error": "tab unauthorized" }),
+                        content: vec![ToolContent::Image {
+                            data: b64,
+                            mime_type: "image/png".to_string(),
+                        }],
+                        is_error: true,
+                    })
+                }
+                _ => Err(ToolError::not_found("tab not found")),
+            }
+        }
+    }
+
+    fn image_catalog(mode: &'static str) -> McpCatalog {
+        McpCatalog::with_providers(&[Arc::new(FixtureProvider {
+            tools: vec![Arc::new(ImageTool { mode })],
+        })])
+        .expect("image catalog")
+    }
+
+    #[tokio::test]
+    async fn execute_contributed_tool_preserves_valid_image_block_outside_structured_result() {
+        let catalog = image_catalog("ok");
+        let payload = McpToolCallPayload {
+            agent_id: "agent-a".to_string(),
+            tool: "fixture_screenshot".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-a", "message": "shot" }),
+        };
+        let reply = execute_contributed_tool(&catalog, &context(), "agent-a", &payload).await;
+        assert!(reply.success, "{reply:?}");
+        let result = reply.result.expect("structured result");
+        assert_eq!(result["message"], json!("shot"));
+        assert!(result.get("image_b64").is_none());
+        assert_eq!(reply.content.len(), 1);
+        match &reply.content[0] {
+            McpToolContentBlock::Image { data, mime_type } => {
+                assert_eq!(mime_type, "image/png");
+                assert!(!data.is_empty());
+            }
+            other => panic!("expected image block, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_contributed_tool_fails_closed_on_invalid_image_mime() {
+        let catalog = image_catalog("bad_mime");
+        let payload = McpToolCallPayload {
+            agent_id: "agent-a".to_string(),
+            tool: "fixture_screenshot".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-a", "message": "shot" }),
+        };
+        let reply = execute_contributed_tool(&catalog, &context(), "agent-a", &payload).await;
+        assert!(!reply.success);
+        assert!(reply.content.is_empty());
+        assert_eq!(reply.error.expect("error").kind, "backend");
+    }
+
+    #[tokio::test]
+    async fn execute_contributed_tool_strips_image_content_on_error_refusal() {
+        let catalog = image_catalog("refusal_with_image");
+        let payload = McpToolCallPayload {
+            agent_id: "agent-a".to_string(),
+            tool: "fixture_screenshot".to_string(),
+            contract: None,
+            arguments: json!({ "agent_id": "agent-a", "message": "shot" }),
+        };
+        let reply = execute_contributed_tool(&catalog, &context(), "agent-a", &payload).await;
+        assert!(
+            reply.content.is_empty(),
+            "image bytes must never be forwarded on an error refusal: {reply:?}"
+        );
     }
 }

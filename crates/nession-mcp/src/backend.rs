@@ -403,6 +403,20 @@ pub trait NodeBackend: Send + Sync {
             "this MCP host cannot execute Extension-contributed Tools for the named Agent",
         ))
     }
+
+    /// Execute one Extension-contributed Tool on the explicitly named Agent
+    /// and preserve any native MCP content blocks returned alongside its
+    /// structured reply (`#5521`).
+    async fn call_extension_tool_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<crate::tool::ToolReply, ToolError> {
+        Ok(crate::tool::ToolReply::from_value(
+            self.call_extension_tool(agent_id, tool, arguments).await?,
+        ))
+    }
 }
 
 /// The cluster backend of a host that has no Server configured.

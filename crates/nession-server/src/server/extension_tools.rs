@@ -61,11 +61,12 @@ use nession_mcp::provider::{McpToolContribution, McpToolProvider, ToolProviderEr
 use nession_mcp::skills::{
     McpSkillContribution, McpSkillPackage, SkillPackageError, MAX_TRANSFER_BYTES,
 };
+use nession_mcp::tool::{ToolContent, ToolReply};
 use nession_mcp::{CatalogError, McpCatalog, ToolError, ToolErrorKind};
 use nession_protocol::contracts::mcp::v1::{
-    McpAgentCapability, McpSkillGetPayload, McpSkillPackageReply, McpToolCallReply,
-    McpToolCapability, McpToolCapabilityState, McpToolDescriptor, McpToolManifest,
-    McpToolsListResponse,
+    validate_tool_content_blocks, McpAgentCapability, McpSkillGetPayload, McpSkillPackageReply,
+    McpToolCallReply, McpToolCapability, McpToolCapabilityState, McpToolDescriptor,
+    McpToolManifest, McpToolsListResponse,
 };
 use serde_json::{Map, Value};
 use tokio::time::timeout;
@@ -960,7 +961,20 @@ impl ExtensionToolCatalog {
         tool: &str,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
-        self.call_with_contract(agent_id, tool, None, arguments)
+        self.call_reply_with_contract(agent_id, tool, None, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    /// Route one contributed call and preserve any bounded native MCP content
+    /// blocks returned alongside the structured reply (`#5521`).
+    pub async fn call_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, ToolError> {
+        self.call_reply_with_contract(agent_id, tool, None, arguments)
             .await
     }
 
@@ -978,6 +992,20 @@ impl ExtensionToolCatalog {
         expected_contract: Option<&str>,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        self.call_reply_with_contract(agent_id, tool, expected_contract, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    /// Route one contributed call after checking the caller's expected
+    /// contract, preserving bounded native MCP content blocks (`#5521`).
+    pub async fn call_reply_with_contract(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        expected_contract: Option<&str>,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, ToolError> {
         if self.shared.canonical.is_retired(tool) {
             return Err(ToolError::unsupported(
                 "tool_retired",
@@ -1185,7 +1213,19 @@ impl ExtensionToolCatalog {
                      contract: {problem}"
                 )));
             }
-            return Ok(result);
+            if let Err(problem) = validate_tool_content_blocks(&reply.content) {
+                return Err(ToolError::backend(format!(
+                    "Agent '{agent_id}' reported success for `{tool}` with invalid content blocks: \
+                     {problem}"
+                )));
+            }
+            let mut tool_reply = ToolReply::from_value(result);
+            if !tool_reply.is_error {
+                for block in reply.content {
+                    tool_reply = tool_reply.with_content(ToolContent::from(block));
+                }
+            }
+            return Ok(tool_reply);
         }
         let error =
             reply

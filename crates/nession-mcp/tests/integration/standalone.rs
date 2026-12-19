@@ -5551,3 +5551,374 @@ async fn mcp_apps_packaged_standalone_binary_serves_manifest_bytes() {
     }
     server_task.abort();
 }
+
+/// `#5521`: Server-relayed `nession_chrome_screenshot` must preserve the native
+/// MCP `image` content block across Agent -> Server -> Server-embedded MCP and
+/// Standalone `nession-mcp`, keep `image_b64` out of `structuredContent`, and
+/// fail closed on disallowed MIME types, oversized images, and error replies.
+#[tokio::test]
+async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bounds() {
+    use base64::Engine as _;
+    use nession_protocol::contracts::mcp::v1::MAX_TOOL_IMAGE_BYTES;
+
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nnession-5521-test-png-payload";
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
+    let secret_b64 = base64::engine::general_purpose::STANDARD.encode(b"private-tab-pixels");
+    let svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg onload=alert(1)/>");
+    let oversized_b64 =
+        base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_TOOL_IMAGE_BYTES + 1]);
+
+    let approved_descriptor = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+        .expect("builtin canonical catalog")
+        .tool("nession_chrome_screenshot")
+        .expect("nession_chrome_screenshot must be in canonical catalog")
+        .descriptor
+        .clone();
+    let manifest = json!({
+        "manifest_version": 1,
+        "tools": [approved_descriptor]
+    });
+
+    // Connect a fixture Agent advertising `nession_chrome_screenshot`.
+    let (ws_stream, _) = tokio_tungstenite::connect_async(format!("ws://{server_addr}"))
+        .await
+        .expect("agent ws connect");
+    let (mut sink, mut stream) = ws_stream.split();
+    let register = json!({
+        "msg_type": "server.agent.register",
+        "id": "reg-chrome-shot",
+        "timestamp": 0,
+        "payload": {
+            "agent_id": CLUSTER_AGENT,
+            "hostname": "chrome-host",
+            "ip_address": "127.0.0.1",
+            "port": 19999,
+            "auth_token": SERVER_TOKEN,
+            "protocol_manifest": { "provider": "test-agent", "protocols": {} },
+            "mcp_tool_manifest": manifest,
+            "metadata": {
+                "tmux_version": "3.3",
+                "os_version": "Linux",
+                "nession_version": "0.1.0"
+            }
+        }
+    });
+    sink.send(WsMessage::Text(register.to_string()))
+        .await
+        .expect("send register");
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("register ack timeout")
+            .expect("register ack")
+            .expect("register ack frame");
+        let parsed: Value = serde_json::from_str(frame.to_text().expect("text")).expect("json");
+        if parsed["msg_type"] == "server.agent.register" {
+            assert_eq!(parsed["payload"]["status"], "accepted", "{parsed}");
+            break;
+        }
+    }
+
+    let png_b64_task = png_b64.clone();
+    let secret_b64_task = secret_b64.clone();
+    let svg_b64_task = svg_b64.clone();
+    let oversized_b64_task = oversized_b64.clone();
+    let png_len = png_bytes.len();
+    let agent_task = tokio::spawn(async move {
+        let mut heartbeat = tokio::time::interval(Duration::from_millis(500));
+        loop {
+            tokio::select! {
+                frame = stream.next() => {
+                    let Some(Ok(frame)) = frame else { break };
+                    let Ok(text) = frame.to_text() else { continue };
+                    let Ok(parsed) = serde_json::from_str::<Value>(text) else { continue };
+                    let Some(request_id) = parsed["payload"]["request_id"].as_str() else { continue };
+                    let command = parsed["msg_type"].as_str().unwrap_or_default().to_string();
+                    if command != "agent.mcp.tool.call" {
+                        continue;
+                    }
+                    let tab_id = parsed["payload"]["arguments"]["tab_id"]
+                        .as_str()
+                        .unwrap_or_default();
+                    let payload = match tab_id {
+                        "tab-ok" => json!({
+                            "request_id": request_id,
+                            "command": command,
+                            "success": true,
+                            "result": {
+                                "outcome": "ok",
+                                "agent_id": CLUSTER_AGENT,
+                                "handle": {
+                                    "chrome_id": "chrome-1",
+                                    "instance_id": "inst-1",
+                                    "tab_id": "tab-ok"
+                                },
+                                "document_epoch": 1,
+                                "url": "https://example.com/",
+                                "origin": "https://example.com",
+                                "mime_type": "image/png",
+                                "width_px": 120,
+                                "height_px": 80,
+                                "byte_length": png_len
+                            },
+                            "content": [{
+                                "type": "image",
+                                "data": png_b64_task,
+                                "mime_type": "image/png"
+                            }]
+                        }),
+                        "tab-unauthorized" => json!({
+                            "request_id": request_id,
+                            "command": command,
+                            "success": false,
+                            "content": [{
+                                "type": "image",
+                                "data": secret_b64_task,
+                                "mime_type": "image/png"
+                            }],
+                            "error": {
+                                "kind": "not_found",
+                                "message": "tab is not authorized"
+                            }
+                        }),
+                        "tab-bad-mime" => json!({
+                            "request_id": request_id,
+                            "command": command,
+                            "success": true,
+                            "result": {
+                                "outcome": "ok",
+                                "agent_id": CLUSTER_AGENT,
+                                "handle": {
+                                    "chrome_id": "chrome-1",
+                                    "instance_id": "inst-1",
+                                    "tab_id": "tab-bad-mime"
+                                },
+                                "document_epoch": 1,
+                                "url": "https://example.com/",
+                                "origin": "https://example.com",
+                                "mime_type": "image/svg+xml",
+                                "width_px": 10,
+                                "height_px": 10,
+                                "byte_length": 22
+                            },
+                            "content": [{
+                                "type": "image",
+                                "data": svg_b64_task,
+                                "mime_type": "image/svg+xml"
+                            }]
+                        }),
+                        "tab-oversized" => json!({
+                            "request_id": request_id,
+                            "command": command,
+                            "success": true,
+                            "result": {
+                                "outcome": "ok",
+                                "agent_id": CLUSTER_AGENT,
+                                "handle": {
+                                    "chrome_id": "chrome-1",
+                                    "instance_id": "inst-1",
+                                    "tab_id": "tab-oversized"
+                                },
+                                "document_epoch": 1,
+                                "url": "https://example.com/",
+                                "origin": "https://example.com",
+                                "mime_type": "image/png",
+                                "width_px": 4096,
+                                "height_px": 4096,
+                                "byte_length": MAX_TOOL_IMAGE_BYTES + 1
+                            },
+                            "content": [{
+                                "type": "image",
+                                "data": oversized_b64_task,
+                                "mime_type": "image/png"
+                            }]
+                        }),
+                        _ => json!({
+                            "request_id": request_id,
+                            "command": command,
+                            "success": false,
+                            "error": { "kind": "not_found", "message": "unknown tab" }
+                        }),
+                    };
+                    let response = json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": format!("response-{request_id}"),
+                        "timestamp": 0,
+                        "payload": payload
+                    });
+                    if sink.send(WsMessage::Text(response.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    let beat = json!({
+                        "msg_type": "control.heartbeat",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": 0,
+                        "payload": {
+                            "agent_id": CLUSTER_AGENT,
+                            "status": "online",
+                            "session_count": 0,
+                            "active_sessions": 0,
+                            "metadata": { "uptime_seconds": 0, "load_average": [0.0, 0.0, 0.0] }
+                        }
+                    });
+                    if sink.send(WsMessage::Text(beat.to_string())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Wait for Server to advertise the tool, then launch standalone nession-mcp.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = write_routed_config(dir.path(), server_addr);
+    let mut standalone = spawn_standalone(&config_path);
+    let standalone_addr = await_listen_addr(&mut standalone.0).await;
+
+    let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
+    let standalone_session = initialize_with(standalone_addr, MCP_TOKEN).await;
+
+    for (label, addr, token, session) in [
+        (
+            "server-embedded",
+            server_addr,
+            SERVER_TOKEN,
+            server_session.as_str(),
+        ),
+        (
+            "standalone-relayed",
+            standalone_addr,
+            MCP_TOKEN,
+            standalone_session.as_str(),
+        ),
+    ] {
+        // 1. Positive case: native MCP image block preserved, no image_b64 in structuredContent.
+        let ok = call_tool(
+            addr,
+            token,
+            session,
+            "nession_chrome_screenshot",
+            json!({
+                "agent_id": CLUSTER_AGENT,
+                "chrome_id": "chrome-1",
+                "expected_instance_id": "inst-1",
+                "tab_id": "tab-ok"
+            }),
+        )
+        .await;
+        assert_eq!(ok["isError"], false, "{label}: {ok}");
+        assert!(
+            ok["structuredContent"].get("image_b64").is_none(),
+            "{label}: image_b64 must never enter structuredContent: {ok}"
+        );
+        assert_eq!(ok["structuredContent"]["mime_type"], "image/png", "{label}");
+        assert_eq!(ok["structuredContent"]["byte_length"], png_len, "{label}");
+        let blocks = ok["content"].as_array().expect("content blocks");
+        assert_eq!(
+            blocks.len(),
+            2,
+            "{label}: expected text + image blocks: {ok}"
+        );
+        assert_eq!(blocks[0]["type"], "text", "{label}");
+        assert!(
+            !blocks[0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("image_b64"),
+            "{label}: text projection must not contain image_b64"
+        );
+        assert_eq!(
+            blocks[1]["type"], "image",
+            "{label}: expected native image block: {ok}"
+        );
+        assert_eq!(blocks[1]["mimeType"], "image/png", "{label}");
+        assert_eq!(blocks[1]["data"], png_b64, "{label}");
+
+        // 2. Error/privacy negative case: unauthorized tab never leaks image bytes or structuredContent.
+        let denied = call_tool(
+            addr,
+            token,
+            session,
+            "nession_chrome_screenshot",
+            json!({
+                "agent_id": CLUSTER_AGENT,
+                "chrome_id": "chrome-1",
+                "expected_instance_id": "inst-1",
+                "tab_id": "tab-unauthorized"
+            }),
+        )
+        .await;
+        assert_eq!(denied["isError"], true, "{label}: {denied}");
+        assert!(
+            denied.get("structuredContent").is_none() || denied["structuredContent"].is_null(),
+            "{label}: error must not carry structuredContent: {denied}"
+        );
+        let denied_blocks = denied["content"].as_array().expect("denied blocks");
+        assert!(
+            denied_blocks.iter().all(|b| b["type"] != "image"),
+            "{label}: error reply must never include an image block: {denied}"
+        );
+        assert!(
+            !denied.to_string().contains(&secret_b64),
+            "{label}: error reply must never leak image bytes: {denied}"
+        );
+
+        // 3. Disallowed MIME negative case: fails closed with backend error and no image block.
+        let bad_mime = call_tool(
+            addr,
+            token,
+            session,
+            "nession_chrome_screenshot",
+            json!({
+                "agent_id": CLUSTER_AGENT,
+                "chrome_id": "chrome-1",
+                "expected_instance_id": "inst-1",
+                "tab_id": "tab-bad-mime"
+            }),
+        )
+        .await;
+        assert_eq!(bad_mime["isError"], true, "{label}: {bad_mime}");
+        assert_eq!(text_of(&bad_mime)["error"]["kind"], "backend", "{label}");
+        assert!(
+            bad_mime["content"]
+                .as_array()
+                .expect("blocks")
+                .iter()
+                .all(|b| b["type"] != "image"),
+            "{label}: disallowed MIME must not pass through: {bad_mime}"
+        );
+
+        // 4. Oversized image negative case: fails closed with backend error and no image block.
+        let oversized = call_tool(
+            addr,
+            token,
+            session,
+            "nession_chrome_screenshot",
+            json!({
+                "agent_id": CLUSTER_AGENT,
+                "chrome_id": "chrome-1",
+                "expected_instance_id": "inst-1",
+                "tab_id": "tab-oversized"
+            }),
+        )
+        .await;
+        assert_eq!(oversized["isError"], true, "{label}: {oversized}");
+        assert_eq!(text_of(&oversized)["error"]["kind"], "backend", "{label}");
+        assert!(
+            oversized["content"]
+                .as_array()
+                .expect("blocks")
+                .iter()
+                .all(|b| b["type"] != "image"),
+            "{label}: oversized image must not pass through: {oversized}"
+        );
+    }
+
+    let _ = standalone.0.kill();
+    agent_task.abort();
+    server_task.abort();
+}

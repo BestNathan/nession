@@ -30,7 +30,9 @@ use nession_protocol::contracts::env::v1::{
     ClientEnvGetResponsePayload, ClientEnvListResponsePayload, ClientEnvWritePayload,
     ClientEnvWriteResponsePayload,
 };
-use nession_protocol::contracts::mcp::v1::{McpToolCallReply, McpToolManifest};
+use nession_protocol::contracts::mcp::v1::{
+    validate_tool_content_blocks, McpToolCallReply, McpToolManifest,
+};
 use nession_protocol::contracts::project::v1::{
     ProjectGetPayload, ProjectGetResponsePayload, ProjectListResponsePayload,
 };
@@ -774,6 +776,17 @@ impl NodeBackend for ServerRoutedNodeBackend {
         tool: &str,
         arguments: Map<String, serde_json::Value>,
     ) -> Result<serde_json::Value, ToolError> {
+        self.call_extension_tool_reply(agent_id, tool, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_extension_tool_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: Map<String, serde_json::Value>,
+    ) -> Result<crate::tool::ToolReply, ToolError> {
         let mut connection = self.connect().await?;
         let reply = connection
             .call_mcp_tool(agent_id, tool, serde_json::Value::Object(arguments))
@@ -1106,6 +1119,17 @@ impl NodeBackend for RemoteNodeBackend {
         tool: &str,
         arguments: Map<String, serde_json::Value>,
     ) -> Result<serde_json::Value, ToolError> {
+        self.call_extension_tool_reply(agent_id, tool, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_extension_tool_reply(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: Map<String, serde_json::Value>,
+    ) -> Result<crate::tool::ToolReply, ToolError> {
         self.ensure_target(agent_id)?;
         let mut connection = self.connect().await?;
         let reply = connection
@@ -1117,12 +1141,25 @@ impl NodeBackend for RemoteNodeBackend {
     }
 }
 
-/// Turn one routed Owner reply into the Tool result or the stable refusal.
-fn reply_result(reply: McpToolCallReply) -> Result<serde_json::Value, ToolError> {
+/// Turn one routed Owner reply into the Tool reply (preserving bounded native
+/// MCP content blocks) or the stable refusal.
+fn reply_result(reply: McpToolCallReply) -> Result<crate::tool::ToolReply, ToolError> {
     if reply.success {
-        return reply.result.ok_or_else(|| {
+        let result = reply.result.ok_or_else(|| {
             ToolError::backend("the owning Agent reported success without a Tool result")
-        });
+        })?;
+        if let Err(problem) = validate_tool_content_blocks(&reply.content) {
+            return Err(ToolError::backend(format!(
+                "the owning Agent returned invalid content blocks: {problem}"
+            )));
+        }
+        let mut tool_reply = crate::tool::ToolReply::from_value(result);
+        if !tool_reply.is_error {
+            for block in reply.content {
+                tool_reply = tool_reply.with_content(crate::tool::ToolContent::from(block));
+            }
+        }
+        return Ok(tool_reply);
     }
     let error =
         reply
