@@ -602,7 +602,17 @@ pub async fn run(
             config.chrome.executable.as_deref(),
         )
         .await
-        .context("open durable Chrome registry")?
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::WouldBlock {
+                anyhow::Error::new(err).context(
+                    "open durable Chrome registry: lock is already held by another nession-agent \
+                     process sharing this data root; single-PVC Kubernetes deployments must use \
+                     strategy.type=Recreate so the previous pod exits before replacement startup (#5519)",
+                )
+            } else {
+                anyhow::Error::new(err).context("open durable Chrome registry")
+            }
+        })?
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let chrome_endpoint = {

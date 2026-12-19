@@ -557,6 +557,46 @@ impl WebSocketServer {
             });
         }
 
+        // Optional background sweep: reclaim long-offline Agents when
+        // `offline_agent_ttl_secs` is explicitly configured (#5523). Disabled
+        // by default (`None`) so existing long-lived offline rows stay intact
+        // unless opted in.
+        if let Some(ttl_secs) = self.config.offline_agent_ttl_secs.filter(|&secs| secs > 0) {
+            let agent_registry = Arc::clone(&self.agent_registry);
+            let session_registry = Arc::clone(&self.session_registry);
+            let command_broker = Arc::clone(&self.command_broker);
+            let env_service = Arc::clone(&self.env_service);
+            let web_client_registry = Arc::clone(&self.web_client_registry);
+            let db = Arc::clone(&self.db);
+            let ttl = std::time::Duration::from_secs(ttl_secs);
+            let sweep_period = std::time::Duration::from_secs((ttl_secs / 4).clamp(60, 3600));
+            let stop = drain.stop.clone();
+            background.spawn(async move {
+                let mut ticker = tokio::time::interval(sweep_period);
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = ticker.tick() => {}
+                    }
+                    let reclaimed = super::offline_grace::reclaim_expired_offline_agents(
+                        &agent_registry,
+                        &session_registry,
+                        &command_broker,
+                        &env_service,
+                        &web_client_registry,
+                        &db,
+                        ttl,
+                    )
+                    .await;
+                    if reclaimed > 0 {
+                        info!(reclaimed, ttl_secs, "offline Agent TTL sweep complete");
+                    }
+                }
+            });
+        }
+
         // Background probe: periodically TCP-dial every agent's advertised P2P
         // addresses (issue #43) so the attach response carries fresh
         // reachability, letting clients skip dead endpoints.

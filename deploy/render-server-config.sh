@@ -26,6 +26,7 @@ TLS_CERT_PATH="${TLS_CERT_PATH:-}"
 TLS_KEY_PATH="${TLS_KEY_PATH:-}"
 SERVER_HEARTBEAT_INTERVAL="${SERVER_HEARTBEAT_INTERVAL:-10}"
 SERVER_HEARTBEAT_TIMEOUT="${SERVER_HEARTBEAT_TIMEOUT:-30}"
+SERVER_OFFLINE_AGENT_TTL_SECS="${SERVER_OFFLINE_AGENT_TTL_SECS:-}"
 NESSION_TERMINAL_COLS="${NESSION_TERMINAL_COLS:-96}"
 NESSION_TERMINAL_WEB_FONT_SIZE="${NESSION_TERMINAL_WEB_FONT_SIZE:-14}"
 # #5169: opt-in cooperative handoff for a private, shared build root. The
@@ -104,6 +105,18 @@ heartbeat_timeout_secs = ${SERVER_HEARTBEAT_TIMEOUT}
 terminal_cols = ${NESSION_TERMINAL_COLS}
 terminal_web_font_size = ${NESSION_TERMINAL_WEB_FONT_SIZE}
 TOML
+
+if [ -n "$SERVER_OFFLINE_AGENT_TTL_SECS" ]; then
+  case "$SERVER_OFFLINE_AGENT_TTL_SECS" in
+    *[!0-9]*|0)
+      echo "render-server-config: SERVER_OFFLINE_AGENT_TTL_SECS must be a positive integer" >&2
+      exit 1
+      ;;
+  esac
+  cat >> "$out" <<TOML
+offline_agent_ttl_secs = ${SERVER_OFFLINE_AGENT_TTL_SECS}
+TOML
+fi
 
 # The cooperative journal lives beside the build root; the instance identity
 # and its optional Agent ingress peer pair are deployment-pinned. The Rust
