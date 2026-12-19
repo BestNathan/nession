@@ -118,6 +118,13 @@ pub struct ServerConfig {
     pub heartbeat_interval_secs: u64,
     #[serde(default = "default_heartbeat_timeout")]
     pub heartbeat_timeout_secs: u64,
+    /// Opt-in TTL for automatic reclamation of `Offline` Agent registrations,
+    /// in seconds (#5523). `None` (default) preserves offline Agent rows until
+    /// explicitly deleted via `server.agent.delete`. When `Some(ttl)` with
+    /// `ttl > 0`, a background sweeper removes `Offline` Agents whose
+    /// `last_heartbeat` age exceeds `ttl` under the TOCTOU-safe deletion gates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_agent_ttl_secs: Option<u64>,
     #[serde(default = "default_db_path")]
     pub db_path: String,
     /// Content-addressed EROFS blob root (#3022). The Server is its only
@@ -595,6 +602,7 @@ impl Default for ServerConfig {
             allow_insecure_remote: false,
             heartbeat_interval_secs: default_heartbeat_interval(),
             heartbeat_timeout_secs: default_heartbeat_timeout(),
+            offline_agent_ttl_secs: None,
             db_path: default_db_path(),
             image_blob_dir: default_image_blob_dir(),
             image_build_dir: default_image_build_dir(),
@@ -1236,5 +1244,19 @@ mod tests {
             ..Default::default()
         };
         assert!(too_large.validate().is_err());
+    }
+
+    #[test]
+    fn server_config_offline_agent_ttl_defaults_none_and_deserializes() {
+        assert_eq!(ServerConfig::default().offline_agent_ttl_secs, None);
+        let toml_str = r#"
+listen_address = "127.0.0.1:18080"
+tls_cert_path = ""
+tls_key_path = ""
+auth_token = "tok"
+offline_agent_ttl_secs = 86400
+"#;
+        let config: ServerConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(config.offline_agent_ttl_secs, Some(86400));
     }
 }

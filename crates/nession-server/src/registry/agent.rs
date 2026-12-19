@@ -510,6 +510,25 @@ impl AgentRegistry {
         }
         Some(OfflineCleanupGuard { _gate: gate })
     }
+
+    /// Clear cached session counts for an Agent whose offline grace period has
+    /// expired (#5523). Requires the [`OfflineCleanupGuard`] so counts cannot
+    /// be zeroed after a concurrent reconnection or heartbeat recovery.
+    pub async fn reset_offline_session_counts(
+        &self,
+        _claim: &OfflineCleanupGuard,
+        agent_id: &str,
+    ) -> bool {
+        let mut agents = self.agents.write().await;
+        if let Some(info) = agents.get_mut(agent_id) {
+            if info.session_count != 0 || info.active_sessions != 0 {
+                info.session_count = 0;
+                info.active_sessions = 0;
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Proof that an Agent deletion holds its liveness gate.
@@ -555,6 +574,62 @@ impl AgentRegistry {
                 AgentDeleteClaim::Claimed(AgentDeletionGuard { _gate: gate })
             }
             Some(status) => AgentDeleteClaim::NotOffline(status),
+        }
+    }
+
+    /// Snapshot IDs of `Offline` Agents whose `last_heartbeat` age currently
+    /// exceeds `ttl` (#5523). This is an advisory candidate list only; the
+    /// destructive boundary MUST re-verify eligibility via
+    /// [`Self::begin_expired_offline_agent_deletion`].
+    pub async fn expired_offline_agent_ids(&self, ttl: std::time::Duration) -> Vec<String> {
+        let now = Utc::now();
+        let ttl_secs = ttl.as_secs();
+        let agents = self.agents.read().await;
+        agents
+            .values()
+            .filter(|info| {
+                info.status == AgentStatus::Offline
+                    && now
+                        .signed_duration_since(info.last_heartbeat)
+                        .num_seconds()
+                        .max(0)
+                        .cast_unsigned()
+                        > ttl_secs
+            })
+            .map(|info| info.agent_id.clone())
+            .collect()
+    }
+
+    /// Claim an `Offline` Agent for TTL reclamation while holding its per-Agent
+    /// liveness gate (#5523). Re-checks both `Offline` status and `ttl` expiry
+    /// under the gate so a concurrent reconnect or heartbeat recovery cannot be
+    /// raced.
+    pub async fn begin_expired_offline_agent_deletion(
+        &self,
+        agent_id: &str,
+        ttl: std::time::Duration,
+    ) -> AgentDeleteClaim {
+        let gate = self.liveness_gate(agent_id).await;
+        let gate = gate.lock_owned().await;
+        let now = Utc::now();
+        let ttl_secs = ttl.as_secs();
+        let state = {
+            let agents = self.agents.read().await;
+            agents.get(agent_id).map(|agent| {
+                let elapsed = now
+                    .signed_duration_since(agent.last_heartbeat)
+                    .num_seconds()
+                    .max(0)
+                    .cast_unsigned();
+                (agent.status.clone(), elapsed)
+            })
+        };
+        match state {
+            None => AgentDeleteClaim::NotFound,
+            Some((AgentStatus::Offline, elapsed)) if elapsed > ttl_secs => {
+                AgentDeleteClaim::Claimed(AgentDeletionGuard { _gate: gate })
+            }
+            Some((status, _)) => AgentDeleteClaim::NotOffline(status),
         }
     }
 
