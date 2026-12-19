@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 
 use crate::backend::{ClusterBackend, NodeBackend};
 use crate::error::ToolError;
-use nession_protocol::contracts::mcp::v1::McpToolRouting;
+use nession_protocol::contracts::mcp::v1::{McpToolContentBlock, McpToolRouting};
 
 /// The semantic backends a Tool may use.
 ///
@@ -52,6 +52,24 @@ pub enum ToolContent {
     Text(String),
     /// A native MCP image block, base64-encoded as the specification requires.
     Image { data: String, mime_type: String },
+}
+
+impl From<ToolContent> for McpToolContentBlock {
+    fn from(value: ToolContent) -> Self {
+        match value {
+            ToolContent::Text(text) => Self::Text { text },
+            ToolContent::Image { data, mime_type } => Self::Image { data, mime_type },
+        }
+    }
+}
+
+impl From<McpToolContentBlock> for ToolContent {
+    fn from(value: McpToolContentBlock) -> Self {
+        match value {
+            McpToolContentBlock::Text { text } => Self::Text(text),
+            McpToolContentBlock::Image { data, mime_type } => Self::Image { data, mime_type },
+        }
+    }
 }
 
 /// A Tool's rendered success or delivered refusal.

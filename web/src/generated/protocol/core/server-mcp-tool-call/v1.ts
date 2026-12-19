@@ -53,9 +53,30 @@ success: boolean,
  */
 result?: unknown, 
 /**
+ * Additional native MCP content blocks (such as bounded PNG screenshots)
+ * returned alongside `result` when `success` (`#5521`).
+ *
+ * Optional and additive: omitted when empty so pre-#5521 peers stay
+ * wire-compatible, and never duplicated into `result` / `structuredContent`.
+ */
+content?: Array<McpToolContentBlock>, 
+/**
  * A stable refusal, when not `success`.
  */
 error?: McpToolCallError | null, };
+export type McpToolContentBlock = { "type": "text", 
+/**
+ * UTF-8 text content.
+ */
+text: string, } | { "type": "image", 
+/**
+ * Base64-encoded image bytes (standard alphabet, no whitespace).
+ */
+data: string, 
+/**
+ * Exact raster image MIME type from [`ALLOWED_TOOL_IMAGE_MIME_TYPES`].
+ */
+mime_type: string, };
 export type McpToolCallError = { 
 /**
  * The refusal kind, matching the MCP Tool error vocabulary.
@@ -107,6 +128,14 @@ success: boolean,
  * The Tool's structured success value, when `success`.
  */
 result?: unknown, 
+/**
+ * Additional native MCP content blocks (such as bounded PNG screenshots)
+ * returned alongside `result` when `success` (`#5521`).
+ *
+ * Optional and additive: omitted when empty so pre-#5521 peers stay
+ * wire-compatible, and never duplicated into `result` / `structuredContent`.
+ */
+content?: Array<McpToolContentBlock>, 
 /**
  * A stable refusal, when not `success`.
  */

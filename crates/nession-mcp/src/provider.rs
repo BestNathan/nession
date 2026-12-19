@@ -42,7 +42,7 @@ use serde_json::{Map, Value};
 use crate::distributed;
 use crate::error::ToolError;
 use crate::skills::{McpSkillContribution, SkillPackageError};
-use crate::tool::{ToolContext, ToolHandler};
+use crate::tool::{ToolContext, ToolHandler, ToolReply};
 
 /// One contributed Tool: its advertised contract and the handler that serves
 /// it *on this host*.
@@ -182,6 +182,16 @@ impl ToolHandler for RoutedTool {
         context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        self.call_reply(context, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_reply(
+        &self,
+        context: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, ToolError> {
         let agent_id = arguments
             .get("agent_id")
             .and_then(Value::as_str)
@@ -194,7 +204,7 @@ impl ToolHandler for RoutedTool {
         }
         context
             .node
-            .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
+            .call_extension_tool_reply(&agent_id, &self.descriptor.name, arguments)
             .await
     }
 }
@@ -271,6 +281,16 @@ impl ToolHandler for DistributedResourceTool {
         context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        self.call_reply(context, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    async fn call_reply(
+        &self,
+        context: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, ToolError> {
         let named_agent = arguments
             .get("agent_id")
             .and_then(Value::as_str)
@@ -280,7 +300,7 @@ impl ToolHandler for DistributedResourceTool {
             let arguments = self.direct_arguments(&agent_id, &arguments);
             return context
                 .node
-                .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
+                .call_extension_tool_reply(&agent_id, &self.descriptor.name, arguments)
                 .await;
         }
         // A canonical Session id is an Agent locator only for a
@@ -291,21 +311,24 @@ impl ToolHandler for DistributedResourceTool {
             let arguments = self.direct_arguments(agent_id, &arguments);
             return context
                 .node
-                .call_extension_tool(agent_id, &self.descriptor.name, arguments)
+                .call_extension_tool_reply(agent_id, &self.descriptor.name, arguments)
                 .await;
         }
-        match self.descriptor.routing {
+        let value = match self.descriptor.routing {
             McpToolRouting::ResourceSearch => {
                 validate_resource_search_arguments(&arguments)?;
-                distributed::search(context, &self.descriptor.name, arguments, None, None).await
+                distributed::search(context, &self.descriptor.name, arguments, None, None).await?
             }
             McpToolRouting::ResourceList => {
-                distributed::list(context, &self.descriptor.name, arguments, None, None).await
+                distributed::list(context, &self.descriptor.name, arguments, None, None).await?
             }
-            McpToolRouting::Agent => Err(ToolError::invalid_argument(
-                "`agent_id` must name the Agent that owns this Tool",
-            )),
-        }
+            McpToolRouting::Agent => {
+                return Err(ToolError::invalid_argument(
+                    "`agent_id` must name the Agent that owns this Tool",
+                ));
+            }
+        };
+        Ok(ToolReply::from_value(value))
     }
 }
 
