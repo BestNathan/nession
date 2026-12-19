@@ -308,31 +308,61 @@ test('bounded compatible groups reuse setup, qualify new Gates independently and
     'run: echo fake-pass')),/unexpected static Gate command/);
 });
 
-test('a rerun reuses the first protected policy SHA and rejects missing or non-ancestor pins', t => {
+test('a rerun reuses the first protected policy SHA via immutable Attempt 1 API and rejects missing, foreign or non-ancestor pins', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-policy-pin-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const pin = yaml.match(/- name: Pin protected Main policy for the Quality run[\s\S]*?run: \|\n([\s\S]*?)(?=      - name:)/)[1];
   const output = path.join(dir,'out');
-  fs.writeFileSync(path.join(dir,'gh'),'#!/bin/sh\nprintf "%s\\n" "$TEST_MAIN_SHA"\n',{mode:0o755});
-  const activate = (attempt,main,event='pull_request') => {
+  const first='1'.repeat(40),other='2'.repeat(40),head='4'.repeat(40);
+  fs.writeFileSync(path.join(dir,'gh'),`#!/bin/sh
+case "$*" in
+  *git/ref/heads/main*) printf "%s\\n" "$TEST_MAIN_SHA" ;;
+  *compare/*) printf "%s\\n" "$TEST_ANCESTOR_SHA" ;;
+  *attempts/1/jobs*) printf "%s\\n" "$TEST_ATTEMPT1_JOBS" ;;
+  *attempts/1*) printf "%s\\n" "$TEST_ATTEMPT1_RUN" ;;
+  *) echo "unexpected gh call: $*" >&2; exit 9 ;;
+esac
+`,{mode:0o755});
+  const makeRun = (overrides = {}) => JSON.stringify({
+    id: 777, run_attempt: 1, repository: { full_name: 'example/nession' },
+    event: 'pull_request', head_sha: head, path: '.github/workflows/ci-quality.yml', ...overrides,
+  });
+  const makeJobs = (steps = [{ name: `Bind protected Quality policy [${first}]`, status: 'completed', conclusion: 'success' }], scopeOverrides = {}) =>
+    JSON.stringify({
+      id: 888, name: 'scope', run_id: 777, run_attempt: 1, head_sha: head, status: 'completed', conclusion: 'success',
+      steps, ...scopeOverrides,
+    });
+  const activate = (attempt, main, { event='pull_request', ancestor=main, attempt1Run=makeRun(), attempt1Jobs=makeJobs() } = {}) => {
     fs.writeFileSync(output,'');
     execFileSync('bash',['-c',pin],{stdio:'pipe',env:{...process.env,PATH:dir+':'+process.env.PATH,
       RUNNER_TEMP:dir,GITHUB_OUTPUT:output,GITHUB_EVENT_NAME:event,GITHUB_RUN_ATTEMPT:attempt,
-      GITHUB_SHA:'3'.repeat(40),GITHUB_REPOSITORY:'example/nession',TEST_MAIN_SHA:main}});
+      GITHUB_RUN_ID:'777',PR_HEAD_SHA:head,
+      GITHUB_SHA:'3'.repeat(40),GITHUB_REPOSITORY:'example/nession',
+      TEST_MAIN_SHA:main,TEST_ANCESTOR_SHA:ancestor,
+      TEST_ATTEMPT1_RUN:attempt1Run,TEST_ATTEMPT1_JOBS:attempt1Jobs}});
     return fs.readFileSync(output,'utf8').trim();
   };
-  const first='1'.repeat(40),other='2'.repeat(40);
-  assert.throws(()=>activate('2',first));
-  assert.equal(activate('1',first),'sha='+first);
-  assert.equal(activate('2',first),'sha='+first);
-  assert.throws(()=>activate('2',other));
-  // A push run pins its own protected Main SHA. A stray legacy registry
-  // artifact is inert and can never select a different policy.
-  fs.mkdirSync(path.join(dir,'quality-policy'),{recursive:true});
-  fs.writeFileSync(path.join(dir,'quality-policy','registry.json'),
-    JSON.stringify({policy:{revision:first}}));
-  assert.equal(activate('1',other,'push'),'sha='+'3'.repeat(40));
-  assert.equal(activate('2',other,'push'),'sha='+'3'.repeat(40));
+  // Attempt 1 pull_request pins protected main and records plan_attempt=1.
+  assert.equal(activate('1', first), `sha=${first}\nplan_attempt=1`);
+  // Attempt 2 full rerun recovers immutable Attempt 1 pin from Attempts API (no artifact required).
+  assert.equal(activate('2', other, { ancestor: first }), `sha=${first}\nplan_attempt=2`);
+  // Negative: non-ancestor pin fails closed.
+  assert.throws(() => activate('2', other, { ancestor: other }));
+  // Negative: Attempt 1 missing Bind protected Quality policy step fails closed.
+  assert.throws(() => activate('2', first, { attempt1Jobs: makeJobs([]) }));
+  // Negative: Attempt 1 foreign head_sha fails closed.
+  assert.throws(() => activate('2', first, { attempt1Run: makeRun({ head_sha: other }) }));
+  // Negative: duplicate Bind protected Quality policy steps fail closed.
+  assert.throws(() => activate('2', first, {
+    attempt1Jobs: makeJobs([
+      { name: `Bind protected Quality policy [${first}]`, status: 'completed', conclusion: 'success' },
+      { name: `Bind protected Quality policy [${other}]`, status: 'completed', conclusion: 'success' },
+    ]),
+  }));
+  // A push run pins its own protected Main SHA on attempt 1 and any full rerun,
+  // with zero artifact dependency.
+  assert.equal(activate('1', other, { event: 'push' }), `sha=${'3'.repeat(40)}\nplan_attempt=1`);
+  assert.equal(activate('2', other, { event: 'push' }), `sha=${'3'.repeat(40)}\nplan_attempt=2`);
 });
 
 test('narrowing, removal, capability changes and new gates never subtract trusted work',() => {

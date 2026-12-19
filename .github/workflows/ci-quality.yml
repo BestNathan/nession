@@ -53,6 +53,7 @@ jobs:
       base: ${{ steps.changed.outputs.base }}
       head: ${{ steps.changed.outputs.head }}
       policy: ${{ steps.policy.outputs.sha }}
+      plan_attempt: ${{ steps.policy.outputs.plan_attempt }}
       atomic: ${{ steps.plan.outputs.atomic }}
       matrix: ${{ steps.plan.outputs.matrix }}
       has_gates: ${{ steps.plan.outputs.has_gates }}
@@ -69,17 +70,12 @@ jobs:
       workflow: ${{ steps.plan.outputs.workflow }}
       ws_baseline: ${{ steps.plan.outputs.ws_baseline }}
     steps:
-      - name: Recover this run's immutable Quality policy pin
-        if: github.run_attempt != '1'
-        uses: actions/download-artifact@v4
-        with:
-          name: quality-policy-${{ github.run_id }}
-          path: ${{ runner.temp }}/quality-policy
       - name: Pin protected Main policy for the Quality run
         id: policy
         env:
           GH_TOKEN: ${{ github.token }}
           EXPLICIT_POLICY: ${{ inputs.policy_sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
           set -euo pipefail
@@ -94,7 +90,17 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
             policy="$GITHUB_SHA"
           elif [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
-            policy="$(cat "$pin")"
+            # Full reruns clear prior-attempt artifacts. Recover the immutable
+            # Attempt 1 protected policy pin from GitHub's Attempts API instead.
+            attempt1_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1")"
+            printf '%s' "$attempt1_run" | jq -e --arg id "$GITHUB_RUN_ID" --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD_SHA" \
+              '(.id | tostring) == $id and .run_attempt == 1 and .repository.full_name == $repo and .event == "pull_request" and .head_sha == $head and .path == ".github/workflows/ci-quality.yml"' >/dev/null
+            policy="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs?per_page=100" --jq '.jobs[]' | jq -sr --arg id "$GITHUB_RUN_ID" --arg head "$PR_HEAD_SHA" '
+              [ .[] | select(.name == "scope" and (.run_id | tostring) == $id and .run_attempt == 1 and .head_sha == $head and .status == "completed") ] as $scopes
+              | if ($scopes | length) != 1 then error("missing or duplicate attempt-1 scope job") else $scopes[0] end
+              | [ (.steps // [])[] | select(.status == "completed" and .conclusion == "success") | .name | capture("^Bind protected Quality policy \\[(?<sha>[a-f0-9]{40})\\]$") | .sha ] as $pins
+              | if ($pins | length) != 1 then error("missing or duplicate attempt-1 policy pin") else $pins[0] end
+            ')"
           else
             policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           fi
@@ -107,7 +113,7 @@ jobs:
             mkdir -p "$(dirname "$pin")"
             printf '%s\n' "$policy" > "$pin"
           fi
-          printf 'sha=%s\n' "$policy" >> "$GITHUB_OUTPUT"
+          printf 'sha=%s\nplan_attempt=%s\n' "$policy" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Preserve the protected policy pin for reruns
         if: github.run_attempt == '1'
         uses: actions/upload-artifact@v4
@@ -424,7 +430,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: github.event_name != 'workflow_dispatch' && matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux')
         with:
-          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          name: quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}
           path: ${{ runner.temp }}/quality-plan
       - name: Execute Gate ${{ matrix.id }}
         if: matrix.kind == 'gate'
@@ -434,6 +440,7 @@ jobs:
           EXACT_POLICY: ${{ needs.scope.outputs.policy }}
           CANDIDATE_SHA: ${{ github.event_name == 'workflow_dispatch' && needs.scope.outputs.head || '' }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+          QUALITY_PLAN_ATTEMPT: ${{ needs.scope.outputs.plan_attempt }}
           QUALITY_NATIVE_RECEIPT_FILE: ${{ format('{0}/chrome-native-receipt.log', runner.temp) }}
           QUALITY_PLAN_FILE: ${{ github.event_name == 'workflow_dispatch' && format('{0}/chrome-extension-plan/chrome-extension-plan.json', runner.temp) || format('{0}/quality-plan/quality-impact.json', runner.temp) }}
           GH_TOKEN: ${{ matrix.id == 'chrome-native-linux' && contains(matrix.requires, 'native-chrome-linux') && github.token || '' }}
@@ -873,13 +880,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: github.event_name != 'workflow_dispatch'
         with:
-          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          name: quality-impact-${{ github.run_id }}-${{ needs.scope.outputs.plan_attempt }}
           path: ${{ runner.temp }}/quality-plan
       - name: Authenticate planned Gate jobs
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+          QUALITY_PLAN_ATTEMPT: ${{ needs.scope.outputs.plan_attempt }}
           QUALITY_HEAD: ${{ needs.scope.outputs.head }}
           QUALITY_BASE: ${{ needs.scope.outputs.base }}
           QUALITY_POLICY_SHA: ${{ needs.scope.outputs.policy }}
