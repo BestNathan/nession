@@ -29,7 +29,7 @@ async function until(assertion) {
   }
 }
 
-test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 100_000 }, async (t) => {
+test("real Agent and installed host pair two disposable Chrome profiles and revoke debugger access", { timeout: 150_000 }, async (t) => {
   const executablePath = process.env.NESSION_CHROME_FIXTURE_EXECUTABLE;
   if (executablePath !== undefined) {
     assert.ok(isAbsolute(executablePath), "Chrome fixture executable must be an absolute path");
@@ -268,6 +268,8 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
   await command("uninstall", "--chrome-data-dir", a.data);
   assert.match((await command("status", "--chrome-data-dir", a.data)).stdout, /native host is not installed/);
   assert.match((await command("status", "--chrome-data-dir", b.data)).stdout, new RegExp(release.id));
+
+  await verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, executablePath });
 });
 
 async function reserveLocalPort() {
@@ -291,15 +293,8 @@ function parseMcpBody(text) {
   throw new Error(`Unexpected MCP response: ${text.slice(0, 300)}`);
 }
 
-test("paired extension snapshot populates bounds and supports real element_ref click, scroll, iframe, password redaction, and stale negatives (#5522)", { timeout: 100_000 }, async (t) => {
-  const executablePath = process.env.NESSION_CHROME_FIXTURE_EXECUTABLE;
-  if (executablePath !== undefined) {
-    assert.ok(isAbsolute(executablePath), "Chrome fixture executable must be an absolute path");
-  }
+async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, executablePath }) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "nx5522-"));
-  const cli = resolve(process.env.NESSION_CHROME_TEST_CLI ?? "../../target/debug/nession");
-  const agent = resolve(process.env.NESSION_CHROME_TEST_AGENT ?? "../../target/debug/nession-agent");
-  const tmux = (await exec("/usr/bin/which", ["tmux"])).stdout.trim();
   const runtime = join(root, "r");
   const home = join(root, "n");
   const executableDir = join(root, "bin");
@@ -336,35 +331,20 @@ test("paired extension snapshot populates bounds and supports real element_ref c
   let context;
   let daemon;
   let http;
-  t.after(async () => {
-    try {
-      if (context) await context.close();
-      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
-        const exit = once(daemon, "exit");
-        daemon.kill("SIGTERM");
-        const force = setTimeout(() => daemon.kill("SIGKILL"), 5_000);
-        try { await exit; } finally { clearTimeout(force); }
-      }
-      if (http) await new Promise((done) => http.close(done));
-      await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
-  });
+  try {
+    const extension = join(root, "ext");
+    await cp("dist", extension, { recursive: true });
 
-  const extension = join(root, "ext");
-  await cp("dist", extension, { recursive: true });
+    daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+    let errors = "";
+    daemon.stderr.setEncoding("utf8");
+    daemon.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-3000); });
+    await until(async () => {
+      assert.equal(daemon.exitCode, null, errors.replaceAll(fixtureToken, "[fixture-token]") || "Agent exited early");
+      assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Paired Bounds Fixture Agent/);
+    });
 
-  daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
-  let errors = "";
-  daemon.stderr.setEncoding("utf8");
-  daemon.stderr.on("data", (chunk) => { errors = (errors + chunk).slice(-3000); });
-  await until(async () => {
-    assert.equal(daemon.exitCode, null, errors.replaceAll(fixtureToken, "[fixture-token]") || "Agent exited early");
-    assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Paired Bounds Fixture Agent/);
-  });
-
-  const html = `<!doctype html>
+    const html = `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Paired Bounds Page</title>
 <style>
@@ -387,249 +367,262 @@ test("paired extension snapshot populates bounds and supports real element_ref c
   <iframe id="frame" src="/frame"></iframe>
   <button id="low-btn" onclick="document.getElementById('low-count').textContent = String(Number(document.getElementById('low-count').textContent)+1)">Low Action</button>
 </body></html>`;
-  const frameHtml = `<!doctype html>
+    const frameHtml = `<!doctype html>
 <html><head><style>body{margin:0}#iframe-btn{position:absolute;left:24px;top:32px;width:140px;height:36px;}</style></head>
 <body><button id="iframe-btn" onclick="parent.document.getElementById('iframe-count').textContent = String(Number(parent.document.getElementById('iframe-count').textContent)+1)">Iframe Action</button></body></html>`;
 
-  http = createServer((req, res) => {
-    res.setHeader("content-type", "text/html; charset=utf-8");
-    res.end(req.url === "/frame" ? frameHtml : html);
-  });
-  http.listen(0, "127.0.0.1");
-  await once(http, "listening");
-  const baseUrl = `http://127.0.0.1:${http.address().port}`;
-
-  const data = join(root, "profile-5522");
-  await command("install", "--chrome-data-dir", data, "--extension-dir", extension);
-  context = await chromium.launchPersistentContext(data, {
-    channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
-    viewport: { width: 800, height: 600 },
-    args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
-  });
-  context.setDefaultTimeout(quiet.timeout);
-  const page = context.pages()[0] ?? await context.newPage();
-  await page.goto(baseUrl + "/");
-  await page.bringToFront();
-  const browserCdp = await context.browser().newBrowserCDPSession();
-  try {
-    const { targetInfos } = await browserCdp.send("Target.getTargets", {
-      filter: [{ type: "tab" }, { exclude: true }],
+    http = createServer((req, res) => {
+      res.setHeader("content-type", "text/html; charset=utf-8");
+      res.end(req.url === "/frame" ? frameHtml : html);
     });
-    const target = targetInfos.find((entry) => entry.url === page.url());
-    assert.ok(target, "no disposable Chrome tab target");
-    await browserCdp.send("Extensions.triggerAction", { id: release.id, targetId: target.targetId });
-  } finally {
-    await browserCdp.detach();
-  }
-  const popup = await context.newPage();
-  await popup.goto(`chrome-extension://${release.id}/popup.html`);
-  await page.bringToFront();
-  await popup.getByText("This profile is ready to pair.").waitFor(quiet);
-  const code = (await command("pair")).stdout.trim();
-  await popup.getByLabel("Profile alias").fill("Paired 5522");
-  await popup.getByLabel("Code approved on the local Agent").fill(code);
-  await popup.getByRole("button", { name: "Pair profile" }).click();
-  await popup.getByText("Profile paired.").waitFor(quiet);
-  const mode = popup.getByLabel("Tab access");
-  await mode.selectOption("interactive", quiet);
-  await until(async () => assert.equal(await mode.inputValue(), "interactive"));
+    http.listen(0, "127.0.0.1");
+    await once(http, "listening");
+    const baseUrl = `http://127.0.0.1:${http.address().port}`;
 
-  // Connect to the real local Agent MCP endpoint
-  const mcpUrl = `http://127.0.0.1:${agentPort}/mcp`;
-  const initRes = await fetch(mcpUrl, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${fixtureToken}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5522", version: "1.0.0" } },
-    }),
-  });
-  assert.equal(initRes.status, 200);
-  const mcpSessionId = initRes.headers.get("mcp-session-id");
-  assert.ok(mcpSessionId, "expected mcp-session-id header");
+    const data = join(root, "profile-5522");
+    await command("install", "--chrome-data-dir", data, "--extension-dir", extension);
+    context = await chromium.launchPersistentContext(data, {
+      channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
+      viewport: { width: 800, height: 600 },
+      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    context.setDefaultTimeout(quiet.timeout);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(baseUrl + "/");
+    await page.bringToFront();
+    const browserCdp = await context.browser().newBrowserCDPSession();
+    try {
+      const { targetInfos } = await browserCdp.send("Target.getTargets", {
+        filter: [{ type: "tab" }, { exclude: true }],
+      });
+      const target = targetInfos.find((entry) => entry.url === page.url());
+      assert.ok(target, "no disposable Chrome tab target");
+      await browserCdp.send("Extensions.triggerAction", { id: release.id, targetId: target.targetId });
+    } finally {
+      await browserCdp.detach();
+    }
+    const popup = await context.newPage();
+    await popup.goto(`chrome-extension://${release.id}/popup.html`);
+    await page.bringToFront();
+    await popup.getByText("This profile is ready to pair.").waitFor(quiet);
+    const code = (await command("pair")).stdout.trim();
+    await popup.getByLabel("Profile alias").fill("Paired 5522");
+    await popup.getByLabel("Code approved on the local Agent").fill(code);
+    await popup.getByRole("button", { name: "Pair profile" }).click();
+    await popup.getByText("Profile paired.").waitFor(quiet);
+    const mode = popup.getByLabel("Tab access");
+    await mode.selectOption("interactive", quiet);
+    await until(async () => assert.equal(await mode.inputValue(), "interactive"));
 
-  let rpcId = 2;
-  async function mcpCall(name, args) {
-    const res = await fetch(mcpUrl, {
+    const mcpUrl = `http://127.0.0.1:${agentPort}/mcp`;
+    const initRes = await fetch(mcpUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
         authorization: `Bearer ${fixtureToken}`,
-        "mcp-session-id": mcpSessionId,
       },
-      body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5522", version: "1.0.0" } },
+      }),
     });
-    assert.equal(res.status, 200);
-    const body = parseMcpBody(await res.text());
-    assert.ok(!body.error, `MCP RPC error for ${name}: ${JSON.stringify(body.error)}`);
-    const textContent = body.result.content.find((c) => c.type === "text")?.text;
-    assert.ok(textContent, `Missing text content in ${name} reply`);
-    return JSON.parse(textContent);
+    assert.equal(initRes.status, 200);
+    const mcpSessionId = initRes.headers.get("mcp-session-id");
+    assert.ok(mcpSessionId, "expected mcp-session-id header");
+
+    let rpcId = 2;
+    async function mcpCall(name, args) {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${fixtureToken}`,
+          "mcp-session-id": mcpSessionId,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      const body = parseMcpBody(await res.text());
+      assert.ok(!body.error, `MCP RPC error for ${name}: ${JSON.stringify(body.error)}`);
+      const textContent = body.result.content.find((c) => c.type === "text")?.text;
+      assert.ok(textContent, `Missing text content in ${name} reply`);
+      return JSON.parse(textContent);
+    }
+
+    let chromeId;
+    let instanceId;
+    let tabId;
+    await until(async () => {
+      const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5522" });
+      assert.equal(listed.outcome, "ok");
+      const inst = listed.instances.find((i) => i.shared_tabs?.length > 0);
+      assert.ok(inst, "expected paired instance with shared tab");
+      chromeId = inst.chrome_id;
+      instanceId = inst.instance_id;
+      tabId = inst.shared_tabs[0].handle.tab_id;
+    });
+
+    const snapRes = await mcpCall("nession_chrome_snapshot", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+    });
+    assert.equal(snapRes.outcome, "ok", JSON.stringify(snapRes));
+    assert.ok(!JSON.stringify(snapRes).includes("s3cr3t-pin-5522"), "password value leaked into snapshot");
+    const snap = snapRes.snapshot;
+    assert.ok(snap.viewport && snap.viewport.width > 0 && snap.viewport.height > 0);
+
+    const topBtn = snap.elements.find((e) => e.role === "button" && e.name === "Top Action");
+    const iframeBtn = snap.elements.find((e) => e.role === "button" && e.name === "Iframe Action");
+    const lowBtn = snap.elements.find((e) => e.role === "button" && e.name === "Low Action");
+    const vanishBtn = snap.elements.find((e) => e.role === "button" && e.name === "Vanish Action");
+    const disabledBtn = snap.elements.find((e) => e.role === "button" && e.name === "Disabled Action");
+    const pwdInput = snap.elements.find((e) => e.role === "textbox" && e.redacted === true);
+
+    assert.ok(topBtn?.bounds && topBtn.bounds.width > 0 && topBtn.bounds.height > 0, `topBtn bounds missing: ${JSON.stringify(topBtn)}`);
+    assert.ok(iframeBtn?.bounds && iframeBtn.bounds.width > 0 && iframeBtn.bounds.height > 0, `iframeBtn bounds missing: ${JSON.stringify(iframeBtn)}`);
+    assert.ok(iframeBtn.frame_id, `iframeBtn frame_id missing: ${JSON.stringify(iframeBtn)}`);
+    assert.ok(lowBtn?.bounds && lowBtn.bounds.width > 0 && lowBtn.bounds.height > 0, `lowBtn bounds missing: ${JSON.stringify(lowBtn)}`);
+    assert.ok(vanishBtn?.bounds, `vanishBtn bounds missing: ${JSON.stringify(vanishBtn)}`);
+    assert.ok(disabledBtn?.disabled === true, `disabledBtn not marked disabled: ${JSON.stringify(disabledBtn)}`);
+    assert.ok(pwdInput && pwdInput.name === "[REDACTED]", `password input not redacted: ${JSON.stringify(snap.elements)}`);
+
+    const leaseRes = await mcpCall("nession_chrome_lease_acquire", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      holder_kind: "agent",
+      holder_id: "browser-test-5522",
+    });
+    assert.equal(leaseRes.outcome, "ok");
+    const leaseId = leaseRes.lease.lease_id;
+    const leaseGen = leaseRes.lease.lease_generation;
+
+    // 1. Real element_ref click on top button mutates live DOM
+    const clickTop = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
+    });
+    assert.equal(clickTop.outcome, "ok", JSON.stringify(clickTop));
+    assert.equal(await page.textContent("#top-count"), "1");
+
+    // 2. Real element_ref click on same-origin iframe button mutates parent DOM
+    const clickIframe = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: iframeBtn.ref_id, frame_id: iframeBtn.frame_id },
+    });
+    assert.equal(clickIframe.outcome, "ok", JSON.stringify(clickIframe));
+    assert.equal(await page.textContent("#iframe-count"), "1");
+
+    // 3. Real element_ref click on below-the-fold button scrolls into view and mutates live DOM
+    const clickLow = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: lowBtn.ref_id },
+    });
+    assert.equal(clickLow.outcome, "ok", JSON.stringify(clickLow));
+    assert.equal(await page.textContent("#low-count"), "1");
+
+    // 4. Negative: removed DOM node fails closed as stale
+    await page.evaluate(() => document.getElementById("vanish-btn")?.remove());
+    const clickVanished = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: vanishBtn.ref_id },
+    });
+    assert.equal(clickVanished.outcome, "stale", JSON.stringify(clickVanished));
+    assert.equal(clickVanished.error, "chrome_element_ref_stale");
+
+    // 5. Negative: disabled element fails closed as conflict
+    const clickDisabled = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: disabledBtn.ref_id },
+    });
+    assert.equal(clickDisabled.outcome, "conflict", JSON.stringify(clickDisabled));
+    assert.equal(clickDisabled.error, "chrome_element_disabled");
+
+    // 6. Negative: downgrading tab access to read_only revokes old handle and denies click on new handle
+    await mode.selectOption("read_only", quiet);
+    await until(async () => assert.equal(await mode.inputValue(), "read_only"));
+    let readOnlyTabId;
+    await until(async () => {
+      const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5522" });
+      const inst = listed.instances.find((i) => i.chrome_id === chromeId);
+      const shared = inst?.shared_tabs?.[0];
+      assert.ok(shared && shared.access === "read_only", `expected read_only shared tab: ${JSON.stringify(inst)}`);
+      readOnlyTabId = shared.handle.tab_id;
+      assert.notEqual(readOnlyTabId, tabId);
+    });
+    const revokedOld = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: tabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
+    });
+    assert.equal(revokedOld.outcome, "not_found", JSON.stringify(revokedOld));
+
+    const deniedClick = await mcpCall("nession_chrome_click", {
+      agent_id: "chrome-5522",
+      chrome_id: chromeId,
+      expected_instance_id: instanceId,
+      tab_id: readOnlyTabId,
+      expected_document_epoch: snap.document_epoch,
+      lease_id: leaseId,
+      lease_generation: leaseGen,
+      target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
+    });
+    assert.equal(deniedClick.outcome, "permission_denied", JSON.stringify(deniedClick));
+  } finally {
+    try {
+      if (context) await context.close();
+      if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        const exit = once(daemon, "exit");
+        daemon.kill("SIGTERM");
+        const force = setTimeout(() => daemon.kill("SIGKILL"), 5_000);
+        try { await exit; } finally { clearTimeout(force); }
+      }
+      if (http) await new Promise((done) => http.close(done));
+      await exec(tmux, ["-S", tmuxSocket, "kill-server"], { cwd: root, env }).catch(() => {});
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   }
-
-  let chromeId;
-  let instanceId;
-  let tabId;
-  await until(async () => {
-    const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5522" });
-    assert.equal(listed.outcome, "ok");
-    const inst = listed.instances.find((i) => i.shared_tabs?.length > 0);
-    assert.ok(inst, "expected paired instance with shared tab");
-    chromeId = inst.chrome_id;
-    instanceId = inst.instance_id;
-    tabId = inst.shared_tabs[0].handle.tab_id;
-  });
-
-  // Snapshot returns element bounds, same-origin iframe element, and redacted password
-  const snapRes = await mcpCall("nession_chrome_snapshot", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-  });
-  assert.equal(snapRes.outcome, "ok", JSON.stringify(snapRes));
-  assert.ok(!JSON.stringify(snapRes).includes("s3cr3t-pin-5522"), "password value leaked into snapshot");
-  const snap = snapRes.snapshot;
-  assert.ok(snap.viewport && snap.viewport.width > 0 && snap.viewport.height > 0);
-
-  const topBtn = snap.elements.find((e) => e.role === "button" && e.name === "Top Action");
-  const iframeBtn = snap.elements.find((e) => e.role === "button" && e.name === "Iframe Action");
-  const lowBtn = snap.elements.find((e) => e.role === "button" && e.name === "Low Action");
-  const vanishBtn = snap.elements.find((e) => e.role === "button" && e.name === "Vanish Action");
-  const disabledBtn = snap.elements.find((e) => e.role === "button" && e.name === "Disabled Action");
-  const pwdInput = snap.elements.find((e) => e.role === "textbox" && e.redacted === true);
-
-  assert.ok(topBtn?.bounds && topBtn.bounds.width > 0 && topBtn.bounds.height > 0, `topBtn bounds missing: ${JSON.stringify(topBtn)}`);
-  assert.ok(iframeBtn?.bounds && iframeBtn.bounds.width > 0 && iframeBtn.bounds.height > 0, `iframeBtn bounds missing: ${JSON.stringify(iframeBtn)}`);
-  assert.ok(iframeBtn.frame_id, `iframeBtn frame_id missing: ${JSON.stringify(iframeBtn)}`);
-  assert.ok(lowBtn?.bounds && lowBtn.bounds.width > 0 && lowBtn.bounds.height > 0, `lowBtn bounds missing: ${JSON.stringify(lowBtn)}`);
-  assert.ok(vanishBtn?.bounds, `vanishBtn bounds missing: ${JSON.stringify(vanishBtn)}`);
-  assert.ok(disabledBtn?.disabled === true, `disabledBtn not marked disabled: ${JSON.stringify(disabledBtn)}`);
-  assert.ok(pwdInput && pwdInput.name === "[REDACTED]", `password input not redacted: ${JSON.stringify(snap.elements)}`);
-
-  const leaseRes = await mcpCall("nession_chrome_lease_acquire", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    holder_kind: "agent",
-    holder_id: "browser-test-5522",
-  });
-  assert.equal(leaseRes.outcome, "ok");
-  const leaseId = leaseRes.lease.lease_id;
-  const leaseGen = leaseRes.lease.lease_generation;
-
-  // 1. Real element_ref click on top button mutates live DOM
-  const clickTop = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
-  });
-  assert.equal(clickTop.outcome, "ok", JSON.stringify(clickTop));
-  assert.equal(await page.textContent("#top-count"), "1");
-
-  // 2. Real element_ref click on same-origin iframe button mutates parent DOM
-  const clickIframe = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: iframeBtn.ref_id, frame_id: iframeBtn.frame_id },
-  });
-  assert.equal(clickIframe.outcome, "ok", JSON.stringify(clickIframe));
-  assert.equal(await page.textContent("#iframe-count"), "1");
-
-  // 3. Real element_ref click on below-the-fold button scrolls into view and mutates live DOM
-  const clickLow = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: lowBtn.ref_id },
-  });
-  assert.equal(clickLow.outcome, "ok", JSON.stringify(clickLow));
-  assert.equal(await page.textContent("#low-count"), "1");
-
-  // 4. Negative: removed DOM node fails closed as stale
-  await page.evaluate(() => document.getElementById("vanish-btn")?.remove());
-  const clickVanished = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: vanishBtn.ref_id },
-  });
-  assert.equal(clickVanished.outcome, "stale", JSON.stringify(clickVanished));
-  assert.equal(clickVanished.error, "chrome_element_ref_stale");
-
-  // 5. Negative: disabled element fails closed as conflict
-  const clickDisabled = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: disabledBtn.ref_id },
-  });
-  assert.equal(clickDisabled.outcome, "conflict", JSON.stringify(clickDisabled));
-  assert.equal(clickDisabled.error, "chrome_element_disabled");
-
-  // 6. Negative: downgrading tab access to read_only revokes old interactive handle and denies click on new read_only handle
-  await mode.selectOption("read_only", quiet);
-  await until(async () => assert.equal(await mode.inputValue(), "read_only"));
-  let readOnlyTabId;
-  await until(async () => {
-    const listed = await mcpCall("nession_chrome_list", { agent_id: "chrome-5522" });
-    const inst = listed.instances.find((i) => i.chrome_id === chromeId);
-    const shared = inst?.shared_tabs?.[0];
-    assert.ok(shared && shared.access === "read_only", `expected read_only shared tab: ${JSON.stringify(inst)}`);
-    readOnlyTabId = shared.handle.tab_id;
-    assert.notEqual(readOnlyTabId, tabId);
-  });
-  const revokedOld = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: tabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
-  });
-  assert.equal(revokedOld.outcome, "not_found", JSON.stringify(revokedOld));
-
-  const deniedClick = await mcpCall("nession_chrome_click", {
-    agent_id: "chrome-5522",
-    chrome_id: chromeId,
-    expected_instance_id: instanceId,
-    tab_id: readOnlyTabId,
-    expected_document_epoch: snap.document_epoch,
-    lease_id: leaseId,
-    lease_generation: leaseGen,
-    target: { snapshot_id: snap.snapshot_id, element_ref: topBtn.ref_id },
-  });
-  assert.equal(deniedClick.outcome, "permission_denied", JSON.stringify(deniedClick));
-});
+}
