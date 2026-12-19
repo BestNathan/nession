@@ -7,9 +7,12 @@ import { execFileSync } from 'node:child_process';
 export const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
 export const DEFAULT_MAX_JSON_CACHE_ENTRIES = 64;
 
+export const DEFAULT_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+
 function defaultGithubJsonSync(apiPath, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
   return JSON.parse(execFileSync('gh', ['api', apiPath], {
     encoding: 'utf8',
+    maxBuffer: DEFAULT_MAX_BUFFER_BYTES,
     timeout: timeoutMs,
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
