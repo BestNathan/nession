@@ -323,15 +323,12 @@ case "$*" in
   *) echo "unexpected gh call: $*" >&2; exit 9 ;;
 esac
 `,{mode:0o755});
-  const makeRun = (overrides = {}) => JSON.stringify({
-    id: 777, run_attempt: 1, repository: { full_name: 'example/nession' },
-    event: 'pull_request', head_sha: head, path: '.github/workflows/ci-quality.yml', ...overrides,
-  });
-  const makeJobs = (steps = [{ name: `Bind protected Quality policy [${first}]`, status: 'completed', conclusion: 'success' }], scopeOverrides = {}) =>
-    JSON.stringify({
-      id: 888, name: 'scope', run_id: 777, run_attempt: 1, head_sha: head, status: 'completed', conclusion: 'success',
-      steps, ...scopeOverrides,
-    });
+  const makeRun = (overrides = {}) => {
+    const r = { id: '777', run_attempt: '1', repo: 'example/nession', event: 'pull_request', head_sha: head, path: '.github/workflows/ci-quality.yml', ...overrides };
+    return `${r.id}|${r.run_attempt}|${r.repo}|${r.event}|${r.head_sha}|${r.path}`;
+  };
+  const makeJobs = (pins = [first], { runId = '777', headSha = head } = {}) =>
+    pins.length === 0 ? `${runId}|${headSha}|` : `${runId}|${headSha}|${pins.join(',')}`;
   const activate = (attempt, main, { event='pull_request', ancestor=main, attempt1Run=makeRun(), attempt1Jobs=makeJobs() } = {}) => {
     fs.writeFileSync(output,'');
     execFileSync('bash',['-c',pin],{stdio:'pipe',env:{...process.env,PATH:dir+':'+process.env.PATH,
@@ -353,12 +350,9 @@ esac
   // Negative: Attempt 1 foreign head_sha fails closed.
   assert.throws(() => activate('2', first, { attempt1Run: makeRun({ head_sha: other }) }));
   // Negative: duplicate Bind protected Quality policy steps fail closed.
-  assert.throws(() => activate('2', first, {
-    attempt1Jobs: makeJobs([
-      { name: `Bind protected Quality policy [${first}]`, status: 'completed', conclusion: 'success' },
-      { name: `Bind protected Quality policy [${other}]`, status: 'completed', conclusion: 'success' },
-    ]),
-  }));
+  assert.throws(() => activate('2', first, { attempt1Jobs: makeJobs([first, other]) }));
+  // Negative: duplicate Attempt 1 scope jobs fail closed.
+  assert.throws(() => activate('2', first, { attempt1Jobs: `${makeJobs([first])}\n${makeJobs([first])}` }));
   // A push run pins its own protected Main SHA on attempt 1 and any full rerun,
   // with zero artifact dependency.
   assert.equal(activate('1', other, { event: 'push' }), `sha=${'3'.repeat(40)}\nplan_attempt=1`);

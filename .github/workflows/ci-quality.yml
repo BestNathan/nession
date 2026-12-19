@@ -92,15 +92,14 @@ jobs:
           elif [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
             # Full reruns clear prior-attempt artifacts. Recover the immutable
             # Attempt 1 protected policy pin from GitHub's Attempts API instead.
-            attempt1_run="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1")"
-            printf '%s' "$attempt1_run" | jq -e --arg id "$GITHUB_RUN_ID" --arg repo "$GITHUB_REPOSITORY" --arg head "$PR_HEAD_SHA" \
-              '(.id | tostring) == $id and .run_attempt == 1 and .repository.full_name == $repo and .event == "pull_request" and .head_sha == $head and .path == ".github/workflows/ci-quality.yml"' >/dev/null
-            policy="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs?per_page=100" --jq '.jobs[]' | jq -sr --arg id "$GITHUB_RUN_ID" --arg head "$PR_HEAD_SHA" '
-              [ .[] | select(.name == "scope" and (.run_id | tostring) == $id and .run_attempt == 1 and .head_sha == $head and .status == "completed") ] as $scopes
-              | if ($scopes | length) != 1 then error("missing or duplicate attempt-1 scope job") else $scopes[0] end
-              | [ (.steps // [])[] | select(.status == "completed" and .conclusion == "success") | .name | capture("^Bind protected Quality policy \\[(?<sha>[a-f0-9]{40})\\]$") | .sha ] as $pins
-              | if ($pins | length) != 1 then error("missing or duplicate attempt-1 policy pin") else $pins[0] end
-            ')"
+            attempt1_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1" \
+              --jq '[(.id|tostring),(.run_attempt|tostring),.repository.full_name,.event,.head_sha,.path] | join("|")')"
+            [[ "$attempt1_id" == "$GITHUB_RUN_ID|1|$GITHUB_REPOSITORY|pull_request|$PR_HEAD_SHA|.github/workflows/ci-quality.yml" ]] || exit 1
+            scope_pins="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/1/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "scope" and .run_attempt == 1 and .status == "completed") | (.run_id|tostring) + "|" + .head_sha + "|" + (((.steps // []) | map(select(.status == "completed" and .conclusion == "success") | .name | capture("^Bind protected Quality policy \\[(?<sha>[a-f0-9]{40})\\]$").sha) | join(",")))')"
+            [[ -n "$scope_pins" && "$(printf '%s\n' "$scope_pins" | wc -l | tr -d ' ')" == "1" ]] || exit 1
+            [[ "$scope_pins" == "$GITHUB_RUN_ID|$PR_HEAD_SHA|"* ]] || exit 1
+            policy="${scope_pins##*|}"
           else
             policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
           fi
