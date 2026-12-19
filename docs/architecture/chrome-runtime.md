@@ -67,7 +67,11 @@ public debug port, or default profile selection are exposed by the contracts.
 
 The host allocates `$NESSION_HOME/agent/plugins/chrome/` through the existing
 [extension data allocator](extension-context-and-env.md). One manager holds
-the private registry lock. Each instance owns its configuration, generation
+the private registry lock for the lifetime of the Agent process and fails closed
+when another process owns it. Single-PVC Kubernetes Deployments of `nession-agent`
+must therefore use `strategy.type: Recreate` rather than `RollingUpdate` so the
+previous pod releases the lock before the replacement starts (#5519; same
+single-owner operational precondition as #3454 for Server). Each instance owns its configuration, generation
 marker and managed profile directory. Persistent profiles survive stop and
 require explicit confirmation for deletion. Ephemeral profile storage is
 cleaned after confirmed exit. A live child handle supplies signal authority.

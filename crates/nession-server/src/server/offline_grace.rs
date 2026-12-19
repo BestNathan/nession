@@ -18,10 +18,13 @@
 
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{error, info};
 
+use crate::db::Database;
 use crate::env::EnvService;
+use crate::registry::agent::AgentDeleteClaim;
 use crate::registry::{AgentRegistry, OfflineCleanupGuard, SessionRegistry};
+use crate::server::command_broker::CommandBroker;
 use crate::server::WebClientRegistry;
 
 /// The accepted grace interval (#20/#91): an Agent that has been continuously
@@ -91,7 +94,100 @@ pub async fn clean_up_expired_offline_agent(
         agent_id,
     )
     .await;
+    if agent_registry
+        .reset_offline_session_counts(&claim, agent_id)
+        .await
+    {
+        web_client_registry
+            .broadcast_agents_changed(Arc::clone(agent_registry))
+            .await;
+    }
     true
+}
+
+/// Reclaim `Offline` Agents whose `last_heartbeat` age exceeds `ttl` (#5523).
+///
+/// Selection and deletion are strictly separated: each candidate re-acquires
+/// both `CommandBroker::begin_deletion` and
+/// `AgentRegistry::begin_expired_offline_agent_deletion` before touching SQLite
+/// or in-memory state, so an Agent that reconnected concurrently is skipped.
+pub async fn reclaim_expired_offline_agents(
+    agent_registry: &Arc<AgentRegistry>,
+    session_registry: &Arc<SessionRegistry>,
+    command_broker: &Arc<CommandBroker>,
+    env_service: &Arc<EnvService>,
+    web_client_registry: &Arc<WebClientRegistry>,
+    db: &Arc<Database>,
+    ttl: std::time::Duration,
+) -> usize {
+    let candidates = agent_registry.expired_offline_agent_ids(ttl).await;
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let mut reclaimed = 0usize;
+    let mut sessions_removed = false;
+
+    for agent_id in candidates {
+        let _registration_order = command_broker.begin_deletion(&agent_id).await;
+        let _deletion = match agent_registry
+            .begin_expired_offline_agent_deletion(&agent_id, ttl)
+            .await
+        {
+            AgentDeleteClaim::Claimed(guard) => guard,
+            AgentDeleteClaim::NotFound | AgentDeleteClaim::NotOffline(_) => continue,
+        };
+
+        if let Err(e) = db
+            .delete_sessions_and_project_bindings_by_agent(&agent_id)
+            .await
+        {
+            error!(
+                agent_id = %agent_id,
+                "Offline Agent TTL sweep failed to delete sessions: {:#}",
+                e
+            );
+            continue;
+        }
+        if let Err(e) = db.delete_agent(&agent_id).await {
+            error!(
+                agent_id = %agent_id,
+                "Offline Agent TTL sweep failed to delete agent row: {:#}",
+                e
+            );
+            continue;
+        }
+
+        let removed = session_registry.remove_by_agent(&agent_id).await;
+        for session_id in &removed {
+            env_service.clear_session_state(session_id).await;
+        }
+        if !removed.is_empty() {
+            sessions_removed = true;
+        }
+        agent_registry.unregister(&agent_id).await;
+        command_broker.evict_agent(&agent_id).await;
+        reclaimed += 1;
+        info!(
+            agent_id = %agent_id,
+            ttl_secs = ttl.as_secs(),
+            "Reclaimed expired offline agent"
+        );
+    }
+
+    if reclaimed > 0 {
+        web_client_registry
+            .broadcast_agents_changed(Arc::clone(agent_registry))
+            .await;
+    }
+    if sessions_removed {
+        let project_memberships = session_registry.project_memberships().await;
+        web_client_registry
+            .broadcast_sessions_changed(Arc::clone(session_registry), &project_memberships)
+            .await;
+    }
+
+    reclaimed
 }
 
 /// The destructive half of grace cleanup.
@@ -119,5 +215,136 @@ pub async fn remove_expired_offline_agent_sessions(
         web_client_registry
             .broadcast_sessions_changed(Arc::clone(session_registry), &project_memberships)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::agent::{AgentInfo, AgentStatus};
+    use chrono::{Duration as ChronoDuration, Utc};
+    use nession_protocol::contracts::agent::v1::AgentMetadata;
+
+    fn make_agent(
+        agent_id: &str,
+        last_heartbeat: chrono::DateTime<Utc>,
+        sessions: u32,
+    ) -> AgentInfo {
+        AgentInfo {
+            agent_id: agent_id.to_string(),
+            hostname: "test-host".to_string(),
+            ip_address: "127.0.0.1".to_string(),
+            port: 19090,
+            display_name: Some("Test Agent".to_string()),
+            connect_url: None,
+            addresses: Vec::new(),
+            registered_at: last_heartbeat,
+            last_heartbeat,
+            status: AgentStatus::Online,
+            metadata: AgentMetadata {
+                tmux_version: "tmux 3.6b".to_string(),
+                os_version: "linux".to_string(),
+                nession_version: "1.4.6".to_string(),
+                image_tag: "dev".to_string(),
+                architecture: "amd64".to_string(),
+                os: "linux".to_string(),
+                variant: None,
+            },
+            session_count: sessions,
+            active_sessions: sessions,
+            protocol_manifest: None,
+            agent_token: None,
+            probe_generation: 0,
+            offline_generation: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_grace_cleanup_resets_session_counts() {
+        let db = Arc::new(Database::new(":memory:").await.unwrap());
+        let agent_registry = Arc::new(AgentRegistry::new(10, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+        let env_service = Arc::new(EnvService::new(Arc::clone(&db)));
+        let web_client_registry = Arc::new(WebClientRegistry::new());
+
+        let stale_hb = Utc::now() - ChronoDuration::seconds(60);
+        agent_registry
+            .register(make_agent("agent-stale-count", stale_hb, 2))
+            .await;
+        let transitions = agent_registry.check_offline_agents().await;
+        assert_eq!(transitions.len(), 1);
+
+        let cleaned = clean_up_expired_offline_agent(
+            &agent_registry,
+            &session_registry,
+            &env_service,
+            &web_client_registry,
+            "agent-stale-count",
+            transitions[0].offline_generation,
+        )
+        .await;
+        assert!(cleaned);
+
+        let info = agent_registry.get("agent-stale-count").await.unwrap();
+        assert_eq!(info.status, AgentStatus::Offline);
+        assert_eq!(info.session_count, 0);
+        assert_eq!(info.active_sessions, 0);
+    }
+
+    #[tokio::test]
+    async fn ttl_sweep_reclaims_only_expired_offline_agents() {
+        let db = Arc::new(Database::new(":memory:").await.unwrap());
+        let agent_registry = Arc::new(AgentRegistry::new(10, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+        let command_broker = Arc::new(CommandBroker::new());
+        let env_service = Arc::new(EnvService::new(Arc::clone(&db)));
+        let web_client_registry = Arc::new(WebClientRegistry::new());
+
+        let now = Utc::now();
+        // 1. Expired offline agent (2 hours old)
+        agent_registry
+            .register(make_agent(
+                "agent-expired",
+                now - ChronoDuration::seconds(7200),
+                1,
+            ))
+            .await;
+        // 2. Recently offline agent (60s old, within 3600s TTL)
+        agent_registry
+            .register(make_agent(
+                "agent-recent-offline",
+                now - ChronoDuration::seconds(60),
+                0,
+            ))
+            .await;
+        // 3. Online agent (fresh heartbeat)
+        agent_registry
+            .register(make_agent("agent-online", now, 1))
+            .await;
+
+        let transitions = agent_registry.check_offline_agents().await;
+        assert_eq!(transitions.len(), 2);
+
+        let reclaimed = reclaim_expired_offline_agents(
+            &agent_registry,
+            &session_registry,
+            &command_broker,
+            &env_service,
+            &web_client_registry,
+            &db,
+            std::time::Duration::from_secs(3600),
+        )
+        .await;
+        assert_eq!(reclaimed, 1);
+
+        assert!(agent_registry.get("agent-expired").await.is_none());
+        assert!(agent_registry.get("agent-recent-offline").await.is_some());
+        assert!(agent_registry.get("agent-online").await.is_some());
+
+        let persisted = db.list_agents().await.unwrap();
+        let persisted_ids: Vec<_> = persisted.into_iter().map(|a| a.agent_id).collect();
+        assert!(!persisted_ids.contains(&"agent-expired".to_string()));
+        assert!(persisted_ids.contains(&"agent-recent-offline".to_string()));
+        assert!(persisted_ids.contains(&"agent-online".to_string()));
     }
 }
