@@ -1,0 +1,15 @@
+# Production Agent Recreate rollout strategy (#5519 SC-03).
+#
+# The Agent owns an exclusive lifetime lock on its durable Chrome registry
+# (/data/agent/plugins/chrome/, #5307/#5397) and EROFS mount manager on the
+# shared /data PVC (prod-data). Under default RollingUpdate, the replacement
+# pod starts while the previous pod still holds the lock, failing closed and
+# deadlocking rollout (same single-owner precondition as #3454 for Server).
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  strategy:
+    type: Recreate

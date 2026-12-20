@@ -30,5 +30,8 @@ patchesStrategicMerge:
 - patch-claims.yaml
 
 # #4066: the Server refuses a browser WebSocket whose Origin is not listed.
+# #5519: single-PVC Agent requires Recreate so the previous pod releases the
+# durable Chrome registry lock before the replacement starts.
 patches:
 - path: patch-server-env.yaml
+- path: patch-agent-strategy.yaml
