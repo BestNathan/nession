@@ -20,12 +20,19 @@ const WORKFLOW = '.github/workflows/e2e-full-regression.yml';
 const SHA = /^[0-9a-f]{40}$/;
 const DISPATCH_TARGET_TITLE =
   /^(Manual Admission main@([0-9a-f]{40})|Convergence Full main@([0-9a-f]{40}))$/;
+const MANUAL_ADMISSION_TITLE = /^Manual Admission main@([0-9a-f]{40})$/;
 const REQUIRED_STEPS = [
   'Resolve immutable branch/SHA target',
   'Run full canonical Playwright suite at pinned SHA',
   'Verify complete per-ID assertions',
   'Preserve full regression report',
 ];
+
+function isManualAdmissionRun(run) {
+  return run?.event === 'workflow_dispatch' &&
+    typeof run?.display_title === 'string' &&
+    MANUAL_ADMISSION_TITLE.test(run.display_title);
+}
 
 function dispatchPinnedTarget(run) {
   const title = run?.display_title;
@@ -110,14 +117,34 @@ export async function evaluateReleaseFull({sha,get}) {
     if(runs.length===100)throw Error('EXHAUSTED: cannot rule out older exact-SHA Full runs');
     return decideReleaseFull({sha,runs,jobs:[],artifacts:[]});
   }
-  const run=exact.sort((a,b)=>b.id-a.id)[0];
-  if(run.status!=='completed'||run.conclusion!=='success')
-    return decideReleaseFull({sha,runs,jobs:[],artifacts:[]});
-  const [jobs,artifacts]=await Promise.all([
-    get(base+'/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100'),
-    get(base+'/runs/'+run.id+'/artifacts?per_page=100'),
-  ]);
-  return decideReleaseFull({sha,runs,jobs:jobs?.jobs,artifacts:artifacts?.artifacts});
+  const ordered=exact.sort((a,b)=>b.id-a.id);
+  for(const run of ordered){
+    if(run.status!=='completed')
+      return decideReleaseFull({sha,runs:[run],jobs:[],artifacts:[]});
+    if(isManualAdmissionRun(run)){
+      const jobs=await get(base+'/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100');
+      const fullMatches=Array.isArray(jobs?.jobs)?jobs.jobs.filter(job=>job.name==='full'):[];
+      // Periodic EventBridge `Manual Admission` ticks that skip `full`
+      // (`NOT_DUE`, `FULL_IN_FLIGHT`, or an admission-only failure) never
+      // executed the Full suite and must not shadow a real exact-SHA run (#5533).
+      if(fullMatches.length===1&&canonicalFull(fullMatches[0],run)&&
+        fullMatches[0].status==='completed'&&fullMatches[0].conclusion==='skipped'){
+        continue;
+      }
+      if(run.conclusion!=='success')
+        return decideReleaseFull({sha,runs:[run],jobs:jobs?.jobs,artifacts:[]});
+      const artifacts=await get(base+'/runs/'+run.id+'/artifacts?per_page=100');
+      return decideReleaseFull({sha,runs:[run],jobs:jobs?.jobs,artifacts:artifacts?.artifacts});
+    }
+    if(run.conclusion!=='success')
+      return decideReleaseFull({sha,runs:[run],jobs:[],artifacts:[]});
+    const [jobs,artifacts]=await Promise.all([
+      get(base+'/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=100'),
+      get(base+'/runs/'+run.id+'/artifacts?per_page=100'),
+    ]);
+    return decideReleaseFull({sha,runs:[run],jobs:jobs?.jobs,artifacts:artifacts?.artifacts});
+  }
+  return {decision:'PENDING',reason:'NO_EXACT_MAIN_PUSH_FULL_RUN',run:false};
 }
 
 async function getGithub(path){
@@ -204,6 +231,47 @@ async function selfTest(){
     return {workflow_runs:[]};
   }});
   assert.equal(pending.decision,'PENDING');
+
+  // #5533: admission-only skipped Manual Admission ticks must not shadow a
+  // passing exact-SHA Full run, and must return PENDING when no Full ran yet.
+  const skippedTickSuccess={...admission,id:5410,conclusion:'success'};
+  const skippedTickFail={...admission,id:5409,conclusion:'failure'};
+  const executedPass={...manual,id:5405,conclusion:'success'};
+  const executedPassJob={...job,run_id:5405};
+  const executedPassArtifact={...artifact,id:5605,name:'full-regression-5405-2',workflow_run:{id:5405}};
+  const unshadowed=await evaluateReleaseFull({sha,get:async path=>{
+    if(path.includes('/workflows/'))
+      return {workflow_runs:[skippedTickSuccess,skippedTickFail,executedPass]};
+    if(path.includes('/runs/5410/'))
+      return {jobs:[{...job,run_id:5410,conclusion:'skipped'}]};
+    if(path.includes('/runs/5409/'))
+      return {jobs:[{...job,run_id:5409,conclusion:'skipped'}]};
+    if(path.includes('/runs/5405/')&&path.includes('/jobs?'))
+      return {jobs:[executedPassJob]};
+    if(path.includes('/runs/5405/')&&path.includes('/artifacts?'))
+      return {artifacts:[executedPassArtifact]};
+    throw Error('unexpected path: '+path);
+  }});
+  assert.equal(unshadowed.decision,'PASS');
+  assert.equal(unshadowed.run_id,5405);
+
+  const onlySkippedTicks=await evaluateReleaseFull({sha,get:async path=>{
+    if(path.includes('/workflows/'))return {workflow_runs:[skippedTickSuccess]};
+    if(path.includes('/runs/5410/'))return {jobs:[{...job,run_id:5410,conclusion:'skipped'}]};
+    throw Error('unexpected path: '+path);
+  }});
+  assert.equal(onlySkippedTicks.decision,'PENDING');
+
+  // A newer Manual Admission whose `full` actually ran and failed must still FAIL.
+  const executedFail={...admission,id:5411,conclusion:'failure'};
+  const realFail=await evaluateReleaseFull({sha,get:async path=>{
+    if(path.includes('/workflows/'))return {workflow_runs:[executedFail,executedPass]};
+    if(path.includes('/runs/5411/'))return {jobs:[{...job,run_id:5411,conclusion:'failure'}]};
+    throw Error('unexpected path: '+path);
+  }});
+  assert.equal(realFail.decision,'FAIL');
+  assert.equal(realFail.run_id,5411);
+
   console.log('main-full-release-gate self-test: PASS');
 }
 
