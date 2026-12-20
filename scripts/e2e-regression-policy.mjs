@@ -216,9 +216,13 @@ export async function inspectMainFullHistory({
       if(job.status!=='completed')throw Error('unexpected Full job status for workflow run '+run.id);
       if(!COMPLETED_FULL_JOB_CONCLUSIONS.has(job.conclusion))
         throw Error('invalid completed Full job conclusion for workflow run '+run.id);
-      // Manual workflow_dispatch may target an old SHA: it blocks overlap but
-      // does not reset the periodic Main cadence.
-      if(run.event!=='schedule'||job.conclusion==='skipped')continue;
+      // Manual Convergence Full / ad-hoc dispatches may target an old SHA: they
+      // block overlap but do not reset the periodic Main cadence. Post-#5378
+      // EventBridge-scheduled Main Full runs arrive as `Manual Admission`
+      // workflow_dispatch and reset cadence once their `full` job executes (#5533).
+      const target=parseFullRunTarget(run);
+      const isPeriodicMain=run.event==='schedule'||target.manualAdmission===true;
+      if(!isPeriodicMain||job.conclusion==='skipped')continue;
       const startedMs=Date.parse(job.started_at??'');
       const completedMs=Date.parse(job.completed_at??'');
       if(!Number.isFinite(startedMs)||!Number.isFinite(completedMs)||completedMs<startedMs)
@@ -497,8 +501,9 @@ async function historySelfTest(){
   assert.throws(()=>parseFullRunTarget(mkDispatch(945,'Convergence Full main@tip')),
     /must bind an immutable SHA/);
 
-  // Explicit manual admission (#4042 fallback): Main-only, dispatch-SHA bound,
-  // overlap evidence but never schedule cadence.
+  // Explicit manual admission (#4042 fallback, #5378 EventBridge scheduler):
+  // Main-only, dispatch-SHA bound; blocks overlap and resets periodic cadence
+  // when its `full` job actually executes (skipped ticks never reset cadence).
   assert.deepEqual(parseFullRunTarget(mkDispatch(947,'Manual Admission main@'+sha)),
     {event:'workflow_dispatch',target:'main',ref:'main',targetSha:sha,
       legacy:false,manualAdmission:true});
@@ -537,8 +542,20 @@ async function historySelfTest(){
     }
   });
   assert.equal(manualAdmissionDone.fullInFlight,false);
-  assert.equal(manualAdmissionDone.lastScheduledFullCompletedAt,null,
-    'manual admission never resets schedule cadence');
+  assert.equal(manualAdmissionDone.lastScheduledFullCompletedAt,'2026-10-24T03:00:00.000Z',
+    'executed manual admission resets periodic cadence post-#5378');
+  const manualAdmissionSkipped=mkDispatch(959,'Manual Admission main@'+sha,'completed');
+  const manualAdmissionSkipResult=await inspectMainFullHistory({repo:REPO,currentRunId:960,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[manualAdmissionSkipped]};
+      return {jobs:[mkJob(959,'completed','skipped')]};
+    }
+  });
+  assert.equal(manualAdmissionSkipResult.fullInFlight,false);
+  assert.equal(manualAdmissionSkipResult.lastScheduledFullCompletedAt,null,
+    'skipped manual admission never resets periodic cadence');
 
   // Nine full pages of admission-only successful workflow runs must not be
   // mistaken for the initial no-history state and trigger extra Full work.

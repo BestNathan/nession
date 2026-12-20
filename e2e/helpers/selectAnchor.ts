@@ -42,8 +42,12 @@ export async function settledBox(
     .poll(
       async () => {
         await page.waitForTimeout(60);
+        const animationsFinished = await locator.evaluate((element) =>
+          element.getAnimations().every((animation) => animation.playState !== 'running'),
+        );
         const next = await box(locator);
         const settled =
+          animationsFinished &&
           Math.abs(next.x - previous.x) < 0.5 &&
           Math.abs(next.y - previous.y) < 0.5 &&
           Math.abs(next.width - previous.width) < 0.5 &&
