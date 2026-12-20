@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "a3c7f90a9771894a9bf72a1476396ef84d263884",
+  "run_id": 50582947016,
+  "run_attempt": 1,
+  "plan_digest": "5509ef90a9f86a29c298180e54456ca8a7e913a8df14c497fbc3a7d70eddd0e3",
+  "artifact_digest": "sha256:7a349aa9f1070ae5a0e93cecc76ed894151725cb56ffaf9b1f2c8be4741afa02",
+  "results": [
+    {
+      "id": "project-session-create",
+      "result": "Pass",
+      "discovered": 12,
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 377
+    }
+  ]
+}
