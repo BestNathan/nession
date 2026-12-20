@@ -872,10 +872,10 @@ async fn command_round_trip(
 /// The late message here is a heartbeat, which is what such a connection really
 /// sends; the re-registration after it is the barrier that makes this
 /// deterministic rather than merely likely. Registering is answered, so waiting
-/// for the answer proves the server has processed **both** messages — the
-/// heartbeat first, since one connection's frames are handled in order — before
-/// the probe is sent. Without it the probe could outrun the late message and
-/// the test would pass for the wrong reason.
+/// Proves that a late `control.heartbeat` from a superseded connection does not
+/// take the agent back from its successor (`#960`) and cleanly closes the
+/// obsolete socket (`#5535`) so a surviving Agent can reconnect instead of
+/// staying stuck offline.
 #[tokio::test]
 async fn old_connection_late_message_does_not_take_the_agent_back() -> anyhow::Result<()> {
     let (_db_dir, addr, _handle) =
@@ -894,21 +894,22 @@ async fn old_connection_late_message_does_not_take_the_agent_back() -> anyhow::R
         }),
     )
     .await?;
-    send_json(
-        &mut old,
-        serde_json::json!({
-            "msg_type": "server.agent.register",
-            "id": "late-register",
-            "timestamp": current_timestamp(),
-            "payload": register_payload("a1"),
-        }),
-    )
-    .await?;
-    let barrier = next_json(&mut old).await?;
-    assert_eq!(barrier["msg_type"], "server.agent.register");
+    // Waiting for the Server's 4001 agent-superseded close frame proves the
+    // late heartbeat was processed and the obsolete socket was terminated
+    // before the probe runs.
+    let close_frame = tokio::time::timeout(tokio::time::Duration::from_secs(5), old.next())
+        .await?
+        .expect("superseded connection should yield close frame")?;
+    match close_frame {
+        tokio_tungstenite::tungstenite::Message::Close(Some(frame)) => {
+            assert_eq!(u16::from(frame.code), 4001);
+            assert_eq!(&*frame.reason, "agent-superseded");
+        }
+        other => anyhow::bail!("expected Close(4001, agent-superseded), got {other:?}"),
+    }
 
     let mut client = connect_client(addr).await?;
-    let reply = command_round_trip(&mut client, &mut new, Some(&mut old), "a1:dev").await?;
+    let reply = command_round_trip(&mut client, &mut new, None, "a1:dev").await?;
 
     assert_eq!(
         reply["echo"],
