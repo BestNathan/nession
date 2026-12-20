@@ -115,6 +115,15 @@ pub enum HandlerAction {
     },
     /// Close the connection.
     Close,
+    /// Close an obsolete Agent control connection that a newer generation has
+    /// superseded and that has no remaining in-flight commands (`#5535`).
+    CloseSuperseded,
+}
+
+pub(super) enum AgentAuthorization {
+    Authorized(String),
+    Refused,
+    Superseded(String),
 }
 
 pub struct ConnectionHandler {
@@ -396,10 +405,10 @@ impl ConnectionHandler {
     /// identity-only: it answers a request the Server itself sent, and a
     /// response from a connection that has since been superseded is still the
     /// answer to that request (see `handle_agent_command_response`, #743).
-    async fn authorized_agent_id(&self, payload: &Value, wire: &str) -> Option<String> {
+    pub(super) async fn authorize_agent(&self, payload: &Value, wire: &str) -> AgentAuthorization {
         let Some(bound) = self.registered_agent_id.as_deref() else {
             warn!("{wire} from a connection that has not registered an agent");
-            return None;
+            return AgentAuthorization::Refused;
         };
         if let Some(claimed) = payload.get("agent_id").and_then(Value::as_str) {
             if claimed != bound {
@@ -407,7 +416,7 @@ impl ConnectionHandler {
                     "{wire} names agent '{claimed}' but this connection is registered as \
                      '{bound}'; refusing"
                 );
-                return None;
+                return AgentAuthorization::Refused;
             }
         }
         if !self
@@ -420,9 +429,16 @@ impl ConnectionHandler {
                  over; refusing",
                 self.connection_generation
             );
-            return None;
+            return AgentAuthorization::Superseded(bound.to_string());
         }
-        Some(bound.to_string())
+        AgentAuthorization::Authorized(bound.to_string())
+    }
+
+    async fn authorized_agent_id(&self, payload: &Value, wire: &str) -> Option<String> {
+        match self.authorize_agent(payload, wire).await {
+            AgentAuthorization::Authorized(agent_id) => Some(agent_id),
+            AgentAuthorization::Refused | AgentAuthorization::Superseded(_) => None,
+        }
     }
 
     /// Set the outgoing message sender for this client connection.

@@ -563,6 +563,28 @@ impl CommandBroker {
             .is_none_or(|control| control.high_water_generation <= generation)
     }
 
+    /// Whether `generation` still owns any live in-flight command for `agent_id`.
+    ///
+    /// A superseded connection may still deliver `#743` replies for commands
+    /// dispatched to its own generation; once none remain, a superseded
+    /// `control.heartbeat` can tear the obsolete socket down so a surviving
+    /// Agent reconnects and recovers automatically (`#5535`).
+    pub async fn has_pending_commands_for_generation(
+        &self,
+        agent_id: &str,
+        generation: ConnectionGeneration,
+    ) -> bool {
+        let mut agents = self.agents.write().await;
+        let Some(agent) = agents.get_mut(agent_id) else {
+            return false;
+        };
+        self.reap_closed_pending(agent);
+        agent
+            .pending_commands
+            .values()
+            .any(|pending| pending.generation == generation)
+    }
+
     /// Release an agent's control channel **if this connection still owns it**.
     ///
     /// This is the disconnect path, and the generation check is what makes it a

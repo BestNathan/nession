@@ -1471,14 +1471,17 @@ async fn a_superseded_connection_cannot_heartbeat() {
     register_agent_connection(&mut c2, "a1").await;
     let (_sender2, _rx2) = claim_control_channel(&c2).await;
 
-    report(
-        &mut c1,
-        proto_msg(
+    let action = c1
+        .handle_message(proto_msg(
             "control.heartbeat",
             json!({ "agent_id": "a1", "session_count": 9, "active_sessions": 9 }),
-        ),
-    )
-    .await;
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(action, HandlerAction::CloseSuperseded),
+        "idle superseded connection must close on heartbeat so a surviving Agent reconnects (#5535)"
+    );
 
     let a1 = c1.agent_registry.get("a1").await.expect("a1 is registered");
     assert_eq!(
@@ -1499,6 +1502,86 @@ async fn a_superseded_connection_cannot_heartbeat() {
         a1.session_count, 4,
         "the current generation's heartbeat must be believed"
     );
+}
+
+/// #5535 + #743: a superseded connection that still owns an in-flight command
+/// must stay open across `control.heartbeat` until its response resolves, then
+/// close cleanly on the next heartbeat once idle.
+#[tokio::test]
+async fn superseded_heartbeat_waits_for_in_flight_command_before_closing() {
+    let (mut c1, mut c2) = connections_on_one_server().await;
+    register_agent_connection(&mut c1, "a1").await;
+    let (_sender, _rx) = claim_control_channel(&c1).await;
+
+    let waiter = c1
+        .command_broker
+        .send_command("a1", "server.session.create", "req-in-flight", json!({}))
+        .await;
+
+    register_agent_connection(&mut c2, "a1").await;
+    let (_sender2, _rx2) = claim_control_channel(&c2).await;
+
+    // Heartbeat while c1 still owns an in-flight command: refused without
+    // writing state, and does NOT close c1 yet so #743 reply can still land.
+    let while_busy = c1
+        .handle_message(proto_msg(
+            "control.heartbeat",
+            json!({ "agent_id": "a1", "session_count": 7, "active_sessions": 7 }),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(while_busy, HandlerAction::Reply(None)));
+    assert_eq!(c1.agent_registry.get("a1").await.unwrap().session_count, 0);
+
+    // c1 delivers its in-flight command response (#743).
+    report(
+        &mut c1,
+        proto_msg(
+            "server.agent.command-response",
+            json!({ "request_id": "req-in-flight", "success": true, "session_name": "dev" }),
+        ),
+    )
+    .await;
+    let response = tokio::time::timeout(std::time::Duration::from_millis(500), waiter)
+        .await
+        .expect("in-flight command response must resolve")
+        .expect("waiter must receive response");
+    assert_eq!(response["success"], json!(true));
+
+    // Now c1 has no remaining pending commands -> next heartbeat closes c1.
+    let after_drain = c1
+        .handle_message(proto_msg(
+            "control.heartbeat",
+            json!({ "agent_id": "a1", "session_count": 7, "active_sessions": 7 }),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(after_drain, HandlerAction::CloseSuperseded));
+}
+
+/// #5535 + #960: pending commands belonging to the *newer* generation must not
+/// keep an older superseded connection alive.
+#[tokio::test]
+async fn superseded_heartbeat_ignores_newer_generations_pending_commands() {
+    let (mut c1, mut c2) = connections_on_one_server().await;
+    register_agent_connection(&mut c1, "a1").await;
+    let (_sender, _rx) = claim_control_channel(&c1).await;
+
+    register_agent_connection(&mut c2, "a1").await;
+    let (_sender2, _rx2) = claim_control_channel(&c2).await;
+    let _c2_waiter = c2
+        .command_broker
+        .send_command("a1", "server.session.create", "req-c2", json!({}))
+        .await;
+
+    let action = c1
+        .handle_message(proto_msg(
+            "control.heartbeat",
+            json!({ "agent_id": "a1", "session_count": 5, "active_sessions": 5 }),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(action, HandlerAction::CloseSuperseded));
 }
 
 /// The address update decides where P2P clients dial an agent, so it is the
