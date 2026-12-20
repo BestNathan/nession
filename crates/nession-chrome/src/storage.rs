@@ -2,7 +2,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use nession_common::extension::ExtensionContext;
 use serde::{Deserialize, Serialize};
@@ -96,17 +96,30 @@ fn write(dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
 impl Storage {
     pub fn open(context: &ExtensionContext) -> io::Result<Self> {
         let root = context.data_dir();
-        if context.identity() != "chrome" || root.canonicalize()? != root {
+        if context.identity() != "chrome"
+            || !root.is_absolute()
+            || root
+                .components()
+                .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+        {
             return Err(invalid());
         }
+        // Reject a symlink at `root` itself, non-directory, foreign UID, or
+        // loose permissions before canonicalizing OS ancestor symlinks (e.g.
+        // macOS `/tmp -> /private/tmp`, `/var -> /private/var`, #5539).
         private_dir(root)?;
+        let canonical = root.canonicalize()?;
+        if canonical.file_name() != root.file_name() {
+            return Err(invalid());
+        }
+        private_dir(&canonical)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(root.join("registry.lock"))?;
+            .open(canonical.join("registry.lock"))?;
         let meta = lock.metadata()?;
         // SAFETY: the effective UID is process-local; the open lock fd is live.
         if !meta.is_file()
@@ -119,9 +132,9 @@ impl Storage {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        let instances = root.join("instances");
+        let instances = canonical.join("instances");
         match mkdir(&instances) {
-            Ok(()) => File::open(root)?.sync_all()?,
+            Ok(()) => File::open(&canonical)?.sync_all()?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
@@ -254,5 +267,97 @@ impl Storage {
         private_dir(&dir)?;
         fs::remove_dir_all(dir)?;
         File::open(&self.instances)?.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn make_private_dir(path: &Path) {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn open_succeeds_under_symlinked_ancestor_and_preserves_data_and_flock() {
+        let base = tempfile::tempdir().unwrap();
+        let real_home = base.path().join("real-home");
+        let chrome_dir = real_home.join("agent").join("plugins").join("chrome");
+        make_private_dir(&chrome_dir);
+
+        let symlink_home = base.path().join("link-home");
+        symlink(&real_home, &symlink_home).unwrap();
+        let aliased_chrome = symlink_home.join("agent").join("plugins").join("chrome");
+
+        // Fresh open via symlinked ancestor (mirrors macOS /tmp -> /private/tmp).
+        let aliased_ctx = ExtensionContext::new("chrome", aliased_chrome);
+        let storage = Storage::open(&aliased_ctx).expect("real 0700 dir under symlinked ancestor");
+        let rec = Record {
+            agent_id: "agent-1".to_string(),
+            id: Uuid::new_v4(),
+            name: "Primary".to_string(),
+            source: Source::External {
+                profile_id: Uuid::new_v4(),
+            },
+        };
+        storage.insert(&rec).unwrap();
+
+        // Exclusive flock must still block a second opener via the canonical path.
+        let canonical_ctx = ExtensionContext::new("chrome", chrome_dir.canonicalize().unwrap());
+        let contention = Storage::open(&canonical_ctx)
+            .err()
+            .expect("second opener must fail closed while lock is held");
+        assert_eq!(contention.kind(), io::ErrorKind::WouldBlock);
+
+        // After release, reopening via canonical path sees persisted records (upgrade/reload parity).
+        drop(storage);
+        let reopened = Storage::open(&canonical_ctx).expect("reopen via canonical path");
+        let loaded = reopened.records("agent-1").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, rec.id);
+        assert_eq!(loaded[0].name, "Primary");
+    }
+
+    #[test]
+    fn open_refuses_symlink_at_root_traversal_loose_mode_and_wrong_identity() {
+        let base = tempfile::tempdir().unwrap();
+        let real_target = base.path().join("target");
+        make_private_dir(&real_target);
+
+        // 1. Symlink at `root` itself must fail closed.
+        let link_root = base.path().join("chrome");
+        symlink(&real_target, &link_root).unwrap();
+        let err = Storage::open(&ExtensionContext::new("chrome", link_root))
+            .err()
+            .expect("symlinked root must be refused");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // 2. Relative path and `..` traversal must fail closed.
+        let rel_err = Storage::open(&ExtensionContext::new("chrome", PathBuf::from("chrome")))
+            .err()
+            .expect("relative root must be refused");
+        assert_eq!(rel_err.kind(), io::ErrorKind::InvalidData);
+        let dotdot = base.path().join("sub").join("..").join("target");
+        let dotdot_err = Storage::open(&ExtensionContext::new("chrome", dotdot))
+            .err()
+            .expect("parent traversal must be refused");
+        assert_eq!(dotdot_err.kind(), io::ErrorKind::InvalidData);
+
+        // 3. Loose permissions (0755) on root must fail closed.
+        let loose = base.path().join("loose-chrome");
+        fs::create_dir_all(&loose).unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+        let loose_err = Storage::open(&ExtensionContext::new("chrome", loose))
+            .err()
+            .expect("0755 root must be refused");
+        assert_eq!(loose_err.kind(), io::ErrorKind::InvalidData);
+
+        // 4. Wrong extension identity must fail closed.
+        let wrong_id_err = Storage::open(&ExtensionContext::new("other", real_target))
+            .err()
+            .expect("wrong identity must be refused");
+        assert_eq!(wrong_id_err.kind(), io::ErrorKind::InvalidData);
     }
 }
