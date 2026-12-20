@@ -15,9 +15,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.3,
+        "hours": 24.3,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -67,9 +67,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.3,
+        "hours": 24.3,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -119,9 +119,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.3,
+        "hours": 24.3,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -246,9 +246,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.4,
+        "hours": 24.4,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -298,9 +298,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.4,
+        "hours": 24.4,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -350,9 +350,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.3,
+        "hours": 24.3,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 106.8,
+        "hours": 110.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -443,11 +443,11 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "46b86a67770e2204e9e540775fd14fef0e8eb3a9",
-  "generated_at": "2026-12-20T04:18:45.434Z",
+  "commit_sha": "a20bdfc341f62440eb364b50245cb595c47babaa",
+  "generated_at": "2026-12-20T08:18:36.731Z",
   "repository": {
     "source": {
-      "loc": 1096260,
+      "loc": 1096349,
       "files": 4717
     },
     "tests": {
@@ -673,7 +673,7 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "46b86a67770e2204e9e540775fd14fef0e8eb3a9"
+        "source_sha": "a20bdfc341f62440eb364b50245cb595c47babaa"
       }
     },
     "execution": {
@@ -813,43 +813,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-13T04:18:45.434Z",
-    "window_30d_start": "2026-11-20T04:18:45.434Z",
+    "window_start": "2026-12-13T08:18:36.731Z",
+    "window_30d_start": "2026-11-20T08:18:36.731Z",
     "source_churn": {
-      "additions": 78585,
-      "deletions": 6620,
+      "additions": 78689,
+      "deletions": 6635,
       "baseline": "b15d452f214f24dba6764ba620d15ac60ac04c02"
     },
     "source_churn_30d": {
-      "additions": 453256,
-      "deletions": 26745,
-      "baseline": "62e6b7498149404ef6f6dbc68026076c9d695492"
+      "additions": 451713,
+      "deletions": 26766,
+      "baseline": "fd1ab5f14aac7dcb66f77d87a12229519abbc845"
     },
     "commits": {
-      "total": 14886,
-      "last_7d": 253,
-      "last_30d": 3078
+      "total": 14887,
+      "last_7d": 254,
+      "last_30d": 2987
     },
     "issues": {
-      "total": 1326,
-      "open": 29,
-      "created_7d": 48,
-      "closed_7d": 90,
-      "created_30d": 302,
-      "closed_30d": 337
+      "total": 1328,
+      "open": 30,
+      "created_7d": 50,
+      "closed_7d": 91,
+      "created_30d": 297,
+      "closed_30d": 332
     },
     "pull_requests": {
-      "total": 4206,
-      "open": 2,
-      "created_7d": 159,
-      "merged_7d": 157,
-      "created_30d": 1111,
-      "merged_30d": 1023
+      "total": 4208,
+      "open": 3,
+      "created_7d": 161,
+      "merged_7d": 158,
+      "created_30d": 1088,
+      "merged_30d": 1007
     },
     "workflow_runs": {
-      "total": 252588,
-      "last_7d": 23417,
-      "last_30d": 106349
+      "total": 252906,
+      "last_7d": 23730,
+      "last_30d": 104452
     }
   }
 }
