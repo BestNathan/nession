@@ -172,9 +172,9 @@ async fn dispatch_with(
         HandlerAction::Reply(Some(_)) | HandlerAction::Reply(None) => Err(ToolError::backend(
             "the Server produced no JSON reply for this unit",
         )),
-        HandlerAction::Relay { .. } | HandlerAction::Close => Err(ToolError::backend(
-            "the Server routed this unit away from a reply",
-        )),
+        HandlerAction::Relay { .. } | HandlerAction::Close | HandlerAction::CloseSuperseded => Err(
+            ToolError::backend("the Server routed this unit away from a reply"),
+        ),
     }
 }
 

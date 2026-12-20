@@ -333,7 +333,9 @@ pub async fn answer(
             }
         }
         Ok(HandlerAction::Reply(None)) => {}
-        Ok(HandlerAction::Close) | Ok(HandlerAction::Relay { .. }) => error!(
+        Ok(HandlerAction::Close)
+        | Ok(HandlerAction::CloseSuperseded)
+        | Ok(HandlerAction::Relay { .. }) => error!(
             "a unit declared as {lane} answered with a connection action; a lane runs \
              against a snapshot of the connection, so a connection transition has to be \
              declared `Ordered` — see `ExecutionPolicy`"

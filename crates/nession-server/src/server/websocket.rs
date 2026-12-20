@@ -1819,6 +1819,16 @@ async fn handle_ws_stream(
                     close_reason = "client-close";
                     break;
                 }
+                HandlerAction::CloseSuperseded => {
+                    close_reason = "agent-superseded";
+                    let _ = sender
+                        .send_reply(WsFrame::Close(Some(WsCloseFrame {
+                            code: 4001,
+                            reason: "agent-superseded".to_string(),
+                        })))
+                        .await;
+                    break;
+                }
             }
         }
         Ok(())
@@ -1845,7 +1855,9 @@ async fn handle_ws_stream(
         lifecycle.settle(match close_reason {
             "server-draining" => nession_runtime::lifecycle::CloseReason::Shutdown,
             "peer-closed" | "client-close" => nession_runtime::lifecycle::CloseReason::PeerClosed,
-            "outbound-closed" => nession_runtime::lifecycle::CloseReason::LocalClose,
+            "outbound-closed" | "agent-superseded" => {
+                nession_runtime::lifecycle::CloseReason::LocalClose
+            }
             "write-side-closed" => nession_runtime::lifecycle::CloseReason::Aborted,
             _ => nession_runtime::lifecycle::CloseReason::ReadError,
         });
@@ -6150,5 +6162,155 @@ mod tests {
             fixture.manifest.digest(),
             fixture.layer.digest(),
         );
+    }
+
+    /// #5535: when a transient second connection takes over an Agent and then
+    /// disconnects, the surviving original socket must be closed cleanly on its
+    /// next `control.heartbeat` so the Agent reconnects and recovers to online
+    /// without relying on container restart / Recreate.
+    #[tokio::test]
+    async fn superseded_agent_heartbeat_closes_obsolete_socket_and_allows_recovery() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = ServerConfig {
+            listen_address: "127.0.0.1:0".into(),
+            auth_token: SC03_TOKEN.into(),
+            heartbeat_interval_secs: 1,
+            heartbeat_timeout_secs: 3,
+            db_path: dir.path().join("server.db").display().to_string(),
+            image_blob_dir: dir.path().join("blobs").display().to_string(),
+            image_build_dir: dir.path().join("builds").display().to_string(),
+            ..Default::default()
+        };
+
+        let mut server = WebSocketServer::open(config).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let agent_registry = Arc::clone(&server.agent_registry);
+        let (request_stop, shutdown) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(async move {
+            server
+                .run_until(Readiness::Unwatched, async {
+                    shutdown.await.map_err(anyhow::Error::from)
+                })
+                .await
+                .unwrap();
+        });
+
+        let register_frame = || {
+            TungsteniteMessage::Text(
+                serde_json::json!({
+                    "msg_type": "server.agent.register",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": 0,
+                    "payload": {
+                        "agent_id": "k8s-agent",
+                        "hostname": "pod-1",
+                        "ip_address": "10.0.1.66",
+                        "port": 19090,
+                        "auth_token": SC03_TOKEN,
+                        "protocol_manifest": {
+                            "provider": "test-agent",
+                            "protocols": { "git.status": { "versions": [1], "wire": ["git.status"] } }
+                        },
+                        "addresses": [],
+                        "connect_url": null,
+                        "metadata": { "tmux_version": "3.6b", "os_version": "linux", "nession_version": "1.5.0" }
+                    }
+                })
+                .to_string(),
+            )
+        };
+        let heartbeat_frame = |sessions: u32| {
+            TungsteniteMessage::Text(
+                serde_json::json!({
+                    "msg_type": "control.heartbeat",
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "timestamp": 0,
+                    "payload": {
+                        "agent_id": "k8s-agent",
+                        "session_count": sessions,
+                        "active_sessions": 0
+                    }
+                })
+                .to_string(),
+            )
+        };
+
+        // 1. Original Agent c1 connects and registers as k8s-agent.
+        let (mut c1, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        c1.send(register_frame()).await.unwrap();
+        let reply1 = tokio::time::timeout(Duration::from_secs(5), c1.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(reply1.into_text().unwrap().contains("\"accepted\""));
+
+        // 2. Transient second Agent c2 registers as k8s-agent (takes over) and disconnects.
+        let (mut c2, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        c2.send(register_frame()).await.unwrap();
+        let reply2 = tokio::time::timeout(Duration::from_secs(5), c2.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(reply2.into_text().unwrap().contains("\"accepted\""));
+        c2.close(None).await.unwrap();
+        drop(c2);
+
+        // 3. Surviving c1 sends control.heartbeat -> Server must close c1 with 4001 agent-superseded.
+        c1.send(heartbeat_frame(9)).await.unwrap();
+        let close_frame = tokio::time::timeout(Duration::from_secs(5), c1.next())
+            .await
+            .expect("superseded socket must receive close frame promptly")
+            .expect("stream must yield close frame")
+            .expect("close frame must not error");
+        match close_frame {
+            TungsteniteMessage::Close(Some(frame)) => {
+                assert_eq!(u16::from(frame.code), 4001);
+                assert_eq!(&*frame.reason, "agent-superseded");
+            }
+            other => panic!("expected Close(4001, agent-superseded), got {other:?}"),
+        }
+        // Generation fencing (#960): c1's refused heartbeat must not have written session_count=9.
+        let after_refusal = agent_registry.get("k8s-agent").await.unwrap();
+        assert_eq!(after_refusal.session_count, 0);
+
+        // 4. Surviving Agent reconnects on c3, re-registers, and heartbeats -> recovers cleanly.
+        let (mut c3, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+        c3.send(register_frame()).await.unwrap();
+        let reply3 = tokio::time::timeout(Duration::from_secs(5), c3.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(reply3.into_text().unwrap().contains("\"accepted\""));
+        c3.send(heartbeat_frame(2)).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(info) = agent_registry.get("k8s-agent").await {
+                    if info.status == crate::registry::AgentStatus::Online
+                        && info.session_count == 2
+                    {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("reconnected Agent must recover to online with updated heartbeat");
+
+        let _ = request_stop.send(());
+        serving.await.unwrap();
     }
 }

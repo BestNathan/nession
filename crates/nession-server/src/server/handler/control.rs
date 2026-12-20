@@ -1,7 +1,9 @@
 //! Control is not a Protocol Unit.
 //! Route identity, version and execution policy are owned by routes.rs.
 
-use super::{info, warn, Arc, ConnectionHandler, HandlerAction, ProtocolMessage};
+use super::{
+    info, warn, AgentAuthorization, Arc, ConnectionHandler, HandlerAction, ProtocolMessage,
+};
 
 impl ConnectionHandler {
     /// Handle `control.heartbeat`.
@@ -18,11 +20,22 @@ impl ConnectionHandler {
         msg: ProtocolMessage<serde_json::Value>,
     ) -> anyhow::Result<HandlerAction> {
         let payload: serde_json::Value = msg.payload;
-        let Some(agent_id) = self
-            .authorized_agent_id(&payload, "control.heartbeat")
-            .await
-        else {
-            return Ok(HandlerAction::Reply(None));
+        let agent_id = match self.authorize_agent(&payload, "control.heartbeat").await {
+            AgentAuthorization::Authorized(agent_id) => agent_id,
+            AgentAuthorization::Refused => return Ok(HandlerAction::Reply(None)),
+            AgentAuthorization::Superseded(agent_id) => {
+                // Keep the obsolete connection open only while it still owns
+                // an in-flight command response (#743); once idle, close it so
+                // a surviving Agent reconnects and recovers automatically (#5535).
+                if self
+                    .command_broker
+                    .has_pending_commands_for_generation(&agent_id, self.connection_generation)
+                    .await
+                {
+                    return Ok(HandlerAction::Reply(None));
+                }
+                return Ok(HandlerAction::CloseSuperseded);
+            }
         };
 
         if self.agent_registry.get(&agent_id).await.is_none() {
