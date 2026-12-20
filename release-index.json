@@ -2,16 +2,16 @@
   "schema": 1,
   "skills": [
     {
-      "content_digest": "sha256:139ab3cd2bc58d945161625d18cbf6be828160437a547a1494c8adefcce6c44d",
+      "content_digest": "sha256:094b916eae5995d28b7afdf941ec65274b2ad127608453a446875ab418bdaf5e",
       "files": {
-        "skills/nession-agy/SKILL.md": "2b2d3bd4057171fb0ae29933adb02746353d2c91ca0a3b8decf752cd0dca8d08",
+        "skills/nession-agy/SKILL.md": "3ed8d1c0d4e69179eb3a5f0dd5b4b380a6fdbd321705d7e9a863f94f69df0abc",
         "skills/nession-agy/references/architecture.md": "447279966935b310efef244f590328c5a027c32c77e039616904cb27d3c120fa",
-        "skills/nession-agy/references/capability-boundaries.md": "354389cb3396f1229847db3fa06201af2474e4428886ecac0ca35ee28628b04b",
+        "skills/nession-agy/references/capability-boundaries.md": "a20c366bc0cef83793882cb3bdd37c50424dd5e41242346ed5b6e5c91f5f7346",
         "skills/nession-agy/references/history-and-transcripts.md": "0242eb7fddd5f7b752e78fdd54e4439183875e56b4cc2d4aa4289bac11c6c071",
         "skills/nession-agy/references/troubleshooting.md": "6d4a8409696217b0f783a8c55b125bd9e3c5e7af30067b6edc2b5f148eda8cf0"
       },
       "owner_id": "agy",
-      "owner_version": "1.4.6",
+      "owner_version": "1.5.1",
       "root_name": "nession-agy"
     },
     {
@@ -30,11 +30,11 @@
         "skills/nession-claude/references/troubleshooting.md": "083aa0e72ef1352a1db6e84cffbef68ee0ab44d7384cd129e7a20245e372d94c"
       },
       "owner_id": "claude-code",
-      "owner_version": "1.4.6",
+      "owner_version": "1.5.1",
       "root_name": "nession-claude"
     },
     {
-      "content_digest": "sha256:44c5d9538c262f341b73de095e3debb17e874c6edee69261fe3645346d8d0914",
+      "content_digest": "sha256:b6c5ef5cde38e74487c20e2c782f55ec86a4501536d7ba78e0f32d0bea791cd5",
       "files": {
         "skills/nession/SKILL.md": "b3fba3c08d00a6342b3d62f5d3dacb705b56d75ec0ed647ea509d9cfeddcb0c1",
         "skills/nession/references/agent.md": "e185bb90fb5af6bae575e1f007b23ca2929d194b1b75c4f790effcbbdbf663b5",
@@ -42,42 +42,42 @@
         "skills/nession/references/configuration.md": "8db49eac5d8ea28b2bcd50a2603475ffe7b8aa9c8909475c6351d0594bf7bc5e",
         "skills/nession/references/deployment.md": "de6ef24c26f62bb95e0c663dd22e3f4e88ed4fe73bf88923381fc34173be71c3",
         "skills/nession/references/environment.md": "49bf5bed72091f376f9e6290e38a6acbc4d4c6e76d2abb33c0a70d3986fae522",
-        "skills/nession/references/installation.md": "8893c09cb32cd61cfa89b995f3c29c067b61be71cf102b0b5795e13817b2ac65",
+        "skills/nession/references/installation.md": "83849d81009792580503631e7957a0b8e4c441a977d197bda21a84102b3ca9b6",
         "skills/nession/references/mcp.md": "d160b70a92c122f91685387378a287bb3122a0cea1446c08f7db2655a1e49cab",
         "skills/nession/references/project.md": "a5d42a89b87257eed07842637390aaac9fcaaeddc2739d6f270fe1dde33f8937",
         "skills/nession/references/security.md": "bbdbf3b16cd8847f8c7b7f96dfa36c08bec7bd7d4b63f95bda600e02d9a26d9b",
-        "skills/nession/references/session.md": "e477d3852b8e1d7291da9354e9cfc8760a831a02d5ef89da0f92b692037354b3",
+        "skills/nession/references/session.md": "d04f6c455ec26d046a94c9530e4967597921a40b35d3a227cd76265c92a27015",
         "skills/nession/references/troubleshooting.md": "1d727b78f31a87a0b81fad42568d7b1f64133fc844a7f7b79cde545cd391a2fe",
-        "skills/nession/references/upgrade.md": "fec5ecac1a10edd5056895e72a019449d603913f7f3869085c915f9063c5c78a"
+        "skills/nession/references/upgrade.md": "2ca394553edf6572278ba2c2fdee8cfb4acfa4ff0fec8b678b0c2df313184010"
       },
       "owner_id": "nession",
-      "owner_version": "1.4.6",
+      "owner_version": "1.5.1",
       "root_name": "nession"
     }
   ],
-  "source_sha": "09aa1984b0aa50d54eb4449aac2b2057c0f6977e",
+  "source_sha": "9d599697eb7a60fbe7a1a6deb3249a393835494f",
   "targets": {
     "agy": {
-      "archive": "nession-plugin-agy-1.4.6.zip",
+      "archive": "nession-plugin-agy-1.5.1.zip",
       "root": "packages/agy/nession",
-      "sha256": "1620eef9352f3338069387b375df6bfb9698a22ec57a675879d12987005afab1",
-      "size": 286463,
-      "tree_sha256": "05cadf25d1c7a505f6d26ff4f2e0786b6b69fe292bf6d14b1d6e9ac5d1169833"
+      "sha256": "6ac252ec8b52fb864a4c1361cc79c5c40f0722aabc98eeacee05a05e3ad26915",
+      "size": 289433,
+      "tree_sha256": "327cb880b2de43e3e744caa255f8cb078121a18289b909e4833862f81741d61b"
     },
     "claude": {
-      "archive": "nession-plugin-claude-1.4.6.zip",
+      "archive": "nession-plugin-claude-1.5.1.zip",
       "root": "packages/claude/nession",
-      "sha256": "c15eace21fb1f7bac4678f1c164218f89b5df94491cae8b6cbdb5761b6f304d7",
-      "size": 286467,
-      "tree_sha256": "315279f82d2888f7b5a1fd99778e844e2c13ea06fb5ed7f49cc127c17a225444"
+      "sha256": "5b004f35cd962430f7afb1522eac969e6312c4a9afbcfff899e02b860d6ea028",
+      "size": 289437,
+      "tree_sha256": "f13d3d16d2e9ca861f83ae223dd5fd02802813bab663e21e22b8d5c3914bb531"
     },
     "standard": {
-      "archive": "nession-plugin-1.4.6.zip",
+      "archive": "nession-plugin-1.5.1.zip",
       "root": "packages/standard/nession",
-      "sha256": "4293a3d96d2b7d7e42909cfb6569939d58cd2eaeb69e6a68579486eedda4cbab",
-      "size": 286110,
-      "tree_sha256": "9a3a855a333b8380832e50a19327dc05fd55a39798c6e68b5a6580274e1b9bc5"
+      "sha256": "3b288d72856bd8c5f83b7de0fa5e0f45f37fd594e7822a10faa0c45f2bcf32e4",
+      "size": 289080,
+      "tree_sha256": "bf7d211c5f5987ef8f4c39c995af103218f7466019aa5f14747ec0681c48928d"
     }
   },
-  "version": "1.4.6"
+  "version": "1.5.1"
 }
