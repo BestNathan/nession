@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2178,
+    "entries": 2179,
     "references": 1374,
     "unresolved": 0
   },
@@ -716,6 +716,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 78
+    },
+    {
+      "file": "crates/nession-chrome/src/storage.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 273
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
