@@ -1,5 +1,5 @@
 import { chromeArguments, isChromeEntry } from './chrome'
-import { decode, tools, type Data, type Entry } from './types'
+import { appToolInput, decode, tools, type Data, type Entry } from './types'
 import type { ToolArguments, ToolResult } from '@/platform/mcp-apps/bridge'
 
 export type View = {
@@ -30,7 +30,8 @@ export class WorkspaceController {
 
   input(args: ToolArguments) {
     if (!this.alive) {return}
-    this.stack = [{ kind: this.stack[0].kind, args, pending: true }]
+    const kind = this.stack[0].kind
+    this.stack = [{ kind, args: appToolInput(kind, args), pending: true }]
     this.initialPending = true
     this.publish()
   }

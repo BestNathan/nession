@@ -1,5 +1,5 @@
 import { validPng } from './png'
-import { decodeChrome, type ChromeData, type ChromeEntry } from './chrome'
+import { chromeArguments, isChromeEntry, decodeChrome, type ChromeData, type ChromeEntry } from './chrome'
 import type { SessionInventoryItem, SessionSnapshot } from '@/product/session/observationTypes'
 import type { WebAgentInfo } from '@/generated/protocol/core/server-agent-list/v1'
 import type { ToolResult, ToolArguments } from '@/platform/mcp-apps/bridge'
@@ -13,6 +13,19 @@ export const tools: Record<Entry, string> = {
   'agent-list': 'nession_server_list_agents',
   'session-list': 'nession_agent_list_sessions',
   'session-capture': 'nession_agent_session_capture',
+}
+
+const inputFields: Record<Exclude<Entry, ChromeEntry>, readonly string[]> = {
+  'agent-list': [],
+  'session-list': ['agent_id'],
+  'session-capture': ['agent_id', 'name', 'expected_instance_id', 'mode', 'history_lines'],
+}
+
+export function appToolInput(kind: Entry, args: ToolArguments): ToolArguments {
+  // The Host owns connection selection. Its initial input may include fields
+  // outside the original tool's business schema.
+  if (isChromeEntry(kind)) {return chromeArguments(kind, args)}
+  return Object.fromEntries(inputFields[kind].filter(key => Object.prototype.hasOwnProperty.call(args, key)).map(key => [key, args[key]]))
 }
 
 export type Data = ChromeData
