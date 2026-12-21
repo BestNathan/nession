@@ -20,7 +20,7 @@ describe('read-only MCP Workspace', () => {
       .mockResolvedValueOnce(fail('timeout'))
       .mockResolvedValueOnce(fail('conflict: instance replaced'))
     const state = new WorkspaceController('session-capture', call, vi.fn())
-    state.input(args)
+    state.input({ ...args, link_id: 'host-connection', unknown: 'outer input', history_lines: 12 })
     state.result(snapshot('initial'))
     state.refresh(200)
     state.refresh()

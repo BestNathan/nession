@@ -9,6 +9,18 @@ export const tools: Record<Entry, string> = {
   'session-capture': 'nession_agent_session_capture',
 }
 
+const inputFields: Record<Entry, readonly string[]> = {
+  'agent-list': [],
+  'session-list': ['agent_id'],
+  'session-capture': ['agent_id', 'name', 'expected_instance_id', 'mode', 'history_lines'],
+}
+
+export function appToolInput(kind: Entry, args: ToolArguments): ToolArguments {
+  // The Host owns connection selection. Its initial input may include fields
+  // outside the original tool's business schema.
+  return Object.fromEntries(inputFields[kind].filter(key => Object.prototype.hasOwnProperty.call(args, key)).map(key => [key, args[key]]))
+}
+
 export type Data =
   | { kind: 'agent-list'; agents: WebAgentInfo[] }
   | { kind: 'session-list'; sessions: SessionInventoryItem[]; stale_agents: string[] }
