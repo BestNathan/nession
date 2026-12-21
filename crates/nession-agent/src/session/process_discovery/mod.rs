@@ -86,12 +86,34 @@ struct PaneMembership {
     truncated: bool,
 }
 
+/// Compare terminal identities while walking the process table. Darwin's
+/// device name lookup scans /dev and uses a shared buffer, so resolve its
+/// display name only for processes that will appear in the pane snapshot.
+#[derive(PartialEq, Eq)]
+enum ProcessTty {
+    #[cfg(any(not(target_os = "macos"), test))]
+    Named(String),
+    #[cfg(target_os = "macos")]
+    DarwinDevice(u32),
+}
+
+impl ProcessTty {
+    fn display_name(&self) -> Option<String> {
+        match self {
+            #[cfg(any(not(target_os = "macos"), test))]
+            Self::Named(name) => Some(name.clone()),
+            #[cfg(target_os = "macos")]
+            Self::DarwinDevice(device) => macos::tty_name(*device),
+        }
+    }
+}
+
 /// Static facts one platform read can produce for one process.
 struct ProcessFacts {
     ppid: Option<u32>,
     pgid: Option<u32>,
     sid: Option<u32>,
-    tty: Option<String>,
+    tty: Option<ProcessTty>,
     start_time_ms: Option<i64>,
     rss_bytes: Option<u64>,
     threads: Option<u32>,
@@ -714,7 +736,7 @@ fn build_processes(
                     pid: *pid,
                     parent_pid: facts.ppid,
                     start_time_ms: facts.start_time_ms,
-                    tty: facts.tty.clone(),
+                    tty: facts.tty.as_ref().and_then(ProcessTty::display_name),
                     sid: facts.sid,
                     pgid: facts.pgid,
                     executable,

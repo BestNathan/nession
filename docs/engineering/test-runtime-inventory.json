@@ -355,13 +355,13 @@
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 321
+      "line": 322
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 826
+      "line": 848
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/redact.rs",
@@ -12136,7 +12136,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
-      "line": 382,
+      "line": 383,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12145,7 +12145,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
-      "line": 384,
+      "line": 385,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12154,7 +12154,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
-      "line": 445,
+      "line": 446,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12163,7 +12163,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
-      "line": 478,
+      "line": 479,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12172,7 +12172,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/process_discovery/macos.rs",
-      "line": 480,
+      "line": 481,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
