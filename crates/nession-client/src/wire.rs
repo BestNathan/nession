@@ -153,6 +153,21 @@ pub const AGENT_TERMINAL_RESIZE: &str = "agent.terminal.resize";
 /// catalog, which is why it has no sibling entry here for a reply.
 pub const AGENT_TERMINAL_OUTPUT: &str = "agent.terminal.output";
 
+/// `agent.terminal.control.acquire` — request the Session ControlLease.
+pub const AGENT_TERMINAL_CONTROL_ACQUIRE: &str = "agent.terminal.control.acquire";
+
+/// `agent.terminal.control.changed` — Session ControlLease transition notice.
+pub const AGENT_TERMINAL_CONTROL_CHANGED: &str = "agent.terminal.control.changed";
+
+/// `agent.terminal.input.ack` — Agent cursor confirming applied PTY input.
+pub const AGENT_TERMINAL_INPUT_ACK: &str = "agent.terminal.input.ack";
+
+/// `agent.terminal.stream.resume` — request contiguous stream replay after seq.
+pub const AGENT_TERMINAL_STREAM_RESUME: &str = "agent.terminal.stream.resume";
+
+/// `agent.terminal.reconcile-required` — Agent exception notice for stream drift.
+pub const AGENT_TERMINAL_RECONCILE_REQUIRED: &str = "agent.terminal.reconcile-required";
+
 // ── The Agent management wires (`#565`) ─────────────────────────────────────
 //
 // These are not terminal traffic. They answer for one Agent node's own Session

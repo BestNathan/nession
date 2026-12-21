@@ -17,4 +17,5 @@ mod profile_resolution;
 mod profile_support;
 mod session_commands;
 mod target_resolution;
+mod terminal_runtime;
 mod update;

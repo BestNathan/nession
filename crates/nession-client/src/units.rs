@@ -254,6 +254,50 @@ const SESSION_INPUT_TIMEOUT: Duration = Duration::from_secs(35);
 /// case — so the caller continues instead of failing a working relay.
 const RELAY_BEGIN_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Options for [`ClientConnection::relay_begin_with_options`] (`#4695` Phase 2).
+#[derive(Debug, Clone)]
+pub struct RelayBeginOptions {
+    pub cols: u16,
+    pub rows: u16,
+    pub size_known: Option<bool>,
+    pub needs_bootstrap: Option<bool>,
+    pub subscription_id: Option<String>,
+    pub timeout: Duration,
+    pub max_buffered_frames: usize,
+    pub max_buffered_bytes: usize,
+}
+
+impl Default for RelayBeginOptions {
+    fn default() -> Self {
+        Self {
+            cols: 80,
+            rows: 24,
+            size_known: Some(true),
+            needs_bootstrap: Some(true),
+            subscription_id: None,
+            timeout: RELAY_BEGIN_TIMEOUT,
+            max_buffered_frames: 256,
+            max_buffered_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+/// Strict receipt outcome for [`ClientConnection::relay_begin_with_options`].
+#[derive(Debug)]
+pub enum RelayBeginReceiptOutcome {
+    /// Positive `server.session.relay.ready` receipt correlated to this begin.
+    Ready {
+        buffered: Vec<String>,
+        receipt_payload: serde_json::Value,
+    },
+    /// Explicit refusal from Server or Agent.
+    Refused { message: String },
+    /// No positive receipt arrived before timeout.
+    Unconfirmed { buffered: Vec<String> },
+    /// Pre-receipt buffer exceeded its configured frame or byte bound.
+    BufferOverflow { frames: usize, bytes: usize },
+}
+
 /// What `server.session.relay.begin` established before it returned.
 #[derive(Debug)]
 pub enum RelayBeginOutcome {
@@ -527,17 +571,53 @@ impl ClientConnection {
         rows: u16,
         size_known: Option<bool>,
     ) -> Result<RelayBeginOutcome, ClientError> {
+        let outcome = self
+            .relay_begin_with_options(
+                session_id,
+                RelayBeginOptions {
+                    cols,
+                    rows,
+                    size_known,
+                    needs_bootstrap: None,
+                    subscription_id: None,
+                    timeout: RELAY_BEGIN_TIMEOUT,
+                    max_buffered_frames: usize::MAX,
+                    max_buffered_bytes: usize::MAX,
+                },
+            )
+            .await?;
+        Ok(match outcome {
+            RelayBeginReceiptOutcome::Ready { buffered, .. } => {
+                RelayBeginOutcome::Ready { buffered }
+            }
+            RelayBeginReceiptOutcome::Refused { message } => RelayBeginOutcome::Refused { message },
+            RelayBeginReceiptOutcome::Unconfirmed { buffered } => {
+                RelayBeginOutcome::Unconfirmed { buffered }
+            }
+            RelayBeginReceiptOutcome::BufferOverflow { .. } => RelayBeginOutcome::Unconfirmed {
+                buffered: Vec::new(),
+            },
+        })
+    }
+
+    /// `server.session.relay.begin` with explicit options, bounded pre-receipt
+    /// buffering, and full `server.session.relay.ready` receipt payload (`#4695`).
+    pub async fn relay_begin_with_options(
+        &mut self,
+        session_id: &str,
+        options: RelayBeginOptions,
+    ) -> Result<RelayBeginReceiptOutcome, ClientError> {
         let wire_name = wire::SERVER_SESSION_RELAY_BEGIN;
         let request = proto_msg(
             wire::SERVER_SESSION_RELAY_BEGIN,
             ClientRelayBeginPayload {
                 session_id: session_id.to_string(),
                 relay_url: None,
-                cols,
-                rows,
-                needs_bootstrap: None,
-                size_known,
-                subscription_id: None,
+                cols: options.cols,
+                rows: options.rows,
+                needs_bootstrap: options.needs_bootstrap,
+                size_known: options.size_known,
+                subscription_id: options.subscription_id,
                 confirm_retirement: None,
             },
         );
@@ -554,15 +634,17 @@ impl ClientConnection {
                 source,
             })?;
 
-        let deadline = tokio::time::Instant::now() + RELAY_BEGIN_TIMEOUT;
-        let mut buffered = Vec::new();
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        let mut buffered: Vec<String> = Vec::new();
+        let mut buffered_bytes: usize = 0;
+
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                return Ok(RelayBeginOutcome::Unconfirmed { buffered });
+                return Ok(RelayBeginReceiptOutcome::Unconfirmed { buffered });
             }
             let frame = match tokio::time::timeout(remaining, self.ws.next()).await {
-                Err(_) => return Ok(RelayBeginOutcome::Unconfirmed { buffered }),
+                Err(_) => return Ok(RelayBeginReceiptOutcome::Unconfirmed { buffered }),
                 Ok(None) => {
                     return Err(ClientError::Closed {
                         wire: wire_name.to_string(),
@@ -583,8 +665,6 @@ impl ClientConnection {
                         wire: wire_name.to_string(),
                     })
                 }
-                // Keepalives and binary frames are transport chatter, not
-                // relay evidence; the same rule `request` applies.
                 _ => continue,
             };
             let envelope: Message<serde_json::Value> =
@@ -600,9 +680,20 @@ impl ClientConnection {
                         .and_then(|value| value.as_str())
                         == Some(request_id.as_str());
                     if ours {
-                        return Ok(RelayBeginOutcome::Ready { buffered });
+                        return Ok(RelayBeginReceiptOutcome::Ready {
+                            buffered,
+                            receipt_payload: envelope.payload,
+                        });
                     }
-                    // A receipt for someone else's begin cannot prove ours.
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
                     buffered.push(text);
                 }
                 "error" => {
@@ -612,11 +703,9 @@ impl ClientConnection {
                         .and_then(|value| value.as_str())
                         .unwrap_or("the relay failed")
                         .to_string();
-                    return Ok(RelayBeginOutcome::Refused { message });
+                    return Ok(RelayBeginReceiptOutcome::Refused { message });
                 }
                 wire::SERVER_SESSION_RELAY_BEGIN => {
-                    // The unit's own refusal reply, sent instead of entering
-                    // forwarding.
                     if envelope.payload.get("status").and_then(|v| v.as_str()) == Some("error") {
                         let message = envelope
                             .payload
@@ -624,14 +713,31 @@ impl ClientConnection {
                             .and_then(|value| value.as_str())
                             .unwrap_or("the relay was refused")
                             .to_string();
-                        return Ok(RelayBeginOutcome::Refused { message });
+                        return Ok(RelayBeginReceiptOutcome::Refused { message });
                     }
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
                     buffered.push(text);
                 }
-                // Terminal traffic — a bootstrap prefix can precede the
-                // receipt. It is the client's screen, not evidence, so it is
-                // kept for replay.
-                _ => buffered.push(text),
+                _ => {
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
+                    buffered.push(text);
+                }
             }
         }
     }

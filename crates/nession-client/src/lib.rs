@@ -51,6 +51,6 @@ pub mod wire;
 pub use agent_connection::AgentConnection;
 pub use connection::{open_ws, ClientConfig, ClientConnection, WsStream, DEFAULT_REQUEST_TIMEOUT};
 pub use error::ClientError;
-pub use p2p::{attach_frame, P2pConnection};
+pub use p2p::{attach_frame, attach_frame_with_options, P2pConnection};
 pub use unit::{proto_msg, UnitRequest};
-pub use units::{AttachMode, RelayBeginOutcome};
+pub use units::{AttachMode, RelayBeginOptions, RelayBeginOutcome, RelayBeginReceiptOutcome};
