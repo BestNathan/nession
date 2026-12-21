@@ -58,12 +58,28 @@ remove browser data. [Extension installation, local approval and tab grants](../
 
 Set `executable` in the Agent's `[chrome]` configuration to an absolute path to
 Chrome or Chromium 136 or later. The Agent probes the version and display
-prerequisites. With no usable executable, the manager still serves registry
-operations and reports managed launch unavailable. The launcher supplies an
-independent profile and a private DevTools pipe. Startup proceeds only after
-the browser answers its bounded readiness check. Chrome retains its own
-sandbox and fails startup if it cannot initialize it. No arbitrary flags,
+prerequisites once when `ChromeManager` opens and caches the result:
+`headful_supported` (on macOS, version probe + `launchctl print gui/<uid>`) and
+`sandbox_supported` report cached **launch prerequisites**, not guaranteed live
+usability. Actual readiness is proven only by a successful launch and CDP
+handshake (`Browser.getVersion`). With no usable executable, the manager still
+serves registry operations and reports managed launch unavailable. The launcher
+supplies an independent profile and a private DevTools pipe. Startup proceeds
+only after the browser answers its bounded readiness check (10-second deadline,
+empirically validated across isolated ephemeral cold starts for both Headless
+and Headful modes without blindly inflating the timeout). Chrome retains its
+own sandbox and fails startup if it cannot initialize it. No arbitrary flags,
 public debug port, or default profile selection are exposed by the contracts.
+
+Each managed launch attempt records structured stage observability keyed by
+`chrome_id`, launch generation (`instance_id`), and `pid` (`spawn_ms`,
+`pid_mark_ms`, `first_cdp_ms`, and `rollback_ms` on failure). Startup failures
+fail closed, roll back the child process and ephemeral profile, and distinguish
+`chrome_spawn_failed`, `chrome_pid_mark_failed`, `chrome_handshake_pipe_eof`,
+`chrome_process_exited_early` (with child exit code or signal),
+`chrome_handshake_timeout`, and `chrome_handshake_invalid_response`, while
+retaining a bounded, credential-redacted `stderr` tail in structured logs and
+the read-only startup report (#5563).
 
 The host allocates `$NESSION_HOME/agent/plugins/chrome/` through the existing
 [extension data allocator](extension-context-and-env.md). One manager holds

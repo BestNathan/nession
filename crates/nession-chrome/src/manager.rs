@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use nession_common::extension::ExtensionContext;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -18,8 +19,72 @@ use crate::model::{
     ChromeRuntimeAvailability, ChromeSharedTab, ChromeTabAccess, ChromeTabHandle,
 };
 use crate::probe::Browser;
-use crate::process::{pid_absent, Process};
+use crate::process::{pid_absent, HandshakeFailure, Process, HANDSHAKE};
 use crate::storage::{Launch, Record, Source, Storage, LIMIT};
+
+/// Distinct startup failure categories for managed Chrome launches (#5563).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartupFailureKind {
+    SpawnFailed,
+    PidMarkFailed,
+    PipeEof,
+    EarlyExit,
+    HandshakeTimeout,
+    InvalidResponse,
+}
+
+impl StartupFailureKind {
+    pub const fn as_error_code(self) -> &'static str {
+        match self {
+            Self::SpawnFailed => "chrome_spawn_failed",
+            Self::PidMarkFailed => "chrome_pid_mark_failed",
+            Self::PipeEof => "chrome_handshake_pipe_eof",
+            Self::EarlyExit => "chrome_process_exited_early",
+            Self::HandshakeTimeout => "chrome_handshake_timeout",
+            Self::InvalidResponse => "chrome_handshake_invalid_response",
+        }
+    }
+
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::SpawnFailed => "spawn_failed",
+            Self::PidMarkFailed => "pid_mark_failed",
+            Self::PipeEof => "pipe_eof",
+            Self::EarlyExit => "early_exit",
+            Self::HandshakeTimeout => "handshake_timeout",
+            Self::InvalidResponse => "invalid_response",
+        }
+    }
+}
+
+/// Structured per-attempt startup timings and failure diagnostics (#5563).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartupReport {
+    pub chrome_id: Uuid,
+    pub instance_id: Uuid,
+    pub mode: ChromeMode,
+    pub pid: Option<u32>,
+    pub spawn_ms: u64,
+    pub pid_mark_ms: Option<u64>,
+    pub first_cdp_ms: Option<u64>,
+    pub rollback_ms: Option<u64>,
+    pub failure_kind: Option<StartupFailureKind>,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<i32>,
+    pub stderr_tail: Option<String>,
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+const fn mode_label(mode: ChromeMode) -> &'static str {
+    match mode {
+        ChromeMode::Headful => "headful",
+        ChromeMode::Headless => "headless",
+        ChromeMode::Unknown => "unknown",
+    }
+}
 
 type EntryRef = Arc<Mutex<Entry>>;
 type Result<T> = std::result::Result<T, Fault>;
@@ -70,6 +135,7 @@ pub(crate) struct Entry {
     pub(crate) tabs: HashMap<Uuid, ChromeSharedTab>,
     pub(crate) control: InstanceControlHub,
     pub(crate) error: Option<&'static str>,
+    pub(crate) last_startup: Option<StartupReport>,
     pub(crate) deleted: bool,
 }
 
@@ -86,6 +152,9 @@ pub struct ChromeManager {
     browser: Browser,
     storage: Storage,
     registry: Mutex<Registry>,
+    handshake_timeout: Duration,
+    #[cfg(test)]
+    fail_pid_mark: bool,
 }
 
 impl Entry {
@@ -99,6 +168,7 @@ impl Entry {
             tabs: HashMap::new(),
             control: InstanceControlHub::default(),
             error: None,
+            last_startup: None,
             deleted: false,
         }
     }
@@ -218,7 +288,45 @@ impl ChromeManager {
             browser: Browser::probe(executable).await,
             storage,
             registry: Mutex::new(registry),
+            handshake_timeout: HANDSHAKE,
+            #[cfg(test)]
+            fail_pid_mark: false,
         }))
+    }
+
+    #[cfg(test)]
+    async fn open_with_test_overrides(
+        agent_id: String,
+        context: ExtensionContext,
+        executable: Option<&Path>,
+        headful_supported: Option<bool>,
+        handshake_timeout: Duration,
+        fail_pid_mark: bool,
+    ) -> io::Result<Arc<Self>> {
+        let storage = Storage::open(&context)?;
+        let mut browser = Browser::probe(executable).await;
+        if let Some(supported) = headful_supported {
+            browser.availability.headful_supported = supported;
+        }
+        Ok(Arc::new(Self {
+            agent_id,
+            context,
+            browser,
+            storage,
+            registry: Mutex::new(Registry::default()),
+            handshake_timeout,
+            fail_pid_mark,
+        }))
+    }
+
+    /// Read-only structured startup report from the most recent managed launch
+    /// attempt for this instance (#5563).
+    pub async fn last_startup_report(&self, id: &str) -> Result<Option<StartupReport>> {
+        let entry = self.lookup(id).await?.lock_owned().await;
+        if entry.deleted {
+            return Err(Fault::new(Code::NotFound, "chrome_instance_not_found"));
+        }
+        Ok(entry.last_startup.clone())
     }
 
     pub fn context(&self) -> &ExtensionContext {
@@ -435,38 +543,208 @@ impl ChromeManager {
             .ok_or_else(|| Fault::new(Code::Unsupported, "chrome_mode_unavailable"))?;
         let id = entry.record.id;
         let profile = self.storage.profile(id)?;
+        let generation = Uuid::new_v4();
         let mut launch = Launch {
-            generation: Uuid::new_v4(),
+            generation,
             pid: None,
             started_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         self.storage.mark(id, &launch)?;
         entry.error = None;
+
+        let spawn_started = Instant::now();
         let process = Process::spawn(executable, &profile, mode);
+        let spawn_ms = elapsed_ms(spawn_started);
         if let Ok(process) = process.as_ref() {
             launch.pid = process.pid();
         }
+        let pid = launch.pid;
         entry.launch = Some(launch);
+
         let mut process = match process {
             Ok(process) => process,
-            Err(_) => {
-                entry.error = Some("chrome_spawn_failed");
-                self.finish_launch(entry)?;
-                return Err(Fault::new(Code::Unavailable, "chrome_spawn_failed"));
+            Err(spawn_err) => {
+                let failure = StartupFailureKind::SpawnFailed;
+                let error_code = failure.as_error_code();
+                let rollback_started = Instant::now();
+                let finish_res = self.finish_launch(entry);
+                let rollback_ms = elapsed_ms(rollback_started);
+                entry.error = Some(error_code);
+                let report = StartupReport {
+                    chrome_id: id,
+                    instance_id: generation,
+                    mode,
+                    pid: None,
+                    spawn_ms,
+                    pid_mark_ms: None,
+                    first_cdp_ms: None,
+                    rollback_ms: Some(rollback_ms),
+                    failure_kind: Some(failure),
+                    exit_code: None,
+                    exit_signal: None,
+                    stderr_tail: None,
+                };
+                tracing::warn!(
+                    chrome_id = %id,
+                    instance_id = %generation,
+                    mode = mode_label(mode),
+                    pid = ?pid,
+                    failure_kind = failure.as_label(),
+                    error_code,
+                    spawn_ms,
+                    rollback_ms,
+                    spawn_io_kind = ?spawn_err.kind(),
+                    "managed Chrome launch failed during spawn"
+                );
+                entry.last_startup = Some(report);
+                finish_res?;
+                return Err(Fault::new(Code::Unavailable, error_code));
             }
         };
-        let marked = entry
-            .launch
-            .as_ref()
-            .is_some_and(|launch| launch.pid.is_some() && self.storage.mark(id, launch).is_ok());
-        if marked && process.ready().await.is_ok() {
-            entry.process = Some(process);
-            return Ok(());
+
+        let mark_started = Instant::now();
+        #[cfg(test)]
+        let force_mark_failure = self.fail_pid_mark;
+        #[cfg(not(test))]
+        let force_mark_failure = false;
+        let marked = !force_mark_failure
+            && entry.launch.as_ref().is_some_and(|launch| {
+                launch.pid.is_some() && self.storage.mark(id, launch).is_ok()
+            });
+        let pid_mark_ms = elapsed_ms(mark_started);
+        if !marked {
+            let failure = StartupFailureKind::PidMarkFailed;
+            let error_code = failure.as_error_code();
+            let rollback_started = Instant::now();
+            let kill_res = process.kill().await;
+            let exit_summary = process.exit_summary();
+            let stderr_tail = process.finish_stderr().await;
+            let finish_res = self.finish_launch(entry);
+            let rollback_ms = elapsed_ms(rollback_started);
+            entry.error = Some(error_code);
+            let report = StartupReport {
+                chrome_id: id,
+                instance_id: generation,
+                mode,
+                pid,
+                spawn_ms,
+                pid_mark_ms: Some(pid_mark_ms),
+                first_cdp_ms: None,
+                rollback_ms: Some(rollback_ms),
+                failure_kind: Some(failure),
+                exit_code: exit_summary.and_then(|s| s.code),
+                exit_signal: exit_summary.and_then(|s| s.signal),
+                stderr_tail: stderr_tail.clone(),
+            };
+            tracing::warn!(
+                chrome_id = %id,
+                instance_id = %generation,
+                mode = mode_label(mode),
+                pid = ?pid,
+                failure_kind = failure.as_label(),
+                error_code,
+                spawn_ms,
+                pid_mark_ms,
+                rollback_ms,
+                exit_code = ?report.exit_code,
+                exit_signal = ?report.exit_signal,
+                stderr_tail = ?stderr_tail,
+                "managed Chrome launch failed during PID marker persistence"
+            );
+            entry.last_startup = Some(report);
+            kill_res?;
+            finish_res?;
+            return Err(Fault::new(Code::Unavailable, error_code));
         }
-        entry.error = Some("chrome_handshake_failed");
-        process.kill().await?;
-        self.finish_launch(entry)?;
-        Err(Fault::new(Code::Unavailable, "chrome_handshake_failed"))
+
+        let cdp_started = Instant::now();
+        match process.ready_with_deadline(self.handshake_timeout).await {
+            Ok(()) => {
+                let first_cdp_ms = elapsed_ms(cdp_started);
+                let report = StartupReport {
+                    chrome_id: id,
+                    instance_id: generation,
+                    mode,
+                    pid,
+                    spawn_ms,
+                    pid_mark_ms: Some(pid_mark_ms),
+                    first_cdp_ms: Some(first_cdp_ms),
+                    rollback_ms: None,
+                    failure_kind: None,
+                    exit_code: None,
+                    exit_signal: None,
+                    stderr_tail: None,
+                };
+                tracing::info!(
+                    chrome_id = %id,
+                    instance_id = %generation,
+                    mode = mode_label(mode),
+                    pid = ?pid,
+                    spawn_ms,
+                    pid_mark_ms,
+                    first_cdp_ms,
+                    "managed Chrome launch ready"
+                );
+                entry.last_startup = Some(report);
+                entry.process = Some(process);
+                Ok(())
+            }
+            Err(handshake_err) => {
+                let first_cdp_ms = elapsed_ms(cdp_started);
+                let (failure, initial_exit) = match handshake_err {
+                    HandshakeFailure::PipeEof => (StartupFailureKind::PipeEof, None),
+                    HandshakeFailure::EarlyExit(summary) => {
+                        (StartupFailureKind::EarlyExit, Some(summary))
+                    }
+                    HandshakeFailure::Timeout => (StartupFailureKind::HandshakeTimeout, None),
+                    HandshakeFailure::InvalidResponse => {
+                        (StartupFailureKind::InvalidResponse, None)
+                    }
+                };
+                let error_code = failure.as_error_code();
+                let rollback_started = Instant::now();
+                let kill_res = process.kill().await;
+                let exit_summary = initial_exit.or_else(|| process.exit_summary());
+                let stderr_tail = process.finish_stderr().await;
+                let finish_res = self.finish_launch(entry);
+                let rollback_ms = elapsed_ms(rollback_started);
+                entry.error = Some(error_code);
+                let report = StartupReport {
+                    chrome_id: id,
+                    instance_id: generation,
+                    mode,
+                    pid,
+                    spawn_ms,
+                    pid_mark_ms: Some(pid_mark_ms),
+                    first_cdp_ms: Some(first_cdp_ms),
+                    rollback_ms: Some(rollback_ms),
+                    failure_kind: Some(failure),
+                    exit_code: exit_summary.and_then(|s| s.code),
+                    exit_signal: exit_summary.and_then(|s| s.signal),
+                    stderr_tail: stderr_tail.clone(),
+                };
+                tracing::warn!(
+                    chrome_id = %id,
+                    instance_id = %generation,
+                    mode = mode_label(mode),
+                    pid = ?pid,
+                    failure_kind = failure.as_label(),
+                    error_code,
+                    spawn_ms,
+                    pid_mark_ms,
+                    first_cdp_ms,
+                    rollback_ms,
+                    exit_code = ?report.exit_code,
+                    exit_signal = ?report.exit_signal,
+                    stderr_tail = ?stderr_tail,
+                    "managed Chrome launch failed during readiness handshake"
+                );
+                entry.last_startup = Some(report);
+                kill_res?;
+                finish_res?;
+                Err(Fault::new(Code::Unavailable, error_code))
+            }
+        }
     }
 
     async fn stop_inner(&self, entry: &mut Entry) -> Result<()> {
@@ -1009,7 +1287,7 @@ mod tests {
     async fn failed_launch_cleans_owned_ephemeral_storage() {
         let (_root, context) = fixture();
         let executable = context.data_dir().join("fixture-browser");
-        std::fs::write(&executable, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\nexit 9\n").unwrap();
+        std::fs::write(&executable, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\necho 'Authorization: Bearer leaked-secret-xyz' >&2\necho 'fatal: mock early crash' >&2\nexit 9\n").unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         let manager = ChromeManager::open("agent-a".into(), context.clone(), Some(&executable))
             .await
@@ -1024,12 +1302,15 @@ mod tests {
             .await
             .unwrap();
         let id = &instance.chrome_id;
-        assert_eq!(
-            manager.start(id, None).await.unwrap_err().code,
-            Code::Unavailable
-        );
+        let err = manager.start(id, None).await.unwrap_err();
+        assert_eq!(err.code, Code::Unavailable);
+        assert_eq!(err.message, "chrome_process_exited_early");
         let state = manager.status(id, None).await.unwrap();
         assert_eq!(state.connection, Connection::Unavailable);
+        assert_eq!(
+            state.diagnostics.last_error.as_deref(),
+            Some("chrome_process_exited_early")
+        );
         assert!(state.instance_id.is_none());
         assert!(!context
             .data_dir()
@@ -1037,6 +1318,288 @@ mod tests {
             .join(id)
             .join("profile")
             .exists());
+        let report = manager
+            .last_startup_report(id)
+            .await
+            .unwrap()
+            .expect("startup report recorded");
+        assert_eq!(report.failure_kind, Some(StartupFailureKind::EarlyExit));
+        assert_eq!(report.exit_code, Some(9));
+        assert_eq!(report.exit_signal, None);
+        assert!(report.pid.is_some());
+        assert!(report.pid_mark_ms.is_some());
+        assert!(report.first_cdp_ms.is_some());
+        assert!(report.rollback_ms.is_some());
+        let stderr_tail = report.stderr_tail.expect("redacted stderr tail captured");
+        assert!(stderr_tail.contains("fatal: mock early crash"));
+        assert!(!stderr_tail.contains("leaked-secret-xyz"));
+
+        // Verify signal-terminated early exit captures exit_signal and cleans up.
+        let sig_exec = context.data_dir().join("fixture-browser-sig");
+        std::fs::write(&sig_exec, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\necho 'killed by signal' >&2\nkill -KILL $$\n").unwrap();
+        std::fs::set_permissions(&sig_exec, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (_root2, context2) = fixture();
+        let sig_manager = ChromeManager::open("agent-a".into(), context2.clone(), Some(&sig_exec))
+            .await
+            .unwrap();
+        let sig_inst = sig_manager
+            .create(
+                "SigFixture",
+                ChromeMode::Headless,
+                ChromePersistence::Ephemeral,
+                false,
+            )
+            .await
+            .unwrap();
+        let sig_err = sig_manager
+            .start(&sig_inst.chrome_id, None)
+            .await
+            .unwrap_err();
+        assert_eq!(sig_err.code, Code::Unavailable);
+        assert_eq!(sig_err.message, "chrome_process_exited_early");
+        let sig_report = sig_manager
+            .last_startup_report(&sig_inst.chrome_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sig_report.failure_kind, Some(StartupFailureKind::EarlyExit));
+        assert_eq!(sig_report.exit_code, None);
+        assert_eq!(sig_report.exit_signal, Some(libc::SIGKILL));
+        assert!(!context2
+            .data_dir()
+            .join("instances")
+            .join(&sig_inst.chrome_id)
+            .join("profile")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn startup_classifies_pid_mark_pipe_eof_timeout_invalid_and_ready_across_modes() {
+        for mode in [ChromeMode::Headless, ChromeMode::Headful] {
+            // 1. Successful launch records spawn, pid_mark, and first_cdp timings with no rollback.
+            {
+                let (_root, context) = fixture();
+                let executable = context.data_dir().join("fixture-ok");
+                std::fs::write(
+                    &executable,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\npython3 -c 'import os,sys,json\nbuf=b\"\"\nwhile True:\n c=os.read(3,4096)\n if not c: break\n buf+=c\n while b\"\\x00\" in buf:\n  frame,buf=buf.split(b\"\\x00\",1)\n  msg=json.loads(frame.decode())\n  if msg.get(\"method\")==\"Browser.getVersion\":\n   os.write(4,(json.dumps({\"id\":msg[\"id\"],\"result\":{\"product\":\"Chromium/151.0.0.1\"}})+\"\\x00\").encode())\n  elif msg.get(\"method\")==\"Browser.close\":\n   sys.exit(0)\n'\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let manager = ChromeManager::open_with_test_overrides(
+                    "agent-a".into(),
+                    context.clone(),
+                    Some(&executable),
+                    Some(true),
+                    Duration::from_secs(5),
+                    false,
+                )
+                .await
+                .unwrap();
+                let created = manager
+                    .create("Ok", mode, ChromePersistence::Ephemeral, false)
+                    .await
+                    .unwrap();
+                let started = manager.start(&created.chrome_id, None).await.unwrap();
+                assert_eq!(started.lifecycle, Lifecycle::Running);
+                let report = manager
+                    .last_startup_report(&created.chrome_id)
+                    .await
+                    .unwrap()
+                    .expect("startup report recorded");
+                assert_eq!(report.mode, mode);
+                assert_eq!(report.failure_kind, None);
+                assert!(report.pid.is_some());
+                assert!(report.pid_mark_ms.is_some());
+                assert!(report.first_cdp_ms.is_some());
+                assert_eq!(report.rollback_ms, None);
+                manager
+                    .stop(&created.chrome_id, started.instance_id.as_deref())
+                    .await
+                    .unwrap();
+            }
+
+            // 2. PID mark failure fails closed, kills child, and cleans ephemeral profile.
+            {
+                let (_root, context) = fixture();
+                let executable = context.data_dir().join("fixture-sleep");
+                std::fs::write(
+                    &executable,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\necho 'stderr before mark rollback' >&2\nsleep 30\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let manager = ChromeManager::open_with_test_overrides(
+                    "agent-a".into(),
+                    context.clone(),
+                    Some(&executable),
+                    Some(true),
+                    Duration::from_secs(2),
+                    true,
+                )
+                .await
+                .unwrap();
+                let created = manager
+                    .create("MarkFail", mode, ChromePersistence::Ephemeral, false)
+                    .await
+                    .unwrap();
+                let err = manager.start(&created.chrome_id, None).await.unwrap_err();
+                assert_eq!(err.code, Code::Unavailable);
+                assert_eq!(err.message, "chrome_pid_mark_failed");
+                let report = manager
+                    .last_startup_report(&created.chrome_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(report.failure_kind, Some(StartupFailureKind::PidMarkFailed));
+                assert!(report.pid_mark_ms.is_some());
+                assert_eq!(report.first_cdp_ms, None);
+                assert!(report.rollback_ms.is_some());
+                assert!(pid_absent(report.pid.unwrap()));
+                assert!(!context
+                    .data_dir()
+                    .join("instances")
+                    .join(&created.chrome_id)
+                    .join("profile")
+                    .exists());
+            }
+
+            // 3. Pipe EOF while child remains alive classifies as PipeEof and kills child.
+            {
+                let (_root, context) = fixture();
+                let executable = context.data_dir().join("fixture-pipe-eof");
+                std::fs::write(
+                    &executable,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\necho 'closing devtools fds token=ghp_secret1234567890' >&2\nexec 3>&- 4>&-\nsleep 30\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let manager = ChromeManager::open_with_test_overrides(
+                    "agent-a".into(),
+                    context.clone(),
+                    Some(&executable),
+                    Some(true),
+                    Duration::from_secs(2),
+                    false,
+                )
+                .await
+                .unwrap();
+                let created = manager
+                    .create("PipeEof", mode, ChromePersistence::Ephemeral, false)
+                    .await
+                    .unwrap();
+                let err = manager.start(&created.chrome_id, None).await.unwrap_err();
+                assert_eq!(err.code, Code::Unavailable);
+                assert_eq!(err.message, "chrome_handshake_pipe_eof");
+                let report = manager
+                    .last_startup_report(&created.chrome_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(report.failure_kind, Some(StartupFailureKind::PipeEof));
+                assert!(report.rollback_ms.is_some());
+                assert!(pid_absent(report.pid.unwrap()));
+                let tail = report.stderr_tail.unwrap_or_default();
+                assert!(!tail.contains("ghp_secret1234567890"));
+                assert!(!context
+                    .data_dir()
+                    .join("instances")
+                    .join(&created.chrome_id)
+                    .join("profile")
+                    .exists());
+            }
+
+            // 4. Handshake timeout classifies as HandshakeTimeout and kills child.
+            {
+                let (_root, context) = fixture();
+                let executable = context.data_dir().join("fixture-timeout");
+                std::fs::write(
+                    &executable,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\necho 'hanging before CDP ready' >&2\nsleep 30\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let manager = ChromeManager::open_with_test_overrides(
+                    "agent-a".into(),
+                    context.clone(),
+                    Some(&executable),
+                    Some(true),
+                    Duration::from_millis(150),
+                    false,
+                )
+                .await
+                .unwrap();
+                let created = manager
+                    .create("Timeout", mode, ChromePersistence::Ephemeral, false)
+                    .await
+                    .unwrap();
+                let err = manager.start(&created.chrome_id, None).await.unwrap_err();
+                assert_eq!(err.code, Code::Unavailable);
+                assert_eq!(err.message, "chrome_handshake_timeout");
+                let report = manager
+                    .last_startup_report(&created.chrome_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    report.failure_kind,
+                    Some(StartupFailureKind::HandshakeTimeout)
+                );
+                assert!(report.first_cdp_ms.unwrap() >= 100);
+                assert!(report.rollback_ms.is_some());
+                assert!(pid_absent(report.pid.unwrap()));
+                assert!(!context
+                    .data_dir()
+                    .join("instances")
+                    .join(&created.chrome_id)
+                    .join("profile")
+                    .exists());
+            }
+
+            // 5. Invalid CDP response classifies as InvalidResponse and fails closed.
+            {
+                let (_root, context) = fixture();
+                let executable = context.data_dir().join("fixture-invalid");
+                std::fs::write(
+                    &executable,
+                    "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Chromium 151.0.0.1'; exit 0; fi\npython3 -c 'import os,time,json\nbuf=b\"\"\nwhile b\"\\x00\" not in buf:\n c=os.read(3,4096)\n if not c: break\n buf+=c\nmsg=json.loads(buf.split(b\"\\x00\",1)[0].decode())\nos.write(4,(json.dumps({\"id\":msg[\"id\"],\"result\":{}})+\"\\x00\").encode())\ntime.sleep(30)\n'\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+                let manager = ChromeManager::open_with_test_overrides(
+                    "agent-a".into(),
+                    context.clone(),
+                    Some(&executable),
+                    Some(true),
+                    Duration::from_secs(2),
+                    false,
+                )
+                .await
+                .unwrap();
+                let created = manager
+                    .create("Invalid", mode, ChromePersistence::Ephemeral, false)
+                    .await
+                    .unwrap();
+                let err = manager.start(&created.chrome_id, None).await.unwrap_err();
+                assert_eq!(err.code, Code::Unavailable);
+                assert_eq!(err.message, "chrome_handshake_invalid_response");
+                let report = manager
+                    .last_startup_report(&created.chrome_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    report.failure_kind,
+                    Some(StartupFailureKind::InvalidResponse)
+                );
+                assert!(pid_absent(report.pid.unwrap()));
+            }
+        }
     }
 
     #[tokio::test]
