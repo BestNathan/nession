@@ -104,6 +104,16 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
     const args = { agent_id: 'agent-1', name: 'build', expected_instance_id: 'instance-1' }
     const response = (name: string, image = false) => {
       if (state.error) return { isError: true, content: [{ type: 'text', text: state.error }] }
+      const scope = { outcome: 'ok', agent_id: agent.agent_id }
+      const handle = { chrome_id: 'fixture', instance_id: 'generation', tab_id: 'shared' }
+      if (name === 'nession_chrome_list') return { content: [], structuredContent: { ...scope, instances: [
+        { ...scope, ...handle, display_name: 'Fixture browser', connection: 'connected' },
+      ] } }
+      if (name === 'nession_chrome_tabs') return { content: [], structuredContent: { ...scope, ...handle,
+        tabs: state.variant === 'revoked' ? [] : [{ handle, access: 'read_only', title: 'Shared fixture', document_epoch: 1 }] } }
+      if (name === 'nession_chrome_screenshot') return { structuredContent: { ...scope, handle,
+        document_epoch: 1, mime_type: 'image/png', width_px: 1, height_px: 1, byte_length: atob(png).length },
+        content: [{ type: 'image', mimeType: 'image/png', data: png }] }
       if (name.endsWith('list_agents')) return { content: [], structuredContent: { agents: state.variant === 'empty' ? [] : [agent] } }
       if (name.endsWith('list_sessions')) return { content: [], structuredContent: state.variant === 'empty' ? { sessions: [], stale_agents: [] }
           : state.variant === 'unreachable' ? { sessions: [], stale_agents: ['agent-1'] } : sessions }
@@ -124,8 +134,8 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
         hostCapabilities: { serverTools: {} }, hostContext: { theme: 'light', displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'] },
       })
       if (request.method === 'ui/notifications/initialized') {
-        const name = state.entry === 'agent-list' ? 'nession_server_list_agents' : state.entry === 'session-list' ? 'nession_agent_list_sessions' : 'nession_agent_session_capture'
-        notify('ui/notifications/tool-input', { arguments: state.entry === 'agent-list' ? {} : state.entry === 'session-list' ? { agent_id: args.agent_id } : args })
+        const name = state.entry === 'chrome-list' ? 'nession_chrome_list' : state.entry === 'agent-list' ? 'nession_server_list_agents' : state.entry === 'session-list' ? 'nession_agent_list_sessions' : 'nession_agent_session_capture'
+        notify('ui/notifications/tool-input', { arguments: state.entry === 'agent-list' ? {} : state.entry === 'session-list' || state.entry === 'chrome-list' ? { agent_id: args.agent_id } : args })
         notify('ui/notifications/tool-result', response(name))
       }
       if (request.method === 'tools/call') {
@@ -232,6 +242,18 @@ test('independent MCP Apps negotiate the standard host lifecycle and retain scop
   await expect(host.locator('pre').first()).toContainText('new instance')
   await command('teardown')
   await expect(host.locator('main')).toHaveCount(0)
+  await load('chrome-list')
+  await host.getByRole('button', { name: 'Open tabs' }).click()
+  await expect(host.getByText('Shared fixture · Read only')).toBeVisible()
+  await host.getByRole('button', { name: 'View tab' }).click()
+  const frame = host.getByRole('img', { name: 'Captured browser viewport' })
+  await expect(frame).toBeVisible()
+  await frame.evaluate((image: HTMLImageElement) => image.decode())
+  await host.getByRole('button', { name: 'Refresh' }).click()
+  await expect(frame).toBeVisible()
+  await variant('revoked')
+  await expect(frame).toHaveCount(0)
+  await expect(host.getByRole('alert')).toContainText('Tab access or document changed')
   expect(errors).toEqual([])
   expect(external).toEqual([])
 })

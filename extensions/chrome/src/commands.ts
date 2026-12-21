@@ -570,7 +570,8 @@ export async function executeTabCommand(
           captureBeyondViewport: Boolean(command.full_page),
         });
         const image_b64 = shot.data ?? "";
-        const byte_length = Math.floor((image_b64.length * 3) / 4);
+        const padding = image_b64.endsWith("==") ? 2 : image_b64.endsWith("=") ? 1 : 0;
+        const byte_length = Math.floor((image_b64.length * 3) / 4) - padding;
         if (!image_b64 || byte_length > MAX_SCREENSHOT_BYTES) {
           return denied("quota_exceeded", "chrome_screenshot_too_large");
         }
