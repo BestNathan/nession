@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5552,
+  "run_id": 50735699318,
+  "run_attempt": 1,
+  "target_sha": "e8067a4facbc8c9996f2fe28039dc1386df0a9ce",
+  "plan_digest": "cff07f9ddb6b66d0e7aab5f0d2c6cb0233acfdfbaa70b26f2642efd5fe522aa6",
+  "artifact_digest": "sha256:20dea2543b9d142c458290ed79e0a64449a10bcd2edcc5da73c149f12798d733",
+  "ingest_run_id": 50736712127,
+  "ingest_attempt": 1,
+  "declaration_digest": "aa46d3841bd7d8c5b9884c7ce8dafd039ac27a5fad149926fb2e1a0d3c57fa94",
+  "before_body_sha256": "03241a0add6d6e49247418c074cb86d50f2a159a8ba04e19ffcf66e1906878ce",
+  "body_sha256": "bb4952bc397871586f2139d12d7dd97b758d698f377b192b400b2c4b62ce9f17",
+  "readback_body": "## Requirements: Chrome Extension Release ZIP\n\nChrome extension currently documents source build + unpacked dist (extensions/chrome/README.md, package.json). hs-mac v1.5.1 required a local rebuild of extension 0.1.0. Audit existing release workflows/assets first; reuse existing pipeline, do not duplicate. Publish platform-independent release ZIP from exact release SHA, with manifest at archive root, locked npm ci/build, stable release public identity (development channel separate), deterministic archive, SHA256 and metadata (Nession tag, extension version/ID, protocol compatibility, commit, size/digest). No private signing key in repository/artifact. Upload to same GitHub Release as CLI/Agent, before release readiness; idempotent retries verify existing digest, never silently replace mismatched assets. No production deployment change. GitHub ZIP is downloadable, not one-click Chrome installation; CRX sideload not a supported default on ordinary macOS/Windows. Web Store distribution is a separate future decision.\n\nRelated #5308; prerequisite for CLI install lifecycle. Ordinary PR follows existing gates; automated Agent Workflow retains Reviewer policy.\n\n**Status:** Approved\n\n## Product alignment\n\nChrome extension distribution as a release asset enables consistent CLI install lifecycle and reproducible extension deployment across environments, aligned with Nession's cross-device continuous workspace vision.\n\n## Prototype\n\nNot needed: release pipeline.\n\n## Knowledge Impact\n\n- Decision: Update\n- Related knowledge: Release pipeline documentation, Chrome extension installation docs\n- Reason: New release asset contract and compatibility policy for Chrome extension ZIP\n- Owner and timing: Release engineering at next Chrome extension release milestone\n- Evidence: Issue #5552 and related #5308\n\n## Success Criteria\n\n- [ ] SC-01 Exact-tag build produces ZIP, checksum, metadata; clean extraction validates manifest and release ID, no dev identity or secrets; reproducible digest.\n- [ ] SC-02 Existing release pipeline publishes all assets atomically from consumer perspective (readiness only after verification); missing/mismatched asset fails closed; rerun idempotent. Existing gates and path-based CI selection, no standalone gate.\n- [ ] SC-03 Download actual release-equivalent staging artifact by URL, verify digest and load unpacked in disposable real Chrome, pair matching Agent; record exact SHA and asset digest. No production release solely for acceptance.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n  SC-02:\n    when: pr\n    method: agent\n  SC-03:\n    when: deployed\n    environment: staging\n    method: agent\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | run 50735692147; ref e8067a4facbc8c9996f2fe28039dc1386df0a9ce; source agent-qwen; quality-gate: Pending: required Quality run/attempt/steps at e8067a4facbc8c9996f2fe28039dc1386df0a9ce; summary: Required exact-HEAD Quality not qualified: exact-HEAD Quality run 50735699354/1 is queued/pending |\n| SC-02 | Pending | run 50735692147; ref e8067a4facbc8c9996f2fe28039dc1386df0a9ce; source agent-qwen; quality-gate: Pending: required Quality run/attempt/steps at e8067a4facbc8c9996f2fe28039dc1386df0a9ce; summary: Required exact-HEAD Quality not qualified: exact-HEAD Quality run 50735699354/1 is queued/pending |\n| SC-03 | Pending | Awaiting authenticated verification at the declared stage. |\n\n## E2E Verification\n\n### New\n- none: Native release download, unpacked installation and pairing run in the disposable Chrome fixture specified by SC-03.\n\n### Regression\n- chrome-workspace\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| chrome-workspace | Regression | Pass | run 50735699318/1, SHA e8067a4facbc8c9996f2fe28039dc1386df0a9ce, contract aa46d3841bd7d8c5b9884c7ce8dafd039ac27a5fad149926fb2e1a0d3c57fa94, plan cff07f9ddb6b66d0e7aab5f0d2c6cb0233acfdfbaa70b26f2642efd5fe522aa6, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50735699318) |\n",
+  "patch_updated_at": "2026-12-21T05:38:30Z",
+  "readback_updated_at": "2026-12-21T05:38:30Z",
+  "rows": [
+    {
+      "id": "chrome-workspace",
+      "result": "Pass",
+      "evidence": "run 50735699318/1, SHA e8067a4facbc8c9996f2fe28039dc1386df0a9ce, contract aa46d3841bd7d8c5b9884c7ce8dafd039ac27a5fad149926fb2e1a0d3c57fa94, plan cff07f9ddb6b66d0e7aab5f0d2c6cb0233acfdfbaa70b26f2642efd5fe522aa6, tests 7/7 (https://github.com/BestNathan/nession/actions/runs/50735699318)"
+    }
+  ]
+}
