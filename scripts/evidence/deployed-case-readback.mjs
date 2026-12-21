@@ -7,6 +7,7 @@ import { deployedApplicationCaseBlocker } from '../deployment-identity-policy.mj
 import { verifyDeployedProof } from '../deployment-binding-lookup.mjs';
 import { collectPrRequiredQualityAsync, validPrRequiredQualityReceipt } from '../acceptance-pr-web-quality-receipt.mjs';
 import { completedStep, only, successfulJob } from './quality-attempt.mjs';
+import { verifyIssueSessionRun } from './issue-session-case.mjs';
 
 async function readAttempt(read, repository, spec) {
   const path = 'actions/runs/' + spec.id + '/attempts/' + spec.attempt;
@@ -272,4 +273,77 @@ export async function readDeployedCaseDemandReuse({binding: {observation}, repos
   assert.equal(decision.issue, issue);
   assert.equal(decision.criterion, criterion);
   return {target_sha: sha, decision, probe_run: probe.id, deployment_blob: stored.sha};
+}
+
+export async function readIssueSessionCaseReadback({ binding: { observation }, repository, sha, get }) {
+  assert.equal(repository, 'BestNathan/nession');
+  assert.match(observation.record_path ?? '', /^runs\/\d{4}-\d{2}-\d{2}\/\d+-\d+\/\d+\/SC-\d+\.json$/);
+  const prefix = '/repos/' + repository + '/';
+  const [blob, ingestRun, ingestJobs, liveIssue] = await Promise.all([
+    get(prefix + 'contents/' + observation.record_path + '?ref=acceptance-results'),
+    get(prefix + 'actions/runs/' + observation.ingest_run + '/attempts/' + observation.ingest_attempt),
+    get(prefix + 'actions/runs/' + observation.ingest_run + '/attempts/' + observation.ingest_attempt + '/jobs?per_page=100'),
+    get(prefix + 'issues/' + observation.issue),
+  ]);
+  assert.equal(blob?.type, 'file');
+  assert.equal(blob.path, observation.record_path);
+  assert.equal(blob.sha, observation.blob_sha);
+  assert.equal(blob.encoding, 'base64');
+  assert.ok(Number.isSafeInteger(blob.size) && blob.size > 0 && blob.size < 65536);
+  const bytes = Buffer.from(blob.content, 'base64');
+  assert.equal(bytes.length, blob.size);
+  assert.equal(createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex'), blob.sha);
+  const item = JSON.parse(bytes.toString('utf8'));
+  assert.equal(item.issue, observation.issue);
+  assert.equal(item.criterion, observation.criterion);
+  assert.equal(item.run_id, observation.case_run);
+  assert.equal(item.run_attempt, observation.case_attempt);
+  assert.equal(item.target_sha, observation.deployed_sha);
+  assert.equal(item.result, 'Pass');
+  const verified = await verifyIssueSessionRun(
+    item,
+    { repository, event: 'workflow_dispatch', head_branch: 'main', head_sha: observation.case_head },
+    get,
+    { requirePending: false },
+  );
+  assert.equal(ingestRun.id, observation.ingest_run);
+  assert.equal(ingestRun.run_attempt, observation.ingest_attempt);
+  assert.equal(ingestRun.head_branch, 'main');
+  assert.equal(ingestRun.event, 'workflow_run');
+  assert.equal(ingestRun.status, 'completed');
+  assert.equal(ingestRun.conclusion, 'success');
+  assert.equal(ingestRun.repository?.full_name, repository);
+  assert.ok(Array.isArray(ingestJobs.jobs) && ingestJobs.jobs.length === ingestJobs.total_count && ingestJobs.total_count < 100);
+  const ingestJob = only(ingestJobs.jobs.filter(job => job.id === observation.ingest_job && job.name === 'ingest'), 'Case Ingest job');
+  successfulJob(ingestJob, ingestRun);
+  completedStep(ingestJob, 'Validate and prepare immutable records');
+  completedStep(ingestJob, 'Project only currently eligible results');
+  assert.equal(liveIssue?.number, observation.issue);
+  assert.equal(liveIssue.state, 'closed');
+  assert.ok(String(liveIssue.body ?? '').includes(`| ${observation.criterion} | Pass |`));
+  assert.ok(String(liveIssue.body ?? '').includes(`run ${observation.case_run}; ref ${observation.deployed_sha}`));
+  return {
+    kind: 'verified_issue_session_case_readback_v1',
+    target_sha: sha,
+    issue: item.issue,
+    criterion: item.criterion,
+    environment_id: item.deployment.environment_id,
+    deployed_sha: item.target_sha,
+    case_run_id: item.run_id,
+    case_run_attempt: item.run_attempt,
+    case_head_sha: observation.case_head,
+    ingest_run_id: observation.ingest_run,
+    ingest_run_attempt: observation.ingest_attempt,
+    ingest_job_id: observation.ingest_job,
+    record_path: observation.record_path,
+    record_blob_sha: observation.blob_sha,
+    allocation_id: item.issue_session_evidence.allocation_id,
+    project_readback: item.issue_session_evidence.project_readback,
+    native_user_messages: item.issue_session_evidence.native_user_messages,
+    native_reply_readback: item.issue_session_evidence.native_reply_readback,
+    cleanup_readback: item.issue_session_evidence.cleanup_readback,
+    issue_state: liveIssue.state,
+    observation_digest: verified.observation_digest,
+    assertion_artifact: verified.assertion_artifact,
+  };
 }
