@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Operator-side, loopback-only one-run capability for a disposable Issue Session.
+
+Run on the trusted staging management host. The GitHub runner receives only a
+short-lived ticket, never kubectl credentials or the isolated Server token.
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import http.server
+import json
+import pathlib
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+
+REPO = "BestNathan/nession"
+ENVIRONMENT = "staging-01"
+NAMESPACE = "nession"
+SECRET_ENVIRONMENT = "nession-issue-session-case"
+SECRET_NAME = "ISSUE_SESSION_CASE_TICKET"
+if not __debug__:
+    raise RuntimeError("Issue Session broker requires validation enabled")
+
+ARCHIVE_SHA256 = "5723c51c71532ed4b14f842a1378b1662ec893164613f639aa61a6bdb13248e9"
+
+
+def command(args, data=None, timeout=35):
+    result = subprocess.run(args, input=data, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError("management command failed")
+    return result.stdout
+
+
+def gh(path):
+    return json.loads(command(["gh", "api", "repos/" + REPO + "/" + path]))
+
+
+def kube(*args):
+    return json.loads(command(["kubectl", "get", "-n", NAMESPACE, *args, "-o", "json"]))
+
+
+def poll(probe, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            value = probe()
+            if value:
+                return value
+        except (OSError, RuntimeError):
+            pass
+        time.sleep(.3)
+    raise TimeoutError("setup timeout")
+
+
+def port_ready(port):
+    with socket.create_connection(("127.0.0.1", port), timeout=.3):
+        return True
+
+
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise RuntimeError("upstream redirect rejected")
+
+
+class MCP:
+    def __init__(self, port, token):
+        self.url = f"http://127.0.0.1:{port}/mcp"
+        self.token = token
+        self.session = None
+        self.request_id = 0
+        self.rpc("initialize", {"protocolVersion":"2025-03-26", "capabilities":{},
+                                "clientInfo":{"name":"trusted-issue-session", "version":"1"}})
+        assert self.session
+        self.rpc("notifications/initialized", notification=True)
+
+    def rpc(self, method, params=None, notification=False):
+        self.request_id += 1
+        message = {"jsonrpc":"2.0", "method":method}
+        if not notification:
+            message["id"] = self.request_id
+        if params is not None:
+            message["params"] = params
+        headers = {"Authorization":"Bearer " + self.token, "Content-Type":"application/json",
+                   "Accept":"application/json, text/event-stream"}
+        if self.session:
+            headers.update({"Mcp-Session-Id":self.session, "MCP-Protocol-Version":"2025-03-26"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({}), RejectRedirect()).open(urllib.request.Request(self.url, json.dumps(message).encode(), headers), timeout=30) as response:
+            self.session = response.headers.get("Mcp-Session-Id", self.session)
+            raw = response.read(4 * 1024 * 1024).decode()
+        if notification:
+            return None
+        if raw.lstrip().startswith("{"):
+            value = json.loads(raw)
+        else:
+            value = next(data for line in raw.splitlines() if line.startswith("data:")
+                         for data in [json.loads(line[5:])] if data.get("id") == self.request_id)
+        if "error" in value:
+            raise RuntimeError("RPC failed")
+        return value["result"]
+
+    def call(self, name, args):
+        result = self.rpc("tools/call", {"name":name, "arguments":args})
+        if result.get("isError"):
+            raise RuntimeError("MCP tool failed")
+        return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+
+
+PROJECT_SCRIPT = r"""
+const fs = require('node:fs');
+const {port, token, agent, workspace, name, project} = JSON.parse(fs.readFileSync(0,'utf8'));
+const ws = new WebSocket('ws://127.0.0.1:' + port + '/ws');
+function request(wire,payload) {
+  return new Promise((resolve,reject) => {
+    const id=crypto.randomUUID();
+    const timeout=setTimeout(() => reject(new Error('timeout')),15000);
+    const listener=e => {
+      let row; try {row=JSON.parse(e.data);} catch {return;}
+      if(row.id!==id || row.msg_type!==wire) return;
+      clearTimeout(timeout);ws.removeEventListener('message',listener);resolve(row.payload);
+    };
+    ws.addEventListener('message',listener);
+    ws.send(JSON.stringify({msg_type:wire,id,timestamp:Date.now(),payload}));
+  });
+}
+ws.addEventListener('open',async () => {
+  try {
+    const auth=await request('server.auth',{auth_token:token,client_id:null});
+    if(auth.status!=='success') throw Error('auth');
+    const result= project ? await request('server.project.delete',{project_id:project}) :
+      await request('server.project.create',{name,locations:[{agent_id:agent,path:workspace}]});
+    if(!result.success) throw Error('project');
+    process.stdout.write(JSON.stringify(project ? {deleted:true} : {project_id:result.project.project_id}));
+    ws.close();
+  } catch {ws.close();process.exitCode=1;}
+},{once:true});
+setTimeout(()=>process.exit(1),45000).unref();
+"""
+
+
+class Lease:
+    def __init__(self, receipt, issue, criterion, target):
+        self.receipt = receipt
+        self.issue = issue
+        self.criterion = criterion
+        self.target = target
+        self.allocation = receipt["issue_deployment"]["allocation_id"]
+        self.revision = receipt["gitops_revision"]
+        self.workloads = receipt["issue_deployment"]["workloads"]
+        assert receipt["environment_id"] == ENVIRONMENT and receipt["namespace"] == NAMESPACE
+        assert receipt["source_sha"] == target and receipt["issue_deployment"]["issue_number"] == issue
+        self.nonce = secrets.token_hex(8)
+        self.name = "issue-session-" + self.nonce
+        self.root = "/tmp/" + self.name
+        self.workspace = self.root + "/work"
+        self.home = self.root + "/home"
+        self.prompt = "Reply with exactly BLUE-" + self.nonce
+        self.reply = "ACK-" + self.nonce
+        self.ticket = secrets.token_hex(32)
+        self.started = False
+        self.finished = False
+        self.instance = None
+        self.project = None
+        self.reference = None
+        self.operation = 0
+        self.forward = None
+        self.fixture = None
+        self.client = None
+        self.profile = False
+        self.pods = None
+        self.deadline = time.monotonic() + 900
+
+    def verify_slot(self, pool):
+        slot = next(x for x in pool["slots"] if x["environment_id"] == ENVIRONMENT)
+        assert slot["state"] == "allocated" and slot["owner_issue"] == self.issue
+        assert slot["allocation_id"] == self.allocation and slot["desired"]["source_sha"] == self.target
+        assert slot["desired_request_id"] == self.receipt["issue_deployment"]["request_id"]
+
+    def live(self):
+        assert gh("git/ref/heads/gitops")["object"]["sha"] == self.revision
+        content = gh("contents/environments/issue-pool.json?ref=" + self.revision)
+        pool = json.loads(base64.b64decode(content["content"]))
+        self.verify_slot(pool)
+        pods = {}
+        for workload in self.receipt["workloads"]:
+            role = workload["role"]
+            name = "nession-" + role + "-staging-01-isolated"
+            assert workload["name"] == name
+            dep = kube("deployment", name)
+            assert dep["metadata"]["uid"] == workload["uid"]
+            assert dep["metadata"]["generation"] == workload["generation"] == dep["status"]["observedGeneration"]
+            assert dep["spec"]["replicas"] == dep["status"]["readyReplicas"] == 1
+            selector = dep["spec"]["selector"]["matchLabels"]
+            matches = kube("pods", "-l", ",".join(f"{k}={v}" for k,v in selector.items()))["items"]
+            running = [p for p in matches if not p["metadata"].get("deletionTimestamp") and p["status"].get("phase") == "Running"]
+            assert len(running) == 1
+            pod = running[0]
+            statuses = pod["status"]["containerStatuses"]
+            assert all(c["ready"] for c in statuses)
+            assert any(c["imageID"].removeprefix("docker-pullable://") == workload["image_id"] for c in statuses)
+            pods[role] = (pod["metadata"]["name"], pod["metadata"]["uid"])
+        assert set(pods) == {"agent","server","ui"}
+        if self.pods is not None:
+            assert self.pods == pods
+        return pods
+
+    def execute(self, args, data=None, timeout=60):
+        return command(["kubectl","exec","-i","-n",NAMESPACE,self.pods["agent"][0],"--",*args],data,timeout)
+
+    def preparation(self, archive):
+        self.pods = self.live()
+        assert hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() == ARCHIVE_SHA256
+        self.execute(["sh","-c",f"umask 077; mkdir -p {self.workspace} {self.home}"])
+        with archive.open("rb") as source:
+            upload = subprocess.run(["kubectl","exec","-i","-n",NAMESPACE,self.pods["agent"][0],"--","sh","-c",
+                f"umask 077; cat > {self.root}/codex.tar.gz"],stdin=source,capture_output=True,timeout=450)
+            assert upload.returncode == 0
+        assert self.execute(["sha256sum",self.root+"/codex.tar.gz"]).decode().split()[0] == ARCHIVE_SHA256
+        self.execute(["python3","-c","import tarfile,sys,pathlib,shutil,os\nroot=pathlib.Path(sys.argv[2]); archive=tarfile.open(sys.argv[1])\nfor member in archive:\n path=pathlib.PurePosixPath(member.name)\n assert not path.is_absolute() and '..' not in path.parts and (member.isfile() or member.isdir())\n dest=root.joinpath(*path.parts)\n if member.isdir():\n  dest.mkdir(mode=0o700,parents=True,exist_ok=True)\n else:\n  dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)\n  with archive.extractfile(member) as source, dest.open('xb') as target: shutil.copyfileobj(source,target)\n  dest.chmod(0o700 if member.mode & 0o111 else 0o600)\n",self.root+"/codex.tar.gz",self.root],timeout=120)
+        assert self.execute([self.root+"/bin/codex","--version"]).decode().strip() == "codex-cli 0.177.4"
+        # Evict only the verified fixture files from this agent cgroup cache.
+        self.execute(["python3","-c","import sys\nimport pathlib,os\nroot=pathlib.Path(sys.argv[1]);(root/'codex.tar.gz').unlink()\nfor path in root.rglob('*'):\n if path.is_file():\n  with path.open('rb') as file:\n   os.fsync(file.fileno());os.posix_fadvise(file.fileno(),0,0,os.POSIX_FADV_DONTNEED)\n",self.root],timeout=120)
+        fixture = pathlib.Path(__file__).with_name("issue-session-model.py").read_bytes()
+        self.execute(["sh","-c",f"cat > {self.root}/model.py"],fixture)
+        self.fixture = subprocess.Popen(["kubectl","exec","-n",NAMESPACE,self.pods["agent"][0],"--","python3",self.root+"/model.py",self.prompt,self.reply,self.root],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        port = int(poll(lambda: self.execute(["cat",self.root+"/model-ready"]).decode().strip()))
+        config = f'''model = "gpt-5"
+check_for_update_on_startup = false
+model_provider = "fixture"
+[model_providers.fixture]
+name = "Nession staging test"
+base_url = "http://127.0.0.1:{port}/v1"
+wire_api = "responses"
+[projects."{self.workspace}"]
+trust_level = "trusted"
+'''
+        self.execute(["sh","-c",f"cat > {self.home}/config.toml"],config.encode())
+        dep = kube("deployment","nession-server-staging-01-isolated")
+        ref = next(e["valueFrom"]["secretKeyRef"] for c in dep["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]) if e["name"] == "SERVER_AUTH_TOKEN")
+        assert ref["name"] == "n-auth-" + self.allocation.replace("-", "") + "-staging-01-isolated" and ref["key"] == "auth-token"
+        secret = kube("secret",ref["name"])
+        self.token = base64.b64decode(secret["data"][ref["key"]]).decode().strip()
+        assert self.token
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            self.port = listener.getsockname()[1]
+        self.forward = subprocess.Popen(["kubectl","port-forward","-n",NAMESPACE,"pod/"+self.pods["server"][0],f"{self.port}:18080","--address","127.0.0.1"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        poll(lambda:port_ready(self.port))
+        self.client = MCP(self.port,self.token)
+        agents = self.client.call("nession_server_list_agents",{})["agents"]
+        assert len(agents) == 1 and agents[0]["agent_id"] == "k8s-agent-staging-01-isolated"
+        self.agent = agents[0]["agent_id"]
+        result = self.client.call("nession_server_env_write",{"name":self.name+".env","source":"server","content":f"HOME={self.home}\nCODEX_HOME={self.home}\n"})
+        assert result["success"]
+        self.profile = True
+        self.project = self.project_request()["project_id"]
+
+    def project_request(self, project=None):
+        return json.loads(command(["node","-e",PROJECT_SCRIPT],json.dumps({"port":self.port,"token":self.token,"agent":self.agent,"workspace":self.workspace,"name":self.name,"project":project}).encode(),timeout=50))
+
+    def fence(self, body):
+        expected = {"issue":self.issue,"criterion":self.criterion,"target_sha":self.target,"allocation_id":self.allocation,
+                    "gitops_revision":self.revision,"workloads":self.workloads}
+        assert all(body.get(key) == value for key,value in expected.items())
+        assert type(body.get("run_id")) is int and type(body.get("run_attempt")) is int
+        self.live()
+
+    def begin(self, body):
+        assert not self.started and not self.finished
+        self.fence(body)
+        run = gh(f"actions/runs/{body['run_id']}/attempts/{body['run_attempt']}")
+        assert run["head_branch"] == "main" and run["event"] == "workflow_dispatch"
+        assert run["path"] == ".github/workflows/acceptance-cases.yml" and run["actor"]["id"] == run["triggering_actor"]["id"] == 26139217
+        assert run["status"] == "in_progress"
+        self.started = True
+        self.run = (body["run_id"], body["run_attempt"])
+        return {"nonce":self.nonce,"project_id":self.project,"agent_id":self.agent,"workloads":self.workloads}
+
+    def call(self, body):
+        assert self.started and not self.finished
+        tool, args = body["name"], body["args"]
+        assert args.get("agent_id") == self.agent
+        bound = {"agent_id":self.agent,"name":self.name,"expected_instance_id":self.instance}
+        if tool in ("nession_server_project_session_create", "nession_agent_session_input", "nession_agent_kill_session"):
+            self.live()
+        if tool == "nession_server_project_session_create":
+            assert self.instance is None and args == {"project_id":self.project,"agent_id":self.agent,"name":self.name,
+              "target":{"kind":"existing","working_dir":self.workspace},"environment":{"mode":"replace","env_files":[{"name":self.name+".env","source":"server"}]}}
+            result = self.client.call(tool,args)
+            self.instance = result["instance_id"]
+            return result
+        assert self.instance is not None
+        if tool == "nession_server_project_session_list":
+            assert args == {"project_id":self.project,"agent_id":self.agent,"force":True}
+        elif tool == "nession_agent_list_sessions":
+            assert args == {"agent_id":self.agent}
+        elif tool == "nession_agent_session_capture":
+            assert args == {**bound,"mode":"text","history_lines":0}
+        elif tool == "nession_agent_session_input":
+            launch = f"HOME={self.home} CODEX_HOME={self.home} ../bin/codex --no-alt-screen"
+            batches = [[{"type":"text","text":launch}],[{"type":"key","key":"enter"}],
+                       [{"type":"text","text":self.prompt}],[{"type":"key","key":"enter"}]]
+            assert self.operation < len(batches) and args == {**bound,"actions":batches[self.operation]}
+            self.operation += 1
+        elif tool == "nession_coding_agent_list_conversations":
+            assert args == {"agent_id":self.agent,"provider_id":"codex","session":self.name,"cwd":self.workspace}
+            result = self.client.call(tool,args)
+            if len(result["result"]["items"]) == 1:
+                self.reference = result["result"]["items"][0]["conversation_ref"]
+            return result
+        elif tool == "nession_coding_agent_get_conversation":
+            assert self.reference and args == {"agent_id":self.agent,"conversation_ref":self.reference}
+        elif tool == "nession_agent_kill_session":
+            assert args == bound
+        else:
+            raise ValueError("tool not in Session Case scope")
+        result = self.client.call(tool,args)
+        if tool == "nession_agent_session_capture":
+            result["fixture_requests"] = int(self.execute(["cat",self.root+"/model-counter"]).decode())
+        if tool in ("nession_agent_list_sessions","nession_server_project_session_list"):
+            result["sessions"] = [s for s in result["sessions"] if s.get("instance_id") == self.instance and s["name"] == self.name]
+        return result
+
+    def finish(self, body):
+        assert self.started and not self.finished and self.run == (body["run_id"],body["run_attempt"])
+        self.fence(body)
+        assert self.operation == 4 and self.instance
+        sessions = self.client.call("nession_agent_list_sessions",{"agent_id":self.agent})["sessions"]
+        assert not any(s.get("instance_id") == self.instance or s["name"] == self.name for s in sessions)
+        self.cleanup()
+        self.live()
+        self.finished = True
+        return {"workloads":self.workloads,"cleanup_readback":True}
+
+    def cleanup(self):
+        if self.client:
+            self.live()
+        if self.client and self.project and self.instance is None:
+            scoped = self.client.call("nession_server_project_session_list",{"project_id":self.project,"agent_id":self.agent,"force":True})
+            owned = [s for s in scoped["sessions"] if s["name"] == self.name]
+            assert len(owned) <= 1
+            if owned:
+                self.instance = owned[0]["instance_id"]
+        if self.client and self.instance:
+            sessions = self.client.call("nession_agent_list_sessions",{"agent_id":self.agent})["sessions"]
+            if any(s.get("instance_id") == self.instance and s["name"] == self.name for s in sessions):
+                self.client.call("nession_agent_kill_session",{"agent_id":self.agent,"name":self.name,"expected_instance_id":self.instance})
+        if self.client and self.profile:
+            poll(lambda:self.client.call("nession_server_env_delete",{"name":self.name+".env","source":"server","force":True}))
+            self.profile = False
+        if self.project:
+            self.project_request(self.project)
+            self.project = None
+
+    def stop(self):
+        try:
+            self.cleanup()
+        finally:
+            if self.fixture:
+                self.fixture.terminate()
+            if self.forward:
+                self.forward.terminate()
+            if self.pods:
+                self.execute(["sh","-c",f'''if test -f {self.root}/model-pid; then p=$(cat {self.root}/model-pid); if tr '\\000' ' ' < /proc/$p/cmdline | grep -Fq {self.root}/model.py; then kill -TERM "$p"; fi; fi; rm -rf -- {self.root}'''])
+
+
+def serve(lease):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def do_POST(self):
+            try:
+                assert time.monotonic() < lease.deadline
+                assert hmac.compare_digest(self.headers.get("Authorization", ""), "Bearer " + lease.ticket)
+                size = int(self.headers["Content-Length"])
+                assert 0 < size < 16384
+                body = json.loads(self.rfile.read(size))
+                routes = {"/begin":lease.begin,"/call":lease.call,"/finish":lease.finish}
+                data = json.dumps(routes[self.path](body)).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as error:
+                print("Broker request refused (" + type(error).__name__ + ")", file=sys.stderr, flush=True)
+                self.send_error(403)
+    with http.server.HTTPServer(("127.0.0.1",0), Handler) as server:
+        server.timeout = 1
+        print("Broker ready, port",server.server_port,flush=True)
+        while not lease.finished and time.monotonic() < lease.deadline:
+            server.handle_request()
+        assert lease.finished
+
+
+def self_test():
+    from copy import deepcopy
+    receipt = {"environment_id":ENVIRONMENT,"namespace":NAMESPACE,"source_sha":"a"*40,
+               "gitops_revision":"b"*40,"issue_deployment":{"issue_number":123,"allocation_id":"c","request_id":"d","workloads":[]}}
+    lease = Lease(receipt,123,"SC-04","a"*40)
+    slot = {"environment_id":ENVIRONMENT,"state":"allocated","owner_issue":123,"allocation_id":"c",
+            "desired":{"source_sha":"a"*40},"desired_request_id":"d"}
+    lease.verify_slot({"slots":[slot]})
+    def refused(action):
+        try:
+            action()
+        except (AssertionError, ValueError):
+            return
+        raise AssertionError("unexpected authorized mutation")
+    for key,value in [("state","releasing"),("owner_issue",456),("allocation_id","foreign"),
+                      ("desired",{"source_sha":"f"*40}),("desired_request_id","new")]:
+        changed = deepcopy(slot)
+        changed[key] = value
+        refused(lambda:lease.verify_slot({"slots":[changed]}))
+    foreign = deepcopy(receipt)
+    foreign["environment_id"] = "production"
+    refused(lambda:Lease(foreign,123,"SC-04","a"*40))
+    lease.started = True
+    lease.project = "owned"
+    lease.agent = "agent"
+    lease.instance = "instance"
+    lease.live = lambda:None
+    class Client:
+        def call(self,tool,args):
+            return {"delivery":"applied"}
+    lease.client = Client()
+    bound = {"agent_id":lease.agent,"name":lease.name,"expected_instance_id":lease.instance}
+    refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":"arbitrary"}]}}))
+    refused(lambda:lease.call({"name":"nession_agent_kill_session","args":{**bound,"name":"foreign"}}))
+    refused(lambda:lease.call({"name":"nession_server_env_write","args":{"agent_id":lease.agent}}))
+    launch = f"HOME={lease.home} CODEX_HOME={lease.home} ../bin/codex --no-alt-screen"
+    assert lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":launch}]}})["delivery"] == "applied"
+    assert lease.operation == 1
+    refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":lease.prompt}]}}))
+    print("Issue Session broker: owner, allocation, source, environment and bounded tools verified")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--issue",type=int,required=True)
+    parser.add_argument("--criterion",required=True)
+    parser.add_argument("--target",required=True)
+    parser.add_argument("--receipt",required=True,help="Immutable Store deployment record path")
+    parser.add_argument("--archive",type=pathlib.Path,required=True)
+    args = parser.parse_args()
+    assert args.issue > 0 and re.fullmatch(r"SC-[0-9]{2,}",args.criterion)
+    assert re.fullmatch(r"[a-f0-9]{40}",args.target)
+    assert re.fullmatch(r"runs/\d{4}-\d{2}-\d{2}/\d+-\d+/deployment/staging-01.json",args.receipt)
+    blob = gh("contents/"+args.receipt+"?ref=acceptance-results")
+    receipt = json.loads(base64.b64decode(blob["content"]))
+    assert blob["path"] == args.receipt and receipt["provenance"]["record_path"] == args.receipt
+    lease = Lease(receipt,args.issue,args.criterion,args.target)
+    installed = False
+    try:
+        lease.preparation(args.archive)
+        policy = gh("environments/" + SECRET_ENVIRONMENT)
+        assert policy["deployment_branch_policy"] == {"protected_branches":False,"custom_branch_policies":True}
+        branches = gh("environments/" + SECRET_ENVIRONMENT + "/deployment-branch-policies")
+        assert branches["total_count"] == 1 and branches["branch_policies"][0]["name"] == "main" and branches["branch_policies"][0]["type"] == "branch"
+        names = json.loads(command(["gh","secret","list","--repo",REPO,"--env",SECRET_ENVIRONMENT,"--json","name"]))
+        assert not any(x["name"] == SECRET_NAME for x in names), "concurrent lease exists"
+        command(["gh","secret","set",SECRET_NAME,"--repo",REPO,"--env",SECRET_ENVIRONMENT],lease.ticket.encode())
+        installed = True
+        lease.deadline = time.monotonic() + 900
+        serve(lease)
+    finally:
+        try:
+            if installed:
+                command(["gh","secret","delete",SECRET_NAME,"--repo",REPO,"--env",SECRET_ENVIRONMENT])
+        finally:
+            lease.stop()
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1:] == ["self-test"]:
+            self_test()
+        else:
+            main()
+    except Exception as error:
+        print("Issue Session lease failed (" + type(error).__name__ + ")",file=sys.stderr)
+        sys.exit(1)
