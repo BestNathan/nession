@@ -20,6 +20,13 @@ pub struct Identity {
     public_key: String,
 }
 
+impl Identity {
+    /// Public manifest key that gives this channel its stable Chrome extension ID.
+    pub fn public_key(&self) -> &str {
+        &self.public_key
+    }
+}
+
 #[derive(Deserialize)]
 struct Channels {
     release: Identity,
@@ -202,13 +209,7 @@ fn lock(root: &Path, identity: &Identity) -> io::Result<File> {
     Ok(file)
 }
 
-pub fn install(
-    root: &Path,
-    socket: &Path,
-    binary: &Path,
-    extension: &Path,
-    identity: &Identity,
-) -> io::Result<Installed> {
+pub fn bundle_version(extension: &Path, identity: &Identity) -> io::Result<String> {
     let bundle: Bundle = serde_json::from_slice(&read_owned(&extension.join("manifest.json"))?)
         .map_err(|_| invalid())?;
     if bundle.manifest_version != 3
@@ -222,6 +223,17 @@ pub fn install(
     {
         return Err(invalid());
     }
+    Ok(bundle.version)
+}
+
+pub fn install(
+    root: &Path,
+    socket: &Path,
+    binary: &Path,
+    extension: &Path,
+    identity: &Identity,
+) -> io::Result<Installed> {
+    let version = bundle_version(extension, identity)?;
     if !socket.is_absolute() {
         return Err(invalid());
     }
@@ -250,7 +262,6 @@ pub fn install(
         }
         Err(error) => return Err(error),
     }
-    let version = bundle.version;
     let manifest = Manifest {
         name: identity.host.clone(),
         description: format!("{OWNER} {version}"),

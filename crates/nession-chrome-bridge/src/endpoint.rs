@@ -260,7 +260,7 @@ impl Service {
                     let Ok(Ok(Some(request))) = incoming else {
                         break;
                     };
-                    let admin = matches!(request, Request::Approve {});
+                    let admin = matches!(request, Request::Approve {} | Request::InstallationStatus {});
                     if !admin && !request.valid() {
                         break;
                     }
@@ -353,6 +353,10 @@ impl Service {
 
     async fn handle(&self, request: Request, active: &mut Option<Active>) -> Reply {
         match request {
+            Request::InstallationStatus {} if active.is_none() => Reply::InstallationStatus {
+                version: env!("CARGO_PKG_VERSION").into(),
+                connected_profiles: self.auth.lock().await.active.len(),
+            },
             Request::Status {} => Reply::Status {
                 agent_id: self.manager.agent_id().into(),
                 agent_name: self.name.clone(),
@@ -520,6 +524,11 @@ mod tests {
         let endpoint = Endpoint::start(&socket, Arc::clone(&manager), Some("Fixture Agent"))
             .await
             .unwrap();
+        assert_eq!(
+            local::installation_status(&socket).await.unwrap(),
+            (env!("CARGO_PKG_VERSION").to_string(), 0)
+        );
+        assert!(!Request::InstallationStatus {}.valid());
         let mut first = local::connect(&socket).await.unwrap();
         let mut second = local::connect(&socket).await.unwrap();
         let profile = Uuid::new_v4();

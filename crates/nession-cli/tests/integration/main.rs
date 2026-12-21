@@ -2,6 +2,7 @@
 
 mod attach_route;
 mod attach_session;
+mod chrome_release;
 mod cli_contract;
 mod client_commands;
 mod install_bridge;

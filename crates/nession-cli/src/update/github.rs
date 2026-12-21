@@ -227,11 +227,28 @@ impl GitHubReleaseClient {
         }
     }
 
+    pub(crate) async fn release_response(
+        &self,
+        version: &str,
+    ) -> Result<reqwest::Response, UpdateError> {
+        self.send_metadata(&format!("{}/tags/v{version}", self.releases_url()))
+            .await
+    }
+
+    pub(crate) async fn release_tag_ref(
+        &self,
+        version: &str,
+    ) -> Result<reqwest::Response, UpdateError> {
+        self.send_metadata(&format!(
+            "{}/repos/BestNathan/nession/git/ref/tags/v{version}",
+            self.base_url
+        ))
+        .await
+    }
+
     /// Fetch a specific release by tag name (with "v" prefix).
     pub async fn fetch_version(&self, version: &str) -> Result<ReleaseInfo, UpdateError> {
-        let tag = format!("v{version}");
-        let url = format!("{}/tags/{tag}", self.releases_url());
-        let resp = self.send_metadata(&url).await?;
+        let resp = self.release_response(version).await?;
 
         match resp.status().as_u16() {
             200 => {
