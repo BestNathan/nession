@@ -1112,6 +1112,43 @@ async fn invalid_and_unknown_tool_calls_are_tool_errors_not_transport_errors() {
 }
 
 #[tokio::test]
+async fn app_tools_reject_account_selectors_and_other_unknown_business_arguments() {
+    let harness = start(Arc::default()).await;
+    for (name, arguments) in [
+        ("nession_server_list_agents", json!({})),
+        (
+            "nession_agent_list_sessions",
+            json!({ "agent_id": "agent-1" }),
+        ),
+        (
+            "nession_agent_session_capture",
+            json!({ "agent_id": "agent-1", "name": "work", "expected_instance_id": "instance-1" }),
+        ),
+    ] {
+        for field in ["link_id", "unexpected_parameter"] {
+            let mut invalid = arguments.clone();
+            invalid[field] = json!("not-a-business-argument");
+            let response = modern(
+                harness.addr,
+                "tools/call",
+                tool_call_params(name, invalid),
+                Some(name),
+            )
+            .await;
+            assert_eq!(response.status, 200, "{}", response.body);
+            let result = &response.json()["result"];
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            let error = text_of(result);
+            assert_eq!(error["error"]["kind"], "invalid_argument");
+            let message = error["error"]["message"].as_str().expect("error message");
+            assert!(message.contains(field), "{name}: {message}");
+            assert!(result.get("structuredContent").is_none());
+        }
+    }
+    assert!(harness.recorder.calls().is_empty());
+}
+
+#[tokio::test]
 async fn every_successful_tool_call_returns_declared_structured_content() {
     let harness = start(Arc::default()).await;
     let list = modern(

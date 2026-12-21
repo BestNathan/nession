@@ -274,6 +274,16 @@ class ProductPackages(unittest.TestCase):
             version = json.loads((directory / "plugin-release.json").read_text())["version"]
             receipt, _ = verify(directory, source, version)
             names, plugins = release.expected_names(version, receipt)
+            import chrome_bundle
+            dist = Path(temp) / "dist"
+            dist.mkdir()
+            manifest = json.loads((chrome_bundle.EXTENSION / "manifest.json").read_text())
+            identity = json.loads((ROOT / "crates/nession-chrome-bridge/assets/identities.json").read_text())
+            manifest.update(key=identity["release"]["public_key"],
+                            version=json.loads((chrome_bundle.EXTENSION / "package.json").read_text())["version"])
+            for name in chrome_bundle.FILES:
+                (dist / name).write_text(json.dumps(manifest) if name == "manifest.json" else name)
+            chrome_bundle.pack(directory, dist, source, version)
             native = {}
             for name in sorted(names - plugins):
                 data = name.encode()

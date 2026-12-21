@@ -318,7 +318,7 @@ export function verifyIssueEnvironmentCredentialProof(input) {
   const terminated = status?.state?.terminated;
   requireProof(Array.isArray(statuses) && statuses.length === 1 && status.name === CONTAINER &&
     status.restartCount === 0 &&
-    issueEnvironmentImageIdentityMatches(ISSUE_ENVIRONMENT_TOOL_IMAGE, status.imageID) &&
+    issueEnvironmentImageIdentityMatches(ISSUE_ENVIRONMENT_TOOL_IMAGE, status.imageID, pod.spec.nodeSelector) &&
     terminated?.exitCode === 0 && terminated.reason === 'Completed' && typeof terminated.message === 'string' &&
     Buffer.byteLength(terminated.message) <= 1024,
   'missing successful image-pinned credential termination receipt');
