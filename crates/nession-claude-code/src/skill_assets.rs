@@ -176,6 +176,12 @@ mod tests {
         assert_eq!(package.entry_uri(), "skill://nession-claude/SKILL.md");
         assert_eq!(package.file_count(), CLAUDE_SKILL_FILES.len());
         assert_eq!(package.owner_version(), env!("CARGO_PKG_VERSION"));
+        let entry = package
+            .entry("skill://nession-claude/SKILL.md")
+            .expect("entry");
+        let guidance = std::str::from_utf8(&entry.bytes).expect("UTF-8");
+        assert!(guidance.contains("Capture → Input → Capture"));
+        assert!(guidance.contains("skill://nession/references/session.md"));
     }
 
     #[test]

@@ -39,6 +39,14 @@ No OAuth, login, token-export, or generic terminal-scraping Tools exist. Structu
 - **Default manual TUI (`NESSION_AGY_CONTROL_MODE` unset or `tui`)**: launches ordinary `agy` (or `agy --conversation <exact-id>` on verified resume) in a dedicated Session tmux window. Because interactive `agy` TUI exposes no documented shared local RPC endpoint, manual TUI runtimes remain observation-only for unsupported structured mutations (never PTY `send-keys` fallback).
 - **Explicit Nession-managed ACP (`NESSION_AGY_CONTROL_MODE=acp`)**: runs one owned `agy acp --stdio` child process with stdout/stderr separation, single-writer fencing across live TUI and ACP candidates sharing the authorized storage scope, non-auto-approved permission prompts (`waiting` / `permission_required`), native `session/cancel`, and safe idle `exit`.
 
+For separately authorized manual terminal interaction use the core Nession
+Skill (`skill://nession/references/session.md`) **Capture → Input → Capture**
+loop before input and after every state-changing batch. PTY delivery does not
+prove submission. Prefer native ACP submit and conversation read-back when
+supported. For manual AGY TUI, only submit a verified ready composer; do not
+infer ACP readiness from the display, bypass permission waits, or type into a
+managed ACP runtime. Observe unknown states without replay.
+
 ## References
 
 - `references/architecture.md` — Extension ownership, Session context, single Raw Transcript Reader, and provider isolation

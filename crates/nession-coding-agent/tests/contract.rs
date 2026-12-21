@@ -940,6 +940,11 @@ fn published_mcp_inventory_is_derived_from_the_common_argument_types() {
         nession_coding_agent::tools::published_descriptors()
     );
     assert_eq!(owner.tools.len(), 8);
+    let guidance = include_str!("../skills/nession-coding-agent/SKILL.md");
+    assert!(guidance.contains("Capture → Input → Capture"));
+    assert!(guidance.contains("one-submit-key recovery"));
+    assert!(guidance.contains("native submit and conversation read-back"));
+
     for tool in owner.tools {
         assert!(tool.input_schema["properties"]
             .get("contract_version")
