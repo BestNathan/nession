@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "4d2bb82326bfb9ecb61d1b7a3005d62a8e79b62de2ba224164356c82533985ce",
+  "run_id": 50891657329,
+  "run_attempt": 1,
+  "issue": 4695,
+  "criterion": "SC-04",
+  "criterion_text": "Real CLI plus independent peer attached to one isolated Agent Session demonstrate explicit foreground control acquisition, observer state, generation-fenced input and resize, handoff, stale rejection, and no passive reconnect takeover. Session width stays fixed; actual dimensions are honored or CLI visibly pauses/refuses fidelity-dependent forwarding until its TTY geometry matches. No Agent width mutation or false geometry agreement.",
+  "stage": "post-merge",
+  "target_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "contract_sha256": "1422eb18a3aaf976d4ca0149531a2594a8a8e0e6f6bf0824f2f5b27751bc8ed6",
+  "case_revision": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "case_tree_sha": "1d8799fd92051f1713647387c794435a86a6ab01",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T20:31:21.008Z",
+  "finished_at": "2026-12-21T20:32:51.521Z",
+  "duration_ms": 90513,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real CLI + independent peer verified explicit foreground ControlLease acquire, stale generation refusal, observer->controller ~c handoff, fixed-column geometry pause without Agent width mutation, and termios restoration.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817, linux, 7.0.0-1018-aws, x64, terminal_convergence::sc04_two_peer_control_lease_handoff_and_fixed_column_geometry, two-peer-pty-control-lease-fixed-cols=pass"
+        }
+      ],
+      "duration_ms": 84602,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50891657329,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "record_path": "runs/2026-12-21/50891657329-1/4695/SC-04.json",
+    "source_result_sha256": "9b8f4fbec6bff205c609508605fd5bd7efba6bba9a48e536e11c86c43604b6f9"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50891657329-1",
+    "sha256": "9b8f4fbec6bff205c609508605fd5bd7efba6bba9a48e536e11c86c43604b6f9",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "durability": "time-limited; object archival not configured"
+  }
+}

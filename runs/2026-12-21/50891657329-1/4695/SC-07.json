@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "74d7086c6b5459aafc20c66b8e4d09a04b3308c12ccb5aec9b534fed243447bf",
+  "run_id": 50891657329,
+  "run_attempt": 1,
+  "issue": 4695,
+  "criterion": "SC-07",
+  "criterion_text": "Real CLI detects closed/half-open routes, reconnects within a finite declared retry policy to the same authenticated Server/Session identity, refreshes candidate plan and permits fallback only in auto mode; verified recovery or fresh bootstrap is explicit, unprovable identity/fidelity stops safely, and manual detach cancels recovery. Existing Session survives CLI exit; no unrelated tmux or live Profile mutation.",
+  "stage": "post-merge",
+  "target_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "contract_sha256": "1422eb18a3aaf976d4ca0149531a2594a8a8e0e6f6bf0824f2f5b27751bc8ed6",
+  "case_revision": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "case_tree_sha": "2c64087721b166fa9ab9cde46aa878bf6bf5cd7c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T20:33:05.573Z",
+  "finished_at": "2026-12-21T20:33:12.558Z",
+  "duration_ms": 6985,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real CLI detected transport drop, reconnected within finite retry policy to the same authenticated Server/Session identity, detached cleanly on ~., restored exact termios, and preserved tmux Session incarnation.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817, linux, 7.0.0-1018-aws, x64, terminal_convergence::sc07_bounded_reconnect_pinned_context_auto_fallback_and_session_survival, bounded-reconnect-session-survival-termios=pass"
+        }
+      ],
+      "duration_ms": 1116,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50891657329,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "record_path": "runs/2026-12-21/50891657329-1/4695/SC-07.json",
+    "source_result_sha256": "de3806b0b59c6087c42631635db63af5aa6c6133d2c8bf2c3974793fdb0e6b73"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50891657329-1",
+    "sha256": "de3806b0b59c6087c42631635db63af5aa6c6133d2c8bf2c3974793fdb0e6b73",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "durability": "time-limited; object archival not configured"
+  }
+}

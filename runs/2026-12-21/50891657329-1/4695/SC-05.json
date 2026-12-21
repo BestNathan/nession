@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2204898edcae458b55c264990abf3f055e5dfe27c3c0e17bbc4315400ca2a685",
+  "run_id": 50891657329,
+  "run_attempt": 1,
+  "issue": 4695,
+  "criterion": "SC-05",
+  "criterion_text": "Real Agent stream checkpoint and live output/authoritative resize are consumed in epoch/seq order; duplicate, gap, stale epoch, invalid payload, partial/unverified checkpoint and reconcile-required cases never appear as synchronized. Fresh CLI on already attached Session requests bootstrap explicitly. Verified geometry and checkpoint preconditions precede resume; CLI never sends parser-applied ACK merely from stdout write/flush.",
+  "stage": "post-merge",
+  "target_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "contract_sha256": "1422eb18a3aaf976d4ca0149531a2594a8a8e0e6f6bf0824f2f5b27751bc8ed6",
+  "case_revision": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+  "case_tree_sha": "b63ec526b29bfebcc588fe4846c15981a0e00982",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T20:32:51.522Z",
+  "finished_at": "2026-12-21T20:32:58.436Z",
+  "duration_ms": 6914,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Fresh CLI on already-attached Agent Session explicitly requested bootstrap, consumed ordered stream output, and emitted zero fabricated parser-applied ACK frames from stdout write/flush.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817, linux, 7.0.0-1018-aws, x64, terminal_convergence::sc05_stream_epoch_seq_ordered_timeline_bootstrap_and_no_parser_ack, bootstrap-on-attached-session-no-parser-ack=pass"
+        }
+      ],
+      "duration_ms": 1045,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50891657329,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "d508ecbba1cac5f7ac50e08d982803c5a7bcc817",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "record_path": "runs/2026-12-21/50891657329-1/4695/SC-05.json",
+    "source_result_sha256": "08e9d2e94dc7bcd2affe31e3a89c83e10a176a519a3faecc37559c88e9c9661d"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50891657329-1",
+    "sha256": "08e9d2e94dc7bcd2affe31e3a89c83e10a176a519a3faecc37559c88e9c9661d",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50891657329",
+    "durability": "time-limited; object archival not configured"
+  }
+}
