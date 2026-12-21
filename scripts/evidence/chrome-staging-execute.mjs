@@ -177,8 +177,7 @@ timeout --kill-after=10s 5m sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gi
   PATH="$root/node/bin:/usr/bin:/bin" HOME="$root/home" TMPDIR="$root/home/tmp" LANG=C.UTF-8 \
   NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" \
   NESSION_CHROME_TEST_CLI="$root/bin/nession" \
-  NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
-  ${releaseBundles ? `NESSION_CHROME_TEST_RELEASES="$work/fixture/releases.json" \` : ''}
+  NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" ${releaseBundles ? 'NESSION_CHROME_TEST_RELEASES="$work/fixture/releases.json" ' : ''}\
   "$root/node/bin/node" --test --test-reporter=tap "$work/fixture/extensions/chrome/test/browser.test.mjs"
 `, { mode: 0o700 });
   const output = execFileSync('bash', [runnerScript], { encoding: 'utf8', timeout: 8 * 60_000, maxBuffer: 12 * 1024 * 1024 });
