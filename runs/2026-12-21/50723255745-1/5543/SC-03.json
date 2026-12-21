@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "47c610672b2721b2e20c9e8e8f5329f1eb93ae9169c2bebd6b2065af145a499e",
+  "run_id": 50723255745,
+  "run_attempt": 1,
+  "issue": 5543,
+  "criterion": "SC-03",
+  "criterion_text": "Native Submit accepted with exact runtime/conversation identity; read back reply and status via native API, no terminal injection.",
+  "stage": "post-merge",
+  "target_sha": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+  "contract_sha256": "b8056e2e405f01106733ffdc0a38aaddca4cd3d2d88fdb265b87c4bd8481566f",
+  "case_revision": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+  "case_tree_sha": "e29dd44c57d32d8fbc511cbf7a0a9d6b9ed7e40b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T04:42:22.066Z",
+  "finished_at": "2026-12-21T04:42:48.314Z",
+  "duration_ms": 26248,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "The exact native Submit is Accepted and the reply and final idle binding are read through native APIs, with no terminal input.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "bb2718d1820aa4321cdf6306f244ff71b32473a9, darwin, 24.6.0, x86_64, codex-cli 0.177.4, binary SHA256 bad17514757c689e7cec0f0a62af85b6e7fc19890e3f2b6c12a0cebe8b9c91d2, archive SHA256 9e1e400b020b294c79b3b4ea9a29a7c55a87c7ad6a8d242cbda2ecb9a51a139d, codex_session_host::tests::native_codex_pending_enter_reconciles_writer_claim, native-process os=macos session_instance=7fb33e07-12d3-4ed0-8284-66cd5a29b606 runtime_instance=7739d8e43a2e4f3c251663aaa87da1b6179a2de197111d0ce4b1858caa6d262e conversation=01a296e8-b6ec-70f3-98dc-f469a7d6f18b enter=pending binding=verified submit=accepted reply=RPC-4950-REPLY activity=idle"
+        }
+      ],
+      "duration_ms": 19605,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50723255745,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50723255745",
+    "record_path": "runs/2026-12-21/50723255745-1/5543/SC-03.json",
+    "source_result_sha256": "ce8c22afd14634666ad671c01e7ffb35b369f3ff820bfdafe44371757299de41"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50723255745-1",
+    "sha256": "ce8c22afd14634666ad671c01e7ffb35b369f3ff820bfdafe44371757299de41",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50723255745",
+    "durability": "time-limited; object archival not configured"
+  }
+}

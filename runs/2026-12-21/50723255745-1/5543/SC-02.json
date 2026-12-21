@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a381629b908ea17354e6f992d2fb3092168750383c9579b566030f6f87936fda",
+  "run_id": 50723255745,
+  "run_attempt": 1,
+  "issue": 5543,
+  "criterion": "SC-02",
+  "criterion_text": "Native Enter reaches verified conversation binding or actionable typed failure.",
+  "stage": "post-merge",
+  "target_sha": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+  "contract_sha256": "b8056e2e405f01106733ffdc0a38aaddca4cd3d2d88fdb265b87c4bd8481566f",
+  "case_revision": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+  "case_tree_sha": "30f50844660f222a9e390187595994c93f353a46",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T04:33:07.409Z",
+  "finished_at": "2026-12-21T04:42:22.022Z",
+  "duration_ms": 554611,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Delayed native Enter reports Pending and later establishes the exact verified conversation binding; startup diagnostics classify known prompts and fail closed for unknown screens.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "bb2718d1820aa4321cdf6306f244ff71b32473a9: native::tests::startup_diagnostics_fail_closed_for_unrecognized_screens passed."
+        },
+        {
+          "type": "runtime",
+          "value": "bb2718d1820aa4321cdf6306f244ff71b32473a9, darwin, 24.6.0, x86_64, codex-cli 0.177.4, binary SHA256 bad17514757c689e7cec0f0a62af85b6e7fc19890e3f2b6c12a0cebe8b9c91d2, archive SHA256 9e1e400b020b294c79b3b4ea9a29a7c55a87c7ad6a8d242cbda2ecb9a51a139d, codex_session_host::tests::native_codex_pending_enter_reconciles_writer_claim, native-process os=macos session_instance=8faf7d26-9fef-41c8-90e6-4c18cc7b97f3 runtime_instance=fedfc9534d319352068040969622ff78584a4d5f3b4e1f495c0bb5cc7e6b8706 conversation=01a296e8-499f-7e62-808b-d4bc2860ed49 enter=pending binding=verified submit=accepted reply=RPC-4950-REPLY activity=idle"
+        }
+      ],
+      "duration_ms": 547636,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50723255745,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "bb2718d1820aa4321cdf6306f244ff71b32473a9",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50723255745",
+    "record_path": "runs/2026-12-21/50723255745-1/5543/SC-02.json",
+    "source_result_sha256": "234d75ada8243326fdf5c7877c33fe4bef597454fcd3eeda4826b81e033bf5cb"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50723255745-1",
+    "sha256": "234d75ada8243326fdf5c7877c33fe4bef597454fcd3eeda4826b81e033bf5cb",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50723255745",
+    "durability": "time-limited; object archival not configured"
+  }
+}
