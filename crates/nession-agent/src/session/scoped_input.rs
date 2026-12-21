@@ -860,6 +860,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn capture_input_capture_distinguishes_draft_from_execution() {
+        use nession_protocol::contracts::session::v1::{SessionCaptureMode, SessionCapturePayload};
+
+        let runtime = real_session("input-readback").await;
+        let capture_payload = SessionCapturePayload {
+            name: runtime.name().to_string(),
+            expected_instance_id: runtime.instance.clone(),
+            mode: SessionCaptureMode::Text,
+            history_lines: 0,
+        };
+        let capture = || async {
+            crate::session::capture::capture(&runtime.tmux, &capture_payload)
+                .await
+                .expect("capture the same Session")
+                .text
+                .expect("text capture")
+                .screen
+        };
+        let baseline = capture().await;
+        let command = "printf 'readback-%s\\n' confirmed";
+        let marker = "readback-confirmed";
+        assert!(!baseline.contains(marker));
+        let typed = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(command)], false),
+        )
+        .await
+        .expect("text delivery");
+        assert_eq!(typed.delivery, SessionInputDelivery::Applied);
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let screen = capture().await;
+            assert!(
+                !screen.contains(marker),
+                "text delivery executed prematurely"
+            );
+            if screen.contains(command) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "draft not observed");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        let submitted = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![enter()], false),
+        )
+        .await
+        .expect("submit key delivery");
+        assert_eq!(submitted.delivery, SessionInputDelivery::Applied);
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let screen = capture().await;
+            if screen.lines().any(|line| line == marker) {
+                assert_eq!(screen.matches(marker).count(), 1);
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "execution not observed"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
     async fn an_invalid_batch_writes_nothing_and_attaches_nothing() {
         let runtime = real_session("input-invalid").await;
         let name = runtime.name().to_string();

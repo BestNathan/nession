@@ -169,7 +169,8 @@ impl ToolHandler for NessionAgentSessionCapture {
          screen; it must be 0 for image-only mode and is omitted while an alternate screen is \
          active. The image is returned as a native MCP image block and its base64 never appears \
          in structuredContent. The call is read-only: it never attaches to, resizes or takes \
-         control of the Session."
+         control of the Session. Capture before terminal input and after every state-changing \
+         batch to verify actual interaction state; an input delivery receipt alone cannot prove submission."
     }
 
     fn input_schema(&self) -> Map<String, Value> {

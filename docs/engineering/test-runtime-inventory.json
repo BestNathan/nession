@@ -2293,13 +2293,13 @@
       "file": "crates/nession-mcp/src/tools/nession_agent_session_capture.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 300
+      "line": 301
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_agent_session_input.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 161
+      "line": 164
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_agent_update_session_metadata.rs",
@@ -12213,7 +12213,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/scoped_input.rs",
-      "line": 908,
+      "line": 980,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
