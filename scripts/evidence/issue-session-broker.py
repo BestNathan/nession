@@ -199,6 +199,13 @@ assert not root.exists()
 """
 
 
+def verify_overlay_unchanged(expected_entries, current_entries):
+    def digest(entries):
+        assert isinstance(entries, list) and entries
+        return sorted((x["name"], x["type"], x["sha"]) for x in entries)
+    assert digest(current_entries) == digest(expected_entries)
+
+
 class Lease:
     def __init__(self, receipt, issue, criterion, target):
         self.receipt = receipt
@@ -239,8 +246,13 @@ class Lease:
         assert slot["desired_request_id"] == self.receipt["issue_deployment"]["request_id"]
 
     def live(self):
-        assert gh("git/ref/heads/gitops")["object"]["sha"] == self.revision
-        content = gh("contents/environments/issue-pool.json?ref=" + self.revision)
+        head = gh("git/ref/heads/gitops")["object"]["sha"]
+        if head != self.revision:
+            verify_overlay_unchanged(
+                gh(f"contents/environments/{ENVIRONMENT}?ref={self.revision}"),
+                gh(f"contents/environments/{ENVIRONMENT}?ref={head}"),
+            )
+        content = gh("contents/environments/issue-pool.json?ref=" + head)
         pool = json.loads(base64.b64decode(content["content"]))
         self.verify_slot(pool)
         pods = {}
@@ -471,6 +483,14 @@ def self_test():
     assert not is_aux({"tools":[{"type":"function"}],"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"user"})}})
     assert is_aux({"text":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"}}}}}})
     assert is_aux({"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"thread_title"})}})
+    overlay = [{"name":"isolated","type":"dir","sha":"a"*40},{"name":"shared-rwx","type":"dir","sha":"b"*40}]
+    verify_overlay_unchanged(overlay, list(reversed(overlay)))
+    try:
+        verify_overlay_unchanged(overlay, [{"name":"isolated","type":"dir","sha":"c"*40},{"name":"shared-rwx","type":"dir","sha":"b"*40}])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("mutated staging-01 overlay accepted")
     response = {"jsonrpc":"2.0","id":7,"result":{"ok":True}}
     frames = "event: ping\ndata:\n\ndata: [DONE]\n\ndata: " + json.dumps({**response,"id":6}) + "\n\ndata: " + json.dumps(response) + "\n\n"
     assert rpc_response(frames,7) == response
