@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { ISSUE_SESSION_PROFILE, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
+import { CHROME_STAGING_PROFILE, verifyChromeStagingRun, selfTestChromeStagingCase } from './evidence/chrome-staging-case.mjs';
 
 import {
   applyAcceptanceResultToBody,
@@ -935,10 +936,42 @@ export async function verifyStagingMcpCaseForClosure(issue, criterion, row, opti
   assert.equal(item.run_id, locator.run);
   assert.equal(item.target_sha, locator.target);
   assert.equal(item.deployment?.environment_id, 'staging');
-  assert.equal(item.runtime_profile, 'remote-staging');
   assert.equal(item.result, 'Pass');
+  if (item.runtime_profile === CHROME_STAGING_PROFILE) {
+    await authenticateStoredChromeStaging(item, options, true);
+    return item.target_sha;
+  }
+  assert.equal(item.runtime_profile, 'remote-staging');
   await authenticateStoredStagingMcpCase(item, options, true);
   return item.target_sha;
+}
+
+async function authenticateChromeStaging(item, source, {repository, token, request}, requirePending = false) {
+  const verified = await verifyChromeStagingRun(item, source, p => request(p, {token}), {requirePending});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-chrome-staging-case-'));
+  try {
+    execFileSync('gh', ['run', 'download', String(item.run_id), '--repo', repository,
+      '--name', verified.assertion_artifact.name, '--dir', dir], {stdio: 'ignore', timeout: 30000,
+      env: {...process.env, GH_TOKEN: token}});
+    assert.deepEqual(fs.readdirSync(dir), ['chrome.case.json']);
+    const file = path.join(dir, 'chrome.case.json');
+    assert.ok(fs.statSync(file).size < 65536);
+    const artifact = validateCaseRecord(JSON.parse(fs.readFileSync(file)));
+    if (item.provenance) {
+      assert.deepEqual(enrichCaseRecord(artifact, {workflowUrl: 'https://github.com/' + repository + '/actions/runs/' + item.run_id,
+        recordPath: recordPath(item), source: verified}), item);
+    } else assert.deepEqual(artifact, item);
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+  return verified;
+}
+
+async function authenticateStoredChromeStaging(item, options, alreadyRead = false) {
+  if (!alreadyRead) assert.deepEqual(await readStoredStagingMcpCase(recordPath(item), options), item);
+  const run = await options.request('/repos/' + options.repository + '/actions/runs/' + item.run_id +
+    '/attempts/' + item.run_attempt, {token: options.token});
+  const source = sourceRunIdentity({workflow_run: run}, options.repository);
+  const verified = await authenticateChromeStaging(item, source, options);
+  assert.deepEqual(item.provenance?.verified_source, verified);
 }
 
 // Download the exact named artifact independently at each trust boundary.
@@ -997,6 +1030,11 @@ async function attestCaseRecord(record, {
   if (candidate.runtime_profile === ISSUE_SESSION_PROFILE) {
     const item = assertDeployedSourceRecord(candidate, original, deploymentRecords);
     const source = await authenticateIssueSession(item, original, {repository, token, request}, true);
+    return {item, source};
+  }
+  if (candidate.runtime_profile === CHROME_STAGING_PROFILE) {
+    const item = assertDeployedSourceRecord(candidate, original, deploymentRecords);
+    const source = await authenticateChromeStaging(item, original, {repository, token, request}, true);
     return {item, source};
   }
   const source = original.source_kind === 'pr-smoke'
@@ -1217,6 +1255,7 @@ export async function applyCaseRecord(record, { repository, token, request = git
   const remoteMcp = item.runtime_profile === 'remote-staging' && item.deployment?.environment_id === 'staging';
   if (remoteMcp) await authenticateStoredStagingMcpCase(item, {repository, token, request});
   else if (item.runtime_profile === ISSUE_SESSION_PROFILE) await authenticateStoredIssueSession(item, {repository, token, request});
+  else if (item.runtime_profile === CHROME_STAGING_PROFILE) await authenticateStoredChromeStaging(item, {repository, token, request});
   else requireDeployedApplicationEvidence(item);
   const [owner, name] = String(repository ?? '').split('/');
   if (!owner || !name) throw new Error('repository must be owner/name');
@@ -1378,6 +1417,7 @@ function fixtureRecord(overrides = {}) {
 
 async function selfTest() {
   selfTestIssueSessionCase();
+  selfTestChromeStagingCase();
   const caseRow = 'run 100; ref ' + 'a'.repeat(40) + '; source case-runner; deployment staging; ';
   const locator = 'runs/2026-12-17/100-1/5383/SC-06.json';
   assert.deepEqual(stagingMcpClosureLocator(caseRow + 'case: fixture; record: ' + locator + '; summary: known'),
