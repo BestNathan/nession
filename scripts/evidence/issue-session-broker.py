@@ -188,15 +188,23 @@ def scan():
  return selected,foreign
 selected,foreign=scan()
 assert not foreign,'foreign process references test scratch'
-for pid,start in selected.items():
- proc=pathlib.Path('/proc')/str(pid)
- try:
-  if (proc/'stat').read_text().rpartition(')')[2].split()[19]==start:os.kill(pid,signal.SIGTERM)
- except OSError:pass
-for _ in range(40):
+def signal_owned(targets,sig):
+ for pid,start in targets.items():
+  proc=pathlib.Path('/proc')/str(pid)
+  try:
+   if (proc/'stat').read_text().rpartition(')')[2].split()[19]==start:os.kill(pid,sig)
+  except OSError:pass
+signal_owned(selected,signal.SIGTERM)
+for _ in range(12):
  remaining,foreign=scan()
  if not remaining and not foreign:break
  time.sleep(.25)
+if remaining and not foreign:
+ signal_owned(remaining,signal.SIGKILL)
+ for _ in range(20):
+  remaining,foreign=scan()
+  if not remaining and not foreign:break
+  time.sleep(.25)
 assert not remaining and not foreign,'test process cleanup incomplete'
 shutil.rmtree(root)
 assert not root.exists()
