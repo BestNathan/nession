@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 50721858079,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "head_sha": "b90f2f6e3e93aad6f1cbac9290afa51582906250",
+    "head_branch": "fix/5543-native-dispatch",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 5545,
+      "issue": 5543,
+      "head_sha": "b90f2f6e3e93aad6f1cbac9290afa51582906250",
+      "case_job_id": 156515718264,
+      "artifact_id": 17405420467,
+      "quality_run_id": 50721857978,
+      "e2e_run_id": 50721858049
+    }
+  },
+  "record": "runs/2026-12-21/50721858079-1/5543/SC-01.json",
+  "execution_id": "8966c0d5d03d52f39f06345ada9e98e8fc8d367d6d3b43243f4f0e9797b74a49",
+  "target_sha": "b90f2f6e3e93aad6f1cbac9290afa51582906250",
+  "issue": 5543,
+  "criterion": "SC-01",
+  "stage": "pr",
+  "case_tree_sha": "be10d3dffcadbe56232173076e08642c57ec895c",
+  "contract_sha256": "b8056e2e405f01106733ffdc0a38aaddca4cd3d2d88fdb265b87c4bd8481566f"
+}
