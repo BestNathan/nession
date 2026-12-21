@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "chrome-release-5552-a1ab82a5",
+  "source_sha": "cfa9b334fd6584ee04969032274ab1074bc36436",
+  "source_digest": "ebe5a3892a9e0b4f89766f2740b7e91e911b4fc730ac4e98d60ac513050371e5",
+  "entry": "fixture.mjs",
+  "workflow": {
+    "id": 50745219616,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/50745219616",
+    "event": "push",
+    "branch": "task/chrome-release-5552-a1ab82a5",
+    "conclusion": "failure"
+  },
+  "execution": {
+    "status": "Failed",
+    "exit_code": 1,
+    "started_at": "2026-12-21T06:43:37.719Z",
+    "finished_at": "2026-12-21T06:47:22.869Z",
+    "result": null
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/cfa9b334fd6584ee04969032274ab1074bc36436/chrome-release-5552-a1ab82a5.json"
+}
