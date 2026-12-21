@@ -1,5 +1,5 @@
 import { test } from '@playwright/test'
-import { buildMcpApps, verifyMcpAppsWorkspace } from '../../../shared/mcp-apps-browser'
+import { buildMcpApps, verifyMcpAppsWorkspace } from '../../../../helpers/mcp-apps-browser'
 
 test.beforeAll(() => {
   test.setTimeout(120_000)

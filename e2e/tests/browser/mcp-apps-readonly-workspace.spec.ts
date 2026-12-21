@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildMcpApps, verifyMcpAppsWorkspace } from '../../acceptance/shared/mcp-apps-browser'
+import { buildMcpApps, verifyMcpAppsWorkspace } from '../../helpers/mcp-apps-browser'
 
 const web = path.resolve(__dirname, '../../../web')
 

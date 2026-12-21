@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 
-const web = path.resolve(__dirname, '../../../web')
+const web = path.resolve(__dirname, '../../web')
 const agent = {
   agent_id: 'agent-1', display_name: 'Cedar', hostname: 'cedar', status: 'online',
   session_count: 2, active_sessions: 1, last_heartbeat: '2026-12-18T00:00:00Z',
