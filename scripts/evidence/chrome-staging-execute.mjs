@@ -156,6 +156,7 @@ cp -R "$dist" "$work/fixture/extensions/chrome/dist"
 npm --prefix "$work/fixture/extensions/chrome" ci --ignore-scripts --silent
 sudo -n chown -R "$uid:$gid" "$work/fixture"
 chmod 755 "$work"
+cd "$work/fixture/extensions/chrome"
 timeout --kill-after=10s 5m sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gid" \
   --clear-groups --no-new-privs --bounding-set=-all /usr/bin/env -i \
   PATH="$root/node/bin:/usr/bin:/bin" HOME="$root/home" TMPDIR="$root/home/tmp" LANG=C.UTF-8 \
@@ -291,5 +292,7 @@ async function main() {
 
 main().catch(error => {
   console.error('Chrome Staging Case failed:', error.message);
+  if (error.stderr) console.error(String(error.stderr).slice(-3000));
+  if (error.stdout) console.error(String(error.stdout).slice(-3000));
   process.exitCode = 1;
 });
