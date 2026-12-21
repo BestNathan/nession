@@ -1904,6 +1904,29 @@ export const SOURCE_BINDINGS = Object.freeze([
       },
     },
   }),
+  issueBinding({
+    id: 'issue-session-case-readback-5560',
+    family: 'case.e2e',
+    provider: 'case.e2e',
+    owner: 'scripts/evidence/deployed-case-readback.mjs',
+    stages: POST,
+    issues: [5560],
+    codec: 'issue-session-case-readback',
+    field: 'verified_issue_session_case_readback',
+    observation: {
+      issue: 5548,
+      criterion: 'SC-04',
+      deployed_sha: '93010788f2ce06bbde1e5a07ed2c473626c86c92',
+      case_run: 50791696973,
+      case_attempt: 1,
+      case_head: '3698c037661d7fbb2c25bfe1008de9f316fa23d1',
+      ingest_run: 50792095260,
+      ingest_attempt: 2,
+      ingest_job: 156797420075,
+      record_path: 'runs/2026-12-21/50791696973-1/5548/SC-04.json',
+      blob_sha: '40a3cf7c02ab71fd0e66b93ea6af437e830dc574',
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {

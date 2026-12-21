@@ -8,7 +8,7 @@ import {readSchedulerDeliveryEvidence} from './scheduler-delivery.mjs';
 import {readV2LifecycleReadback} from './v2-lifecycle-readback.mjs';
 import {readProtectedAdmission, readProtectedAdmissionControls} from './protected-admission-readback.mjs';
 import {readClosureCanaries, readOriginalPrRecovery} from './closure-canary-readback.mjs';
-import { readDeployedCaseRejections, readDeploymentReceiptReplay, readDeploymentDemandControls, readDeployedCaseDemandReuse } from './deployed-case-readback.mjs';
+import { readDeployedCaseRejections, readDeploymentReceiptReplay, readDeploymentDemandControls, readDeployedCaseDemandReuse, readIssueSessionCaseReadback } from './deployed-case-readback.mjs';
 import {readDeploymentWriteRecovery, readLifecycleControlsAndHistory} from './deployment-lifecycle-readback.mjs';
 import {downloadedResult} from '../acceptance-cross-issue-receipt.mjs';
 // Typed historical source codecs (#4892).
@@ -166,6 +166,7 @@ const CODECS = new Map([
   ['deployment-receipt-replay', readDeploymentReceiptReplay],
   ['deployment-demand-controls', readDeploymentDemandControls],
   ['deployed-case-demand-reuse', readDeployedCaseDemandReuse],
+  ['issue-session-case-readback', readIssueSessionCaseReadback],
   ['deployment-lifecycle-recovery', async ctx => {
     const {pending, stale, recovered} = ctx.binding.observation;
     const [pendingReceipt, staleReceipt, recoveredReceipt] = await Promise.all([pending, stale, recovered]
