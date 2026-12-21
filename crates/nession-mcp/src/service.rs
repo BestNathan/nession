@@ -504,11 +504,15 @@ impl ServerHandler for RegistryServer {
         let mut capabilities = if published {
             ServerCapabilities::builder()
                 .enable_tools()
+                .enable_tool_list_changed()
                 .enable_resources()
                 .enable_skills()
                 .build()
         } else {
-            ServerCapabilities::builder().enable_tools().build()
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build()
         };
         if crate::apps::available() {
             capabilities.resources = Some(Default::default());

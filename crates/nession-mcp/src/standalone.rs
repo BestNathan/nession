@@ -473,19 +473,24 @@ impl StandaloneConfig {
                 }
             };
         let catalog = Arc::new(catalog);
+        let service = Arc::new(McpService::with_catalog(
+            self.service_config(),
+            Arc::clone(&cluster) as Arc<dyn crate::ClusterBackend>,
+            node,
+            catalog,
+        )?);
         if let Some(interval) = server.skill_refresh_interval() {
             // The loop starts from the state this host actually applied, so it
             // does not republish an identical generation on its first tick.
             spawn_skill_refresh(
-                Arc::clone(&cluster),
-                Arc::clone(&catalog),
+                cluster,
+                Arc::downgrade(&service),
                 interval,
                 (applied_manifest, digests_of(&applied_bundles)),
                 verified_by_digest(&applied_bundles),
             );
         }
-        let service = McpService::with_catalog(self.service_config(), cluster, node, catalog)?;
-        Ok(Arc::new(service))
+        Ok(service)
     }
 
     /// Build the full Standalone HTTP service composing MCP and optional embedded
@@ -582,15 +587,6 @@ impl StandaloneConfig {
                 }
             };
         let catalog = Arc::new(catalog);
-        if let Some(interval) = server.skill_refresh_interval() {
-            spawn_skill_refresh(
-                Arc::clone(&cluster),
-                Arc::clone(&catalog),
-                interval,
-                (applied_manifest, digests_of(&applied_bundles)),
-                verified_by_digest(&applied_bundles),
-            );
-        }
 
         let oauth_telemetry = match telemetry {
             Some(handle) => OAuthTelemetry::from_telemetry(handle)
@@ -613,17 +609,23 @@ impl StandaloneConfig {
             None => None,
         };
         let resource_authorizer = oauth_server.as_ref().map(OAuthServer::resource_authorizer);
-        let mcp = McpService::with_catalog_and_oauth(
+        let mcp = Arc::new(McpService::with_catalog_and_oauth(
             service_config,
-            cluster,
+            Arc::clone(&cluster) as Arc<dyn crate::ClusterBackend>,
             node,
             catalog,
             resource_authorizer,
-        )?;
-        Ok(Arc::new(StandaloneHttpService::new(
-            Arc::new(mcp),
-            oauth_server,
-        )))
+        )?);
+        if let Some(interval) = server.skill_refresh_interval() {
+            spawn_skill_refresh(
+                cluster,
+                Arc::downgrade(&mcp),
+                interval,
+                (applied_manifest, digests_of(&applied_bundles)),
+                verified_by_digest(&applied_bundles),
+            );
+        }
+        Ok(Arc::new(StandaloneHttpService::new(mcp, oauth_server)))
     }
 
     /// The TLS material, when both halves are configured.
@@ -885,21 +887,20 @@ fn verified_by_digest(bundles: &[McpSkillContribution]) -> BTreeMap<String, McpS
 /// state and retries on the next tick.
 fn spawn_skill_refresh(
     cluster: Arc<RemoteClusterBackend>,
-    catalog: Arc<McpCatalog>,
+    service: std::sync::Weak<McpService>,
     interval: Duration,
     applied_state: (McpToolManifest, Vec<String>),
     verified: BTreeMap<String, McpSkillContribution>,
 ) {
     tokio::spawn(async move {
-        let weak = Arc::downgrade(&catalog);
-        drop(catalog);
         let mut applied = Some(applied_state);
         let mut verified = verified;
         loop {
             tokio::time::sleep(interval).await;
-            let Some(catalog) = weak.upgrade() else {
+            let Some(service) = service.upgrade() else {
                 return;
             };
+            let catalog = service.catalog();
             let manifest = match cluster.mcp_tool_manifest().await {
                 Ok(manifest) => manifest,
                 Err(error) => {
@@ -928,9 +929,12 @@ fn spawn_skill_refresh(
             }
             match catalog.reconfigure_from_manifest(&manifest, &bundles) {
                 Ok(_) => {
+                    service.notify_catalog_changed();
                     info!(
                         skills = bundles.len(),
-                        "reconciled the published capability Skills with the Server"
+                        tools = catalog.snapshot().tools().len(),
+                        revision = catalog.revision(),
+                        "reconciled the published capability catalog with the Server"
                     );
                     applied = Some(state);
                 }
