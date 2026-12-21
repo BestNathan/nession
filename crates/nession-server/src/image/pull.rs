@@ -78,6 +78,10 @@ impl RegistryOriginPolicy {
         let Ok(raw) = std::env::var("NESSION_IMAGE_PULL_ORIGINS") else {
             return Self::empty();
         };
+        Self::parse_env_value(&raw)
+    }
+
+    pub fn parse_env_value(raw: &str) -> Self {
         let mut origins = Vec::new();
         for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let (allow_http, rest) = if let Some(stripped) = item.strip_prefix("http://") {
@@ -123,11 +127,11 @@ impl RegistryOriginPolicy {
         }
         let host_key = authority.to_string();
         for origin in &self.origins {
-            if !origin.authority.eq_ignore_ascii_case(&host_key) {
+            if !origin_matches_authority(origin, authority) {
                 continue;
             }
             if let Some(prefix) = &origin.repository_prefix {
-                if !repository.starts_with(prefix.as_str()) {
+                if !repository_matches_prefix(repository, prefix) {
                     continue;
                 }
             }
@@ -142,6 +146,54 @@ impl RegistryOriginPolicy {
             ImagePullErrorKind::OriginDenied,
             format!("registry origin '{host_key}/{repository}' is not authorized by Server policy"),
         ))
+    }
+}
+
+fn origin_matches_authority(
+    origin: &ApprovedRegistryOrigin,
+    authority: &RegistryAuthority,
+) -> bool {
+    if authority.scheme == "http" && !origin.allow_http {
+        return false;
+    }
+    if authority.scheme != "https" && authority.scheme != "http" {
+        return false;
+    }
+    let configured = origin.authority.trim();
+    if configured.contains("://") {
+        return configured.eq_ignore_ascii_case(&authority.to_string());
+    }
+    let default_port: u16 = if authority.scheme == "http" { 80 } else { 443 };
+    let (host, port) = if let Some(rest) = configured.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((bracket_host, "")) => (bracket_host, default_port),
+            Some((bracket_host, after)) => {
+                match after.strip_prefix(':').and_then(|p| p.parse().ok()) {
+                    Some(port) => (bracket_host, port),
+                    None => return false,
+                }
+            }
+            None => return false,
+        }
+    } else if let Some((h, p)) = configured.rsplit_once(':') {
+        match p.parse::<u16>() {
+            Ok(port) => (h, port),
+            Err(_) => return false,
+        }
+    } else {
+        (configured, default_port)
+    };
+    host.eq_ignore_ascii_case(&authority.host) && port == authority.port
+}
+
+fn repository_matches_prefix(repository: &str, prefix: &str) -> bool {
+    if prefix.ends_with('/') {
+        repository.starts_with(prefix)
+    } else {
+        repository == prefix
+            || repository
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
     }
 }
 
@@ -956,5 +1008,55 @@ mod tests {
         let res = pull.get("pull-nonexistent");
         assert!(!res.success);
         assert_eq!(res.error_kind, Some(ImagePullErrorKind::NotFound));
+    }
+
+    #[test]
+    fn env_origin_policy_matches_canonical_https_authority_and_fences_prefix() {
+        let policy = RegistryOriginPolicy::parse_env_value(
+            "ghcr.io/bestnathan/nession-toolchain, http://127.0.0.1:5000/team/",
+        );
+        let ghcr_https = RegistryAuthority {
+            scheme: "https".to_string(),
+            host: "ghcr.io".to_string(),
+            port: 443,
+        };
+        assert!(policy
+            .match_origin(&ghcr_https, "bestnathan/nession-toolchain", None)
+            .is_ok());
+        // Sibling repository sharing string prefix must be rejected.
+        assert!(policy
+            .match_origin(&ghcr_https, "bestnathan/nession-toolchain-evil", None)
+            .is_err());
+        assert!(policy
+            .match_origin(&ghcr_https, "bestnathan/nession", None)
+            .is_err());
+        // Plaintext HTTP must be denied when allow_http is false.
+        let ghcr_http = RegistryAuthority {
+            scheme: "http".to_string(),
+            host: "ghcr.io".to_string(),
+            port: 80,
+        };
+        assert!(policy
+            .match_origin(&ghcr_http, "bestnathan/nession-toolchain", None)
+            .is_err());
+        // Non-default port must not match omitted port.
+        let ghcr_alt_port = RegistryAuthority {
+            scheme: "https".to_string(),
+            host: "ghcr.io".to_string(),
+            port: 444,
+        };
+        assert!(policy
+            .match_origin(&ghcr_alt_port, "bestnathan/nession-toolchain", None)
+            .is_err());
+        // Explicit http://host:port/prefix/ allowlist matches exact port and namespace.
+        let local_http = RegistryAuthority {
+            scheme: "http".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 5000,
+        };
+        assert!(policy.match_origin(&local_http, "team/tool", None).is_ok());
+        assert!(policy
+            .match_origin(&local_http, "other/tool", None)
+            .is_err());
     }
 }
