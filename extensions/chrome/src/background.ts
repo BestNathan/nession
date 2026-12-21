@@ -340,6 +340,11 @@ async function handleRemoteCommand(port: NativeConnection, message: Record<strin
     return;
   }
   const reply = await executeTabCommand(targetTabId, targetGrant, command, revoke);
+  if ((command.op === "screenshot" || command.op === "snapshot") &&
+      (grants.get(targetTabId) !== targetGrant || !attached.has(targetTabId))) {
+    send({ kind: "denied", code: "not_found", message: "chrome_tab_not_authorized" });
+    return;
+  }
   send(reply);
 }
 

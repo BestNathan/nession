@@ -831,9 +831,32 @@ impl ChromeManager {
         tab_id: &str,
         full_page: bool,
     ) -> Result<ChromeScreenshotView> {
-        let (target, _) = self
+        let (target, binding) = self
             .resolve_tab(chrome_id, expected_instance_id, tab_id, false)
             .await?;
+        let entry_ref = self.lookup(chrome_id).await?;
+        let epoch = {
+            let mut entry = entry_ref.lock().await;
+            entry.check(Some(expected_instance_id))?;
+            let state = entry
+                .control
+                .tabs
+                .get_mut(tab_id)
+                .filter(|state| Arc::ptr_eq(&binding, &state.mutation_lock))
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_tab_binding_changed"))?;
+            if state
+                .last_screenshot
+                .is_some_and(|t| t.elapsed() < EXTENSION_REFRESH_INTERVAL)
+            {
+                return Err(Fault::new(
+                    Code::QuotaExceeded,
+                    "chrome_screenshot_rate_limit",
+                ));
+            }
+            state.last_screenshot = Some(std::time::Instant::now());
+            state.document_epoch
+        };
+        let managed = matches!(&target, TabTarget::Managed { .. });
         let shot: AdapterScreenshot = match target {
             TabTarget::Managed { cdp, native_id } => {
                 CdpDriver::new(cdp)
@@ -862,7 +885,6 @@ impl ChromeManager {
                 "chrome_screenshot_exceeds_budget",
             ));
         }
-        let entry_ref = self.lookup(chrome_id).await?;
         let mut entry = entry_ref.lock().await;
         entry.check(Some(expected_instance_id))?;
         let state = entry
@@ -870,6 +892,16 @@ impl ChromeManager {
             .tabs
             .get_mut(tab_id)
             .ok_or_else(|| Fault::new(Code::NotFound, "chrome_tab_not_found"))?;
+        if state.document_epoch != epoch
+            || !Arc::ptr_eq(&binding, &state.mutation_lock)
+            || (managed && state.url != shot.url)
+            || state.origin != shot.origin
+        {
+            return Err(Fault::new(
+                Code::Stale,
+                "chrome_screenshot_document_changed",
+            ));
+        }
         state.viewport = shot.viewport;
         Ok(ChromeScreenshotView {
             handle: ChromeTabHandle {

@@ -22,7 +22,7 @@ Quality jobs below are expanded from the literal invocations in `.github/workflo
 | --- | --- | --- | --- | --- | --- |
 | [acceptance-admission-selftest](checks/acceptance-admission-selftest.sh) | Pre-merge admission deferral and ready-transition replay contract | loose · node | acceptance-tooling, quality-tooling | tooling-check | acceptance-orchestrator |
 | [acceptance-agent-selftest](checks/acceptance-agent-selftest.sh) | Acceptance Agent contract | loose · node | acceptance-tooling, quality-tooling, requirement-acceptance-close, requirement-acceptance-pr | tooling-check, web-tests | acceptance-orchestrator, agent-provider-smoke, agent-sc-acceptance |
-| [acceptance-case-ingest-selftest](checks/acceptance-case-ingest-selftest.sh) | acceptance case ingest selftest | loose · node | quality-tooling | tooling-check | acceptance-case-ingest |
+| [acceptance-case-ingest-selftest](checks/acceptance-case-ingest-selftest.sh) | acceptance case ingest selftest | loose · node, python3 | quality-tooling | tooling-check | acceptance-case-ingest |
 | [acceptance-cases-contract](checks/acceptance-cases-contract.sh) | Acceptance Cases tooling contract | loose · node | quality, quality-rust | rust-check | just check, just check-acceptance-cases, release-production, release-staging |
 | [acceptance-ci-evidence-selftest](checks/acceptance-ci-evidence-selftest.sh) | acceptance ci evidence selftest | loose · node | quality-tooling | tooling-check | agent-sc-acceptance |
 | [acceptance-event-consumer-selftest](checks/acceptance-event-consumer-selftest.sh) | Trusted source-attested Acceptance event consumer | loose · node | quality-tooling | tooling-check | — |

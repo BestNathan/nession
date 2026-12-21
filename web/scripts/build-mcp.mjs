@@ -3,10 +3,10 @@ import { readFile, writeFile, mkdir, readdir, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 
-const targets = ['session-capture', 'session-list', 'agent-list']
+const targets = ['session-capture', 'session-list', 'agent-list', 'chrome-list', 'chrome-tabs', 'chrome-view']
 const selected = process.argv.slice(2)
 if (selected.length > 1 || selected.some(target => !targets.includes(target))) {
-  throw new Error('Usage: npm run build:mcp [session-capture|session-list|agent-list]')
+  throw new Error(`Usage: npm run build:mcp [${targets.join("|")}]`)
 }
 const sourceSha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 await mkdir('dist-mcp', { recursive: true })

@@ -1230,14 +1230,15 @@ async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, r
   const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
   const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), report.rows);
   const stagingCases = [...(plan ?? [])].filter(([, entry]) =>
-    entry.when === 'deployed' && entry.method === 'case' && entry.environment === 'staging');
-  if (!stagingCases.some(([criterion]) =>
-    baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker('staging'))) return baseline;
+    entry.when === 'deployed' && entry.method === 'case' && ['staging', 'staging-01'].includes(entry.environment));
+  if (!stagingCases.some(([criterion, entry]) =>
+    baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker(entry.environment))) return baseline;
   const verifiedDeployedCriteria = new Set();
-  for (const [criterion] of stagingCases) {
+  for (const [criterion, entry] of stagingCases) {
     try {
-      const {verifyStagingMcpCaseForClosure} = await import('./acceptance-case-ingest.mjs');
-      const target = await verifyStagingMcpCaseForClosure(issue.number, criterion,
+      const {verifyStagingMcpCaseForClosure, verifyIssueSessionCaseForClosure} = await import('./acceptance-case-ingest.mjs');
+      const verify = entry.environment === 'staging' ? verifyStagingMcpCaseForClosure : verifyIssueSessionCaseForClosure;
+      const target = await verify(issue.number, criterion,
         report.rows.get(criterion), {repository, token, request});
       let related = false;
       for (const pr of prs) {

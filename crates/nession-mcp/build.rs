@@ -38,13 +38,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .get("entries")
         .and_then(serde_json::Value::as_array)
         .ok_or("MCP Apps entries missing")?;
-    assert_eq!(entries.len(), 3, "exactly three MCP Apps required");
+
     let mut code = String::from("const APPS: &[AppResource] = &[\n");
-    for (tool, slug) in [
+    let registered = [
         ("nession_agent_session_capture", "session-capture"),
         ("nession_agent_list_sessions", "session-list"),
         ("nession_server_list_agents", "agent-list"),
-    ] {
+        ("nession_chrome_list", "chrome-list"),
+        ("nession_chrome_tabs", "chrome-tabs"),
+        ("nession_chrome_screenshot", "chrome-view"),
+    ];
+    assert_eq!(
+        entries.len(),
+        registered.len(),
+        "MCP App inventory mismatch"
+    );
+    for (tool, slug) in registered {
         let filename = format!("{slug}.html");
         let uri = format!("ui://nession/{filename}");
         let entry = entries
