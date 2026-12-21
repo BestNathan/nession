@@ -3,7 +3,11 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "free"
+      "state": "allocated",
+      "owner_issue": 5548,
+      "allocation_id": "007bf3a4-a80a-487d-8090-3330fc1ffa33",
+      "issue_epoch": null,
+      "credential_digest": "sha256:53651de5334ffb67bd2804fa01bbb097f77b06cee4a7f09a09df3c48929b217c"
     },
     {
       "environment_id": "staging-02",
@@ -90,6 +94,11 @@
       "id": "github:comment:7721716616",
       "created_at": "2026-12-15T02:56:48Z",
       "allocation_id": "d33cb977-a4c7-477f-bea9-40f4bd9800b2"
+    },
+    "5548": {
+      "id": "github:comment:7903825031",
+      "created_at": "2026-12-21T06:32:26Z",
+      "allocation_id": "007bf3a4-a80a-487d-8090-3330fc1ffa33"
     }
   }
 }
