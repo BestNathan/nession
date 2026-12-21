@@ -344,6 +344,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
       assert.match((await command("status", "--chrome-data-dir", join(root, "unused"))).stdout, /Paired Bounds Fixture Agent/);
     });
 
+    const semantics = await readFile(new URL("../../../crates/nession-chrome/tests/fixtures/semantic-page.html", import.meta.url), "utf8");
     const html = `<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Paired Bounds Page</title>
@@ -366,7 +367,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
   <button id="disabled-btn" disabled>Disabled Action</button>
   <iframe id="frame" src="/frame"></iframe>
   <button id="low-btn" onclick="document.getElementById('low-count').textContent = String(Number(document.getElementById('low-count').textContent)+1)">Low Action</button>
-</body></html>`;
+${semantics}</body></html>`;
     const frameHtml = `<!doctype html>
 <html><head><style>body{margin:0}#iframe-btn{position:absolute;left:24px;top:32px;width:140px;height:36px;}</style></head>
 <body><button id="iframe-btn" onclick="parent.document.getElementById('iframe-count').textContent = String(Number(parent.document.getElementById('iframe-count').textContent)+1)">Iframe Action</button></body></html>`;
@@ -434,7 +435,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
     assert.ok(mcpSessionId, "expected mcp-session-id header");
 
     let rpcId = 2;
-    async function mcpCall(name, args) {
+    async function mcpCall(name, args, raw = false) {
       const res = await fetch(mcpUrl, {
         method: "POST",
         headers: {
@@ -448,6 +449,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
       assert.equal(res.status, 200);
       const body = parseMcpBody(await res.text());
       assert.ok(!body.error, `MCP RPC error for ${name}: ${JSON.stringify(body.error)}`);
+      if (raw) return body.result;
       const textContent = body.result.content.find((c) => c.type === "text")?.text;
       assert.ok(textContent, `Missing text content in ${name} reply`);
       return JSON.parse(textContent);
@@ -466,6 +468,33 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
       tabId = inst.shared_tabs[0].handle.tab_id;
     });
 
+    const screenshot = await mcpCall("nession_chrome_screenshot", {
+      agent_id: "chrome-5522", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: tabId,
+    }, true);
+    assert.equal(screenshot.isError, false);
+    const pixels = screenshot.content.find(block => block.type === "image");
+    assert.equal(pixels?.mimeType, "image/png");
+    const image = Buffer.from(pixels.data, "base64");
+    assert.equal(image.length, screenshot.structuredContent.byte_length);
+    assert.equal(image.readUInt32BE(16), screenshot.structuredContent.width_px);
+    assert.equal(image.readUInt32BE(20), screenshot.structuredContent.height_px);
+    assert.ok(!JSON.stringify(screenshot.structuredContent).includes(pixels.data));
+
+    await page.evaluate(() => { document.documentElement.hidden = true; });
+    const empty = await mcpCall("nession_chrome_snapshot", {
+      agent_id: "chrome-5522", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: tabId,
+    });
+    assert.equal(empty.snapshot.readable_text, "");
+    assert.equal(empty.snapshot.truncated, false);
+    await page.evaluate(() => { document.documentElement.hidden = false; });
+    const limited = await mcpCall("nession_chrome_snapshot", {
+      agent_id: "chrome-5522", chrome_id: chromeId, expected_instance_id: instanceId,
+      tab_id: tabId, max_elements: 2, max_text_bytes: 64,
+    });
+    assert.equal(limited.snapshot.effective_max_elements, 2);
+    assert.equal(limited.snapshot.effective_max_text_bytes, 64);
+    assert.ok(limited.snapshot.truncated && limited.snapshot.truncation_reason);
+    assert.ok(Buffer.byteLength(limited.snapshot.readable_text) <= 64);
     const snapRes = await mcpCall("nession_chrome_snapshot", {
       agent_id: "chrome-5522",
       chrome_id: chromeId,
@@ -475,6 +504,10 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
     assert.equal(snapRes.outcome, "ok", JSON.stringify(snapRes));
     assert.ok(!JSON.stringify(snapRes).includes("s3cr3t-pin-5522"), "password value leaked into snapshot");
     const snap = snapRes.snapshot;
+    assert.match(snap.readable_text, /^Fixture conversation[\s\S]*Preserve Unicode 世界[\s\S]*Read visible rows 🧭/u);
+    assert.ok(!snap.readable_text.includes("hidden-fixture-marker"));
+    assert.ok(!snap.readable_text.includes("unavailable-fixture-marker"));
+    assert.equal(snap.readable_text.split("Preserve Unicode 世界").length, 2);
     assert.ok(snap.viewport && snap.viewport.width > 0 && snap.viewport.height > 0);
 
     const topBtn = snap.elements.find((e) => e.role === "button" && e.name === "Top Action");

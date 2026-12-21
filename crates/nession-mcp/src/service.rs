@@ -628,6 +628,15 @@ impl ServerHandler for RegistryServer {
         drop(permit);
 
         Ok(CallToolResponse::Complete(match outcome {
+            Ok(Ok(reply))
+                if name == "nession_chrome_screenshot"
+                    && !reply.is_error
+                    && !valid_screenshot(&reply) =>
+            {
+                tool_error_result(&ToolError::backend(
+                    "Chrome screenshot did not deliver its declared native PNG",
+                ))
+            }
             Ok(Ok(reply)) => {
                 let is_error = reply.is_error;
                 info!(tool = %name, is_error, "MCP tool call completed");
@@ -839,6 +848,57 @@ fn execution_timeout(name: &str) -> ToolError {
     ToolError::timeout(format!(
         "tool `{name}` timed out before returning a result. A write may already have started or completed; inspect the affected state before retrying. The timeout does not imply rollback"
     ))
+}
+
+/// Check the complete MCP result before exposing metadata-only replies from older peers.
+fn valid_screenshot(reply: &crate::tool::ToolReply) -> bool {
+    use base64::Engine as _;
+    use nession_protocol::contracts::mcp::v1::MAX_TOOL_IMAGE_BASE64_BYTES;
+    let [crate::tool::ToolContent::Image { data, mime_type }] = reply.content.as_slice() else {
+        return false;
+    };
+    if mime_type != "image/png"
+        || reply
+            .structured
+            .get("mime_type")
+            .and_then(serde_json::Value::as_str)
+            != Some("image/png")
+        || data.len() > MAX_TOOL_IMAGE_BASE64_BYTES
+    {
+        return false;
+    }
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+        return false;
+    };
+    let dimension = |offset: usize| {
+        bytes
+            .get(offset..offset + 4)
+            .and_then(|field| <[u8; 4]>::try_from(field).ok())
+            .map(u32::from_be_bytes)
+            .filter(|n| *n > 0)
+            .map(u64::from)
+    };
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        && bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82")
+        && reply
+            .structured
+            .get("byte_length")
+            .and_then(serde_json::Value::as_u64)
+            == Some(bytes.len() as u64)
+        && dimension(16).is_some_and(|w| {
+            Some(w)
+                == reply
+                    .structured
+                    .get("width_px")
+                    .and_then(serde_json::Value::as_u64)
+        })
+        && dimension(20).is_some_and(|h| {
+            Some(h)
+                == reply
+                    .structured
+                    .get("height_px")
+                    .and_then(serde_json::Value::as_u64)
+        })
 }
 
 /// The stable `tools/call` result shape.

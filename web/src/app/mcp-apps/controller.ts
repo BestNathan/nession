@@ -1,3 +1,4 @@
+import { chromeArguments, isChromeEntry } from './chrome'
 import { appToolInput, decode, tools, type Data, type Entry } from './types'
 import type { ToolArguments, ToolResult } from '@/platform/mcp-apps/bridge'
 
@@ -45,6 +46,7 @@ export class WorkspaceController {
     if (!this.alive) {return}
     this.initialPending = false
     this.current.pending = false
+    if (isChromeEntry(this.current.kind)) {this.current.data = undefined}
     this.current.error = message
     this.publish()
   }
@@ -54,6 +56,7 @@ export class WorkspaceController {
       view.data = decode(view.kind, result, view.args)
       view.error = undefined
     } catch (error) {
+      if (isChromeEntry(view.kind)) {view.data = undefined}
       view.error = error instanceof Error ? error.message : 'Tool unavailable.'
       // A conflict or not-found capture must never retarget implicitly.
       view.stopped = view.kind === 'session-capture' && /not.found|instance|scope/i.test(view.error)
@@ -64,10 +67,11 @@ export class WorkspaceController {
 
   private async load(view: View) {
     if (!this.alive || view.pending || view.stopped) {return}
+    if (isChromeEntry(view.kind)) {view.data = undefined}
     view.pending = true
     this.publish()
     try {
-      const result = await this.call(tools[view.kind], view.args)
+      const result = await this.call(tools[view.kind], isChromeEntry(view.kind) ? chromeArguments(view.kind, view.args) : view.args)
       if (this.alive && this.stack.includes(view)) {this.accept(view, result)}
     } catch (error) {
       if (this.alive && this.stack.includes(view)) {
@@ -75,6 +79,20 @@ export class WorkspaceController {
         view.error = error instanceof Error ? error.message : 'Tool unavailable.'
         this.publish()
       }
+    }
+  }
+
+  async frameAuthorized(view: View, epoch?: number): Promise<boolean> {
+    const args = chromeArguments('chrome-tabs', view.args)
+    const result = await this.call(tools['chrome-tabs'], args)
+    const data = decode('chrome-tabs', result, args)
+    return data.kind === 'chrome-tabs' && data.tabs.some(tab =>
+      tab.handle.tab_id === view.args.tab_id && tab.document_epoch === epoch)
+  }
+
+  invalidateFrame(view: View, message: string) {
+    if (this.alive && view === this.current && view.data?.kind === 'chrome-view') {
+      this.error(message)
     }
   }
 

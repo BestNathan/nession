@@ -122,6 +122,8 @@ pub struct AdapterSnapshot {
     pub elements: Vec<ChromeSnapshotElement>,
     pub readable_text: String,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<String>,
     #[serde(default)]
     pub backend_node_ids: HashMap<String, i64>,
 }
@@ -239,6 +241,56 @@ pub trait ExternalCommandBridge: Send + Sync {
     async fn execute(&self, command: ExternalTabCommand) -> Result<ExternalTabReply, Fault>;
 }
 
+// AX nodes arrive breadth-first. Preserve each landmark's child order and
+// prioritize main content when a caller requests a small element budget.
+fn semantic_order<'a>(nodes: &'a [Value]) -> Vec<&'a Value> {
+    let frame = |node: &'a Value| {
+        node.get("frameId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let indexed = nodes.iter().enumerate();
+    let indices: HashMap<_, _> = indexed
+        .clone()
+        .filter_map(|(i, node)| Some(((frame(node), node.get("nodeId")?.as_str()?), (i, node))))
+        .collect();
+    let mut seen = std::collections::HashSet::with_capacity(nodes.len());
+    let mut ordered = Vec::with_capacity(nodes.len());
+    let main = indexed
+        .clone()
+        .filter(|(_, node)| node.pointer("/role/value").and_then(Value::as_str) == Some("main"));
+    for root in main.chain(indexed) {
+        let mut stack = vec![root];
+        while let Some((index, node)) = stack.pop() {
+            if !seen.insert(index) {
+                continue;
+            }
+            let parent = node
+                .get("parentId")
+                .and_then(Value::as_str)
+                .and_then(|id| indices.get(&(frame(node), id)));
+            let duplicate_group = node.pointer("/role/value").and_then(Value::as_str)
+                == Some("group")
+                && parent.is_some_and(|(_, parent)| {
+                    parent.pointer("/role/value") == node.pointer("/role/value")
+                        && parent.pointer("/name/value") == node.pointer("/name/value")
+                });
+            if !duplicate_group {
+                ordered.push(node);
+            }
+            if let Some(children) = node.get("childIds").and_then(Value::as_array) {
+                stack.extend(
+                    children
+                        .iter()
+                        .rev()
+                        .filter_map(|child| indices.get(&(frame(node), child.as_str()?)).copied()),
+                );
+            }
+        }
+    }
+    ordered
+}
+
 /// Build a bounded, password-redacted semantic snapshot from a CDP
 /// `Accessibility.getFullAXTree` response.
 pub fn parse_ax_tree_snapshot(
@@ -257,7 +309,7 @@ pub fn parse_ax_tree_snapshot(
     let mut truncated = false;
     let mut counter = 0usize;
 
-    for node in ax_nodes {
+    for node in semantic_order(ax_nodes) {
         if node
             .get("ignored")
             .and_then(Value::as_bool)
@@ -271,7 +323,12 @@ pub fn parse_ax_tree_snapshot(
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned();
-        if role.is_empty() || role == "none" || role == "generic" || role == "InlineTextBox" {
+        if role.is_empty()
+            || role == "none"
+            || role == "generic"
+            || role == "RootWebArea"
+            || role == "InlineTextBox"
+        {
             continue;
         }
         let mut is_password = role.eq_ignore_ascii_case("password");
@@ -343,7 +400,7 @@ pub fn parse_ax_tree_snapshot(
                     truncated = true;
                 }
             }
-            if !interactive {
+            if role == "StaticText" {
                 continue;
             }
         }
@@ -749,6 +806,71 @@ impl CdpDriver {
         result
     }
 
+    async fn frame_ax_nodes(
+        &self,
+        sid: &str,
+        tree: &Value,
+        origin: &str,
+    ) -> Result<(Vec<Value>, bool), Fault> {
+        let mut pending = tree.get("frameTree").into_iter().collect::<Vec<_>>();
+        let mut nodes = Vec::new();
+        let mut frames = 0;
+        let mut partial = false;
+        'frames: while let Some(branch) = pending.pop() {
+            let frame = branch
+                .get("frame")
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_frame_changed"))?;
+            let top = frames == 0;
+            if !top && frame.get("securityOrigin").and_then(Value::as_str) != Some(origin) {
+                continue;
+            }
+            if frames >= 32 {
+                partial = true;
+                break;
+            }
+            frames += 1;
+            let frame_id = frame
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_frame_changed"))?;
+            let ax = self
+                .cdp
+                .call(
+                    "Accessibility.getFullAXTree",
+                    json!({"frameId": frame_id}),
+                    Some(sid),
+                )
+                .await;
+            match ax
+                .ok()
+                .and_then(|mut ax| match ax.get_mut("nodes")?.take() {
+                    Value::Array(nodes) => Some(nodes),
+                    _ => None,
+                }) {
+                Some(batch) => {
+                    for mut node in batch {
+                        if nodes.len() == 12000 {
+                            partial = true;
+                            break 'frames;
+                        }
+                        if let Some(fields) = node.as_object_mut() {
+                            fields.insert("frameId".into(), json!(frame_id));
+                        }
+                        nodes.push(node);
+                    }
+                }
+                None if top => {
+                    return Err(Fault::new(Code::Unavailable, "chrome_cdp_ax_tree_failed"))
+                }
+                None => partial = true,
+            }
+            if let Some(children) = branch.get("childFrames").and_then(Value::as_array) {
+                pending.extend(children.iter().rev());
+            }
+        }
+        Ok((nodes, partial))
+    }
+
     pub(crate) async fn snapshot(
         &self,
         target_id: &str,
@@ -756,7 +878,7 @@ impl CdpDriver {
         max_text_bytes: usize,
     ) -> Result<AdapterSnapshot, Fault> {
         let sid = self.attach(target_id).await?;
-        let result = async {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let (url, origin, title) = self.read_target_doc(&sid).await?;
             if is_forbidden_page_url(&url) {
                 return Err(Fault::new(
@@ -769,18 +891,27 @@ impl CdpDriver {
                 .cdp
                 .call("Accessibility.enable", json!({}), Some(&sid))
                 .await;
-            let ax = self
-                .cdp
-                .call("Accessibility.getFullAXTree", json!({}), Some(&sid))
-                .await
-                .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_ax_tree_failed"))?;
-            let nodes = ax
-                .get("nodes")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let (mut elements, readable_text, truncated, backend_node_ids) =
-                parse_ax_tree_snapshot(nodes, max_elements, max_text_bytes);
+            let tree = self.cdp.call("Page.getFrameTree", json!({}), Some(&sid)).await
+                .map_err(|_| Fault::new(Code::Unavailable, "chrome_cdp_frame_tree_failed"))?;
+            let (nodes, partial) = self.frame_ax_nodes(&sid, &tree, &origin).await?;
+            let (mut elements, _, mut truncated, backend_node_ids) =
+                parse_ax_tree_snapshot(&nodes, max_elements, max_text_bytes);
+            truncated |= partial;
+            let frame = tree.pointer("/frameTree/frame/id").and_then(Value::as_str)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
+            let world = self.cdp.call("Page.createIsolatedWorld", json!({"frameId": frame,
+                "worldName": "nession-perception"}), Some(&sid)).await
+                .map_err(|_| Fault::new(Code::Unavailable, "chrome_snapshot_world_unavailable"))?;
+            let context = world.get("executionContextId").and_then(Value::as_i64)
+                .ok_or_else(|| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
+            let reading = self.cdp.call("Runtime.callFunctionOn", json!({
+                "executionContextId": context, "functionDeclaration": include_str!("../assets/visible_text.txt"),
+                "returnByValue": true, "arguments": [{"value":origin}, {"value":max_text_bytes}]
+            }), Some(&sid)).await.map_err(|_| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
+            let value = reading.pointer("/result/value").ok_or_else(||
+                Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
+            let readable_text = value.get("text").and_then(Value::as_str).unwrap_or_default().to_owned();
+            truncated |= value.get("truncated").and_then(Value::as_bool).unwrap_or(true);
             // Populate CSS bounds for interactive elements via DOM.getBoxModel (bounded).
             let _ = self.cdp.call("DOM.enable", json!({}), Some(&sid)).await;
             for el in &mut elements {
@@ -816,6 +947,11 @@ impl CdpDriver {
                     }
                 }
             }
+            let current = self.cdp.call("Page.getFrameTree", json!({}), Some(&sid)).await
+                .map_err(|_| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
+            if current.pointer("/frameTree/frame/loaderId") != tree.pointer("/frameTree/frame/loaderId") {
+                return Err(Fault::new(Code::Stale, "chrome_snapshot_document_changed"));
+            }
             Ok(AdapterSnapshot {
                 url,
                 origin,
@@ -823,13 +959,19 @@ impl CdpDriver {
                 viewport,
                 elements,
                 readable_text,
+                truncation_reason: if partial {
+                    Some("frame_limit_or_unavailable".into())
+                } else if let Some(reason) = value.get("reason").and_then(Value::as_str) {
+                    Some(reason.to_owned())
+                } else {
+                    truncated.then(|| "ax_budget".to_owned())
+                },
                 truncated,
                 backend_node_ids,
             })
-        }
-        .await;
+        }).await;
         let _ = self.detach(&sid).await;
-        result
+        result.unwrap_or_else(|_| Err(Fault::new(Code::Unavailable, "chrome_snapshot_timeout")))
     }
 
     pub(crate) async fn screenshot(

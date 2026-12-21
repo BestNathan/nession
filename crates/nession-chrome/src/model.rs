@@ -272,6 +272,12 @@ pub struct ChromeSnapshotView {
     pub elements: Vec<ChromeSnapshotElement>,
     pub readable_text: String,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_max_elements: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_max_text_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<String>,
 }
 
 /// Bounded PNG screenshot with document and viewport metadata (#5309).
