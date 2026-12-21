@@ -5,7 +5,7 @@ topic: terminal
 categories: ["architecture","protocol","recovery","terminal","web"]
 status: candidate
 created_at: 2026-11-07T09:26:00Z
-updated_at: 2026-11-07T09:26:00Z
+updated_at: 2026-12-21T20:30:00Z
 sources: ["https://github.com/BestNathan/nession/issues/2877","https://github.com/BestNathan/nession/pull/2901","https://github.com/BestNathan/nession/issues/2867","https://github.com/BestNathan/nession/issues/1645","https://github.com/BestNathan/nession/blob/357b5aa17554cbdeb426c1bb94ca710f82caf8cf/docs/architecture/protocol.md","https://github.com/BestNathan/nession/blob/6ae6dbb2a65c5fae3d3d1bf5417ed5cff37f9d76/docs/design/terminal/ahp-inspired-terminal-consistency.md"]
 ---
 
@@ -103,3 +103,8 @@ capability, and its request/reply shape is untouched.
 - Revisit if a second notification consumer needs its own capability string;
   keep one owner per wire and do not route a notification through a manifest
   entry or a generated operation binding.
+- Native CLI (`nession sessions attach`) is **not** a parser-applied ACK
+  producer: OS stdout write/flush does not prove external host emulator parser
+  completion, so the CLI never emits `agent.terminal.output.applied` or
+  `client.terminal.output.progress` (see
+  [Native CLI terminal runtime and protocol convergence](native-cli-terminal-runtime-and-protocol-convergence.md)).

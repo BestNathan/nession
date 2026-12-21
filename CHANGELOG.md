@@ -1815,3 +1815,24 @@
 - Categories: architecture, ci, security, workflows
 - Reason: Record #5529 fail-closed cross-attempt CI / Quality Gate rerun contract (plan_attempt binding for reused-scope failed-jobs/single-job reruns, immutable Attempt 1 API policy pin recovery for full reruns, 32 MiB reader maxBuffer) and verified live main run 50468138376 attempts 1, 2, and 3
 - Source: https://github.com/BestNathan/nession/issues/5529
+
+## 2026-12-21T20:30:00Z | create | Native CLI terminal runtime and protocol convergence
+- Path: topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md
+- Topic: terminal
+- Categories: architecture, cli, ownership, protocol, recovery, terminal
+- Reason: Record #4695 native CLI terminal runtime convergence (PR #5597, PR #5598, main d508ecbba1cac5f7ac50e08d982803c5a7bcc817): raw TTY byte adapter, RAII termios restoration, SSH-style ~. detach, positive P2P/Relay attach receipts, ControlLease, fixed-column geometry, ordered stream/input ACK reconciliation without fabricated parser ACK, and bounded reconnect
+- Source: https://github.com/BestNathan/nession/issues/4695
+
+## 2026-12-21T20:30:00Z | update | Terminal parser progress and exception reconciliation
+- Path: topics/terminal/terminal-parser-progress-and-exception-reconciliation.md
+- Topic: terminal
+- Categories: architecture, protocol, recovery, terminal, web
+- Reason: Cross-link #4695 native CLI terminal runtime boundary clarifying that OS stdout write/flush never emits parser-applied ACK
+- Source: https://github.com/BestNathan/nession/issues/4695
+
+## 2026-12-21T20:30:00Z | update | Web terminal emulator engine and component ownership
+- Path: topics/terminal/web-terminal-emulator-engine-and-component-ownership.md
+- Topic: terminal
+- Categories: architecture, ownership, terminal, web
+- Reason: Cross-link #4695 native CLI terminal runtime article from the #4872/#4695 interactive contract section
+- Source: https://github.com/BestNathan/nession/issues/4695

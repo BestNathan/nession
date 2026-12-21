@@ -483,6 +483,21 @@
     ],
     "terminal": [
       {
+        "title": "Native CLI terminal runtime and protocol convergence",
+        "description": "Native TTY raw-byte adapter, RAII termios restoration, positive P2P/Relay attach receipts, ControlLease, fixed-column geometry, ordered stream/ACK reconciliation, and bounded reconnect for nession sessions attach",
+        "path": "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "cli",
+          "ownership",
+          "protocol",
+          "recovery",
+          "terminal"
+        ],
+        "updated_at": "2026-12-21T20:30:00Z"
+      },
+      {
         "title": "Terminal parser progress and exception reconciliation",
         "description": "Negotiated one-way parser-applied progress, the Agent's per-subscriber issued frontier, and the exception-only reconcile-required recovery contract for terminal streams",
         "path": "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
@@ -494,7 +509,7 @@
           "terminal",
           "web"
         ],
-        "updated_at": "2026-11-07T09:26:00Z"
+        "updated_at": "2026-12-21T20:30:00Z"
       },
       {
         "title": "Terminal tools capsule chord and command ownership",
@@ -521,7 +536,7 @@
           "terminal",
           "web"
         ],
-        "updated_at": "2026-12-02T15:31:59Z"
+        "updated_at": "2026-12-21T20:30:00Z"
       }
     ],
     "web": [
@@ -860,6 +875,7 @@
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
@@ -895,7 +911,8 @@
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
-      "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
+      "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md"
     ],
     "concurrency": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
@@ -1034,6 +1051,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
@@ -1084,6 +1102,7 @@
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
@@ -1103,6 +1122,7 @@
     ],
     "recovery": [
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md"
     ],
     "registry": [
@@ -1210,6 +1230,7 @@
     "terminal": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
+      "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md"
