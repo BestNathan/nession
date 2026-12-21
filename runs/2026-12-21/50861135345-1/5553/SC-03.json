@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "run_id": 50861135345,
+  "run_attempt": 1,
+  "target_sha": "728b4ebb2b22be934718e7f722c1b334fa494fb1",
+  "issue": 5553,
+  "criterion": "SC-03",
+  "contract_sha256": "10b6890345d3b883defcc2bf894965d51be7535e9b2452954345e49c791b242d",
+  "case_tree_sha": "7c63bc066be844009fa6cfdb91766d63d7f7d31a",
+  "kind": "acceptance_case_result",
+  "criterion_text": "Real disposable Chrome load/pair/share and read after install, upgrade/reload and rollback; record exact artifact SHA, Agent version and host status; no production deployment.",
+  "case_revision": "728b4ebb2b22be934718e7f722c1b334fa494fb1",
+  "execution_id": "d0d0128d243a0f28c5d99d3d071ad413e5956e754617e835b71bd6f68d03343c",
+  "stage": "post-merge",
+  "runtime_profile": "remote-chrome-staging",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T17:46:01.201Z",
+  "finished_at": "2026-12-21T17:47:51.386Z",
+  "duration_ms": 110185,
+  "deployment": {
+    "environment_id": "staging",
+    "deployed_source_sha": "728b4ebb2b22be934718e7f722c1b334fa494fb1",
+    "attestation_execution_id": "283a240ac0b3a3bf929b3fe592a24db368120280f31566b2ca4fab8a357118fc",
+    "gitops_revision": "03379e00a06a864aae6e694aefdd6fcd3d354807",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui",
+      "mcp"
+    ],
+    "image_digests": {
+      "agent": "sha256:693f0946e0eca06a115ae81b2cc5059984f44a0989551316469412adc3cdc2a7",
+      "server": "sha256:a47d235358681782d303ad27dfff40d612b42d48a7a833c42349c9ff9ddd6124",
+      "ui": "sha256:fefd40f6ae7717fac1dfcb627a11eb2b2d16570d62cb2dc271a6646828c52874",
+      "mcp": "sha256:6fcfa3d31edc126cac3c2a8d05b7572cd3e7a070d984b14e959d65ee8127d248"
+    }
+  },
+  "chrome_staging_evidence": {
+    "deployment_record": "runs/2026-12-21/50848299767-1/deployment/staging.json",
+    "agent_image_digest": "sha256:693f0946e0eca06a115ae81b2cc5059984f44a0989551316469412adc3cdc2a7",
+    "agent_workload_uid": "174d2b8e-4f21-4073-9cff-14cc64cd4957",
+    "snapshot_run_id": 50843013718,
+    "artifact_id": 17455657030,
+    "artifact_url": "https://api.github.com/repos/BestNathan/nession/actions/artifacts/17455657030/zip",
+    "artifact_envelope_sha256": "f567bab895dcc47ab7ece8ca7d39c4c580fb1929e6a327ae5c21cd625167712b",
+    "metadata_sha256": "abb9fd17f8bf891fcebe847d952d05e4604d9e1de6ec39fa8edf51fb9c0e15c9",
+    "extension_zip_sha256": "91c53f31e7a9c21e7efb21332024becd5223c9155e560ae781deeee35daa6f9f",
+    "extension_id": "ipgmafgobhcfaklcloongomjaclabfcd",
+    "extension_version": "0.1.0",
+    "paired_profiles": 2,
+    "consent_verified": true,
+    "read_verified": true,
+    "revocation_verified": true,
+    "fixture_passed": true,
+    "operation": "chrome-release-install",
+    "upgrade_metadata_sha256": "03546796345fa45f324736b17bcbbf32beed70c5522b04b97cb680fd07d2e22b",
+    "upgrade_extension_zip_sha256": "7918f6aec02778d7ef7f2150f62a95ee9139a017bf6e96c360c3b9aae99146b8",
+    "upgrade_extension_version": "0.1.1",
+    "agent_version": "1.5.1",
+    "connected_profiles": 2,
+    "upgrade_reload_verified": true,
+    "rollback_reload_verified": true,
+    "host_status_verified": true
+  },
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "assertion.json",
+      "result": "Pass",
+      "summary": "Verified release bundle install, upgrade/reload, rollback, pairing, share/read and host status against attested staging Agent",
+      "evidence": [
+        {
+          "type": "digest",
+          "value": "31ea32cca3423345e8a92f4cfc3172ca9fe6c1311552ad18e38d3ee4b63a2357"
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50861135345,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "8c214cdb4d02d8f58aea04b96156d4e0fc43f448",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "source_kind": "remote-chrome-staging",
+      "observation_digest": "31ea32cca3423345e8a92f4cfc3172ca9fe6c1311552ad18e38d3ee4b63a2357",
+      "assertion_artifact": {
+        "id": 17464691661,
+        "digest": "sha256:28c25aede78de52841ffb129b4e578393bbfcfe5bc6f48bc581ca20f9ae60c99",
+        "name": "acceptance-case-results-chrome-staging-50861135345-1"
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50861135345",
+    "record_path": "runs/2026-12-21/50861135345-1/5553/SC-03.json",
+    "source_result_sha256": "019c8e4aa6aad996486290b7f058dedaaa5e1aa77ac80435bf571352317a6d3b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50861135345-1",
+    "sha256": "019c8e4aa6aad996486290b7f058dedaaa5e1aa77ac80435bf571352317a6d3b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50861135345",
+    "durability": "time-limited; object archival not configured"
+  }
+}
