@@ -131,6 +131,7 @@ impl ExternalCommandBridge for FakeExtensionBridge {
                     ],
                     readable_text: "Welcome to Fixture".into(),
                     truncated: false,
+                    truncation_reason: None,
                     backend_node_ids: HashMap::from([("e1".into(), 101)]),
                 }))
             }
@@ -856,6 +857,10 @@ async fn sc02_sc04_managed_cdp_real_browser() {
                 } else {
                     "<!doctype html><html><head><title>Fixture One</title></head><body><h1>Fixture One</h1><label>Name <input id='name' type='text' value=''></label><label>Secret <input id='pw' type='password' value='TopSecretPass99!'></label><button id='btn' onclick=\"document.getElementById('out').textContent='Clicked:'+document.getElementById('name').value\">Go</button><div id='out'>idle</div><a href='/page2'>Next</a></body></html>"
                 };
+                let body = body.replace(
+                    "</body>",
+                    concat!(include_str!("fixtures/semantic-page.html"), "</body>"),
+                );
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
@@ -936,6 +941,17 @@ async fn sc02_sc04_managed_cdp_real_browser() {
     let lease_id = lease["lease"]["lease_id"].as_str().unwrap().to_owned();
     let lease_gen = lease["lease"]["lease_generation"].as_u64().unwrap();
 
+    let limited = ext.handle_command("chrome.snapshot", json!({
+        "agent_id": "agent-real-cdp", "chrome_id": chrome_id, "expected_instance_id": instance_id,
+        "tab_id": tab_id, "max_elements": 2, "max_text_bytes": 64
+    })).await.unwrap();
+    let limited = &limited["snapshot"];
+    assert_eq!(limited["effective_max_elements"], 2);
+    assert_eq!(limited["effective_max_text_bytes"], 64);
+    assert_eq!(limited["truncated"], true);
+    assert!(limited["truncation_reason"].is_string());
+    assert!(limited["readable_text"].as_str().unwrap().len() <= 64);
+
     // Snapshot & verify password redaction on real Chrome AX tree
     let snap: Value = ext
         .handle_command(
@@ -950,6 +966,15 @@ async fn sc02_sc04_managed_cdp_real_browser() {
         .await
         .unwrap();
     assert_eq!(snap["outcome"], "ok", "snapshot failed: {snap}");
+    let reading = snap["snapshot"]["readable_text"].as_str().unwrap();
+    assert!(reading.starts_with("Fixture conversation"));
+    assert!(
+        reading.find("Preserve Unicode 世界").unwrap()
+            < reading.find("Read visible rows 🧭").unwrap()
+    );
+    assert_eq!(reading.matches("Preserve Unicode 世界").count(), 1);
+    assert!(!reading.contains("hidden-fixture-marker"));
+    assert!(!reading.contains("unavailable-fixture-marker"));
     let snap_str = serde_json::to_string(&snap).unwrap();
     assert!(
         !snap_str.contains("TopSecretPass99!"),
@@ -1291,6 +1316,7 @@ impl ExternalCommandBridge for RecordingExtensionBridge {
                     ],
                     readable_text: "Paired Bounds Fixture".into(),
                     truncated: false,
+                    truncation_reason: None,
                     backend_node_ids: HashMap::from([
                         ("e1".into(), 101),
                         ("e2".into(), 202),

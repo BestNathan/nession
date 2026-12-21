@@ -815,6 +815,12 @@ impl ChromeManager {
             elements: snap.elements,
             readable_text: snap.readable_text,
             truncated: snap.truncated,
+            effective_max_elements: u32::try_from(max_el).ok(),
+            effective_max_text_bytes: u32::try_from(max_txt).ok(),
+            truncation_reason: snap.truncated.then(|| {
+                snap.truncation_reason
+                    .unwrap_or_else(|| "adapter_limit".into())
+            }),
         })
     }
 

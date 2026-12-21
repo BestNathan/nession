@@ -1,3 +1,4 @@
+import visibleText from '../../../crates/nession-chrome/src/visible_text.txt';
 import type { Access, LocalTab } from "./messages";
 
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
@@ -68,6 +69,7 @@ export type ExternalTabReply =
       }>;
       readable_text: string;
       truncated: boolean;
+      truncation_reason?: string;
       backend_node_ids: Record<string, number>;
     }
   | {
@@ -270,94 +272,71 @@ async function isPasswordDomNode(tabId: number, backendNodeId: number): Promise<
 }
 
 type FrameTreeNode = {
-  frame?: { id?: string; url?: string };
+  frame: { id: string; securityOrigin?: string };
   childFrames?: FrameTreeNode[];
 };
 
-function isSameOriginFrameUrl(url: string | undefined, currentOrigin: string): boolean {
-  if (!url || url === "about:blank" || url === "about:srcdoc") return true;
-  try {
-    const parsed = new URL(url);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.origin === currentOrigin;
-  } catch {
-    return false;
+async function collectSameOriginAxNodes(tabId: number, origin: string, root: FrameTreeNode) {
+  const nodes: Array<Record<string, unknown>> = [];
+  const pending = [root];
+  let partial = false;
+  let frames = 0;
+  while (pending.length) {
+    const branch = pending.pop()!;
+    if (branch !== root && branch.frame.securityOrigin !== origin) continue;
+    if (frames++ >= 32) { partial = true; break; }
+    const frameId = branch.frame.id;
+    try {
+      const ax = await sendCdp<{nodes: Array<Record<string, unknown>>}>(tabId,
+        "Accessibility.getFullAXTree", {frameId});
+      for (const node of ax.nodes) {
+        if (nodes.length === 12000) return { nodes, partial: true };
+        nodes.push({ ...node, frameId });
+      }
+    } catch (error) {
+      if (branch === root) throw error;
+      partial = true;
+    }
+    for (let i = (branch.childFrames?.length ?? 0) - 1; i >= 0; i--) pending.push(branch.childFrames![i]);
   }
+  return {nodes, partial};
 }
 
-async function collectSameOriginAxNodes(
-  tabId: number,
-  currentOrigin: string,
-): Promise<Array<Record<string, unknown>>> {
-  const frameIds: string[] = [];
-  try {
-    const tree = await sendCdp<{ frameTree?: FrameTreeNode }>(tabId, "Page.getFrameTree");
-    const root = tree.frameTree;
-    if (root?.frame?.id) {
-      frameIds.push(root.frame.id);
-      const queue: FrameTreeNode[] = Array.isArray(root.childFrames) ? [...root.childFrames] : [];
-      while (queue.length > 0 && frameIds.length < MAX_SAME_ORIGIN_FRAMES) {
-        const current = queue.shift()!;
-        const frameId = current.frame?.id;
-        if (frameId && isSameOriginFrameUrl(current.frame?.url, currentOrigin)) {
-          frameIds.push(frameId);
-          if (Array.isArray(current.childFrames)) {
-            queue.push(...current.childFrames);
-          }
-        }
-      }
-    }
-  } catch {
-    // Fall back to main-frame getFullAXTree below.
-  }
-
-  if (frameIds.length === 0) {
-    const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
-      tabId,
-      "Accessibility.getFullAXTree",
-      { depth: 6 },
-    );
-    return Array.isArray(ax.nodes) ? ax.nodes : [];
-  }
-
-  const combined: Array<Record<string, unknown>> = [];
-  for (let i = 0; i < frameIds.length; i++) {
-    const frameId = frameIds[i];
-    try {
-      const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
-        tabId,
-        "Accessibility.getFullAXTree",
-        { frameId, depth: 6 },
-      );
-      const nodes = Array.isArray(ax.nodes) ? ax.nodes : [];
-      for (const node of nodes) {
-        combined.push(typeof node.frameId === "string" ? node : { ...node, frameId });
-      }
-    } catch {
-      if (i === 0) {
-        const ax = await sendCdp<{ nodes?: Array<Record<string, unknown>> }>(
-          tabId,
-          "Accessibility.getFullAXTree",
-          { depth: 6 },
-        );
-        if (Array.isArray(ax.nodes)) {
-          combined.push(...ax.nodes);
-        }
+// CDP's flat array is breadth-first. Use AX child order and spend the
+// element budget on the main landmark before navigation and footer.
+function semanticOrder(nodes: Array<Record<string, unknown>>) {
+  const key = (frame: unknown, id: unknown) => JSON.stringify([frame, id]);
+  const byId = new Map(nodes.map(node => [key(node.frameId, node.nodeId), node]));
+  const visited = new Set<Record<string, unknown>>();
+  const ordered: typeof nodes = [];
+  function visit(root: Record<string, unknown>) {
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop()!;
+      if (visited.has(node)) continue;
+      visited.add(node);
+      const parent = byId.get(key(node.frameId, node.parentId));
+      const role = (node.role as {value?: string})?.value;
+      const duplicateGroup = role === "group" && (parent?.role as {value?: string})?.value === role &&
+        (parent?.name as {value?: string})?.value === (node.name as {value?: string})?.value;
+      if (!duplicateGroup) ordered.push(node);
+      const ids = Array.isArray(node.childIds) ? node.childIds : [];
+      for (let i = ids.length - 1; i >= 0; i--) {
+        const child = byId.get(key(node.frameId, ids[i]));
+        if (child) stack.push(child);
       }
     }
   }
-  return combined;
+  for (const node of nodes) if ((node.role as {value?: string})?.value === "main") visit(node);
+  for (const node of nodes) visit(node);
+  return ordered;
 }
 
 function buildSnapshot(
   nodes: Array<Record<string, unknown>>,
   maxElements: number,
-  maxTextBytes: number,
 ) {
   const elCap = Math.min(Math.max(1, maxElements || MAX_SNAPSHOT_ELEMENTS), MAX_SNAPSHOT_ELEMENTS);
-  const textCap = Math.min(
-    Math.max(256, maxTextBytes || MAX_SNAPSHOT_TEXT_BYTES),
-    MAX_SNAPSHOT_TEXT_BYTES,
-  );
   const elements: Array<{
     ref_id: string;
     role: string;
@@ -369,37 +348,17 @@ function buildSnapshot(
     bounds?: ElementBounds;
   }> = [];
   const backend_node_ids: Record<string, number> = {};
-  const lines: string[] = [];
-  let textBytes = 0;
+
   let truncated = false;
   let refCounter = 1;
 
-  for (const node of nodes) {
+  for (const node of semanticOrder(nodes)) {
     if (node.ignored) continue;
     const role = (node.role as { value?: string } | undefined)?.value ?? "";
-    if (!role || role === "none" || role === "generic" || role === "RootWebArea") continue;
+    if (!role || role === "InlineTextBox" || role === "none" || role === "generic" || role === "RootWebArea") continue;
     const name = String((node.name as { value?: unknown } | undefined)?.value ?? "").trim();
     const password = isPasswordNode(node, name);
-    const rawValue = (node.value as { value?: unknown } | undefined)?.value;
-    const value = password
-      ? "[REDACTED]"
-      : rawValue !== undefined && rawValue !== null
-        ? String(rawValue)
-        : undefined;
-
-    if (role === "StaticText" || role === "InlineTextBox") {
-      if (name && !password) {
-        const piece = name.slice(0, 512);
-        if (textBytes + piece.length + 1 <= textCap) {
-          lines.push(piece);
-          textBytes += piece.length + 1;
-        } else {
-          truncated = true;
-        }
-      }
-      continue;
-    }
-
+    if (role === "StaticText") continue;
     if (elements.length >= elCap) {
       truncated = true;
       continue;
@@ -412,6 +371,7 @@ function buildSnapshot(
       return val === true || val === "true";
     };
 
+    if (propBool("hidden")) continue;
     const ref_id = `e${refCounter++}`;
     if (typeof node.backendDOMNodeId === "number") {
       backend_node_ids[ref_id] = node.backendDOMNodeId;
@@ -433,7 +393,7 @@ function buildSnapshot(
     elements.push({
       ref_id,
       role,
-      name: password ? "[REDACTED]" : (value !== undefined && !name ? value.slice(0, 256) : name.slice(0, 256)),
+      name: password ? "[REDACTED]" : Array.from(name).slice(0, 200).join(""),
       interactive,
       disabled: propBool("disabled"),
       redacted: password,
@@ -441,7 +401,7 @@ function buildSnapshot(
     });
   }
 
-  return { elements, readable_text: lines.join("\n"), truncated, backend_node_ids };
+  return { elements, truncated, backend_node_ids };
 }
 
 export async function executeTabCommand(
@@ -527,12 +487,25 @@ export async function executeTabCommand(
         return { kind: "action", url: nextUrl, origin: nextOrigin, navigated: true };
       }
       case "snapshot": {
+        const deadline = performance.now() + 10000;
         const viewport = await readViewportMetrics(tabId);
         await sendCdp(tabId, "Accessibility.enable").catch(() => {});
         await sendCdp(tabId, "DOM.enable").catch(() => {});
-        const axNodes = await collectSameOriginAxNodes(tabId, currentOrigin);
-        const built = buildSnapshot(axNodes, command.max_elements, command.max_text_bytes);
+        const tree = await sendCdp<{frameTree: FrameTreeNode}>(tabId, "Page.getFrameTree");
+        const ax = await collectSameOriginAxNodes(tabId, currentOrigin, tree.frameTree);
+        const built = buildSnapshot(ax.nodes, command.max_elements);
+        const world = await sendCdp<{executionContextId: number}>(tabId, "Page.createIsolatedWorld", {
+          frameId: tree.frameTree.frame.id, worldName: "nession-perception",
+        });
+        const reading = await sendCdp<{result: {value?: {text: string; truncated: boolean; reason?: string}}}>(tabId, "Runtime.callFunctionOn", {
+          executionContextId: world.executionContextId, functionDeclaration: visibleText, returnByValue: true,
+          arguments: [{value: currentOrigin}, {value: Math.min(MAX_SNAPSHOT_TEXT_BYTES, Math.max(64, command.max_text_bytes))}],
+        });
+        const result = reading.result.value;
+        if (!result) return denied("stale", "chrome_snapshot_document_changed");
+        built.truncated ||= result.truncated || ax.partial;
         for (const el of built.elements) {
+          if (performance.now() > deadline) return denied("unavailable", "chrome_snapshot_timeout");
           const bid = built.backend_node_ids[el.ref_id];
           if (typeof bid !== "number") continue;
           const lowerRole = el.role.toLowerCase();
@@ -560,6 +533,8 @@ export async function executeTabCommand(
           title: tab.title ?? "",
           viewport,
           ...built,
+          readable_text: result.text,
+          truncation_reason: result.reason ?? (ax.partial ? "frame_or_node_budget" : undefined) ?? (built.truncated ? "ax_budget" : undefined),
         };
       }
       case "screenshot": {
