@@ -61,10 +61,12 @@ exact conversation to the adapter, which checks launch-context compatibility.
 Codex launches through the managed native tmux Session. At enter, the Agent
 uses the environment inherited by a new window to resolve PATH, HOME and
 CODEX_HOME. Codex registers independently of the installed CLI. Enter invokes
-the resolved executable directly without a product version pin, a version or
-capability probe, or a cached startup availability decision. Both the Remote
+the resolved executable directly after checking its exact version against the
+Agent's `codex_version` setting. Operators provision the pinned version and
+the Agent refuses a mismatched executable. Both the Remote
 TUI and its private App Server inherit the launch environment and share native
-Threads and Turns. Managed Sandbox launch
+Threads and Turns. Managed launch disables the Remote TUI's startup update
+prompt using the provider's configuration override. Managed Sandbox launch
 requires a proven equivalent execution and storage boundary. The Agent
 refuses it with the current integration.
 
@@ -75,7 +77,23 @@ TUI, or a surviving managed TUI whose control ownership cannot be recovered,
 can be observed as running with unknown activity and unbound conversation.
 The Agent refuses mutations that require an endpoint it cannot verify.
 Multiple candidates are ambiguous. Process evidence does not read argv or
-environment or derive structured history from terminal content.
+environment or derive structured history from terminal content. When the managed
+server has no loaded Thread, Status exposes a startup waiting reason from a
+read-only observation of the exact owned TUI pane. Recognized update,
+authentication and trust prompts require operator resolution. Unknown startup
+screens remain unbound and cannot authorize a mutation.
+
+The startup reason codes identify the supported operator action.
+
+- `startup_update` asks the operator to skip the offered update and retain the
+  configured version. A managed new launch suppresses the update prompt.
+- `startup_authentication` asks the operator to complete Codex's supported
+  sign-in flow.
+- `startup_trust` asks the operator to review the exact working directory and
+  explicitly decide whether to trust it in Codex.
+- `startup_unbound` asks the operator to inspect the managed TUI and resolve the
+  remaining startup condition. Mutations remain fenced until native binding and
+  readiness are verified.
 
 The managed adapter verifies the current native Thread before applying a
 mutation. The native idle check can race terminal input from the Remote TUI.
@@ -83,7 +101,10 @@ Cancel acknowledges a request and clients use status to observe termination.
 Exit requires idle, closes the owned TUI and App Server, and preserves the
 original Session and Codex storage. Resume checks storage authorization and
 the exact native ID before launch, then checks the restored Thread. A verified managed server records its exact conversation claim in the Session so another
-managed runtime on that Agent can refuse a duplicate restore after service recreation. Runtime
+managed runtime on that Agent can refuse a duplicate restore after service recreation.
+If Enter times out, the first admitted mutation matching the observed native
+Thread and exact runtime completes the original server's claim. An existing
+claim is verified on every subsequent mutation. Runtime
 references change when the TUI process changes, including on resume.
 
 Codex inventory and messages read native JSONL rollouts in the authorized

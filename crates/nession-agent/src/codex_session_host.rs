@@ -58,17 +58,23 @@ fn thread_marker(conversation: &ConversationRef) -> String {
 
 pub(crate) fn integration(
     tmux: Arc<SessionManager>,
+    version: String,
 ) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("codex-scope-key")).ok());
-    let host = Arc::new(CodexSessionHost::new(tmux, key));
+    let host = Arc::new(CodexSessionHost {
+        tmux,
+        scope_key: key,
+        version: Some(version),
+    });
     (Arc::new(CodexProvider::new(host.clone())), host)
 }
 
 struct CodexSessionHost {
     tmux: Arc<SessionManager>,
     scope_key: Option<Aes256SivAead>,
+    version: Option<String>,
 }
 
 fn uid() -> u32 {
@@ -172,8 +178,74 @@ fn observed_window(pane: &PaneSummary) -> Option<Window> {
 }
 
 impl CodexSessionHost {
+    #[cfg(test)]
     fn new(tmux: Arc<SessionManager>, scope_key: Option<Aes256SivAead>) -> Self {
-        Self { tmux, scope_key }
+        Self {
+            tmux,
+            scope_key,
+            version: None,
+        }
+    }
+
+    async fn verify_version(&self, context: &LaunchContext) -> Result<(), Refusal> {
+        use tokio::io::AsyncReadExt;
+        let Some(expected) = &self.version else {
+            return Ok(());
+        };
+        let ops = self.tmux.tmux_dep().ops();
+        let path = ops
+            .inherited_environment(&context.native_session_id, "PATH")
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+            .ok_or(Refusal::Unavailable)?;
+        let root = self.session_home(&context.native_session_id).await?;
+        if self.scope_for(&context.session.agent_id, &root)? != context.scope {
+            return Err(Refusal::Conflict);
+        }
+        let home = ops
+            .inherited_environment(&context.native_session_id, "HOME")
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let mut command = tokio::process::Command::new(&context.binary); // not-tmux: resolved Codex CLI version probe
+        command
+            .env_clear()
+            .env("PATH", path)
+            .env("CODEX_HOME", root)
+            .arg("--version")
+            .current_dir(&context.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        if let Some(home) = home {
+            command.env("HOME", home);
+        }
+        let mut child = command.spawn().map_err(|_| Refusal::Unavailable)?;
+        let output = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let mut bytes = Vec::new();
+            child
+                .stdout
+                .take()
+                .ok_or(Refusal::Unavailable)?
+                .take(256)
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|_| Refusal::Unavailable)?;
+            let status = child.wait().await.map_err(|_| Refusal::Unavailable)?;
+            if !status.success() || bytes.len() == 256 {
+                return Err(Refusal::Unavailable);
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)??;
+        if std::str::from_utf8(&output).ok().map(str::trim)
+            != Some(format!("codex-cli {expected}").as_str())
+        {
+            tracing::warn!(expected_version = %expected, "managed Codex version mismatch");
+            return Err(Refusal::Unsupported);
+        }
+        Ok(())
     }
 
     fn scope_for(&self, agent: &str, root: &Path) -> Result<HistoryScope, Refusal> {
@@ -531,10 +603,12 @@ impl Host for CodexSessionHost {
         let claim = format!("{identity}:{}", thread_marker(conversation));
         match marker.as_deref() {
             Some(current) if current == claim => Ok(()),
-            Some(current) if current == identity => ops
-                .set_option(&context.native_session_id, RUNTIME_OPTION, &claim)
-                .await
-                .map_err(|_| Refusal::Unavailable),
+            Some(current) if current == identity => {
+                self.verify_unowned(conversation).await?;
+                ops.set_option(&context.native_session_id, RUNTIME_OPTION, &claim)
+                    .await
+                    .map_err(|_| Refusal::Unavailable)
+            }
             _ => Err(Refusal::Conflict),
         }
     }
@@ -545,6 +619,13 @@ impl Host for CodexSessionHost {
         name: &str,
         args: Vec<String>,
     ) -> Result<Window, Refusal> {
+        let panes = self.panes().await?;
+        if !self.same_session(context, &panes).await?
+            || !Self::owns_window(context, &panes, &context.anchor)
+        {
+            return Err(Refusal::Conflict);
+        }
+        self.verify_version(context).await?;
         let panes = self.panes().await?;
         if !self.same_session(context, &panes).await?
             || !Self::owns_window(context, &panes, &context.anchor)
@@ -611,6 +692,29 @@ impl Host for CodexSessionHost {
         Ok(self.same_session(context, &panes).await?
             && Self::owns_window(context, &panes, &context.anchor)
             && Self::owns_window(context, &panes, window))
+    }
+
+    async fn startup_screen(
+        &self,
+        context: &LaunchContext,
+        window: &Window,
+    ) -> Result<String, Refusal> {
+        if !self.exists(context, window).await? {
+            return Err(Refusal::Conflict);
+        }
+        let screen = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .capture_pane_observing(&window.pane, 0)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        if !self.exists(context, window).await? {
+            return Err(Refusal::Conflict);
+        }
+        Ok(nession_common::startup_log::strip_ansi(
+            &String::from_utf8_lossy(&screen.unwrap_or_default()),
+        ))
     }
 
     async fn focus(&self, context: &LaunchContext, window: &Window) -> Result<(), Refusal> {

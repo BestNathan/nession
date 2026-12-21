@@ -740,6 +740,10 @@ pub struct AgentConfig {
     /// Git capability execution budget (#4456).
     #[serde(default)]
     pub git: GitConfig,
+    /// Exact version required for managed Codex launches. The Agent never
+    /// installs or updates the CLI; operators provision the selected version.
+    #[serde(default = "default_codex_version")]
+    pub codex_version: String,
     /// Agent-owned Chrome runtime. The executable must be explicitly configured.
     #[serde(default)]
     pub chrome: ChromeConfig,
@@ -794,10 +798,15 @@ impl Default for AgentConfig {
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
             git: GitConfig::default(),
+            codex_version: default_codex_version(),
             chrome: ChromeConfig::default(),
             telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
         }
     }
+}
+
+fn default_codex_version() -> String {
+    "0.177.4".into()
 }
 
 fn default_terminal_cols() -> u16 {
@@ -844,6 +853,14 @@ impl AgentConfig {
     /// Validate the effective configuration before the runtime starts.
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_terminal_cols(self.terminal_cols).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            self.codex_version.split('.').count() == 3
+                && self
+                    .codex_version
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
+            "codex_version must be an exact major.minor.patch version"
+        );
         self.erofs.validate()?;
         self.tmux.discovery.validate()?;
         self.git.validate()?;

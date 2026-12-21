@@ -524,8 +524,10 @@ pub async fn run(
         Vec<Arc<dyn nession_coding_agent::Provider>>,
         Arc<dyn nession_coding_agent::HistoryScopeResolver>,
     ) = {
-        let (codex_provider, codex_scopes) =
-            crate::codex_session_host::integration(Arc::clone(&tmux_for_client));
+        let (codex_provider, codex_scopes) = crate::codex_session_host::integration(
+            Arc::clone(&tmux_for_client),
+            config.codex_version.clone(),
+        );
         let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
             Arc::clone(&tmux_for_client),
             Arc::clone(&agy_extension),
