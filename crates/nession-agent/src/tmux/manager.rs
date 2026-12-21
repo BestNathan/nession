@@ -4234,7 +4234,7 @@ mod guarded_kill_tests {
         let outcome = mgr
             .create_session_with_options(name, 80, 24, "/tmp", None, None, None, None)
             .await
-            .expect("the fixture Session is created");
+            .unwrap_or_else(|error| panic!("create fixture Session {name}: {error:#}"));
         outcome
             .instance_id
             .expect("a create reports its durable instance identity")
@@ -4257,6 +4257,10 @@ mod guarded_kill_tests {
             return;
         }
         let mgr = manager();
+        // A and B must belong to the same live server even when this test runs
+        // alone. Killing its last Session otherwise starts an exit-empty race.
+        let bystander = TestSession::new("guarded-kill-aba-bystander");
+        create_incarnation(&mgr, bystander.name()).await;
         let session = TestSession::new("guarded-kill-aba");
         let name = session.name();
 
