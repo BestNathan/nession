@@ -102,12 +102,26 @@ Playwright is a verifier, not the runtime owner. Protocol and runtime verifiers 
 
 A `remote-staging` Case declares a bounded protocol assertion as data. The
 `post-merge` stage is its compatibility stage. The Issue still declares
-`when: deployed, environment: staging, method: case`. A protected executor owns
+`when: deployed, method: case` and the exact environment supported by the assertion. A protected executor owns
 the route and executes the fixed operation from trusted main. The assertion
 cannot specify a URL, credential, command, or executable verifier. Local Case
 selection and Case Smoke exclude the profile. Only independently authenticated
 application evidence and matching start/end deployment identities can support a
 remote Case verdict.
+
+For `terminal-session-readback`, the Issue must own `staging-01` and its exact
+snapshot. An owner dispatch runs `remote-issue-staging` from trusted main.
+The management host runs `scripts/evidence/issue-session-broker.py` with the
+immutable deployment receipt, the Issue/SC, exact source SHA and the verified
+Codex package archive. The broker owns the slot credential and a disposable
+Project, environment profile, fixture and Session. It listens on loopback,
+creates a temporary protected ticket and prints only its port. The dispatch
+supplies that port, and the broker revokes the ticket and cleans up its owned
+resources. The workflow executes the fixed terminal assertion, reads native
+conversation history and checks the live deployment fence before and after.
+Ingest and closure authenticate the exact workflow attempt, Case declaration,
+immutable deployment receipt, artifact and Run Store record. Other remote
+assertions and environments remain subject to their existing gates.
 
 ## Verifier choice
 
@@ -248,7 +262,7 @@ A `remote-production` profile requires a separately approved VPN-connected runne
 
 Remote verifiers must never infer "deployed" from a main merge or image build. They must compare the actual deployed revision/digest. Production secrets are never exposed to source-aligned Case code from an untrusted PR.
 
-Remote profile implementation is **deferred until VPN runner and deployment-identity infrastructure are ready**. Until then, the schema intentionally enables only `full-stack-local`; the remote contract exists so enabling it later does not redefine the trust boundary.
+General remote profile execution remains deferred. The fixed catalog and Issue Session assertions above are individually authorized by their protected executors.
 
 ## PR Case Smoke and original-head recovery
 
