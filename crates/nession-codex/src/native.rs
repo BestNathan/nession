@@ -41,3 +41,41 @@ pub(crate) struct Turn {
 pub(crate) struct TurnPage {
     pub(crate) data: Vec<Turn>,
 }
+
+/// Bounded startup diagnostics only. Screen content never authorizes input or
+/// establishes a conversation identity.
+pub(crate) fn startup_reason(screen: Option<&str>) -> &'static str {
+    let screen = screen.unwrap_or_default();
+    if screen.contains("Update available") && screen.contains("Skip") {
+        "startup_update"
+    } else if screen.contains("Sign in with ChatGPT") && screen.contains("API key") {
+        "startup_authentication"
+    } else if screen.contains("Do you trust") && screen.contains("directory") {
+        "startup_trust"
+    } else {
+        "startup_unbound"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::startup_reason;
+
+    #[test]
+    fn startup_diagnostics_fail_closed_for_unrecognized_screens() {
+        assert_eq!(
+            startup_reason(Some("Update available 0.177.4 → 0.178.0\n2. Skip")),
+            "startup_update"
+        );
+        assert_eq!(
+            startup_reason(Some("Sign in with ChatGPT\nUse an API key")),
+            "startup_authentication"
+        );
+        assert_eq!(
+            startup_reason(Some("Do you trust this directory?")),
+            "startup_trust"
+        );
+        assert_eq!(startup_reason(Some("Skip")), "startup_unbound");
+        assert_eq!(startup_reason(None), "startup_unbound");
+    }
+}

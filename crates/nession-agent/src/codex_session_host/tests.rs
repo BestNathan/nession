@@ -229,10 +229,18 @@ impl Drop for NativeFixture {
 
 impl NativeFixture {
     fn service(&self) -> (Arc<CodexProvider>, CodingAgentEndpoint) {
-        let host = Arc::new(CodexSessionHost::new(
-            self.tmux.clone(),
-            Some(load_or_create_scope_key(&self.scope_key).unwrap()),
-        ));
+        self.service_with_version(None)
+    }
+
+    fn service_with_version(
+        &self,
+        version: Option<String>,
+    ) -> (Arc<CodexProvider>, CodingAgentEndpoint) {
+        let host = Arc::new(CodexSessionHost {
+            tmux: self.tmux.clone(),
+            scope_key: Some(load_or_create_scope_key(&self.scope_key).unwrap()),
+            version,
+        });
         let provider = Arc::new(CodexProvider::new(host.clone()));
         let endpoint = CodingAgentEndpoint::new(
             &self.target.agent_id,
@@ -385,6 +393,153 @@ async fn native_codex_manual_discovery_survives_service_recreation() {
     println!("native-process os={} session_instance={} old_pane={} old_pid={} old_ref={} replacement_pane={} replacement_pid={} replacement_ref={}",
         std::env::consts::OS, fixture.instance, first.pane_id, old_pid, before.runtime_ref.runtime_instance_id,
         replacement.pane_id, replacement_pid, current.runtime_ref.runtime_instance_id);
+}
+
+#[tokio::test]
+#[ignore = "requires a digest-verified official Codex binary in NESSION_TEST_CODEX_BIN"]
+async fn native_codex_pending_enter_reconciles_writer_claim() {
+    let fixture = native_fixture().await;
+    let config_path = fixture.home.join("codex/config.toml");
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        config.replace(
+            "check_for_update_on_startup = false",
+            "check_for_update_on_startup = true",
+        ),
+    )
+    .unwrap();
+    // Delay only the isolated fixture's Remote TUI startup beyond Enter's
+    // handshake budget. Both the server and TUI still run real Codex.
+    let binary = fixture.home.join("bin/codex");
+    std::fs::rename(&binary, fixture.home.join("bin/real-codex")).unwrap();
+    std::fs::write(
+        &binary,
+        "#!/bin/sh\nif [ \"$1\" = -c ]; then sleep 5; fi\nexec \"$(dirname \"$0\")/real-codex\" \"$@\"\n",
+    ).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let target = &fixture.target;
+    let (_, wrong_version) = fixture.service_with_version(Some("0.0.0".into()));
+    let arguments = EnterArguments {
+        agent_id: target.agent_id.clone(),
+        session: target.session.clone(),
+        expected_session_instance_id: fixture.instance.clone(),
+        provider_id: "codex".into(),
+        operation_request_id: "wrong-version".into(),
+        mode: EnterAction::New,
+        conversation_ref: None,
+    };
+    assert_eq!(
+        wrong_version.enter(arguments).await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(fixture.tmux.list_panes().await.unwrap().len(), 1);
+    let (_, endpoint) = fixture.service_with_version(Some("0.177.4".into()));
+    let enter = endpoint
+        .enter(EnterArguments {
+            agent_id: target.agent_id.clone(),
+            session: target.session.clone(),
+            expected_session_instance_id: fixture.instance.clone(),
+            provider_id: "codex".into(),
+            operation_request_id: "delayed-enter".into(),
+            mode: EnterAction::New,
+            conversation_ref: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(enter, EnterOutcome::Pending);
+    let observed = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = endpoint
+                .status(StatusArguments {
+                    agent_id: target.agent_id.clone(),
+                    session: target.session.clone(),
+                    provider_id: Some("codex".into()),
+                })
+                .await
+                .unwrap();
+            if let Discovery::Present { observation } = &status[0].discovery {
+                if matches!(observation.binding, Binding::Verified { .. })
+                    && observation.activity == RuntimeActivity::Idle
+                {
+                    break (**observation).clone();
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("delayed native binding");
+    let Binding::Verified { conversation_ref } = observed.binding else {
+        unreachable!()
+    };
+    let submit = SubmitArguments {
+        agent_id: target.agent_id.clone(),
+        session: target.session.clone(),
+        expected_session_instance_id: fixture.instance.clone(),
+        provider_id: "codex".into(),
+        runtime_instance_id: observed.runtime_ref.runtime_instance_id,
+        expected_conversation_ref: Some(conversation_ref.clone()),
+        operation_request_id: "delayed-submit".into(),
+        prompt: "RPC-5543".into(),
+    };
+    let mut wrong = submit.clone();
+    wrong.operation_request_id = "wrong-thread".into();
+    wrong
+        .expected_conversation_ref
+        .as_mut()
+        .unwrap()
+        .provider_conversation_id = "wrong".into();
+    assert_eq!(endpoint.submit(wrong).await, Err(Refusal::Conflict));
+    assert!(matches!(
+        endpoint.submit(submit).await.unwrap(),
+        SubmitOutcome::Accepted { .. }
+    ));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let page = endpoint.messages(MessagesArguments {
+                agent_id: target.agent_id.clone(),
+                conversation_ref: conversation_ref.clone(),
+                cursor: None,
+                limit: None,
+            }).await;
+            match page {
+                Ok(page) if page.items.iter().flat_map(|item| &item.blocks).any(
+                    |block| matches!(block, MessageBlock::Text { text } if text == "RPC-4950-REPLY"),
+                ) => break,
+                Ok(_) | Err(Refusal::NotFound | Refusal::BackendError) => {}
+                Err(error) => panic!("native readback refused: {error}"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("native reply readback");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let status = endpoint
+                .status(StatusArguments {
+                    agent_id: target.agent_id.clone(),
+                    session: target.session.clone(),
+                    provider_id: Some("codex".into()),
+                })
+                .await
+                .unwrap();
+            if let Discovery::Present { observation } = &status[0].discovery {
+                if observation.activity == RuntimeActivity::Idle
+                    && observation.binding
+                        == (Binding::Verified {
+                            conversation_ref: conversation_ref.clone(),
+                        })
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("native status returns to idle with the same conversation");
 }
 
 #[tokio::test]
