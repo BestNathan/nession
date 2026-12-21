@@ -77,6 +77,12 @@ Consequences you can rely on:
 
 ## The four project Tools
 
+For a Coding Agent task in a Project, resolve the Project ID, create through
+its Project tool, and verify the exact Session and instance in Project
+Session List before starting work. If creation is refused or its outcome is
+uncertain, read back the Project and Agent Session inventories before
+retrying. A standalone create cannot reconcile an uncertain Project result.
+
 | Tool | Arguments | Returns |
 |---|---|---|
 | `nession_server_project_list` | none (`{}`) | `projects`: `project_id`, `name`, `description?`, `updated_at` |

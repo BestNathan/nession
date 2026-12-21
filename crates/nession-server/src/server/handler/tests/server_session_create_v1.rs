@@ -987,7 +987,11 @@ async fn project_session_create_uses_the_declared_existing_location() {
         );
         let request_id = parsed["payload"]["request_id"].as_str().unwrap();
         broker
-            .resolve_command("a1", request_id, json!({ "success": true }))
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({ "success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20" }),
+            )
             .await;
     };
     let (action, ()) = tokio::join!(create, agent);
@@ -1005,9 +1009,75 @@ async fn project_session_create_uses_the_declared_existing_location() {
             .expect("the membership commits with the Session");
     assert_eq!(binding.project_id, PROJECT_ID);
     assert_eq!(
-        binding.agent_created_at, 0,
-        "the first Agent report adopts the tmux creation time"
+        binding.incarnation_id, "6b17346f-89da-467d-97a2-cc89b5125f20",
+        "a current Agent's ACK pins the durable membership to the created incarnation"
     );
+
+    let listed = parse_reply(
+        h.handle_message(proto_msg("server.session.list", json!({"agent_id": "a1"})))
+            .await
+            .unwrap(),
+    );
+    let sessions = listed["payload"]["sessions"].as_array().unwrap();
+    assert!(sessions.iter().any(|session| {
+        session["session_id"] == "a1:from-project"
+            && session["project_id"] == PROJECT_ID
+            && session["instance_id"] == binding.incarnation_id
+    }));
+}
+
+#[tokio::test]
+async fn project_session_create_refuses_success_when_the_registered_incarnation_differs() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let registry = Arc::clone(&h.session_registry);
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1", "name": "reused-project",
+            "working_dir": "/srv/project", "project_id": PROJECT_ID,
+        }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut rx).await;
+        let replacement = crate::server::handler::parse_agent_sessions(
+            "a1",
+            &json!({"sessions": [{
+                "name": "reused-project", "created_at": chrono::Utc::now().timestamp(),
+                "instance_id": "d0141c19-b320-4880-8b19-3a39906f968c"
+            }]}),
+        )
+        .pop()
+        .expect("the Agent reports the Session occupying the name");
+        registry.update_session(replacement).await;
+        broker
+            .resolve_command(
+                "a1",
+                command["payload"]["request_id"].as_str().unwrap(),
+                json!({"success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20"}),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["session_id"], "a1:reused-project");
+    assert!(reply["payload"]["project_id"].is_null());
+    assert!(reply["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Project membership could not be confirmed"));
+    assert!(h
+        .db
+        .get_session_project_binding("a1:reused-project")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// #4761: a Project-aware Existing create forwards the normalized initial

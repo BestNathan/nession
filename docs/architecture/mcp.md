@@ -339,6 +339,31 @@ types**:
 | Agent-owned creation | `nession_agent_create_session` | no `project_id` argument and no implicit Project lookup; an optional initial `metadata` object is committed with the create (#4081) |
 | Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association; the same optional top-level `metadata` is committed with the create (#4761) |
 
+Before sending a Project task to a Coding Agent, resolve the Nession Project
+through Project List or Project Get, create through the Project path, and
+read Project Session List for the returned Session and instance. If the create
+times out or returns an unconfirmed association, reconcile those identities
+with the Server and the Agent before retrying. A direct Agent create cannot
+repair an unconfirmed Project create.
+
+The embedded Server MCP create uses the same per-Session mutation lane as
+Server protocol clients. On acknowledgment from a current Agent, the Server
+pins the membership to the reported instance and uses the list projection to
+confirm the persisted association before replying with Project create
+success. An Agent acknowledgment can therefore yield a partial outcome with
+Session identifiers and an association error. The historical pending binding
+path remains for a legacy Agent reply or an ambiguous create outcome.
+
+For an existing unassociated Session, compare the Server and Agent inventory
+using both Session and instance IDs. Confirm the intended Project using
+independent work evidence. The Server's
+`server.session.project.set` operation can associate that exact incarnation in
+place using `expected_instance_id` and `expected_revision`. It updates
+membership metadata and leaves the Session process, working directory,
+environment and conversation history in place. A directory match alone does
+not establish attribution, and rebinding does not apply Project defaults to a
+running Session.
+
 There is no `session_type`, `is_project_session`, creation-source flag or
 Project-owned tmux/SessionManager. The only Session state Project adds is an
 optional, durable `project_id` on the Server-owned association, keyed to the

@@ -541,6 +541,7 @@ impl ConnectionHandler {
                     .get("workspace")
                     .and_then(serde_json::Value::as_str)
                     .map(std::string::ToString::to_string);
+                let requires_project = project_id.is_some();
                 let (session_id, binding_warning, project_id, managed_workspace_confirmed) =
                     if success {
                         let sid = format!("{agent_id}:{name}");
@@ -589,6 +590,7 @@ impl ConnectionHandler {
                             activity_epoch: None,
                             activity_generation: 0,
                         };
+                        let instance_id = session_info.instance_id.clone();
                         self.session_registry
                             .insert_session_if_absent(session_info)
                             .await;
@@ -602,14 +604,16 @@ impl ConnectionHandler {
                                 candidate_binding.as_ref(),
                             )
                             .await;
-                        // Commit the Project membership with the same create. The
-                        // Agent never sees it; the Server owns the link. The first
-                        // Agent report adopts the binding with the tmux creation
-                        // time, which is what makes a later name reuse a different
-                        // incarnation (#3082 SC-01/SC-02).
+                        // Persist membership against the incarnation in the ACK,
+                        // then confirm it through the same projection used by
+                        // the Project Session List before reporting success.
                         let project_id = if let Some(pid) = project_id.as_deref() {
                             match self
-                                .apply_create_project_binding(&session_id_for_binding, pid)
+                                .commit_observed_create_project_binding(
+                                    &session_id_for_binding,
+                                    pid,
+                                    instance_id.as_deref(),
+                                )
                                 .await
                             {
                                 Ok(()) => Some(pid.to_string()),
@@ -740,6 +744,24 @@ impl ConnectionHandler {
                 // the Session exists, so the caller must read back instead of
                 // retrying blindly.
                 if success {
+                    if requires_project && project_id.is_none() {
+                        return Ok(session_create_reply(
+                            &msg.id,
+                            ClientSessionCreateResponsePayload {
+                                success: false,
+                                error: Some(format!(
+                                    "Session '{session_id_for_binding}' was created, but its Project membership could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
+                                )),
+                                session_id,
+                                warnings,
+                                project_id: None,
+                                sandbox: sandbox_report,
+                                instance_id,
+                                metadata,
+                                parent: committed_parent,
+                            },
+                        ));
+                    }
                     // A requested parent is part of the create's success
                     // boundary (#4729). A legacy Agent that ignores the field,
                     // a malformed reply or a different committed reference is
@@ -1147,17 +1169,48 @@ impl ConnectionHandler {
         })
     }
 
-    /// Record the Project membership a create committed.
-    ///
-    /// The binding is deliberately written with `agent_created_at = 0`
-    /// (pending): the Agent ACK does not carry the tmux creation time, and the
-    /// first authoritative report adopts it. Until then, the list projection
-    /// only exposes the membership for a session row that belongs to this
-    /// create's short window.
+    async fn commit_observed_create_project_binding(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        instance_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        // Hold the incarnation steady against inventory replacement or refresh
+        // while writing and reading back its binding.
+        let agent_id = session_id
+            .split_once(':')
+            .map(|(agent_id, _)| agent_id)
+            .unwrap_or_default();
+        let _agent = self.session_registry.agent_guard(agent_id).await;
+        let _lifecycle = self.session_registry.lifecycle_guard(session_id).await;
+        let session =
+            self.session_registry.get(session_id).await.ok_or_else(|| {
+                anyhow::anyhow!("Created Session no longer appears in the registry")
+            })?;
+        anyhow::ensure!(
+            session.instance_id.as_deref() == instance_id,
+            "The Session list reports a different incarnation than the create reply"
+        );
+        self.apply_create_project_binding(session_id, project_id, instance_id)
+            .await?;
+        let membership = self
+            .session_registry
+            .project_membership_for(&session)
+            .await?;
+        anyhow::ensure!(
+            membership.is_some_and(|membership| membership.project_id == project_id),
+            "The Project Session List does not confirm the created Session's membership"
+        );
+        Ok(())
+    }
+
+    /// Acknowledged creates bind directly to the Agent-reported instance.
+    /// A legacy or ambiguous reply retains the existing pending binding flow.
     async fn apply_create_project_binding(
         &self,
         session_id: &str,
         project_id: &str,
+        instance_id: Option<&str>,
     ) -> anyhow::Result<()> {
         let agent_id = session_id
             .split_once(':')
@@ -1167,7 +1220,7 @@ impl ConnectionHandler {
             session_id: session_id.to_string(),
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
-            incarnation_id: String::new(),
+            incarnation_id: instance_id.unwrap_or_default().to_string(),
             agent_created_at: 0,
             revision: 1,
             updated_at: chrono::Utc::now().timestamp(),
@@ -1196,7 +1249,9 @@ impl ConnectionHandler {
         }
         let _ = self.apply_create_binding(session_id, candidate).await;
         if let Some(pid) = project_id {
-            let _ = self.apply_create_project_binding(session_id, pid).await;
+            let _ = self
+                .apply_create_project_binding(session_id, pid, None)
+                .await;
         }
     }
 

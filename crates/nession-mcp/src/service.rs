@@ -520,7 +520,7 @@ impl ServerHandler for RegistryServer {
         let mut instructions = String::from(
             "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
              registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
-             fall back to the host running MCP.",
+             fall back to the host running MCP. For work in a Nession Project, resolve its              ID with Project List or Project Get, use `nession_server_project_session_create`,              and confirm the Session and instance with `nession_server_project_session_list`              before dispatching Coding Agent work. A failed or uncertain Project create              needs readback, never a standalone fallback.",
         );
         if published {
             instructions.push_str(
