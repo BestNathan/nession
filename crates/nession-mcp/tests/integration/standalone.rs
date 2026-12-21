@@ -5946,3 +5946,126 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
     agent_task.abort();
     server_task.abort();
 }
+
+/// `#5542`: standalone `nession-mcp` advertises `capabilities.tools.listChanged=true`
+/// and emits `notifications/tools/list_changed` when `spawn_skill_refresh` dynamically
+/// reconciles a 37 -> 60 tool catalog expansion (adding the 23 Chrome tools).
+#[tokio::test]
+async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_updates_tools_list()
+{
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+
+    // 1. Register an Agent with the 13 real canonical non-Chrome extension tools
+    //    (Claude + Coding Agent: 24 baseline + 13 = 37 tools, matching hs-mac v1.4.2).
+    let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+        .expect("builtin canonical catalog");
+    let baseline_ext: Vec<Value> = canonical
+        .tools()
+        .filter(|t| !t.descriptor.name.starts_with("nession_chrome_"))
+        .map(|t| serde_json::to_value(&t.descriptor).expect("descriptor JSON"))
+        .collect();
+    assert_eq!(baseline_ext.len(), 13);
+    let (baseline_agent, _) = register_extension_agent(
+        server_addr,
+        "baseline-ext-agent",
+        json!({ "manifest_version": 1, "tools": baseline_ext }),
+    )
+    .await;
+
+    // Start standalone nession-mcp with bounded 10s refresh interval while only 37 tools exist.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = write_routed_config_with_refresh(dir.path(), server_addr, 10);
+    let mut standalone = spawn_standalone(&config_path);
+    let standalone_addr = await_listen_addr(&mut standalone.0).await;
+    let uri = format!("http://{standalone_addr}/mcp");
+
+    // 2. Connect a legacy stateful client; verify listChanged=true and 37 initial tools.
+    let (changed_tx, mut changed_rx) = tokio::sync::mpsc::unbounded_channel();
+    let legacy = ToolListWatcher {
+        changed: changed_tx,
+    }
+    .serve_with_lifecycle(
+        StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(uri.clone()).auth_header(MCP_TOKEN),
+        ),
+        ClientLifecycleMode::Initialize,
+    )
+    .await
+    .expect("legacy client on standalone");
+
+    let peer_info = legacy.peer_info().expect("server initialize info");
+    assert_eq!(
+        peer_info
+            .capabilities
+            .tools
+            .as_ref()
+            .and_then(|t| t.list_changed),
+        Some(true),
+        "standalone initialize must advertise capabilities.tools.listChanged=true (#5542)"
+    );
+    let first = legacy.list_tools(None).await.expect("initial tools/list");
+    let first_rev = catalog_revision(&first);
+    assert_eq!(first.tools.len(), 37);
+    assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
+
+    // 3. Dynamically register a Chrome-capable Agent with the 23 real canonical
+    //    Chrome tools (+23 Chrome tools -> 60 total, matching k8s-agent v1.5.1).
+    let chrome_tools: Vec<Value> = canonical
+        .tools()
+        .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
+        .map(|t| serde_json::to_value(&t.descriptor).expect("chrome descriptor JSON"))
+        .collect();
+    assert_eq!(chrome_tools.len(), 23);
+    let (chrome_agent, _) = register_extension_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        json!({ "manifest_version": 1, "tools": chrome_tools }),
+    )
+    .await;
+
+    // Standalone's spawn_skill_refresh reconciles the manifest and must emit
+    // notifications/tools/list_changed to the already-connected legacy session.
+    tokio::time::timeout(Duration::from_secs(20), changed_rx.recv())
+        .await
+        .expect("standalone must emit notifications/tools/list_changed on 37->60 transition")
+        .expect("notification channel must remain open");
+
+    let updated = legacy.list_tools(None).await.expect("updated tools/list");
+    let updated_rev = catalog_revision(&updated);
+    assert!(
+        updated_rev > first_rev,
+        "catalog revision must advance ({updated_rev} <= {first_rev})"
+    );
+    assert_eq!(updated.tools.len(), 60);
+    assert_eq!(
+        updated
+            .tools
+            .iter()
+            .filter(|t| t.name.starts_with("nession_chrome_"))
+            .count(),
+        23
+    );
+
+    // 4. Fresh modern stateless client also observes all 60 tools and updated revision.
+    let modern = ()
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(uri).auth_header(MCP_TOKEN),
+            ),
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+        )
+        .await
+        .expect("modern client on standalone");
+    let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
+    assert_eq!(catalog_revision(&modern_tools), updated_rev);
+    assert_eq!(modern_tools.tools.len(), 60);
+
+    modern.cancel().await.expect("cancel modern");
+    legacy.cancel().await.expect("cancel legacy");
+    let _ = standalone.0.kill();
+    chrome_agent.abort();
+    baseline_agent.abort();
+    server_task.abort();
+}
