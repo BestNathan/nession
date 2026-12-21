@@ -68,6 +68,22 @@ class RejectRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("upstream redirect rejected")
 
 
+def rpc_response(raw, request_id):
+    if raw.lstrip().startswith("{"):
+        value = json.loads(raw)
+        if value.get("id") == request_id:
+            return value
+    else:
+        # SSE includes keepalive and control frames with empty or non-JSON data.
+        # Only an actual JSON-RPC response for this request may settle the call.
+        for line in raw.splitlines():
+            if line.startswith("data:") and line[5:].lstrip().startswith("{"):
+                value = json.loads(line[5:])
+                if value.get("id") == request_id:
+                    return value
+    raise RuntimeError("matching MCP response missing")
+
+
 class MCP:
     def __init__(self, port, token):
         self.url = f"http://127.0.0.1:{port}/mcp"
@@ -95,11 +111,7 @@ class MCP:
             raw = response.read(4 * 1024 * 1024).decode()
         if notification:
             return None
-        if raw.lstrip().startswith("{"):
-            value = json.loads(raw)
-        else:
-            value = next(data for line in raw.splitlines() if line.startswith("data:")
-                         for data in [json.loads(line[5:])] if data.get("id") == self.request_id)
+        value = rpc_response(raw, self.request_id)
         if "error" in value:
             raise RuntimeError("RPC failed")
         return value["result"]
@@ -453,6 +465,16 @@ def serve(lease):
 def self_test():
     from copy import deepcopy
     compile(CLEANUP_SCRIPT,"owned-cleanup","exec")
+    response = {"jsonrpc":"2.0","id":7,"result":{"ok":True}}
+    frames = "event: ping\ndata:\n\ndata: [DONE]\n\ndata: " + json.dumps({**response,"id":6}) + "\n\ndata: " + json.dumps(response) + "\n\n"
+    assert rpc_response(frames,7) == response
+    assert rpc_response(json.dumps(response),7) == response
+    try:
+        rpc_response(frames,8)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("foreign response settled MCP request")
     receipt = {"environment_id":ENVIRONMENT,"namespace":NAMESPACE,"source_sha":"a"*40,
                "gitops_revision":"b"*40,"issue_deployment":{"issue_number":123,"allocation_id":"c","request_id":"d","workloads":[]}}
     lease = Lease(receipt,123,"SC-04","a"*40)
