@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "chrome-release-5552-a1ab82a5",
+  "source_sha": "6f632bd3064eeaefc8022ac4e9b27b80ebb04f7c",
+  "source_digest": "dd2b48872a872f0d59fe07989597af1ad8fa9bbb5bf0535bb3d2702e86d13af7",
+  "entry": "fixture.mjs",
+  "workflow": {
+    "id": 50746762458,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/50746762458",
+    "event": "push",
+    "branch": "task/chrome-release-5552-a1ab82a5",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-21T06:54:54.097Z",
+    "finished_at": "2026-12-21T06:59:17.641Z",
+    "result": {
+      "source": "a1ab82a540a85379222b5718e425959057df970a",
+      "artifact_downloads": {
+        "initial": {
+          "run": 50737428313,
+          "source": "a1ab82a540a85379222b5718e425959057df970a",
+          "artifact_url": "https://api.github.com/repos/BestNathan/nession/actions/artifacts/17410663745/zip",
+          "github_artifact_digest": "sha256:297e7a1b2e35e4f45e4c6ebd8fbe28b6f65e3c01096cacb2affb730f3a85d833",
+          "metadata_sha256": "d944004075318a6125aade483c06e7b593d60bedd953bf868211e380da9742f2",
+          "archive": "nession-chrome-extension-1.5.1.zip",
+          "commit": "a1ab82a540a85379222b5718e425959057df970a",
+          "compatible_nession": "1.5.1",
+          "extension_id": "ipgmafgobhcfaklcloongomjaclabfcd",
+          "extension_version": "0.1.0",
+          "schema": 1,
+          "sha256": "ab0bc72fd4dde7a54b76b31097b9447d91006c321defb1e87dc776a5ab6b3318",
+          "size": 40440,
+          "tag": "v1.5.1"
+        }
+      },
+      "deployment_record": "runs/2026-12-21/50739892887-1/deployment/staging.json",
+      "store": "a306873734c7956091bb5ede7f5a5865639a9e45",
+      "gitops_revision": "9abb70fdcba13c6ea82003c539aa25e4dc7f7007",
+      "agent_image": "ghcr.io/bestnathan/nession@sha256:3e8e9de6c474b332131f688a507403e366718fe9ec857dc2346c8d6fa31179b1",
+      "agent_workload_uid": "174d2b8e-4f21-4073-9cff-14cc64cd4957",
+      "browser_fixture": "extensions/chrome/test/browser.test.mjs",
+      "fixture_passed": true
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/6f632bd3064eeaefc8022ac4e9b27b80ebb04f7c/chrome-release-5552-a1ab82a5.json"
+}
