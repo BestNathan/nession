@@ -415,7 +415,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
     std::fs::rename(&binary, fixture.home.join("bin/real-codex")).unwrap();
     std::fs::write(
         &binary,
-        "#!/bin/sh\nif [ \"$1\" = -c ]; then sleep 5; fi\nexec \"$(dirname \"$0\")/real-codex\" \"$@\"\n",
+        "#!/bin/sh\nfixture_bin=$(dirname \"$0\")\nif [ \"$1\" = -c ]; then\n  while [ ! -f \"$fixture_bin/release-tui\" ]; do sleep 0.1; done\nfi\nexec \"$fixture_bin/real-codex\" \"$@\"\n",
     ).unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let target = &fixture.target;
@@ -448,6 +448,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
         .await
         .unwrap();
     assert_eq!(enter, EnterOutcome::Pending);
+    std::fs::write(fixture.home.join("bin/release-tui"), b"").unwrap();
     let observed = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let status = endpoint
@@ -473,12 +474,13 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
     let Binding::Verified { conversation_ref } = observed.binding else {
         unreachable!()
     };
+    let observed_runtime = observed.runtime_ref;
     let submit = SubmitArguments {
         agent_id: target.agent_id.clone(),
         session: target.session.clone(),
         expected_session_instance_id: fixture.instance.clone(),
         provider_id: "codex".into(),
-        runtime_instance_id: observed.runtime_ref.runtime_instance_id,
+        runtime_instance_id: observed_runtime.runtime_instance_id.clone(),
         expected_conversation_ref: Some(conversation_ref.clone()),
         operation_request_id: "delayed-submit".into(),
         prompt: "RPC-5543".into(),
@@ -491,6 +493,10 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
         .unwrap()
         .provider_conversation_id = "wrong".into();
     assert_eq!(endpoint.submit(wrong).await, Err(Refusal::Conflict));
+    let mut stale = submit.clone();
+    stale.operation_request_id = "stale-runtime".into();
+    stale.runtime_instance_id = "superseded".into();
+    assert_eq!(endpoint.submit(stale).await, Err(Refusal::Conflict));
     assert!(matches!(
         endpoint.submit(submit).await.unwrap(),
         SubmitOutcome::Accepted { .. }
@@ -526,7 +532,8 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
                 .await
                 .unwrap();
             if let Discovery::Present { observation } = &status[0].discovery {
-                if observation.activity == RuntimeActivity::Idle
+                if observation.runtime_ref == observed_runtime
+                    && observation.activity == RuntimeActivity::Idle
                     && observation.binding
                         == (Binding::Verified {
                             conversation_ref: conversation_ref.clone(),
@@ -540,6 +547,13 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
     })
     .await
     .expect("native status returns to idle with the same conversation");
+    println!(
+        "native-process os={} session_instance={} runtime_instance={} conversation={} enter=pending binding=verified submit=accepted reply=RPC-4950-REPLY activity=idle",
+        std::env::consts::OS,
+        fixture.instance,
+        observed_runtime.runtime_instance_id,
+        conversation_ref.provider_conversation_id,
+    );
 }
 
 #[tokio::test]
