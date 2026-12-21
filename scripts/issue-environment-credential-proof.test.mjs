@@ -8,7 +8,7 @@ import test from 'node:test';
 
 import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
 import { issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
-import { ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS } from './issue-environment-image.mjs';
+import { ISSUE_ENVIRONMENT_TOOL_IMAGE_INDEX_DIGEST, ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS } from './issue-environment-image.mjs';
 import {
   renderIssueEnvironmentCredentialProofJob,
   verifyIssueEnvironmentCredentialProof,
@@ -214,6 +214,15 @@ test('the pinned tool build may prove itself through its recorded trusted mirror
   const [repository, digest] = Object.entries(ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS)[0];
   input.pods[0].status.containerStatuses[0].imageID = 'docker-pullable://' + repository + '@' + digest;
   assert.equal(verifyIssueEnvironmentCredentialProof(input).access_revoked, true);
+});
+
+test('the exact OCI index proves the pinned linux/amd64 credential execution', () => {
+  const input = completeFixture();
+  input.pods[0].status.containerStatuses[0].imageID =
+    'ghcr.io/bestnathan/nession@' + ISSUE_ENVIRONMENT_TOOL_IMAGE_INDEX_DIGEST;
+  assert.equal(verifyIssueEnvironmentCredentialProof(input).access_revoked, true);
+  input.pods[0].spec.nodeSelector['kubernetes.io/arch'] = 'arm64';
+  assert.throws(() => verifyIssueEnvironmentCredentialProof(input), /Pod/);
 });
 
 test('the credential receipt fails closed for an unrecorded digest or unknown mirror repository', () => {

@@ -262,7 +262,10 @@ function allowedPodSpec(spec, expected, topology) {
     '/scope/claude-home': topology.subpaths.claude_home,
   };
   check(spec?.automountServiceAccountToken === false && spec.serviceAccountName === expected.service_account &&
-    spec.restartPolicy === 'Never' && !spec.hostNetwork && !spec.hostPID && !spec.hostIPC && !spec.shareProcessNamespace &&
+    spec.restartPolicy === 'Never' &&
+    spec.nodeSelector?.['kubernetes.io/os'] === 'linux' &&
+    spec.nodeSelector?.['kubernetes.io/arch'] === 'amd64' &&
+    !spec.hostNetwork && !spec.hostPID && !spec.hostIPC && !spec.shareProcessNamespace &&
     empty(spec.initContainers) && empty(spec.ephemeralContainers) && spec.containers?.length === 1 &&
     spec.volumes?.length === 1, 'cleanup Job and Pod must be tokenless with exactly one container and volume');
   const [container] = spec.containers;
@@ -365,7 +368,7 @@ function terminatedReceipt(pod, expected) {
   const statusEntry = status?.[0];
   const terminated = statusEntry?.state?.terminated;
   check(Array.isArray(status) && status.length === 1 && statusEntry.name === 'cleanup' &&
-    statusEntry.restartCount === 0 && issueEnvironmentImageIdentityMatches(expected.image, statusEntry.imageID) &&
+    statusEntry.restartCount === 0 && issueEnvironmentImageIdentityMatches(expected.image, statusEntry.imageID, pod.spec.nodeSelector) &&
     terminated?.exitCode === 0 && terminated.reason === 'Completed' &&
     typeof terminated.message === 'string' && Buffer.byteLength(terminated.message) <= 1024,
   'cleanup Pod lacks its successful pinned container termination receipt');
