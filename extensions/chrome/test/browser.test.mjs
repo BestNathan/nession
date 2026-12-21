@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -539,6 +540,18 @@ ${semantics}</body></html>`;
     assert.ok(!snap.readable_text.includes("unavailable-fixture-marker"));
     assert.equal(snap.readable_text.split("Preserve Unicode 世界").length, 2);
     assert.ok(snap.viewport && snap.viewport.width > 0 && snap.viewport.height > 0);
+    console.log(JSON.stringify({
+      chrome_snapshot_evidence: {
+        spa_heading_verified: true,
+        unicode_rows_verified: true,
+        password_redacted: true,
+        empty_hidden_verified: true,
+        bounded_truncation_verified: true,
+        snapshot_text_bytes: Buffer.byteLength(snap.readable_text),
+        snapshot_text_sha256: createHash("sha256").update(snap.readable_text).digest("hex"),
+        no_private_user_data: true,
+      },
+    }));
 
     const topBtn = snap.elements.find((e) => e.role === "button" && e.name === "Top Action");
     const iframeBtn = snap.elements.find((e) => e.role === "button" && e.name === "Iframe Action");

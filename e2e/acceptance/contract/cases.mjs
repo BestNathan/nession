@@ -7,6 +7,13 @@ export const REMOTE_STAGING_PROFILE = 'remote-staging';
 export const STAGING_MCP_CATALOG_ASSERTION = 'mcp-catalog';
 export const ISSUE_SESSION_ASSERTION = 'terminal-session-readback';
 export const CHROME_RELEASE_STAGING_ASSERTION = 'chrome-release-pairing';
+export const CHROME_INSTALL_STAGING_ASSERTION = 'chrome-release-install';
+export const CHROME_SNAPSHOT_STAGING_ASSERTION = 'chrome-staging-snapshot';
+export const CHROME_STAGING_ASSERTIONS = [
+  CHROME_RELEASE_STAGING_ASSERTION,
+  CHROME_INSTALL_STAGING_ASSERTION,
+  CHROME_SNAPSHOT_STAGING_ASSERTION,
+];
 export const CASE_RUNTIMES = new Set(['full-stack-local', REMOTE_STAGING_PROFILE]);
 // The OS whose native capability the Case observes. A macOS-only Case must
 // never be executed on the Linux runner (it would report Pending at best);
@@ -143,7 +150,7 @@ function readCaseHostMetadata(caseDir) {
 // Remote Case input is a declarative assertion. The protected executor owns
 // the route, credentials and protocol implementation.
 export function validateRemoteStagingAssertion(raw) {
-  if (!raw || Object.keys(raw).length !== 1 || ![STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, CHROME_RELEASE_STAGING_ASSERTION].includes(raw.operation)) {
+  if (!raw || Object.keys(raw).length !== 1 || ![STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, ...CHROME_STAGING_ASSERTIONS].includes(raw.operation)) {
     throw new Error('unsupported remote Staging assertion');
   }
   return raw.operation;

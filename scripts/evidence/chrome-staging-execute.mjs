@@ -8,7 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { CHROME_RELEASE_STAGING_ASSERTION } from '../../e2e/acceptance/contract/cases.mjs';
+import {
+  CHROME_RELEASE_STAGING_ASSERTION,
+  CHROME_INSTALL_STAGING_ASSERTION,
+  CHROME_SNAPSHOT_STAGING_ASSERTION,
+  CHROME_STAGING_ASSERTIONS,
+} from '../../e2e/acceptance/contract/cases.mjs';
 import { githubGet } from '../acceptance-ci-evidence.mjs';
 import { selectFreshDeploymentBinding } from '../deployment-binding-lookup.mjs';
 import { validateStoredRecord } from '../deployment-attestation-ingest.mjs';
@@ -80,7 +85,7 @@ function extractAgentBinaries(imageDigest, outBinDir) {
   }
 }
 
-function runSandboxedChromeFixture(trustedRoot, workDir, binDir, extractedDistDir) {
+function runSandboxedChromeFixture(trustedRoot, workDir, binDir, extractedDistDir, releaseBundles = null) {
   const contract = JSON.parse(
     fs.readFileSync(path.join(trustedRoot, 'scripts/ci/chrome-linux-runtime/contract.json'), 'utf8'),
   );
@@ -154,6 +159,15 @@ cp -R "$trusted/extensions/chrome/package.json" "$trusted/extensions/chrome/pack
 cp -R "$trusted/crates/nession-chrome-bridge/assets" "$work/fixture/crates/nession-chrome-bridge/"
 cp -R "$trusted/crates/nession-chrome/tests/fixtures" "$work/fixture/crates/nession-chrome/tests/"
 cp -R "$dist" "$work/fixture/extensions/chrome/dist"
+${releaseBundles ? `mkdir -p "$work/fixture/releases/initial" "$work/fixture/releases/upgrade"
+cp -R ${JSON.stringify(releaseBundles.initialDir)}/. "$work/fixture/releases/initial/"
+cp -R ${JSON.stringify(releaseBundles.upgradeDir)}/. "$work/fixture/releases/upgrade/"
+cat <<'RELEASES_EOF' > "$work/fixture/releases.json"
+${JSON.stringify({
+  initial: { directory: `${workDir}/fixture/releases/initial`, metadata_sha256: releaseBundles.initialMetaSha },
+  upgrade: { directory: `${workDir}/fixture/releases/upgrade`, metadata_sha256: releaseBundles.upgradeMetaSha },
+}, null, 2)}
+RELEASES_EOF` : ''}
 npm --prefix "$work/fixture/extensions/chrome" ci --ignore-scripts --silent
 sudo -n chown -R "$uid:$gid" "$work/fixture"
 chmod 755 "$work"
@@ -164,6 +178,7 @@ timeout --kill-after=10s 5m sudo -n /usr/bin/setpriv --reuid "$uid" --regid "$gi
   NESSION_CHROME_FIXTURE_EXECUTABLE="$browser" \
   NESSION_CHROME_TEST_CLI="$root/bin/nession" \
   NESSION_CHROME_TEST_AGENT="$root/bin/nession-agent" \
+  ${releaseBundles ? `NESSION_CHROME_TEST_RELEASES="$work/fixture/releases.json" \` : ''}
   "$root/node/bin/node" --test --test-reporter=tap "$work/fixture/extensions/chrome/test/browser.test.mjs"
 `, { mode: 0o700 });
   const output = execFileSync('bash', [runnerScript], { encoding: 'utf8', timeout: 8 * 60_000, maxBuffer: 12 * 1024 * 1024 });
@@ -182,7 +197,7 @@ async function main() {
     target: CASE_TARGET,
     runId: GITHUB_RUN_ID,
     environment: CHROME_STAGING_ENVIRONMENT,
-    expectedOperation: CHROME_RELEASE_STAGING_ASSERTION,
+    expectedOperation: CHROME_STAGING_ASSERTIONS,
   });
   const deployment = selectFreshDeploymentBinding({
     environmentId: CHROME_STAGING_ENVIRONMENT,
@@ -221,12 +236,74 @@ async function main() {
     execFileSync('unzip', ['-q', zipPath, '-d', extractedDist]);
     assert.ok(fs.existsSync(path.join(extractedDist, 'manifest.json')), 'manifest.json missing at ZIP root');
 
+    let releaseBundles = null;
+    let upgradeInfo = null;
+    if (binding.operation === CHROME_INSTALL_STAGING_ASSERTION) {
+      const parts = String(meta.extension_version).split('.').map(Number);
+      assert.equal(parts.length, 3, 'expected semver extension_version');
+      const upgradeVersion = `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+      const upgradeDir = path.join(workDir, 'upgrade-bundle');
+      fs.mkdirSync(upgradeDir, { recursive: true });
+      const upgradeJson = execFileSync('python3', ['-c', `
+import hashlib, json, sys, zipfile
+from pathlib import Path
+src_dir, out_dir, archive_name, up_ver, meta_raw = sys.argv[1:]
+src = Path(src_dir)
+out = Path(out_dir)
+meta = json.loads(meta_raw)
+files = {}
+for p in sorted(src.iterdir()):
+    if p.is_file():
+        b = p.read_bytes()
+        if p.name == "manifest.json":
+            m = json.loads(b.decode("utf-8"))
+            m["version"] = up_ver
+            b = (json.dumps(m, indent=2) + "\n").encode("utf-8")
+        files[p.name] = b
+zip_path = out / archive_name
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
+    for name in sorted(files):
+        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        zi.compress_type = zipfile.ZIP_STORED
+        zi.external_attr = 0o644 << 16
+        zf.writestr(zi, files[name])
+zbytes = zip_path.read_bytes()
+zsha = hashlib.sha256(zbytes).hexdigest()
+up_meta = dict(meta)
+up_meta["extension_version"] = up_ver
+up_meta["size"] = len(zbytes)
+up_meta["sha256"] = zsha
+mbytes = (json.dumps(up_meta, indent=2, sort_keys=False) + "\n").encode("utf-8")
+(out / "chrome-extension-release.json").write_bytes(mbytes)
+print(json.dumps({"metadata_sha256": hashlib.sha256(mbytes).hexdigest(), "zip_sha256": zsha, "version": up_ver}))
+`, extractedDist, upgradeDir, meta.archive, upgradeVersion, JSON.stringify(meta)], { encoding: 'utf8' }).trim();
+      upgradeInfo = JSON.parse(upgradeJson);
+      releaseBundles = {
+        initialDir: envelopeDir,
+        initialMetaSha: metadata_sha256,
+        upgradeDir,
+        upgradeMetaSha: upgradeInfo.metadata_sha256,
+      };
+    }
+
     const binDir = path.join(workDir, 'bin');
     extractAgentBinaries(agent.digest, binDir);
-    runSandboxedChromeFixture(TRUSTED_ROOT, workDir, binDir, extractedDist);
+    const fixtureOutput = runSandboxedChromeFixture(TRUSTED_ROOT, workDir, binDir, extractedDist, releaseBundles);
+
+    const parseJsonLine = (predicate) => {
+      for (const rawLine of fixtureOutput.split(/\r?\n/)) {
+        const line = rawLine.replace(/^#\s*/, '').trim();
+        if (!line.startsWith('{') || !line.endsWith('}')) continue;
+        try {
+          const parsed = JSON.parse(line);
+          if (predicate(parsed)) return parsed;
+        } catch {}
+      }
+      return null;
+    };
 
     const finished_at = new Date().toISOString();
-    const evidence = {
+    const baseEvidence = {
       deployment_record: entry.path,
       agent_image_digest: agent.digest,
       agent_workload_uid: agent.uid,
@@ -244,6 +321,36 @@ async function main() {
       revocation_verified: true,
       fixture_passed: true,
     };
+    let evidence = baseEvidence;
+    let verifierSummary = 'Verified release ZIP digest, unpacked Chrome load, pairing, consent, read and revocation against attested staging Agent';
+    if (binding.operation === CHROME_INSTALL_STAGING_ASSERTION) {
+      const statusOut = parseJsonLine(x => x && typeof x.agent_version === 'string' && x.paired_after_rollback === true);
+      assert.ok(statusOut, 'missing install/upgrade/rollback status JSON from browser.test.mjs');
+      assert.equal(statusOut.registered_extension_id, meta.extension_id);
+      assert.equal(statusOut.read_after_reload, true);
+      evidence = {
+        ...baseEvidence,
+        operation: CHROME_INSTALL_STAGING_ASSERTION,
+        upgrade_metadata_sha256: upgradeInfo.metadata_sha256,
+        upgrade_extension_zip_sha256: upgradeInfo.zip_sha256,
+        upgrade_extension_version: upgradeInfo.version,
+        agent_version: statusOut.agent_version,
+        connected_profiles: statusOut.connected_profiles,
+        upgrade_reload_verified: true,
+        rollback_reload_verified: true,
+        host_status_verified: true,
+      };
+      verifierSummary = 'Verified release bundle install, upgrade/reload, rollback, pairing, share/read and host status against attested staging Agent';
+    } else if (binding.operation === CHROME_SNAPSHOT_STAGING_ASSERTION) {
+      const snapOut = parseJsonLine(x => x && x.chrome_snapshot_evidence && typeof x.chrome_snapshot_evidence === 'object');
+      assert.ok(snapOut?.chrome_snapshot_evidence, 'missing chrome_snapshot_evidence JSON from browser.test.mjs');
+      evidence = {
+        ...baseEvidence,
+        operation: CHROME_SNAPSHOT_STAGING_ASSERTION,
+        ...snapOut.chrome_snapshot_evidence,
+      };
+      verifierSummary = 'Verified bounded Chrome MCP snapshot on representative SPA and list fixtures against attested staging Agent with no private user data';
+    }
     const run_id = Number(GITHUB_RUN_ID);
     const run_attempt = Number(GITHUB_RUN_ATTEMPT);
     const identity = {
@@ -280,11 +387,11 @@ async function main() {
         type: 'protocol',
         entry: 'assertion.json',
         result: 'Pass',
-        summary: 'Verified release ZIP digest, unpacked Chrome load, pairing, consent, read and revocation against attested staging Agent',
+        summary: verifierSummary,
         evidence: [{type: 'digest', value: hash(JSON.stringify(evidence))}],
       }],
     };
-    verifyChromeStagingObservation(item, entry);
+    verifyChromeStagingObservation(item, entry, binding.operation);
     fs.writeFileSync(output, JSON.stringify(item) + '\n', { flag: 'wx' });
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
