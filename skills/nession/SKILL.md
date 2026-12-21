@@ -59,6 +59,10 @@ never claim a capability that is not advertised.
   `.claude/skills`, `.agents/skills`) and the Skills belonging to the Agent you are
   running inside.
 
+For terminal input, follow **Capture → Input → Capture** before and after every
+state-changing batch. PTY delivery alone does not prove submission. Read
+`references/session.md` for bounded recovery and provider-aware read-back.
+
 ## Task routing
 
 | Task | Read |

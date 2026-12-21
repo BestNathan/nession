@@ -183,6 +183,47 @@ that a command ran or completed. `partial`/`unknown` mean the proven prefix
 and/or an unproven tail; inspect the Session with capture before any intentional
 retry. Never retry blindly, and never treat an ACK as process success.
 
+### Capture → Input → Capture
+
+For every terminal operation, capture the same Session instance before input
+and after every state-changing input batch, even if delivery is refused,
+partial or unknown. Use fresh captures, with bounded read-only polling if the
+pane is settling. Prefer the advertised native Coding Agent submit and
+conversation read-back when supported. Raw input is an explicit operator
+fallback, never a way around a native refusal or a held ControlLease.
+
+Before a new prompt, verify the intended Project-scoped Session (read back its
+persisted project_id), active pane, provider and interaction state. Record a
+baseline of the visible composer and conversation when available. For a ready,
+empty composer, send the text alone, capture, then submit with the provider's
+verified submit key and capture again. Never assume a combined text+Enter
+batch submitted anything.
+
+Interpret the fresh evidence in context:
+
+- **Composer residue:** the exact intended prompt is still unsubmitted. Only
+  if the same pane and conversation are verified ready, the prompt is intact,
+  and there is no evidence of a submission or queue entry, send one explicit
+  submit key without retyping. Capture again. Allow at most one such recovery
+  per intended prompt; if residue persists or evidence conflicts, stop.
+- **Submitted / queued:** require a new matching user message or distinct
+  visible queue entry beyond the baseline. Report queued separately from
+  execution; do not send more text or Enter to advance it.
+- **Running / waiting:** observe progress, permissions or other prompts.
+  Never interrupt a busy agent, force approval, or assume its activity
+  belongs to the intended prompt. Report confirmed dispatch only with
+  evidence correlated to that prompt.
+- **Unknown:** failed capture, ambiguous composer, changed identity, partial
+  delivery or missing correlated evidence calls for bounded read-only
+  reconciliation, then report unconfirmed and stop. Never blindly resend text
+  or Enter, steal control, or clear someone else's composer.
+
+These are interpretations of observed interaction, not additional API
+delivery states. For a shell, verify an idle shell prompt and use the same
+capture loop; confirm execution with new command-specific output or an
+explicit result marker (shell echo alone is insufficient). For coding agents,
+use the provider Skill for the composer, queue and permission semantics.
+
 ## Creating and annotating
 
 `nession_agent_create_session` creates on the named Agent; optional

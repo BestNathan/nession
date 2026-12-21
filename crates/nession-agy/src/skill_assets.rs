@@ -101,6 +101,10 @@ mod tests {
             .expect("nession-agy skill bundle validates under SEP-2640");
         assert_eq!(pkg.root_name(), AGY_SKILL_ROOT);
         assert_eq!(pkg.owner_id(), AGY_SKILL_OWNER);
+        let entry = pkg.entry("skill://nession-agy/SKILL.md").expect("entry");
+        let guidance = std::str::from_utf8(&entry.bytes).expect("UTF-8");
+        assert!(guidance.contains("Capture → Input → Capture"));
+        assert!(guidance.contains("skill://nession/references/session.md"));
 
         let mut on_disk = BTreeMap::new();
         let root = source_dir();
