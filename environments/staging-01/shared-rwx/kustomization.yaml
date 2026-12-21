@@ -15,6 +15,7 @@ resources:
 - sealed-auth.yaml
 - service-agent-ingress.yaml
 - handoff-tls.yaml
+- issue-environment-cleanup.json
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
@@ -35,6 +36,9 @@ images:
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
             # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
