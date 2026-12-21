@@ -403,6 +403,9 @@ pub struct ChromeDiagnostics {
 }
 
 /// Host Chrome runtime capability probe summary (redacted, read-only).
+// Note: computed and cached when ChromeManager opens; `headful_supported` and
+// `sandbox_supported` indicate launch prerequisites at probe time (not live
+// runtime usability — actual readiness requires a successful launch + CDP handshake).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeRuntimeAvailability {
