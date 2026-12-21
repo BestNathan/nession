@@ -691,7 +691,7 @@
       "file": "crates/nession-chrome-bridge/src/installation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 316
+      "line": 323
     },
     {
       "file": "crates/nession-chrome-bridge/src/local.rs",
@@ -14334,7 +14334,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/chrome_release.rs",
-      "line": 51,
+      "line": 47,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14343,7 +14343,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/chrome_release.rs",
-      "line": 86,
+      "line": 82,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

@@ -20,6 +20,13 @@ pub struct Identity {
     public_key: String,
 }
 
+impl Identity {
+    /// Public manifest key that gives this channel its stable Chrome extension ID.
+    pub fn public_key(&self) -> &str {
+        &self.public_key
+    }
+}
+
 #[derive(Deserialize)]
 struct Channels {
     release: Identity,

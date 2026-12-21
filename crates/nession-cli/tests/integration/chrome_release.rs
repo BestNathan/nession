@@ -1,6 +1,5 @@
 //! Install real stored ZIPs through the CLI using an isolated profile and runtime.
-use anyhow::Context;
-use serde_json::{json, Value};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -11,17 +10,14 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn fixture(root: &Path, payload: &str) -> anyhow::Result<String> {
-    let channels: Value = serde_json::from_str(include_str!(
-        "../../../nession-chrome-bridge/assets/identities.json"
-    ))?;
-    let release = channels.get("release").context("missing release channel")?;
+    let release = nession_chrome_bridge::installation::identity(false)?;
     let name = format!("nession-chrome-extension-{VERSION}.zip");
     let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .unix_permissions(0o644);
     let manifest =
-        json!({"manifest_version":3,"key":release["public_key"],"version":"0.1.0"}).to_string();
+        json!({"manifest_version":3,"key":release.public_key(),"version":"0.1.0"}).to_string();
     for file in [
         "manifest.json",
         "background.js",
@@ -39,7 +35,7 @@ fn fixture(root: &Path, payload: &str) -> anyhow::Result<String> {
     let bytes = zip.finish()?.into_inner();
     let metadata = serde_json::to_vec(&json!({
         "schema":1,"tag":format!("v{VERSION}"),"commit":"1".repeat(40),"extension_version":"0.1.0",
-        "extension_id":release["id"],"compatible_nession":VERSION,"archive":name,"size":bytes.len(),
+        "extension_id":release.id,"compatible_nession":VERSION,"archive":name,"size":bytes.len(),
         "sha256":format!("{:x}",Sha256::digest(&bytes))
     }))?;
     fs::write(root.join(name), bytes)?;
