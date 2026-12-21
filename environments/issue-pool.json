@@ -3,70 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "releasing",
-      "owner_issue": 4904,
-      "allocation_id": "fe788819-77a8-48e7-aae5-863a1622d47c",
-      "issue_epoch": null,
-      "credential_digest": "sha256:fcafc4951e0daae4eade9982d38cdda5609ba68c4a1f23326112ed28608205e2",
-      "intent": {
-        "source_sha": "4af77167461c1836a1feeeaaf4f9e14729786bac",
-        "request": {
-          "id": "github:comment:7734286606",
-          "created_at": "2026-12-15T12:04:57Z"
-        }
-      },
-      "desired": {
-        "source_sha": "4af77167461c1836a1feeeaaf4f9e14729786bac",
-        "manifest_artifact_id": 16878558266,
-        "manifest_artifact_digest": "sha256:2ffbbc6392e8b78f324fa0994d4f92d3b26d9ecd59fd8185c76dfc7526dbdd4e",
-        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
-        "image_digests": {
-          "agent": "sha256:00837cc7a399c4f0fa3c48ada7e7e92671b02e5ff26ca10d956b5b86a70e3d02",
-          "server": "sha256:2539168ded48cb1b054e1f5493def530eef4246ce18e39524eae2e696df74fd3",
-          "ui": "sha256:8789426844ac887a84ad25861c5255b7727e24c811a017d68e6c9d1d2398a399"
-        }
-      },
-      "desired_request_id": "github:comment:7734286606",
-      "applied_sources": [
-        "517e847ffc2679219e21c240efa210fa8571c5f1",
-        "c3dc83d172dba4d3e45e78df51c85e493578691a",
-        "2766c57fdc8b519e4805ccf64952ad1dff4733ce",
-        "4af77167461c1836a1feeeaaf4f9e14729786bac"
-      ],
-      "revocation_digest": "sha256:2fb2e6548480b1becff9cc2f8910d13fcbcd7118c691da3d4fa426018c890ce1",
-      "release": {
-        "revision": "ae97525334d6551b6a7dd7a5d38c753e4df7ec2f",
-        "cleanup_attempt": 50738802699,
-        "superseded_jobs": [
-          {
-            "role": "cleanup",
-            "name": "n-cln-19f525bbef9ef790e120e4dcb6a06e39-staging-01-isolated",
-            "uid": "42d35174-c497-43e1-be15-01896b91cd27"
-          },
-          {
-            "role": "cleanup",
-            "name": "n-cln-c9e43ad7449211c8d4643f04e145eef8-staging-01-isolated",
-            "uid": "6bb099d4-1d1c-480e-837a-f2cce603eaca"
-          }
-        ],
-        "cleanup_deadline": 1797832600,
-        "cleanup_platform_proof": {
-          "repository": "BestNathan/nession",
-          "workflow_id": 447117537,
-          "run_id": 50738802699,
-          "run_attempt": 1,
-          "actor_id": 26139217,
-          "head_sha": "a1ab82a540a85379222b5718e425959057df970a",
-          "dispatched_at": "2026-12-21T05:54:46Z",
-          "receipt_sha256": "868e369f2d7b2385cf11e2e2579e0beb9d54a63529f048c6f78d1b2a977cf33e",
-          "observed_at": "2026-12-21T05:54:40.444Z"
-        },
-        "cleanup": {
-          "job_uid": "e43d3900-1b39-4d84-84ef-716084b460a0",
-          "pod_uid": "40ecfdf0-9f82-43ab-bd71-ed3766a6caa9"
-        },
-        "credential_attempt": 50743093717
-      }
+      "state": "free"
     },
     {
       "environment_id": "staging-02",
