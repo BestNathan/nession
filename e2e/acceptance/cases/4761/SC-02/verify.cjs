@@ -16,15 +16,15 @@ run(({ evidence }) => {
 
   const unit = crateTests(
     'nession-mcp',
-    ['--lib', 'tools::nession_server_project_session_create::tests::'],
+    ['--lib', 'tools::nession_session_create::tests::'],
     600_000,
     env,
   );
   assertRan(unit, [
-    'tools::nession_server_project_session_create::tests::initial_metadata_is_normalized_forwarded_and_reported',
-    'tools::nession_server_project_session_create::tests::metadata_coexists_with_explicit_env_and_a_managed_target',
-    'tools::nession_server_project_session_create::tests::omitted_metadata_preserves_the_existing_create',
-    'tools::nession_server_project_session_create::tests::the_success_schema_publishes_the_committed_identity_and_context',
+    'tools::nession_session_create::tests::initial_metadata_is_normalized_forwarded_and_reported',
+    'tools::nession_session_create::tests::metadata_coexists_with_explicit_env_and_a_managed_target',
+    'tools::nession_session_create::tests::omitted_metadata_preserves_the_existing_create',
+    'tools::nession_session_create::tests::the_success_schema_publishes_the_committed_identity_and_context',
   ]);
 
   const runtime = crateTests(

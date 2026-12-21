@@ -987,7 +987,11 @@ async fn project_session_create_uses_the_declared_existing_location() {
         );
         let request_id = parsed["payload"]["request_id"].as_str().unwrap();
         broker
-            .resolve_command("a1", request_id, json!({ "success": true }))
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({ "success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20" }),
+            )
             .await;
     };
     let (action, ()) = tokio::join!(create, agent);
@@ -1005,9 +1009,75 @@ async fn project_session_create_uses_the_declared_existing_location() {
             .expect("the membership commits with the Session");
     assert_eq!(binding.project_id, PROJECT_ID);
     assert_eq!(
-        binding.agent_created_at, 0,
-        "the first Agent report adopts the tmux creation time"
+        binding.incarnation_id, "6b17346f-89da-467d-97a2-cc89b5125f20",
+        "a current Agent's ACK pins the durable membership to the created incarnation"
     );
+
+    let listed = parse_reply(
+        h.handle_message(proto_msg("server.session.list", json!({"agent_id": "a1"})))
+            .await
+            .unwrap(),
+    );
+    let sessions = listed["payload"]["sessions"].as_array().unwrap();
+    assert!(sessions.iter().any(|session| {
+        session["session_id"] == "a1:from-project"
+            && session["project_id"] == PROJECT_ID
+            && session["instance_id"] == binding.incarnation_id
+    }));
+}
+
+#[tokio::test]
+async fn project_session_create_refuses_success_when_the_registered_incarnation_differs() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let registry = Arc::clone(&h.session_registry);
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1", "name": "reused-project",
+            "working_dir": "/srv/project", "project_id": PROJECT_ID,
+        }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut rx).await;
+        let replacement = crate::server::handler::parse_agent_sessions(
+            "a1",
+            &json!({"sessions": [{
+                "name": "reused-project", "created_at": chrono::Utc::now().timestamp(),
+                "instance_id": "d0141c19-b320-4880-8b19-3a39906f968c"
+            }]}),
+        )
+        .pop()
+        .expect("the Agent reports the Session occupying the name");
+        registry.update_session(replacement).await;
+        broker
+            .resolve_command(
+                "a1",
+                command["payload"]["request_id"].as_str().unwrap(),
+                json!({"success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20"}),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["session_id"], "a1:reused-project");
+    assert!(reply["payload"]["project_id"].is_null());
+    assert!(reply["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Project membership could not be confirmed"));
+    assert!(h
+        .db
+        .get_session_project_binding("a1:reused-project")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// #4761: a Project-aware Existing create forwards the normalized initial
@@ -1229,6 +1299,10 @@ async fn project_session_create_rejects_an_unknown_project() {
     .await;
 
     assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_REQUIRED"
+    );
     assert!(reply["payload"]["error"]
         .as_str()
         .unwrap()
@@ -1337,6 +1411,60 @@ fn env_defaults(ids: &[&str]) -> Option<ProjectSessionDefaults> {
         env_profile_ids: ids.iter().map(|id| (*id).to_string()).collect(),
         sandbox_policy_ref: None,
     })
+}
+
+#[tokio::test]
+async fn scoped_project_with_an_unresolved_sandbox_default_refuses_before_agent_creation() {
+    let mut handler = handler_with_online_agent().await;
+    seed_project_with_defaults(
+        &handler,
+        PROJECT_ID,
+        vec![location("a1", "/srv/project")],
+        Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec![],
+            sandbox_policy_ref: Some("sandbox/default".into()),
+        }),
+    )
+    .await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = handler.command_broker.new_connection_generation();
+    handler
+        .command_broker
+        .claim_agent("a1", generation, sender)
+        .await;
+    for target in [
+        json!({"working_dir":"/srv/project"}),
+        json!({"managed":{"base_digest":format!("sha256:{}", "a".repeat(64)), "toolchains":[]}}),
+    ] {
+        let mut request = json!({"contract_version":2, "scope":{"kind":"project","project_id":PROJECT_ID},
+            "attempt_id":uuid::Uuid::new_v4().to_string(), "agent_id":"a1", "name":"sandbox-policy"});
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(target.as_object().unwrap().clone());
+        let reply = create_reply(&mut handler, request).await;
+        assert_eq!(reply["payload"]["success"], false);
+        assert!(
+            reply["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("sandbox_policy_ref"),
+            "{reply}"
+        );
+        assert!(commands.try_recv().is_err());
+        assert!(handler
+            .session_registry
+            .get("a1:sandbox-policy")
+            .await
+            .is_none());
+        assert!(handler
+            .db
+            .get_session_project_binding("a1:sandbox-policy")
+            .await
+            .unwrap()
+            .is_none());
+    }
 }
 
 /// SC-03: with no explicit request selection, the Project's declared ENV
@@ -1929,6 +2057,107 @@ async fn session_create_refuses_malformed_and_self_parents_before_side_effects()
     }
 }
 
+async fn seed_project_parent(h: &ConnectionHandler) {
+    seed_project(h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let (agent_id, session_name) = PARENT_REF.0.split_once(':').unwrap();
+    let parent = crate::server::handler::parse_agent_sessions(
+        agent_id,
+        &json!({"sessions": [{
+            "name": session_name,
+            "instance_id": PARENT_REF.1,
+        }]}),
+    )
+    .pop()
+    .unwrap();
+    let mutation = crate::db::SessionProjectBindingSet {
+        session_id: parent.session_id.clone(),
+        agent_id: parent.agent_id.clone(),
+        project_id: PROJECT_ID.to_string(),
+        incarnation_id: PARENT_REF.1.to_string(),
+        agent_created_at: parent.created_at.timestamp(),
+        updated_at: parent.created_at.timestamp(),
+    };
+    h.session_registry.update_session(parent).await;
+    assert!(matches!(
+        h.db.set_session_project_binding_if_revision(&mutation, Some(0))
+            .await
+            .unwrap(),
+        crate::db::SessionProjectBindingSetOutcome::Applied(_)
+    ));
+}
+
+#[tokio::test]
+async fn project_session_create_inherits_persisted_membership_from_the_exact_parent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project_parent(&h).await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1", "name": "inherited-project",
+            "working_dir": "/srv/project", "parent": parent_json(),
+        }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut sink).await;
+        assert_eq!(command["payload"]["parent"], parent_json());
+        broker
+            .resolve_command(
+                "a1",
+                command["payload"]["request_id"].as_str().unwrap(),
+                json!({
+                    "success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20",
+                    "parent": parent_json(),
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+}
+
+#[tokio::test]
+async fn project_session_create_rejects_a_project_conflicting_with_the_parent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project_parent(&h).await;
+    let other_project = "project-f8ca064c-9e67-4acb-848e-d0a7b1991aaa";
+    seed_project(&h, other_project, vec![location("a1", "/srv/project")]).await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.create",
+            json!({
+                "agent_id": "a1", "name": "conflicting-project",
+                "working_dir": "/srv/project", "parent": parent_json(),
+                "project_id": other_project,
+            }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
+    assert!(
+        sink.try_recv().is_err(),
+        "the refusal must precede an Agent command"
+    );
+    assert!(h
+        .session_registry
+        .get("a1:conflicting-project")
+        .await
+        .is_none());
+}
+
 #[tokio::test]
 async fn session_create_refuses_a_known_parent_incarnation_mismatch() {
     use crate::registry::session::{SessionInfo, SessionStatus};
@@ -1974,4 +2203,298 @@ async fn session_create_refuses_a_known_parent_incarnation_mismatch() {
         "{}",
         reply["payload"]["error"]
     );
+}
+
+#[tokio::test]
+async fn standalone_create_returns_all_observed_location_and_worktree_candidates() {
+    let mut h = handler_with_online_agent().await;
+    let linked_project = "project-f8ca064c-9e67-4acb-848e-d0a7b1991aaa";
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/declared/link")]).await;
+    seed_project(&h, linked_project, vec![location("a1", "/repo/sub")]).await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id":"a1", "name":"standalone-candidates", "working_dir":"/checkout/sub/nested",
+            "scope":{"kind":"standalone","reason":"investigation"}
+        }),
+    ));
+    let observed = async {
+        for (path, canonical, root) in [
+            ("/checkout/sub/nested", "/checkout/sub/nested", "/checkout"),
+            ("/declared/link", "/checkout", "/checkout"),
+            ("/repo/sub", "/repo/sub", "/repo"),
+        ] {
+            let cmd = command_request(&mut sink).await;
+            assert_eq!(cmd["msg_type"], "agent.directory.list");
+            assert_eq!(cmd["payload"]["path"], path);
+            assert_eq!(cmd["payload"]["observe_repository"], true);
+            broker.resolve_command("a1", cmd["payload"]["request_id"].as_str().unwrap(),
+                json!({"success":true,"path":canonical,"repository":{"kind":"worktree","root":root,"common_dir":"/repo/.git"}})).await;
+        }
+    };
+    let (reply, ()) = tokio::join!(create, observed);
+    let reply = parse_reply(reply.unwrap());
+    let mut expected = vec![PROJECT_ID, linked_project];
+    expected.sort_unstable();
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_REQUIRED"
+    );
+    assert_eq!(reply["payload"]["candidate_project_ids"], json!(expected));
+    assert!(sink.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn authenticated_harness_project_refuses_conflicting_scope_before_agent_dispatch() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/repo")]).await;
+    let project = h.db.get_project(PROJECT_ID).await.unwrap().unwrap();
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let request = ProtocolMessage::new(
+        "server.session.create",
+        "internal",
+        0,
+        json!({
+            "agent_id":"a1", "name":"harness-child","working_dir":"/repo",
+            "scope":{"kind":"standalone","reason":"independent"}
+        }),
+    );
+    let reply = parse_reply(
+        h.create_with_project_context(request, Some(&project))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
+    assert_eq!(
+        reply["payload"]["candidate_project_ids"],
+        json!([PROJECT_ID])
+    );
+    assert!(sink.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn authenticated_harness_project_reaches_persisted_membership_without_a_wire_project() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/repo")]).await;
+    let project = h.db.get_project(PROJECT_ID).await.unwrap().unwrap();
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let request = ProtocolMessage::new(
+        "server.session.create",
+        "internal",
+        0,
+        json!({
+            "agent_id":"a1", "name":"harness-child", "working_dir":"/repo"
+        }),
+    );
+    let create = h.create_with_project_context(request, Some(&project));
+    let ack = async {
+        let cmd = command_request(&mut sink).await;
+        broker
+            .resolve_command(
+                "a1",
+                cmd["payload"]["request_id"].as_str().unwrap(),
+                json!({"success":true, "instance_id":"6b17346f-89da-467d-97a2-cc89b5125f20"}),
+            )
+            .await;
+    };
+    let (reply, ()) = tokio::join!(create, ack);
+    let reply = parse_reply(reply.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+    let binding =
+        h.db.get_session_project_binding("a1:harness-child")
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(binding.project_id, PROJECT_ID);
+}
+
+async fn advertise_create_receipts(handler: &ConnectionHandler) {
+    let mut agent = handler.agent_registry.get("a1").await.unwrap();
+    agent.protocol_manifest = Some(serde_json::from_value(json!({
+        "provider":"test-agent","protocols":{"agent.session.create-receipt":{"versions":[1],"wire":["agent.session.create-receipt"]}}
+    })).unwrap());
+    handler.agent_registry.register(agent).await;
+}
+
+#[tokio::test]
+async fn scoped_create_reconciles_a_late_receipt_without_sending_a_second_command() {
+    let mut handler = handler_with_online_agent().await;
+    advertise_create_receipts(&handler).await;
+    seed_project(&handler, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = handler.command_broker.new_connection_generation();
+    handler
+        .command_broker
+        .claim_agent("a1", generation, sender)
+        .await;
+    let payload = json!({
+        "agent_id": "a1", "name": "delayed", "working_dir": "/srv/project",
+        "scope": {"kind": "project", "project_id": PROJECT_ID},
+        "attempt_id": "fe9c718a-29ca-4298-82e4-be68ec77a64d",
+    });
+    let (first, command) = tokio::join!(
+        create_reply(&mut handler, payload.clone()),
+        command_request(&mut commands)
+    );
+    assert_eq!(first["payload"]["success"], false);
+    let command_id = command["payload"]["request_id"].as_str().unwrap();
+    let instance = "86dd8c38-b2b5-4a05-9665-c46e16154091";
+    let ack = json!({"success":true, "session_name":"delayed", "instance_id":instance});
+    handler
+        .db
+        .observe_create_receipt("another-agent", command_id, &ack)
+        .await
+        .unwrap();
+    let unresolved = create_reply(&mut handler, payload.clone()).await;
+    assert_eq!(unresolved["payload"]["success"], false);
+    assert!(handler
+        .db
+        .get_session_project_binding("a1:delayed")
+        .await
+        .unwrap()
+        .is_none());
+    let observed = crate::server::handler::parse_agent_sessions("a1", &json!({
+        "sessions":[{"name":"delayed", "created_at":chrono::Utc::now().timestamp(), "instance_id":instance}]
+    })).pop().unwrap();
+    handler.session_registry.update_session(observed).await;
+    handler
+        .db
+        .observe_create_receipt("a1", command_id, &ack)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let reply = create_reply(&mut handler, payload.clone()).await;
+        assert_eq!(reply["payload"]["success"], true, "{reply}");
+        assert_eq!(reply["payload"]["instance_id"], instance);
+        assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+    }
+    let mut changed = payload;
+    changed["name"] = json!("different");
+    let conflict = create_reply(&mut handler, changed).await;
+    assert_eq!(
+        conflict["payload"]["context_error"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn scoped_create_requires_an_observed_parent_even_for_standalone() {
+    let mut h = handler_with_online_agent().await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let reply = parse_reply(
+        h.handle_message(proto_msg(
+            "server.session.create",
+            json!({
+                "agent_id":"a1", "name":"unobserved-parent", "parent":parent_json(),
+                "scope":{"kind":"standalone", "reason":"investigation"}
+            }),
+        ))
+        .await
+        .unwrap(),
+    );
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
+    assert!(sink.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn pending_attempt_recovers_lost_ack_using_only_a_read_on_the_reconnected_agent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    advertise_create_receipts(&h).await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let payload = json!({
+        "agent_id":"a1","name":"lost-ack","working_dir":"/srv/project",
+        "scope":{"kind":"project","project_id":PROJECT_ID},"attempt_id":uuid::Uuid::new_v4().to_string()
+    });
+    let (first, command) = tokio::join!(
+        create_reply(&mut h, payload.clone()),
+        command_request(&mut commands)
+    );
+    assert_eq!(first["payload"]["success"], false);
+    assert_eq!(command["payload"]["persist_receipt"], true);
+    let original_id = command["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let instance = "df683ad0-4190-463e-8ced-6a92737f8424";
+    let observed = crate::server::handler::parse_agent_sessions("a1", &json!({
+        "sessions":[{"name":"lost-ack","instance_id":instance,"created_at":chrono::Utc::now().timestamp()}]
+    })).pop().unwrap();
+    h.session_registry.update_session(observed).await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    for (command_id, receipt_instance, expected) in [
+        ("other", instance, false),
+        (&original_id, "other", false),
+        (&original_id, instance, true),
+    ] {
+        let broker = Arc::clone(&h.command_broker);
+        let read = async {
+            let query = command_request(&mut commands).await;
+            assert_eq!(query["msg_type"], "agent.session.create-receipt");
+            assert_eq!(query["payload"]["command_id"], original_id);
+            assert_eq!(query["payload"]["instance_id"], instance);
+            broker.resolve_command("a1",query["payload"]["request_id"].as_str().unwrap(),
+                json!({"success":true,"receipt":{"command":"session.create","request_id":command_id,
+                    "success":true,"session_name":"lost-ack","instance_id":receipt_instance}})).await;
+        };
+        let (reply, ()) = tokio::join!(create_reply(&mut h, payload.clone()), read);
+        assert_eq!(reply["payload"]["success"], expected, "{reply}");
+        if expected {
+            assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+        }
+    }
+    assert!(commands.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn legacy_agent_refuses_scoped_creation_before_reserving_the_attempt() {
+    use crate::db::entities::session_create_attempts;
+    use sea_orm::EntityTrait;
+    let mut h = handler_with_online_agent().await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let reply = create_reply(
+        &mut h,
+        json!({
+            "agent_id":"a1","name":"legacy","scope":{"kind":"standalone","reason":"isolated test"},
+            "attempt_id":attempt
+        }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["success"], false);
+    assert!(reply["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("receipt readback v1"));
+    assert!(sink.try_recv().is_err());
+    assert!(session_create_attempts::Entity::find_by_id(attempt)
+        .one(h.db.connection())
+        .await
+        .unwrap()
+        .is_none());
 }

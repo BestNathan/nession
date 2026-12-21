@@ -60,7 +60,7 @@ fn table_at(proc_root: &Path) -> std::io::Result<HashMap<u32, ProcessFacts>> {
                 ppid: Some(stat.ppid),
                 pgid: Some(stat.pgid),
                 sid: Some(stat.sid),
-                tty: tty_name(stat.tty_nr),
+                tty: tty_name(stat.tty_nr).map(super::ProcessTty::Named),
                 start_time_ms: Some(boot_ms + ticks_to_ms(stat.start_ticks, hz)),
                 rss_bytes: Some(stat.rss_pages.saturating_mul(page)),
                 threads: Some(stat.threads),

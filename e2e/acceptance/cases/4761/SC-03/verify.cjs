@@ -14,17 +14,17 @@ run(({ evidence }) => {
 
   const unit = crateTests(
     'nession-mcp',
-    ['--lib', 'tools::nession_server_project_session_create::tests::'],
+    ['--lib', 'tools::nession_session_create::tests::'],
     600_000,
     env,
   );
   assertRan(unit, [
-    'tools::nession_server_project_session_create::tests::invalid_initial_metadata_is_refused_before_the_backend',
-    'tools::nession_server_project_session_create::tests::owner_written_or_unknown_metadata_fields_are_refused',
-    'tools::nession_server_project_session_create::tests::a_requested_metadata_that_the_peer_does_not_confirm_is_a_partial_outcome',
-    'tools::nession_server_project_session_create::tests::a_different_committed_metadata_is_not_reported_as_the_requested_context',
-    'tools::nession_server_project_session_create::tests::an_unconfirmed_project_association_is_not_reported_as_success',
-    'tools::nession_server_project_session_create::tests::an_ambiguous_create_with_metadata_requires_readback_before_retry',
+    'tools::nession_session_create::tests::invalid_initial_metadata_is_refused_before_the_backend',
+    'tools::nession_session_create::tests::owner_written_or_unknown_metadata_fields_are_refused',
+    'tools::nession_session_create::tests::a_requested_metadata_that_the_peer_does_not_confirm_is_a_partial_outcome',
+    'tools::nession_session_create::tests::a_different_committed_metadata_is_not_reported_as_the_requested_context',
+    'tools::nession_session_create::tests::an_unconfirmed_project_association_is_not_reported_as_success',
+    'tools::nession_session_create::tests::an_ambiguous_create_with_metadata_requires_readback_before_retry',
   ]);
 
   const server = crateTests(

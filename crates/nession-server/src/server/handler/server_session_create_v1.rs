@@ -8,10 +8,12 @@ use super::{
 };
 use nession_erofs::oci::descriptor::Platform;
 use nession_protocol::contracts::image::v1::{normalize_image_digest, ImageSource};
+use nession_protocol::contracts::project::v1::is_valid_project_id;
 use nession_protocol::contracts::session::v1::{
-    is_scoped_session_id, validate_session_name, validate_session_ref, ClientManagedCreate,
-    EnvSelectionMode, ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole,
-    ManagedSessionImages, SessionInitialMetadata, SessionMetadata, SessionRef,
+    validate_session_name, validate_session_ref, ClientManagedCreate, EnvSelectionMode,
+    ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages,
+    SessionCreateContextError, SessionCreateScope, SessionInitialMetadata, SessionMetadata,
+    SessionRef,
 };
 
 use crate::image::{agent_platform, ImageResolution};
@@ -83,30 +85,125 @@ fn project_source_matches_image(
     project_ref == reference.trim()
 }
 
+/// Both paths are canonical observations from the same Agent. Preserve Unix
+/// filenames containing backslashes when the Server runs on another OS.
+fn agent_relative_path<'a>(path: &'a str, root: &str, separator: char) -> Option<&'a str> {
+    if path == root {
+        return Some("");
+    }
+    path.strip_prefix(root.trim_end_matches(separator))?
+        .strip_prefix(separator)
+}
+
+fn supports_create_receipts(manifest: &nession_protocol::ProtocolManifest) -> bool {
+    let wire = "agent.session.create-receipt";
+    manifest
+        .unit_for_wire(wire)
+        .and_then(|id| manifest.support(id))
+        .is_some_and(|support| {
+            support
+                .versions
+                .contains(&nession_protocol::ContractVersion::V1)
+        })
+}
+
+pub(super) fn refusal(error: &str) -> ClientSessionCreateResponsePayload {
+    ClientSessionCreateResponsePayload {
+        success: false,
+        session_id: None,
+        error: Some(error.to_string()),
+        candidate_project_ids: Vec::new(),
+        context_error: None,
+        warnings: Vec::new(),
+        project_id: None,
+        sandbox: None,
+        instance_id: None,
+        metadata: None,
+        parent: None,
+    }
+}
+
 impl ConnectionHandler {
     /// Handle `server.session.create` — create a new session on a target agent.
     pub(super) async fn handle_client_session_create(
         &mut self,
         msg: ProtocolMessage<serde_json::Value>,
     ) -> anyhow::Result<HandlerAction> {
+        self.create_with_project_context(msg, None).await
+    }
+
+    /// Internal Project conversations may pass the Project already resolved
+    /// by their authenticated product owner. Wire clients never supply this
+    /// argument. Re-read the declaration at admission in case it changed.
+    pub(super) async fn create_with_project_context(
+        &mut self,
+        msg: ProtocolMessage<serde_json::Value>,
+        harness_project: Option<&crate::db::ProjectRow>,
+    ) -> anyhow::Result<HandlerAction> {
         // Typed at the contract boundary. This unit's `error` carries
         // `skip_serializing_if`, so unlike `session.kill` the type *omits* it
         // when absent — which is why the created branch below loses an
         // `error: null` it used to send rather than gaining one.
-        let refusal = |error: &str| ClientSessionCreateResponsePayload {
-            success: false,
-            session_id: None,
-            error: Some(error.to_string()),
-            warnings: Vec::new(),
-            project_id: None,
-            sandbox: None,
-            instance_id: None,
-            metadata: None,
-            parent: None,
+        let context_refusal = |classification, message: &str| {
+            info!(
+                correlation_id = %msg.id,
+                ?classification,
+                refusal_reason = message,
+                "Session create refused during Project context resolution"
+            );
+            ClientSessionCreateResponsePayload {
+                context_error: Some(classification),
+                ..refusal(message)
+            }
         };
 
         if !self.authenticated_client {
             return Ok(session_create_reply(&msg.id, refusal("Not authenticated")));
+        }
+
+        let entry = if harness_project.is_some() {
+            "project_harness"
+        } else if self.embedded_mcp {
+            "embedded_mcp"
+        } else {
+            "server_protocol"
+        };
+        let scope_kind = match msg
+            .payload
+            .pointer("/scope/kind")
+            .and_then(|kind| kind.as_str())
+        {
+            Some("project") => "project",
+            Some("standalone") => "standalone",
+            Some(_) => "invalid",
+            None => "absent",
+        };
+        info!(correlation_id = %msg.id, entry, scope = scope_kind, "Session create admission");
+        if self.embedded_mcp
+            && msg
+                .payload
+                .get("scope")
+                .is_none_or(serde_json::Value::is_null)
+        {
+            return Ok(session_create_reply(
+                &msg.id,
+                context_refusal(
+                    SessionCreateContextError::ProjectContextRequired,
+                    "MCP creation requires an explicit Project or standalone scope",
+                ),
+            ));
+        }
+
+        if let Some(value) = msg.payload.get("scope").filter(|value| !value.is_null()) {
+            if serde_json::from_value::<SessionCreateScope>(value.clone()).is_err() {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    context_refusal(
+                        SessionCreateContextError::ProjectContextRequired,
+                        "Select Project scope with a project_id or standalone scope with a reason",
+                    ),
+                ));
+            }
         }
 
         // Pre-read the explicit selection mode so an unsupported value names
@@ -160,7 +257,24 @@ impl ConnectionHandler {
         // `env_files` is declared now. The handler read it off the payload after
         // this parse would have moved it, so the compiler showed the contract
         // was missing a field rather than a reviewer having to notice.
-        let Ok(ClientSessionCreatePayload {
+        let Ok(payload) = serde_json::from_value::<ClientSessionCreatePayload>(msg.payload) else {
+            return Ok(session_create_reply(
+                &msg.id,
+                refusal("agent_id and name are required"),
+            ));
+        };
+        use sha2::{Digest, Sha256};
+        let intent_hash = if payload.attempt_id.is_some() {
+            Some(format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&payload)?)
+            ))
+        } else {
+            None
+        };
+        let ClientSessionCreatePayload {
+            attempt_id,
+            scope,
             agent_id,
             name,
             working_dir,
@@ -171,13 +285,7 @@ impl ConnectionHandler {
             managed,
             initial_metadata,
             parent,
-        }) = serde_json::from_value::<ClientSessionCreatePayload>(msg.payload)
-        else {
-            return Ok(session_create_reply(
-                &msg.id,
-                refusal("agent_id and name are required"),
-            ));
-        };
+        } = payload;
 
         if agent_id.is_empty() || name.is_empty() {
             return Ok(session_create_reply(
@@ -218,14 +326,48 @@ impl ConnectionHandler {
         };
         let agent_id = agent_id.as_str();
 
-        // #4729: validate the declared parent before staging any create state.
-        // The Server verifies the incarnation only when its registry already
-        // holds the named Session; an unknown or offline parent stays an
-        // opaque declared reference (never resolved from a name), and a known
-        // mismatch is refused rather than silently rebound.
-        let parent = match parent {
+        let project_id = match &scope {
+            Some(SessionCreateScope::Project {
+                project_id: scoped_id,
+            }) => {
+                if project_id.as_ref().is_some_and(|id| id != scoped_id) {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        context_refusal(
+                            SessionCreateContextError::ProjectContextConflict,
+                            "The Project selection disagrees with scope.project_id",
+                        ),
+                    ));
+                }
+                Some(scoped_id.clone())
+            }
+            Some(SessionCreateScope::Standalone { reason }) => {
+                if project_id.is_some() || managed.is_some() {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        context_refusal(
+                            SessionCreateContextError::ProjectContextConflict,
+                            "A standalone Session cannot select a Project or a Managed target",
+                        ),
+                    ));
+                }
+                if reason.trim().is_empty()
+                    || reason.len() > 512
+                    || reason.chars().any(char::is_control)
+                {
+                    return Ok(session_create_reply(&msg.id, context_refusal(
+                        SessionCreateContextError::ProjectContextRequired,
+                        "Supply a nonempty standalone reason of at most 512 bytes without control characters",
+                    )));
+                }
+                None
+            }
+            None => project_id,
+        };
+
+        let parent_project = match parent.as_ref() {
             Some(parent) => {
-                if let Err(error) = validate_session_ref(&parent) {
+                if let Err(error) = validate_session_ref(parent) {
                     return Ok(session_create_reply(
                         &msg.id,
                         refusal(&format!("invalid parent: {error}")),
@@ -237,30 +379,91 @@ impl ConnectionHandler {
                         refusal("a Session cannot declare itself as its parent"),
                     ));
                 }
-                // A scoped id is self-contained (agent/server/native/instance)
-                // and this legacy registry key cannot resolve it yet (#4601);
-                // `validate_session_ref` already proved its embedded
-                // incarnation agrees with `instance_id`. Only a legacy address
-                // names a primary row that could have been replaced.
-                if !is_scoped_session_id(&parent.session_id) {
-                    if let Some(known) = self.session_registry.get(&parent.session_id).await {
-                        if let Some(known_instance) = known.instance_id.as_deref() {
-                            if known_instance != parent.instance_id {
-                                return Ok(session_create_reply(
-                                    &msg.id,
-                                    refusal(&format!(
-                                        "parent Session '{}' is now incarnation {known_instance}, not the requested {}; a same-name replacement is never substituted",
-                                        parent.session_id, parent.instance_id
-                                    )),
-                                ));
-                            }
-                        }
+                match self
+                    .resolve_create_parent_project(parent, scope.is_some())
+                    .await
+                {
+                    Ok(project) => project,
+                    Err(error) => {
+                        return Ok(session_create_reply(
+                            &msg.id,
+                            context_refusal(
+                                SessionCreateContextError::ProjectContextConflict,
+                                &error,
+                            ),
+                        ));
                     }
                 }
-                Some(parent)
             }
             None => None,
         };
+        let harness_id = harness_project.map(|project| project.project_id.as_str());
+        if let Some(id) = harness_id {
+            if matches!(scope, Some(SessionCreateScope::Standalone { .. }))
+                || project_id.as_deref().is_some_and(|explicit| explicit != id)
+                || parent_project.as_deref().is_some_and(|parent| parent != id)
+            {
+                let mut refusal = context_refusal(
+                    SessionCreateContextError::ProjectContextConflict,
+                    "The requested scope conflicts with the authenticated Project conversation",
+                );
+                refusal.candidate_project_ids.push(id.to_owned());
+                return Ok(session_create_reply(&msg.id, refusal));
+            }
+        }
+        if matches!(scope, Some(SessionCreateScope::Standalone { .. })) {
+            if let Some(inherited) = &parent_project {
+                let mut refusal = context_refusal(
+                    SessionCreateContextError::ProjectContextConflict,
+                    "The confirmed parent belongs to a Project. Retry using that Project",
+                );
+                refusal.candidate_project_ids.push(inherited.clone());
+                return Ok(session_create_reply(&msg.id, refusal));
+            }
+            match self
+                .directory_project_candidates(agent_id, working_dir.as_deref())
+                .await
+            {
+                Ok(candidates) if candidates.is_empty() => {}
+                Ok(candidates) => {
+                    let mut refusal = context_refusal(
+                        SessionCreateContextError::ProjectContextRequired,
+                        "This directory matches declared Project locations. Select a Project and retry",
+                    );
+                    refusal.candidate_project_ids = candidates;
+                    return Ok(session_create_reply(&msg.id, refusal));
+                }
+                Err(error) => {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        context_refusal(SessionCreateContextError::ProjectContextRequired, &error),
+                    ))
+                }
+            }
+        }
+        if let (Some(explicit), Some(inherited)) =
+            (project_id.as_deref(), parent_project.as_deref())
+        {
+            if explicit != inherited {
+                let mut correction = context_refusal(
+                    SessionCreateContextError::ProjectContextConflict,
+                    &format!("Requested Project '{explicit}' conflicts with parent Session Project '{inherited}'"),
+                );
+                correction.candidate_project_ids.push(inherited.to_owned());
+                return Ok(session_create_reply(&msg.id, correction));
+            }
+        }
+        let project_source = match (project_id.as_ref(), parent_project.as_ref()) {
+            _ if harness_id.is_some() => "authenticated_harness",
+            (Some(_), Some(_)) => "explicit_and_parent",
+            (Some(_), None) => "explicit",
+            (None, Some(_)) => "parent",
+            (None, None) if scope.is_some() => "explicit_standalone",
+            (None, None) => "legacy",
+        };
+        let project_id = project_id
+            .or(parent_project)
+            .or_else(|| harness_id.map(str::to_owned));
 
         // A Project is a declaration; the Session owns its realized
         // environment (#3025). Naming one ties this create to an Existing
@@ -268,12 +471,24 @@ impl ConnectionHandler {
         // arbitrary Agent/path pair by asserting a Project id. The Project may
         // be edited or deleted later without mutating this Session.
         let project = if let Some(project_id) = project_id.as_deref() {
+            if !is_valid_project_id(project_id) {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    context_refusal(
+                        SessionCreateContextError::ProjectContextRequired,
+                        "Resolve a valid Nession Project ID before creating this Session",
+                    ),
+                ));
+            }
             let project = match self.db.get_project(project_id).await {
                 Ok(Some(project)) => project,
                 Ok(None) => {
                     return Ok(session_create_reply(
                         &msg.id,
-                        refusal(&format!("Project '{project_id}' not found")),
+                        context_refusal(
+                            SessionCreateContextError::ProjectContextRequired,
+                            &format!("Project '{project_id}' not found"),
+                        ),
                     ));
                 }
                 Err(e) => {
@@ -284,13 +499,29 @@ impl ConnectionHandler {
                     ));
                 }
             };
+            // A reference alone cannot establish the effective Agent sandbox.
+            // Do not reserve an attempt or prepare a workspace until the Server
+            // can resolve the declared default into a concrete policy.
+            if (scope.is_some() || harness_project.is_some())
+                && project
+                    .session_defaults
+                    .as_ref()
+                    .is_some_and(|defaults| defaults.sandbox_policy_ref.is_some())
+            {
+                return Ok(session_create_reply(&msg.id, refusal(
+                    "The Server cannot resolve this Project's sandbox_policy_ref. Scoped Session creation requires an enforceable Project Sandbox policy."
+                )));
+            }
             // A Managed Session uses the Project Source image and an
             // Agent-owned workspace, so it names no Existing Location.
             if managed.is_none() {
                 let Some(working_dir) = working_dir.as_deref() else {
                     return Ok(session_create_reply(
                         &msg.id,
-                        refusal("A Project Session requires an Existing Location directory"),
+                        context_refusal(
+                            SessionCreateContextError::ProjectContextRequired,
+                            "A Project Session requires an Existing Location directory",
+                        ),
                     ));
                 };
                 if !project
@@ -298,6 +529,23 @@ impl ConnectionHandler {
                     .iter()
                     .any(|location| location.agent_id == agent_id && location.path == working_dir)
                 {
+                    if scope.is_some() {
+                        let mut correction = context_refusal(
+                            SessionCreateContextError::ProjectContextConflict,
+                            "Select a declared Existing Location of the chosen Project and retry",
+                        );
+                        match self
+                            .directory_project_candidates(agent_id, Some(working_dir))
+                            .await
+                        {
+                            Ok(candidates) => correction.candidate_project_ids = candidates,
+                            Err(error) => {
+                                correction.error =
+                                    Some(format!("Project location does not match. {error}"))
+                            }
+                        }
+                        return Ok(session_create_reply(&msg.id, correction));
+                    }
                     return Ok(session_create_reply(
                         &msg.id,
                         refusal(&format!(
@@ -312,12 +560,20 @@ impl ConnectionHandler {
         };
 
         // Check agent exists and is online
+        // Capture the live transport before resolving the advertised contract.
+        // Sending below is pinned to this generation so a reconnect cannot
+        // silently substitute an older Agent after admission.
+        let scoped_generation = if scope.is_some() || attempt_id.is_some() {
+            self.command_broker.active_generation(agent_id).await
+        } else {
+            None
+        };
         let agent = self.agent_registry.get(agent_id).await;
         // The Agent's advertised OCI platform selects a platform Manifest from
         // an Index. An older Agent that advertises none keeps the legacy
         // digest-addressed path only (#3499).
         let managed_platform = agent.as_ref().and_then(agent_platform);
-        match agent {
+        match agent.as_ref() {
             Some(a) if a.status == AgentStatus::Online => {}
             Some(_) => {
                 return Ok(session_create_reply(
@@ -333,32 +589,17 @@ impl ConnectionHandler {
             }
         }
 
-        let request_id = uuid::Uuid::new_v4().to_string();
-
-        // Managed creation (#3062): resolve and authorize every pinned artifact
-        // before the Agent prepares its cache. A failure here refuses the
-        // create and no Session is started.
-        let managed_context = if let Some(request) = managed.as_ref() {
-            match self
-                .begin_managed_create(
-                    project.as_ref(),
-                    project_id.as_deref(),
-                    agent_id,
-                    &name,
-                    request,
-                    &request_id,
-                    managed_platform.as_ref(),
-                )
-                .await
-            {
-                Ok(context) => Some(context),
-                Err(error) => {
-                    return Ok(session_create_reply(&msg.id, refusal(&error)));
-                }
+        if scope.is_some() || attempt_id.is_some() {
+            let supports_receipt = agent
+                .as_ref()
+                .and_then(|agent| agent.protocol_manifest.as_ref())
+                .is_some_and(supports_create_receipts);
+            if !supports_receipt || scoped_generation.is_none() {
+                return Ok(session_create_reply(&msg.id, refusal(
+                    "Scoped creation requires a connected Agent supporting create receipt readback v1. Upgrade or reconnect the target Agent and retry the same attempt_id",
+                )));
             }
-        } else {
-            None
-        };
+        }
 
         // Precedence (#3025 SC-03, #3649): an explicit selection mode states
         // the caller's intent. `replace` uses the request exactly, including an
@@ -459,11 +700,171 @@ impl ConnectionHandler {
             })
         };
 
+        let attempt_id = match attempt_id.as_deref().map(uuid::Uuid::parse_str).transpose() {
+            Ok(id) => id.map(|id| id.to_string()),
+            Err(_) => {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    refusal("attempt_id must be a UUID"),
+                ))
+            }
+        };
+        if scope.is_some() && attempt_id.is_none() {
+            return Ok(session_create_reply(
+                &msg.id,
+                refusal("Scoped creation requires a stable attempt_id"),
+            ));
+        }
+        let mut request_id = uuid::Uuid::new_v4().to_string();
+        let mut recovered_response = None;
+        if let (Some(id), Some(hash)) = (&attempt_id, intent_hash.as_deref()) {
+            use crate::db::create_attempts::Reservation;
+            let effective_hash = format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&(
+                    &project_id,
+                    &binding_profiles,
+                    &sandbox
+                ))?)
+            );
+            let reservation = self
+                .db
+                .reserve_create_attempt(
+                    id,
+                    hash,
+                    agent_id,
+                    &request_id,
+                    &effective_hash,
+                    &session_id_for_binding,
+                )
+                .await?;
+            // A readback can recover a lost ACK, but never recreates a Session.
+            // Re-read the reservation after the query to recheck its mutation fence.
+            let reservation = if let Reservation::Pending { ref command_id } = reservation {
+                if let Some(ack) = self
+                    .read_agent_create_receipt(agent_id, &session_id_for_binding, &name, command_id)
+                    .await
+                {
+                    self.db
+                        .observe_create_receipt(agent_id, command_id, &ack)
+                        .await?;
+                }
+                self.db
+                    .reserve_create_attempt(
+                        id,
+                        hash,
+                        agent_id,
+                        command_id,
+                        &effective_hash,
+                        &session_id_for_binding,
+                    )
+                    .await?
+            } else {
+                reservation
+            };
+            let outcome = match reservation {
+                Reservation::New => None,
+                Reservation::Conflict => Some(context_refusal(
+                    SessionCreateContextError::ProjectContextConflict,
+                    "The attempt intent or resolved Project context has changed",
+                )),
+                Reservation::Pending { .. } => Some(refusal(
+                    "The creation attempt is unresolved. Read back the Session and retry the same attempt_id.",
+                )),
+                Reservation::Acknowledged { command_id, response } => {
+                    // The authenticated command receipt and Agent inventory must agree.
+                    if response.get("success").and_then(serde_json::Value::as_bool) == Some(true) {
+                        let instance = response.get("instance_id").and_then(serde_json::Value::as_str);
+                        let live = self.session_registry.get(&session_id_for_binding).await;
+                        if instance.is_none()
+                            || response.get("session_name").and_then(serde_json::Value::as_str) != Some(name.as_str())
+                            || live.as_ref().and_then(|session| session.instance_id.as_deref()) != instance
+                        {
+                            return Ok(session_create_reply(&msg.id, refusal(
+                                "Awaiting inventory confirmation of the Agent create receipt",
+                            )));
+                        }
+                        let binding = self.db.get_session_project_binding(&session_id_for_binding).await?;
+                        if binding.is_some_and(|binding| {
+                            Some(binding.incarnation_id.as_str()) != instance
+                                || Some(&binding.project_id) != project_id.as_ref()
+                        }) {
+                            return Ok(session_create_reply(&msg.id, refusal(
+                                "Existing Project membership differs from the Agent create receipt",
+                            )));
+                        }
+                    }
+                    request_id = command_id;
+                    recovered_response = Some(response);
+                    None
+                }
+                Reservation::Finished(receipt) => {
+                    if receipt.success && !self.confirm_create_replay(
+                        &session_id_for_binding, project_id.as_deref(), &receipt,
+                    ).await? {
+                        return Ok(session_create_reply(&msg.id, context_refusal(
+                            SessionCreateContextError::ProjectContextConflict,
+                            "The recorded Session incarnation or its Project membership has changed",
+                        )));
+                    }
+                    Some(*receipt)
+                }
+            };
+            if let Some(outcome) = outcome {
+                return Ok(session_create_reply(&msg.id, outcome));
+            }
+        }
+
+        // Managed creation (#3062): resolve and authorize every pinned artifact
+        // before the Agent prepares its cache. A failure here refuses the
+        // create and no Session is started.
+        let managed_context = if recovered_response.is_some() && managed.is_some() {
+            let previous = self
+                .db
+                .get_session_managed_context(&session_id_for_binding)
+                .await?;
+            if previous.is_none_or(|context| context.attempt_id != request_id) {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    refusal("Managed workspace belongs to a different attempt"),
+                ));
+            }
+            None
+        } else if let Some(request) = managed.as_ref() {
+            match self
+                .begin_managed_create(
+                    project.as_ref(),
+                    project_id.as_deref(),
+                    agent_id,
+                    &name,
+                    request,
+                    &request_id,
+                    managed_platform.as_ref(),
+                )
+                .await
+            {
+                Ok(context) => Some(context),
+                Err(error) => {
+                    let result = refusal(&error);
+                    return self
+                        .finish_create_reply(&msg.id, attempt_id.as_deref(), result)
+                        .await;
+                }
+            }
+        } else {
+            None
+        };
+
         info!(
-            "Client requested session create on agent {}: name={}, env_files={}",
+            correlation_id = %msg.id,
+            create_request_id = %request_id,
             agent_id,
-            name,
-            env_refs.len()
+            session_name = %name,
+            scope = if project_id.is_some() { "project" } else if scope.is_some() { "standalone" } else { "legacy_unscoped" },
+            project_source,
+            standalone_reason = match scope.as_ref() { Some(SessionCreateScope::Standalone { reason }) => Some(reason.as_str()), _ => None },
+            project_id = project_id.as_deref(),
+            "Requesting Session create from the Agent"
         );
 
         // An ambiguous create reply (disconnect/timeout) must not overwrite
@@ -481,57 +882,80 @@ impl ConnectionHandler {
         } else {
             working_dir
         };
-        let rx = self
-            .command_broker
-            .send_command(
-                agent_id,
-                "agent.session.create",
-                &request_id,
-                json!({
-                    "request_id": request_id,
-                    "name": name,
-                    // Ignored on the far side: the Agent creates every session at
-                    // its own fixed starting size and lets the first attach
-                    // resize it (`TmuxManager::create_session`, and the sizing
-                    // decision of 2026-08-15). Kept because the agent payload
-                    // field exists and a missing key is not the same wire as one
-                    // that says 80×24 — see the note on the CLI's `--width`.
-                    "width": 80,
-                    "height": 24,
-                    // The fixed column count this release selects (#2487).
-                    // The Agent validates and creates at this width; the
-                    // `width` above remains for an Agent built before the
-                    // field existed and is ignored by a current one.
-                    "terminal_cols": self.config.terminal_cols,
-                    "working_dir": agent_working_dir,
-                    "env_snapshots": snapshots,
-                    "binding_profiles": binding_profiles,
-                    "binding_revision": if binding_revision == 0 {
-                        None
-                    } else {
-                        Some(binding_revision)
-                    },
-                    "sandbox": sandbox,
-                    "managed": managed_context.as_ref().map(|context| &context.images),
-                    // Initial Session work context (#4081). The Agent owns the
-                    // commit; this is the same field on the direct projection.
-                    "initial_metadata": initial_metadata,
-                    // Declared parent association (#4729). The Agent owns the
-                    // durable write and echoes what it committed.
-                    "parent": &parent,
-                }),
-            )
-            .await;
-
-        // A Managed create waits for the Agent's cache preparation before the
-        // Session exists, so it gets a bounded longer window than the ordinary
-        // create. Both are explicit timeouts; neither retries on its own.
-        let response_wait = if managed_context.is_some() {
-            MANAGED_CREATE_RESPONSE_WAIT
+        let response = if let Some(receipt) = recovered_response {
+            Ok(Ok(receipt))
         } else {
-            CREATE_RESPONSE_WAIT
+            let command = json!({
+                "persist_receipt": attempt_id.is_some(),
+                "request_id": request_id,
+                "name": name,
+                // Ignored on the far side: the Agent creates every session at
+                // its own fixed starting size and lets the first attach
+                // resize it (`TmuxManager::create_session`, and the sizing
+                // decision of 2026-08-15). Kept because the agent payload
+                // field exists and a missing key is not the same wire as one
+                // that says 80×24 — see the note on the CLI's `--width`.
+                "width": 80,
+                "height": 24,
+                // The fixed column count this release selects (#2487).
+                // The Agent validates and creates at this width; the
+                // `width` above remains for an Agent built before the
+                // field existed and is ignored by a current one.
+                "terminal_cols": self.config.terminal_cols,
+                "working_dir": agent_working_dir,
+                "env_snapshots": snapshots,
+                "binding_profiles": binding_profiles,
+                "binding_revision": if binding_revision == 0 {
+                    None
+                } else {
+                    Some(binding_revision)
+                },
+                "sandbox": sandbox,
+                "managed": managed_context.as_ref().map(|context| &context.images),
+                // Initial Session work context (#4081). The Agent owns the
+                // commit; this is the same field on the direct projection.
+                "initial_metadata": initial_metadata,
+                // Declared parent association (#4729). The Agent owns the
+                // durable write and echoes what it committed.
+                "parent": &parent,
+            });
+            let admitted = if attempt_id.is_some() {
+                self.command_broker
+                    .try_send_command(
+                        agent_id,
+                        scoped_generation,
+                        "agent.session.create",
+                        &request_id,
+                        command,
+                    )
+                    .await
+            } else {
+                Ok(self
+                    .command_broker
+                    .send_command(agent_id, "agent.session.create", &request_id, command)
+                    .await)
+            };
+
+            // A Managed create waits for the Agent's cache preparation before the
+            // Session exists, so it gets a bounded longer window than the ordinary
+            // create. Both are explicit timeouts; neither retries on its own.
+            let response_wait = if managed_context.is_some() {
+                MANAGED_CREATE_RESPONSE_WAIT
+            } else {
+                CREATE_RESPONSE_WAIT
+            };
+            match admitted {
+                Ok(rx) => tokio::time::timeout(response_wait, rx).await,
+                // Only an explicit pre-enqueue refusal is definitive. Settle
+                // it with the same Managed cleanup and durable outcome as an
+                // Agent refusal; a closed admitted receiver remains pending.
+                Err(reason) => Ok(Ok(json!({
+                    "success": false,
+                    "error": format!("Session create was not dispatched: {reason}"),
+                }))),
+            }
         };
-        match tokio::time::timeout(response_wait, rx).await {
+        match response {
             Ok(Ok(response)) => {
                 let success = response
                     .get("success")
@@ -541,6 +965,7 @@ impl ConnectionHandler {
                     .get("workspace")
                     .and_then(serde_json::Value::as_str)
                     .map(std::string::ToString::to_string);
+                let requires_project = project_id.is_some();
                 let (session_id, binding_warning, project_id, managed_workspace_confirmed) =
                     if success {
                         let sid = format!("{agent_id}:{name}");
@@ -589,41 +1014,106 @@ impl ConnectionHandler {
                             activity_epoch: None,
                             activity_generation: 0,
                         };
+                        let instance_id = session_info.instance_id.clone();
+                        if attempt_id.is_some()
+                            && response
+                                .get("session_name")
+                                .and_then(serde_json::Value::as_str)
+                                != Some(name.as_str())
+                        {
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                refusal("Agent did not confirm the requested Session name"),
+                            ));
+                        }
+                        if attempt_id.is_some() && instance_id.as_deref().is_none_or(str::is_empty)
+                        {
+                            return Ok(session_create_reply(&msg.id, refusal("The Agent create receipt has no Session incarnation; read back before retrying")));
+                        }
                         self.session_registry
                             .insert_session_if_absent(session_info)
                             .await;
+                        // Keep a replacement incarnation from receiving a stale create's
+                        // Environment, Project or Managed workspace.
+                        let agent_guard = self.session_registry.agent_guard(agent_id).await;
+                        let lifecycle_guard = self.session_registry.lifecycle_guard(&sid).await;
+                        if attempt_id.is_some()
+                            && self
+                                .session_registry
+                                .get(&sid)
+                                .await
+                                .is_none_or(|live| live.instance_id != instance_id)
+                        {
+                            return Ok(session_create_reply(&msg.id, refusal("The Agent create receipt identifies a different Session incarnation")));
+                        }
                         // Apply the staged Environment Binding before the broadcast:
                         // the create reply is the frame this client expects next,
                         // and awaiting the binding after the broadcast let the
                         // queued sessions-changed frame arrive first.
-                        let binding_warning = self
-                            .apply_create_binding(
-                                &session_id_for_binding,
-                                candidate_binding.as_ref(),
-                            )
-                            .await;
-                        // Commit the Project membership with the same create. The
-                        // Agent never sees it; the Server owns the link. The first
-                        // Agent report adopts the binding with the tmux creation
-                        // time, which is what makes a later name reuse a different
-                        // incarnation (#3082 SC-01/SC-02).
-                        let project_id = if let Some(pid) = project_id.as_deref() {
-                            match self
-                                .apply_create_project_binding(&session_id_for_binding, pid)
+                        let (binding_warning, project_id) = if let Some(id) = &attempt_id {
+                            let row = project_id.as_deref().map(|pid| {
+                                Self::create_project_binding_row(&sid, pid, instance_id.as_deref())
+                            });
+                            let env = candidate_binding
+                                .as_ref()
+                                .map(crate::env::binding::binding_row)
+                                .transpose()?;
+                            if let Err(error) = self
+                                .db
+                                .commit_create_bindings(id, &sid, env.as_ref(), row.as_ref())
                                 .await
                             {
-                                Ok(()) => Some(pid.to_string()),
-                                Err(e) => {
-                                    tracing::error!(
+                                return Ok(session_create_reply(&msg.id, ClientSessionCreateResponsePayload {
+                                    session_id: Some(sid), instance_id,
+                                    ..refusal(&format!("Session was created but bindings were not confirmed: {error}"))
+                                }));
+                            }
+                            let current =
+                                self.session_registry.get(&sid).await.ok_or_else(|| {
+                                    anyhow::anyhow!("Created Session disappeared before readback")
+                                })?;
+                            let actual = self
+                                .session_registry
+                                .project_membership_for(&current)
+                                .await?
+                                .map(|m| m.project_id);
+                            if actual != project_id {
+                                return Ok(session_create_reply(&msg.id, refusal("Project Session List differs from the recorded create intent")));
+                            }
+                            (None, actual)
+                        } else {
+                            let binding_warning = self
+                                .apply_create_binding(
+                                    &session_id_for_binding,
+                                    candidate_binding.as_ref(),
+                                )
+                                .await;
+                            // Persist membership against the incarnation in the ACK,
+                            // then confirm it through the same projection used by
+                            // the Project Session List before reporting success.
+                            let project_id = if let Some(pid) = project_id.as_deref() {
+                                match self
+                                    .commit_observed_create_project_binding(
+                                        &session_id_for_binding,
+                                        pid,
+                                        instance_id.as_deref(),
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => Some(pid.to_string()),
+                                    Err(e) => {
+                                        tracing::error!(
                                     "Failed to persist Project membership for {session_id_for_binding}: {e:#}"
                                 );
-                                    None
+                                        None
+                                    }
                                 }
-                            }
-                        } else {
-                            None
+                            } else {
+                                None
+                            };
+                            (binding_warning, project_id)
                         };
-                        if let Some(context) = &managed_context {
+                        if managed.is_some() {
                             // A success without the prepared workspace is not a
                             // Managed Session; record the failed disposition so
                             // a retry and the UI never see it as ready.
@@ -631,7 +1121,7 @@ impl ConnectionHandler {
                                 self.db
                                     .mark_session_managed_context_ready(
                                         &session_id_for_binding,
-                                        &context.attempt_id,
+                                        &request_id,
                                         managed_workspace.as_deref(),
                                     )
                                     .await
@@ -639,11 +1129,17 @@ impl ConnectionHandler {
                                 self.db
                                     .mark_session_managed_context_failed(
                                         &session_id_for_binding,
-                                        &context.attempt_id,
+                                        &request_id,
                                         "the Agent's success reply did not confirm the Managed workspace",
                                     )
                                     .await
                             };
+                            if attempt_id.is_some() && !matches!(disposition, Ok(true)) {
+                                return Ok(session_create_reply(&msg.id, ClientSessionCreateResponsePayload {
+                                    session_id: Some(sid), instance_id, project_id,
+                                    ..refusal("The Managed create disposition was not committed. Read back this attempt before dispatch.")
+                                }));
+                            }
                             if let Err(e) = disposition {
                                 tracing::error!(
                                     "Failed to record the managed context disposition for {session_id_for_binding}: {e:#}"
@@ -652,12 +1148,14 @@ impl ConnectionHandler {
                         }
                         // Broadcast the current registry snapshot, which might
                         // contain a newer Agent report than this create reply.
+                        drop(lifecycle_guard);
+                        drop(agent_guard);
                         self.broadcast_sessions().await;
                         (
                             Some(sid),
                             binding_warning,
                             project_id,
-                            managed_context.is_none() || managed_workspace.is_some(),
+                            managed.is_none() || managed_workspace.is_some(),
                         )
                     } else {
                         // The Agent refused the create (a duplicate name or another
@@ -665,7 +1163,7 @@ impl ConnectionHandler {
                         // staged candidate is discarded without touching the
                         // existing binding. A Managed attempt records the refusal
                         // so a retry sees a truthful failed disposition.
-                        if let Some(context) = &managed_context {
+                        if managed.is_some() {
                             let reason = response
                                 .get("error")
                                 .and_then(serde_json::Value::as_str)
@@ -674,7 +1172,7 @@ impl ConnectionHandler {
                                 .db
                                 .mark_session_managed_context_failed(
                                     &session_id_for_binding,
-                                    &context.attempt_id,
+                                    &request_id,
                                     reason,
                                 )
                                 .await
@@ -740,6 +1238,26 @@ impl ConnectionHandler {
                 // the Session exists, so the caller must read back instead of
                 // retrying blindly.
                 if success {
+                    if requires_project && project_id.is_none() {
+                        return self.finish_create_reply(
+                            &msg.id, attempt_id.as_deref(),
+                            ClientSessionCreateResponsePayload {
+                                success: false,
+                                error: Some(format!(
+                                    "Session '{session_id_for_binding}' was created, but its Project membership could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
+                                )),
+                                candidate_project_ids: Vec::new(),
+                                context_error: None,
+                                session_id,
+                                warnings,
+                                project_id: None,
+                                sandbox: sandbox_report,
+                                instance_id,
+                                metadata,
+                                parent: committed_parent,
+                            },
+                        ).await;
+                    }
                     // A requested parent is part of the create's success
                     // boundary (#4729). A legacy Agent that ignores the field,
                     // a malformed reply or a different committed reference is
@@ -753,13 +1271,15 @@ impl ConnectionHandler {
                                 .as_deref()
                                 .unwrap_or(session_id_for_binding.as_str())
                                 .to_string();
-                            return Ok(session_create_reply(
-                                &msg.id,
+                            return self.finish_create_reply(
+                                &msg.id, attempt_id.as_deref(),
                                 ClientSessionCreateResponsePayload {
                                     success: false,
                                     error: Some(format!(
                                         "Session '{sid}' was created, but the requested parent association could not be confirmed. Read the Agent's Sessions before retrying; do not create the Session again."
                                     )),
+                                    candidate_project_ids: Vec::new(),
+                                    context_error: None,
                                     session_id: Some(sid),
                                     warnings,
                                     project_id,
@@ -768,7 +1288,7 @@ impl ConnectionHandler {
                                     metadata: None,
                                     parent: None,
                                 },
-                            ));
+                            ).await;
                         }
                     }
                     // A Managed create is only successful when the Agent
@@ -781,13 +1301,15 @@ impl ConnectionHandler {
                             .as_deref()
                             .unwrap_or(session_id_for_binding.as_str())
                             .to_string();
-                        return Ok(session_create_reply(
-                            &msg.id,
+                        return self.finish_create_reply(
+                            &msg.id, attempt_id.as_deref(),
                             ClientSessionCreateResponsePayload {
                                 success: false,
                                 error: Some(format!(
                                     "Session '{sid}' was created, but the Agent did not confirm the requested Managed workspace context. Read the Agent's Sessions and the Session's Managed context before retrying; do not create the Session again."
                                 )),
+                                candidate_project_ids: Vec::new(),
+                                context_error: None,
                                 session_id: Some(sid),
                                 warnings,
                                 project_id,
@@ -796,7 +1318,7 @@ impl ConnectionHandler {
                                 metadata: None,
                                 parent: None,
                             },
-                        ));
+                        ).await;
                     }
                     if let Some(requested) = initial_metadata.as_ref() {
                         let confirmed = metadata_error.is_none()
@@ -811,13 +1333,15 @@ impl ConnectionHandler {
                                 .as_deref()
                                 .unwrap_or(session_id_for_binding.as_str())
                                 .to_string();
-                            return Ok(session_create_reply(
-                                &msg.id,
+                            return self.finish_create_reply(
+                                &msg.id, attempt_id.as_deref(),
                                 ClientSessionCreateResponsePayload {
                                     success: false,
                                     error: Some(format!(
                                         "Session '{sid}' was created, but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
                                     )),
+                                    candidate_project_ids: Vec::new(),
+                                    context_error: None,
                                     session_id: Some(sid),
                                     warnings,
                                     project_id,
@@ -826,29 +1350,39 @@ impl ConnectionHandler {
                                     metadata: None,
                                     parent: None,
                                 },
-                            ));
+                            ).await;
                         }
                     }
                 }
 
-                Ok(session_create_reply(
-                    &msg.id,
-                    ClientSessionCreateResponsePayload {
-                        success,
-                        session_id,
-                        error,
-                        warnings,
-                        project_id,
-                        sandbox: sandbox_report,
-                        instance_id,
-                        metadata,
-                        parent: if parent.is_some() {
-                            committed_parent
-                        } else {
-                            None
-                        },
+                info!(
+                    correlation_id = %msg.id,
+                    create_request_id = %request_id,
+                    session_id = session_id.as_deref(),
+                    instance_id = instance_id.as_deref(),
+                    project_id = project_id.as_deref(),
+                    success,
+                    "Session create completed"
+                );
+                let receipt = ClientSessionCreateResponsePayload {
+                    success,
+                    session_id,
+                    error,
+                    candidate_project_ids: Vec::new(),
+                    context_error: None,
+                    warnings,
+                    project_id,
+                    sandbox: sandbox_report,
+                    instance_id,
+                    metadata,
+                    parent: if parent.is_some() {
+                        committed_parent
+                    } else {
+                        None
                     },
-                ))
+                };
+                self.finish_create_reply(&msg.id, attempt_id.as_deref(), receipt)
+                    .await
             }
             // The Agent may have processed the create even though its answer
             // did not arrive. A genuinely new Session keeps the ambiguous-create
@@ -858,6 +1392,14 @@ impl ConnectionHandler {
             // Session owns no new incarnation, so it must not replace or clear
             // that Session's desired binding (#3344).
             Ok(Err(_)) => {
+                if attempt_id.is_some() {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(
+                            "The Agent create receipt is pending. Retry with the same attempt_id.",
+                        ),
+                    ));
+                }
                 if let Some(context) = &managed_context {
                     let _ = self
                         .db
@@ -887,6 +1429,14 @@ impl ConnectionHandler {
                 self.command_broker
                     .expire_pending(agent_id, &request_id)
                     .await;
+                if attempt_id.is_some() {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(
+                            "The Agent create receipt is pending. Retry with the same attempt_id.",
+                        ),
+                    ));
+                }
                 if let Some(context) = &managed_context {
                     let _ = self
                         .db
@@ -910,6 +1460,180 @@ impl ConnectionHandler {
                     refusal("Timeout waiting for agent response"),
                 ))
             }
+        }
+    }
+
+    /// A pending reservation has no authority over a same-name replacement.
+    /// Use only the private receipt of the exact Agent command and the
+    /// independently observed current incarnation.
+    async fn read_agent_create_receipt(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        name: &str,
+        command_id: &str,
+    ) -> Option<serde_json::Value> {
+        let manifest = self.agent_registry.get(agent_id).await?.protocol_manifest?;
+        if !supports_create_receipts(&manifest) {
+            return None;
+        }
+        let instance = self.session_registry.get(session_id).await?.instance_id?;
+        let reply = self
+            .agent_command_with_timeout(
+                agent_id,
+                "agent.session.create-receipt",
+                json!({"command_id": command_id, "name":name, "instance_id":instance}),
+                Duration::from_secs(5),
+            )
+            .await
+            .ok()?;
+        let ack = reply.get("receipt")?;
+        (reply.get("success").and_then(serde_json::Value::as_bool) == Some(true)
+            && ack.get("success").and_then(serde_json::Value::as_bool) == Some(true)
+            && ack.get("request_id").and_then(serde_json::Value::as_str) == Some(command_id)
+            && ack.get("command").and_then(serde_json::Value::as_str) == Some("session.create")
+            && ack.get("session_name").and_then(serde_json::Value::as_str) == Some(name)
+            && ack.get("instance_id").and_then(serde_json::Value::as_str)
+                == Some(instance.as_str()))
+        .then(|| ack.clone())
+    }
+
+    /// The Agent owns path semantics, including symlink resolution. Compare
+    /// observations only within a single Agent's declared locations.
+    async fn directory_project_candidates(
+        &self,
+        agent_id: &str,
+        working_dir: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let projects = self.db.list_projects().await.map_err(|_| {
+            "Project locations could not be read; retry after restoring the database"
+        })?;
+        let mut roots = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for project in projects {
+            for location in project.locations {
+                if location.agent_id == agent_id {
+                    roots
+                        .entry(location.path)
+                        .or_default()
+                        .push(project.project_id.clone());
+                }
+            }
+        }
+        if roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        use nession_protocol::contracts::directory::v1::DirectoryRepository;
+        // One overall budget for directory resolution keeps stale or numerous
+        // declarations from occupying the Session mutation lane indefinitely.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let observe = async |path: &str| -> Result<(String, DirectoryRepository), String> {
+            let remaining = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|budget| !budget.is_zero())
+                .ok_or("Project location observations timed out. Check the Agent and retry")?;
+            let raw = self
+                .agent_command_with_timeout(
+                    agent_id,
+                    "agent.directory.list",
+                    json!({"path": path, "limit": 1, "observe_repository": true}),
+                    remaining,
+                )
+                .await?;
+            let listing =
+                super::server_agent_directory_list_v1::directory_response_from_agent(&raw, 1);
+            let canonical = listing.path.ok_or("Agent could not confirm a directory identity. Check its declared locations and retry")?;
+            let repository = raw
+                .get("repository")
+                .cloned()
+                .and_then(|value| serde_json::from_value(value).ok())
+                .ok_or(
+                    "Agent did not confirm the repository identity. Upgrade the Agent and retry",
+                )?;
+            Ok((canonical, repository))
+        };
+        let (cwd, cwd_repository) = observe(
+            working_dir
+                .filter(|path| !path.trim().is_empty())
+                .ok_or("Supply an explicit working directory to check Project locations")?,
+        )
+        .await?;
+        let mut candidates = std::collections::BTreeSet::new();
+        for (root, ids) in roots {
+            let (location, location_repository) = observe(&root).await?;
+            let separator = if location.starts_with('/') { '/' } else { '\\' };
+            let linked = match (&cwd_repository, &location_repository) {
+                (
+                    DirectoryRepository::Worktree {
+                        root: cwd_root,
+                        common_dir: cwd_common,
+                    },
+                    DirectoryRepository::Worktree { root, common_dir },
+                ) if cwd_common == common_dir => {
+                    let relative_cwd = agent_relative_path(&cwd, cwd_root, separator);
+                    let relative_location = agent_relative_path(&location, root, separator);
+                    match (relative_cwd, relative_location) {
+                        (Some(_), Some("")) => true,
+                        (Some(cwd), Some(location)) => {
+                            agent_relative_path(cwd, location, separator).is_some()
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if agent_relative_path(&cwd, &location, separator).is_some() || linked {
+                candidates.extend(ids);
+            }
+        }
+        Ok(candidates.into_iter().collect())
+    }
+
+    /// Resolve only an observed parent incarnation and its persisted Project
+    /// membership. An unobserved legacy reference remains an opaque link.
+    async fn resolve_create_parent_project(
+        &self,
+        parent: &SessionRef,
+        require_observation: bool,
+    ) -> Result<Option<String>, String> {
+        let Some(known) = self.session_registry.get(&parent.session_id).await else {
+            return if require_observation {
+                Err("The parent Session is not observed. Refresh the Session list and retry".into())
+            } else {
+                Ok(None)
+            };
+        };
+        let _lifecycle = self
+            .session_registry
+            .lifecycle_guard(&parent.session_id)
+            .await;
+        let Some(known) = self.session_registry.get(&known.session_id).await else {
+            return Err("The parent Session disappeared while resolving Project context".into());
+        };
+        let Some(instance) = known.instance_id.as_deref() else {
+            return if require_observation {
+                Err("The parent Session has no observed incarnation. Refresh the Session list and retry".into())
+            } else {
+                Ok(None)
+            };
+        };
+        if instance != parent.instance_id {
+            return Err(format!(
+                "parent Session '{}' is now incarnation {instance}, not the requested {}; a same-name replacement is never substituted",
+                parent.session_id, parent.instance_id
+            ));
+        }
+        let binding = self
+            .db
+            .get_session_project_binding(&known.session_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(session_id = %parent.session_id, %error, "Failed to resolve parent Project");
+                "The parent Session's Project membership could not be verified".to_string()
+            })?;
+        match binding {
+            Some(binding) if binding.incarnation_id == instance => Ok(Some(binding.project_id)),
+            Some(_) => Err("The parent Session's persisted Project binding is not confirmed for this incarnation".into()),
+            None => Ok(None),
         }
     }
 
@@ -1147,31 +1871,96 @@ impl ConnectionHandler {
         })
     }
 
-    /// Record the Project membership a create committed.
-    ///
-    /// The binding is deliberately written with `agent_created_at = 0`
-    /// (pending): the Agent ACK does not carry the tmux creation time, and the
-    /// first authoritative report adopts it. Until then, the list projection
-    /// only exposes the membership for a session row that belongs to this
-    /// create's short window.
-    async fn apply_create_project_binding(
+    async fn finish_create_reply(
+        &self,
+        message_id: &str,
+        attempt_id: Option<&str>,
+        result: ClientSessionCreateResponsePayload,
+    ) -> anyhow::Result<HandlerAction> {
+        let result = match attempt_id {
+            Some(id) => self.db.finish_create_attempt(id, result).await?,
+            None => result,
+        };
+        Ok(session_create_reply(message_id, result))
+    }
+
+    async fn confirm_create_replay(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        receipt: &ClientSessionCreateResponsePayload,
+    ) -> anyhow::Result<bool> {
+        let Some(live) = self.session_registry.get(session_id).await else {
+            return Ok(false);
+        };
+        if receipt.instance_id.is_none()
+            || live.instance_id != receipt.instance_id
+            || receipt.project_id.as_deref() != project_id
+        {
+            return Ok(false);
+        }
+        let membership = self.session_registry.project_membership_for(&live).await?;
+        Ok(membership.map(|binding| binding.project_id) == receipt.project_id)
+    }
+
+    async fn commit_observed_create_project_binding(
         &self,
         session_id: &str,
         project_id: &str,
+        instance_id: Option<&str>,
     ) -> anyhow::Result<()> {
+        // The caller holds the Agent and Session lifecycle guards while
+        // persisting and reading back the acknowledged incarnation.
+        let session =
+            self.session_registry.get(session_id).await.ok_or_else(|| {
+                anyhow::anyhow!("Created Session no longer appears in the registry")
+            })?;
+        anyhow::ensure!(
+            session.instance_id.as_deref() == instance_id,
+            "The Session list reports a different incarnation than the create reply"
+        );
+        self.apply_create_project_binding(session_id, project_id, instance_id)
+            .await?;
+        let membership = self
+            .session_registry
+            .project_membership_for(&session)
+            .await?;
+        anyhow::ensure!(
+            membership.is_some_and(|membership| membership.project_id == project_id),
+            "The Project Session List does not confirm the created Session's membership"
+        );
+        Ok(())
+    }
+
+    /// Acknowledged creates bind directly to the Agent-reported instance.
+    /// A legacy or ambiguous reply retains the existing pending binding flow.
+    fn create_project_binding_row(
+        session_id: &str,
+        project_id: &str,
+        instance_id: Option<&str>,
+    ) -> crate::db::SessionProjectBindingRow {
         let agent_id = session_id
             .split_once(':')
             .map(|(agent_id, _)| agent_id)
             .unwrap_or_default();
-        let row = crate::db::SessionProjectBindingRow {
+        crate::db::SessionProjectBindingRow {
             session_id: session_id.to_string(),
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
-            incarnation_id: String::new(),
+            incarnation_id: instance_id.unwrap_or_default().to_string(),
             agent_created_at: 0,
             revision: 1,
             updated_at: chrono::Utc::now().timestamp(),
-        };
+        }
+    }
+
+    async fn apply_create_project_binding(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        instance_id: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let row = Self::create_project_binding_row(session_id, project_id, instance_id);
         self.db.upsert_session_project_binding(&row).await
     }
 
@@ -1196,7 +1985,9 @@ impl ConnectionHandler {
         }
         let _ = self.apply_create_binding(session_id, candidate).await;
         if let Some(pid) = project_id {
-            let _ = self.apply_create_project_binding(session_id, pid).await;
+            let _ = self
+                .apply_create_project_binding(session_id, pid, None)
+                .await;
         }
     }
 

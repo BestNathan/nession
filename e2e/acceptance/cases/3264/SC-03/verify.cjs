@@ -15,10 +15,10 @@ run(({ evidence }) => {
     'tool::tests::the_emitted_schema_and_the_typed_parser_agree',
     'tools::nession_server_list_agents::tests::its_schema_is_a_closed_empty_object',
     'tools::nession_agent_list_sessions::tests::agent_id_is_required_and_statically_typed',
-    'tools::nession_agent_create_session::tests::its_schema_matches_the_typed_contract',
+    'tools::nession_session_create::tests::its_schema_is_closed_and_requires_the_create_identity',
     'tools::nession_agent_kill_session::tests::its_schema_requires_both_identity_fields',
-    'tools::nession_agent_create_session::tests::an_invalid_working_directory_type_is_refused',
-    'tools::nession_agent_create_session::tests::an_unexpected_argument_is_refused',
+    'tools::nession_session_create::tests::an_invalid_working_directory_type_is_refused',
+    'tools::nession_session_create::tests::an_unexpected_argument_is_refused',
     'tools::nession_agent_list_sessions::tests::an_unexpected_argument_is_refused',
     'tools::nession_server_list_agents::tests::an_unexpected_argument_is_refused',
   ]);

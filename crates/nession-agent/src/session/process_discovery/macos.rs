@@ -33,7 +33,8 @@ pub(super) fn table() -> std::io::Result<HashMap<u32, ProcessFacts>> {
                 ppid: (bsd.pbi_ppid != 0).then_some(bsd.pbi_ppid),
                 pgid: (bsd.pbi_pgid != 0).then_some(bsd.pbi_pgid),
                 sid: session_id(pid),
-                tty: tty_name(bsd.e_tdev),
+                tty: (bsd.e_tdev != 0 && bsd.e_tdev != u32::MAX)
+                    .then_some(super::ProcessTty::DarwinDevice(bsd.e_tdev)),
                 start_time_ms: Some(
                     i64::try_from(bsd.pbi_start_tvsec)
                         .unwrap_or(i64::MAX)
@@ -189,7 +190,7 @@ fn session_id(pid: u32) -> Option<u32> {
     (sid >= 0).then_some(sid.cast_unsigned())
 }
 
-fn tty_name(dev: u32) -> Option<String> {
+pub(super) fn tty_name(dev: u32) -> Option<String> {
     if dev == 0 {
         return None;
     }

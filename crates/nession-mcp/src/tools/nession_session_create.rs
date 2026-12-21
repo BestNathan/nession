@@ -1,49 +1,37 @@
-//! `nession_server_project_session_create` — Server-owned Project-context
-//! Session creation.
-//!
-//! This is a second **creation path**, not a second Session type. The Agent
-//! still owns the tmux Session; the Server owns the Project declaration, its
-//! validation, Project default resolution and the durable Session→Project
-//! association. The Tool therefore routes through the canonical
-//! `server.session.create` unit and reports only a create whose Project
-//! association the Server confirmed.
-//!
-//! Two targets are accepted:
-//!
-//! * `existing` — an Explicit Existing Location `{agent_id, path}` declared by
-//!   the Project. The Server validates the pair and the Agent's online state.
-//! * `managed` — the existing Managed creation contract. The Server resolves
-//!   and authorizes the Project image and every requested artifact; the Agent
-//!   owns cache preparation and refuses unsupported capabilities. There is no
-//!   Native fallback.
+//! `nession_session_create` admits explicit Project and standalone requests through
+//! the Server. The Server validates Project context and owns durable membership.
+//! The Agent owns the new Session and reports its incarnation.
 
 use async_trait::async_trait;
 use nession_protocol::contracts::env::v1::EnvFileRef;
 use nession_protocol::contracts::project::v1::{is_valid_project_id, ProjectValidationError};
 use nession_protocol::contracts::session::v1::{
     validate_session_ref, ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode,
-    ManagedToolchainRequest, SessionInitialMetadata, SessionMetadata, SessionRef,
+    ManagedToolchainRequest, SessionCreateContextError, SessionCreateScope, SessionInitialMetadata,
+    SessionMetadata, SessionRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::ToolError;
+use crate::error::{ToolError, ToolErrorKind};
 use crate::tool::{non_empty, parse_arguments, reply_value, schema_for, ToolContext, ToolHandler};
 
 /// The Tool definition.
-pub struct NessionServerProjectSessionCreate;
+pub struct NessionSessionCreate;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Arguments {
-    /// Stable Project identity (`project-<uuid>`).
-    project_id: String,
+    /// Explicit Nession Project or a reason for independent work.
+    scope: SessionCreateScope,
+    /// Stable UUID reused for retries of exactly this request.
+    attempt_id: String,
     /// The Agent node that will own the new Session.
     agent_id: String,
     /// The new tmux Session name.
     name: String,
-    /// The Project-context creation target.
-    target: Target,
+    /// Project existing or managed target. Standalone accepts an existing directory.
+    target: Option<Target>,
     /// Create-time ENV intent. Absent means `inherit`.
     #[serde(default)]
     environment: Option<Environment>,
@@ -56,7 +44,7 @@ struct Arguments {
     metadata: Option<SessionInitialMetadata>,
     /// Optional caller-declared parent association (#4729).
     ///
-    /// The same typed shape as `nession_agent_create_session`: creation-time
+    /// A verified Session and instance pair supplies creation-time
     /// context, never authority. The Server validates it on its canonical
     /// route and the Agent that owns the create commits it.
     #[serde(default)]
@@ -80,7 +68,7 @@ struct ExistingTarget {
     /// Literal `existing`.
     #[serde(rename = "kind")]
     _kind: ExistingKind,
-    /// Directory declared as this Project's `{agent_id, path}` location.
+    /// Absolute directory on the Agent. In Project scope this must be a declared location.
     working_dir: String,
 }
 
@@ -131,7 +119,7 @@ enum EnvironmentMode {
     Replace,
 }
 
-/// The success reply of `nession_server_project_session_create`.
+/// The success reply of `nession_session_create`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProjectSessionCreatedOutput {
     /// Canonical Session identity (`<agent_id>:<session_name>`).
@@ -139,14 +127,12 @@ pub struct ProjectSessionCreatedOutput {
     /// The created tmux Session name.
     pub name: String,
     /// The Project association the Server confirmed and persisted.
-    pub project_id: String,
+    pub project_id: Option<String>,
     /// Non-fatal warnings produced while materializing the Session.
     #[serde(default)]
     pub warnings: Vec<String>,
     /// The durable tmux instance identity of the created Session (#4761).
-    /// Absent only for a legacy route that cannot report it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_id: Option<String>,
+    pub instance_id: String,
     /// The initial work context committed with this create (#4761). Present
     /// when the request supplied `metadata`; never synthesized from the
     /// request. An unconfirmed commit is a failure, not an omitted field.
@@ -160,21 +146,16 @@ pub struct ProjectSessionCreatedOutput {
 }
 
 #[async_trait]
-impl ToolHandler for NessionServerProjectSessionCreate {
+impl ToolHandler for NessionSessionCreate {
     fn name(&self) -> &'static str {
-        "nession_server_project_session_create"
+        "nession_session_create"
     }
 
     fn description(&self) -> &'static str {
-        "Create a Session through a Project on one explicitly named Agent. This is Server-owned \
-         Project-context creation: it validates the Project and its declared Existing Location \
-         (or Managed artifacts), resolves Project ENV defaults, delegates the actual create to \
-         the Agent through the canonical Server route, and confirms the persisted project_id. \
-         `target.kind=existing` needs a declared working_dir; `target.kind=managed` uses the \
-         existing Managed contract with the Project image. An optional `metadata` object supplies \
-         the Session's initial work context (title, description, tags); it is validated and \
-         committed with the create, so a readback needs no separate update call. There is no \
-         direct-Agent fallback."
+        "Resolve the Nession Project first. Create with scope.kind=project and its project_id, \
+         or scope.kind=standalone and an explicit reason for independent work. Reuse the \
+         attempt_id for retries. Project creates require an existing or managed target. \
+         Confirm Project Session List membership and instance before Coding Agent dispatch."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -190,10 +171,29 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        if !arguments.get("scope").is_some_and(|scope| {
+            serde_json::from_value::<SessionCreateScope>(scope.clone()).is_ok()
+        }) {
+            return Err(ToolError::with_reason(
+                ToolErrorKind::InvalidArgument,
+                "PROJECT_CONTEXT_REQUIRED",
+                "Supply scope.kind=project with a resolved project_id or scope.kind=standalone with a reason",
+            ));
+        }
         let arguments: Arguments = parse_arguments(arguments)?;
-        non_empty(&arguments.project_id, "project_id")?;
-        if !is_valid_project_id(&arguments.project_id) {
-            return Err(ToolError::invalid_argument(
+        let project_id = match &arguments.scope {
+            SessionCreateScope::Project { project_id } => Some(project_id.clone()),
+            SessionCreateScope::Standalone { .. } => None,
+        };
+        let attempt_id = uuid::Uuid::parse_str(&arguments.attempt_id)
+            .map_err(|_| ToolError::invalid_argument("attempt_id must be a UUID"))?;
+        if project_id
+            .as_deref()
+            .is_some_and(|id| !is_valid_project_id(id))
+        {
+            return Err(ToolError::with_reason(
+                ToolErrorKind::InvalidArgument,
+                "PROJECT_CONTEXT_REQUIRED",
                 ProjectValidationError::InvalidProjectId.message(),
             ));
         }
@@ -234,16 +234,15 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             None => None,
         };
 
-        let project_id = arguments.project_id;
         let agent_id = arguments.agent_id;
         let name = arguments.name;
 
         let (working_dir, managed) = match arguments.target {
-            Target::Existing(target) => {
+            Some(Target::Existing(target)) => {
                 non_empty(&target.working_dir, "target.working_dir")?;
                 (Some(target.working_dir), None)
             }
-            Target::Managed(target) => {
+            Some(Target::Managed(target)) if project_id.is_some() => {
                 non_empty(&target.base_digest, "target.base_digest")?;
                 for (index, toolchain) in target.toolchains.iter().enumerate() {
                     non_empty(
@@ -259,9 +258,21 @@ impl ToolHandler for NessionServerProjectSessionCreate {
                     }),
                 )
             }
+            None if project_id.is_none() => (None, None),
+            None => {
+                return Err(ToolError::invalid_argument(
+                    "Project scope requires a target",
+                ))
+            }
+            Some(Target::Managed(_)) => {
+                return Err(ToolError::invalid_argument(
+                    "A managed target requires Project scope",
+                ))
+            }
         };
 
         let (env_selection_mode, env_files) = match arguments.environment {
+            None if project_id.is_none() => (EnvSelectionMode::Replace, Vec::new()),
             None => (EnvSelectionMode::Inherit, Vec::new()),
             Some(environment) => match environment.mode {
                 EnvironmentMode::Inherit => {
@@ -290,27 +301,46 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             env_files,
             env_selection_mode: Some(env_selection_mode),
             sandbox: None,
-            project_id: Some(project_id.clone()),
+            project_id: project_id.clone(),
+            scope: Some(arguments.scope),
+            attempt_id: Some(attempt_id.to_string()),
             managed,
             initial_metadata: requested_metadata.clone(),
             parent: parent.clone(),
         };
+        tracing::info!(tool = self.name(), %attempt_id, "Submitting scoped Session create to the Server");
         let reply = context.cluster.create_project_session(payload).await?;
         if !reply.success {
-            return Err(create_refusal(reply.error.unwrap_or_else(|| {
-                "the Server refused the Project Session create".to_string()
-            })));
+            let message = reply
+                .error
+                .unwrap_or_else(|| "the Server refused the Project Session create".to_string());
+            let mut error = match reply.context_error {
+                Some(SessionCreateContextError::ProjectContextRequired) => ToolError::with_reason(
+                    ToolErrorKind::InvalidArgument,
+                    "PROJECT_CONTEXT_REQUIRED",
+                    message,
+                ),
+                Some(SessionCreateContextError::ProjectContextConflict) => ToolError::with_reason(
+                    ToolErrorKind::Conflict,
+                    "PROJECT_CONTEXT_CONFLICT",
+                    message,
+                ),
+                None => create_refusal(message),
+            };
+            error.candidate_project_ids = reply.candidate_project_ids;
+            return Err(error);
         }
-        let session_id = reply
-            .session_id
-            .unwrap_or_else(|| format!("{agent_id}:{name}"));
+        let expected = format!("{agent_id}:{name}");
+        let session_id = reply.session_id.filter(|id| id == &expected).ok_or_else(|| {
+            ToolError::backend(format!("The Server did not confirm the requested Session '{expected}'. Read back its identity before dispatching work."))
+        })?;
         // A successful Agent create without the committed Project association
         // is a partial outcome, not a successful Project-context create. The
         // Session may exist; the caller must read back instead of creating a
         // duplicate.
-        if reply.project_id.as_deref() != Some(project_id.as_str()) {
+        if reply.project_id != project_id {
             return Err(ToolError::backend(format!(
-                "Session '{session_id}' was created, but Project '{project_id}' association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
+                "Session '{session_id}' was created, but expected Project association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
             )));
         }
         // A requested initial context is part of the create's success
@@ -321,14 +351,14 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         let metadata = match requested_metadata.as_ref() {
             Some(requested) => {
                 let Some(committed) = reply.metadata else {
-                    return Err(metadata_unconfirmed(&session_id, &project_id));
+                    return Err(metadata_unconfirmed(&session_id));
                 };
                 if committed.revision == 0
                     || committed.title != requested.title
                     || committed.description != requested.description
                     || committed.tags != requested.tags
                 {
-                    return Err(metadata_unconfirmed(&session_id, &project_id));
+                    return Err(metadata_unconfirmed(&session_id));
                 }
                 Some(committed)
             }
@@ -343,16 +373,19 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         if let Some(requested) = parent.as_ref() {
             if reply.parent.as_ref() != Some(requested) {
                 return Err(ToolError::backend(format!(
-                    "Session '{session_id}' was created with Project '{project_id}', but the requested parent association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
+                    "Session '{session_id}' was created, but the requested parent association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
                 )));
             }
         }
+        let instance_id = reply.instance_id.filter(|id| !id.is_empty()).ok_or_else(|| ToolError::backend(format!(
+            "Session '{session_id}' lacks a confirmed instance. Read the Session before dispatching work."
+        )))?;
         reply_value(&ProjectSessionCreatedOutput {
             session_id,
             name,
             project_id,
             warnings: reply.warnings,
-            instance_id: reply.instance_id,
+            instance_id,
             metadata,
             parent: reply.parent,
         })
@@ -362,9 +395,9 @@ impl ToolHandler for NessionServerProjectSessionCreate {
 /// A create whose Session exists but whose requested metadata is not the
 /// committed record. Readback is the only safe next step: a blind retry would
 /// either duplicate work or mutate the wrong incarnation.
-fn metadata_unconfirmed(session_id: &str, project_id: &str) -> ToolError {
+fn metadata_unconfirmed(session_id: &str) -> ToolError {
     ToolError::backend(format!(
-        "Session '{session_id}' was created with Project '{project_id}', but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
+        "Session '{session_id}' was created, but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
     ))
 }
 
@@ -391,7 +424,8 @@ mod tests {
 
     fn existing_arguments() -> Value {
         json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind":"project","project_id": PROJECT_ID},
+            "attempt_id": "11111111-1111-4111-8111-111111111111",
             "agent_id": "agent-1",
             "name": "dev",
             "target": { "kind": "existing", "working_dir": "/srv/project" }
@@ -438,9 +472,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_name_is_refused() {
+        let recorder = Arc::new(Recording::default());
+        let mut request = existing_arguments();
+        request["name"] = json!(" ");
+        assert!(NessionSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .is_err());
+        assert!(recorder.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_invalid_working_directory_type_is_refused() {
+        let recorder = Arc::new(Recording::default());
+        let mut request = existing_arguments();
+        request["target"]["working_dir"] = json!(17);
+        assert!(NessionSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .is_err());
+        assert!(recorder.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn standalone_creation_confirms_a_declared_parent() {
+        let recorder = Arc::new(Recording::default());
+        let mut request = existing_arguments();
+        request["scope"] = json!({"kind":"standalone","reason":"independent fixture"});
+        request["parent"] = parent_reference();
+        let mut reply = parent_create_reply(parent_reference());
+        reply["project_id"] = Value::Null;
+        recorder.set_create_project_session_reply(reply.clone());
+        let created = NessionSessionCreate
+            .call(&context(&recorder), arguments(request.clone()))
+            .await
+            .expect("standalone child");
+        assert_eq!(created["parent"], parent_reference());
+        assert_eq!(created_payload(&recorder)["parent"], parent_reference());
+
+        reply.as_object_mut().unwrap().remove("parent");
+        recorder.set_create_project_session_reply(reply);
+        let error = NessionSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .expect_err("missing parent");
+        assert!(error
+            .message
+            .contains("parent association could not be confirmed"));
+    }
+
+    #[tokio::test]
+    async fn standalone_creation_defaults_to_an_empty_env_selection() {
+        let recorder = Arc::new(Recording::default());
+        let mut request = existing_arguments();
+        request["scope"] = json!({"kind":"standalone","reason":"independent fixture"});
+        let reply = NessionSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .expect("standalone");
+        let payload = created_payload(&recorder);
+        assert!(reply["project_id"].is_null());
+        assert_eq!(payload["env_selection_mode"], "replace");
+        assert_eq!(payload["env_files"], json!([]));
+    }
+
+    #[tokio::test]
     async fn existing_target_inherits_project_defaults_by_default() {
         let recorder = Arc::new(Recording::default());
-        let reply = NessionServerProjectSessionCreate
+        let reply = NessionSessionCreate
             .call(&context(&recorder), arguments(existing_arguments()))
             .await
             .expect("reply");
@@ -464,7 +564,7 @@ mod tests {
             "mode": "replace",
             "env_files": [{ "name": "prod.env", "source": "server" }]
         });
-        NessionServerProjectSessionCreate
+        NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("reply");
@@ -478,7 +578,7 @@ mod tests {
         let recorder = Arc::new(Recording::default());
         let mut input = existing_arguments();
         input["environment"] = json!({ "mode": "replace", "env_files": [] });
-        NessionServerProjectSessionCreate
+        NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("reply");
@@ -492,7 +592,7 @@ mod tests {
         let recorder = Arc::new(Recording::default());
         let mut input = existing_arguments();
         input["environment"] = json!({ "mode": "replace" });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("missing env_files");
@@ -509,7 +609,7 @@ mod tests {
             "mode": "inherit",
             "env_files": [{ "name": "prod.env", "source": "server" }]
         });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("inherit with env_files");
@@ -527,7 +627,7 @@ mod tests {
             "description": "  Repair probe routing  ",
             "tags": ["bug", " probe ", "BUG"]
         });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input.clone()))
             .await
             .expect_err("case-insensitive duplicate tag");
@@ -540,7 +640,7 @@ mod tests {
             "description": "  Repair probe routing  ",
             "tags": ["bug", " probe "]
         });
-        let reply = NessionServerProjectSessionCreate
+        let reply = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("reply");
@@ -563,7 +663,7 @@ mod tests {
     #[tokio::test]
     async fn omitted_metadata_preserves_the_existing_create() {
         let recorder = Arc::new(Recording::default());
-        let reply = NessionServerProjectSessionCreate
+        let reply = NessionSessionCreate
             .call(&context(&recorder), arguments(existing_arguments()))
             .await
             .expect("reply");
@@ -576,17 +676,14 @@ mod tests {
             reply.get("metadata").is_none(),
             "no metadata is fabricated for a request that supplied none: {reply}"
         );
-        assert!(
-            reply.get("instance_id").is_none(),
-            "the fixture peer reported no instance identity, and none is invented: {reply}"
-        );
+        assert_eq!(reply["instance_id"], "instance-a");
 
         // Explicit JSON null has the same meaning as omission, matching the
         // direct-Agent create (#4081).
         let recorder = Arc::new(Recording::default());
         let mut input = existing_arguments();
         input["metadata"] = Value::Null;
-        let reply = NessionServerProjectSessionCreate
+        let reply = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("null metadata reply");
@@ -611,7 +708,7 @@ mod tests {
         ] {
             let mut input = existing_arguments();
             input["metadata"] = metadata;
-            let error = NessionServerProjectSessionCreate
+            let error = NessionSessionCreate
                 .call(&context(&recorder), arguments(input))
                 .await
                 .expect_err("invalid metadata");
@@ -633,7 +730,7 @@ mod tests {
         ] {
             let mut input = existing_arguments();
             input["metadata"] = metadata;
-            let error = NessionServerProjectSessionCreate
+            let error = NessionSessionCreate
                 .call(&context(&recorder), arguments(input))
                 .await
                 .expect_err("owner-written/unknown metadata field");
@@ -656,7 +753,7 @@ mod tests {
         }));
         let mut input = existing_arguments();
         input["metadata"] = json!({ "title": "Fix #4760" });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("unconfirmed metadata");
@@ -675,7 +772,7 @@ mod tests {
             "description": "Repair probe routing",
             "tags": ["bug", "probe"]
         });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("foreign committed metadata");
@@ -695,7 +792,7 @@ mod tests {
             "description": "Repair probe routing",
             "tags": ["bug", "probe"]
         });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("revision-0 metadata");
@@ -707,7 +804,8 @@ mod tests {
         let recorder = Arc::new(Recording::default());
         let digest = format!("sha256:{}", "a".repeat(64));
         let input = json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind":"project","project_id": PROJECT_ID},
+            "attempt_id": "11111111-1111-4111-8111-111111111111",
             "agent_id": "agent-1",
             "name": "dev",
             "target": {
@@ -716,7 +814,7 @@ mod tests {
                 "toolchains": [{ "digest": digest, "target": "/opt/node" }]
             }
         });
-        NessionServerProjectSessionCreate
+        NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("reply");
@@ -724,6 +822,23 @@ mod tests {
         assert!(payload.get("working_dir").is_none());
         assert_eq!(payload["managed"]["base_digest"], digest);
         assert_eq!(payload["managed"]["toolchains"][0]["target"], "/opt/node");
+    }
+
+    #[tokio::test]
+    async fn a_receipt_for_a_different_session_or_missing_instance_is_refused() {
+        let recorder = Arc::new(Recording::default());
+        for (session_id, instance_id) in
+            [("agent-1:other", Some("instance-a")), ("agent-1:dev", None)]
+        {
+            recorder.set_create_project_session_reply(json!({
+                "success":true, "project_id":PROJECT_ID, "session_id":session_id, "instance_id":instance_id
+            }));
+            let refusal = NessionSessionCreate
+                .call(&context(&recorder), arguments(existing_arguments()))
+                .await
+                .expect_err("incomplete or mismatched receipt");
+            assert_eq!(refusal.kind, ToolErrorKind::Backend);
+        }
     }
 
     #[tokio::test]
@@ -735,7 +850,7 @@ mod tests {
             "project_id": null,
             "warnings": []
         }));
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(
                 &context(&recorder),
                 arguments(existing_arguments_with_metadata()),
@@ -757,7 +872,7 @@ mod tests {
         }));
         let mut input = existing_arguments();
         input["metadata"] = json!({ "title": "Fix #4760" });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("ambiguous create");
@@ -777,7 +892,7 @@ mod tests {
         }));
         let mut input = existing_arguments();
         input["metadata"] = json!({ "title": "Fix #4760" });
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("disconnected create");
@@ -794,8 +909,8 @@ mod tests {
     async fn a_malformed_project_identity_never_reaches_the_backend() {
         let recorder = Arc::new(Recording::default());
         let mut input = existing_arguments();
-        input["project_id"] = json!("not-a-project");
-        let error = NessionServerProjectSessionCreate
+        input["scope"]["project_id"] = json!("not-a-project");
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("malformed project id");
@@ -805,11 +920,11 @@ mod tests {
 
     #[test]
     fn its_schema_is_closed_and_requires_the_create_identity() {
-        let schema = NessionServerProjectSessionCreate.input_schema();
+        let schema = NessionSessionCreate.input_schema();
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(
             schema["required"],
-            json!(["project_id", "agent_id", "name", "target"])
+            json!(["scope", "attempt_id", "agent_id", "name"])
         );
         assert!(schema["properties"]["target"].is_object());
         assert!(
@@ -831,7 +946,7 @@ mod tests {
 
     #[test]
     fn the_success_schema_publishes_the_committed_identity_and_context() {
-        let schema = NessionServerProjectSessionCreate.output_schema();
+        let schema = NessionSessionCreate.output_schema();
         for field in [
             "session_id",
             "name",
@@ -848,7 +963,7 @@ mod tests {
 
     #[test]
     fn the_target_schema_is_a_typed_discriminated_input() {
-        let schema = NessionServerProjectSessionCreate.input_schema();
+        let schema = NessionSessionCreate.input_schema();
         let rendered = serde_json::to_string(&schema).expect("schema json");
         assert!(rendered.contains("\"existing\""), "{rendered}");
         assert!(rendered.contains("\"managed\""), "{rendered}");
@@ -866,9 +981,10 @@ mod tests {
         recorder
             .set_create_project_session_reply(metadata_reply(committed_metadata("Managed work")));
         let input = json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind":"project","project_id": PROJECT_ID},
+            "attempt_id": "11111111-1111-4111-8111-111111111111",
             "agent_id": "agent-1",
-            "name": "managed-metadata",
+            "name": "dev",
             "target": {
                 "kind": "managed",
                 "base_digest": digest.clone(),
@@ -884,7 +1000,7 @@ mod tests {
                 "tags": ["bug", "probe"]
             }
         });
-        NessionServerProjectSessionCreate
+        NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect("reply");
@@ -901,12 +1017,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_resolution_returns_a_typed_correction_before_calling_the_backend() {
+        let recorder = Arc::new(Recording::default());
+        let mut missing = existing_arguments();
+        missing.as_object_mut().unwrap().remove("scope");
+        let mut invalid = existing_arguments();
+        invalid["scope"]["project_id"] = json!("external-project");
+        for request in [missing, invalid] {
+            let error = NessionSessionCreate
+                .call(&context(&recorder), arguments(request))
+                .await
+                .expect_err("the Project ID has not been resolved");
+            assert_eq!(error.kind, ToolErrorKind::InvalidArgument);
+            assert_eq!(error.reason.as_deref(), Some("PROJECT_CONTEXT_REQUIRED"));
+        }
+        assert!(recorder.calls().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unexpected_argument_is_refused() {
         let recorder = Arc::new(Recording::default());
         let mut input = existing_arguments();
-        input["project_id"] = json!(PROJECT_ID);
+        input["scope"]["project_id"] = json!(PROJECT_ID);
         input["sandbox"] = json!(true);
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(input))
             .await
             .expect_err("unexpected argument");
@@ -934,7 +1068,7 @@ mod tests {
 
     #[test]
     fn its_schema_accepts_the_same_optional_typed_parent() {
-        let schema = NessionServerProjectSessionCreate.input_schema();
+        let schema = NessionSessionCreate.input_schema();
         let parent = &schema["properties"]["parent"];
         assert!(parent["anyOf"].is_array(), "{parent}");
         let definition = &schema["$defs"]["SessionRef"];
@@ -948,7 +1082,7 @@ mod tests {
         recorder.set_create_project_session_reply(parent_create_reply(parent_reference()));
         let mut request = existing_arguments();
         request["parent"] = parent_reference();
-        let reply = NessionServerProjectSessionCreate
+        let reply = NessionSessionCreate
             .call(&context(&recorder), arguments(request))
             .await
             .expect("reply");
@@ -972,7 +1106,7 @@ mod tests {
         ] {
             let mut request = existing_arguments();
             request["parent"] = parent;
-            let error = NessionServerProjectSessionCreate
+            let error = NessionSessionCreate
                 .call(&context(&recorder), arguments(request))
                 .await
                 .expect_err("invalid parent");
@@ -993,7 +1127,7 @@ mod tests {
         }));
         let mut request = existing_arguments();
         request["parent"] = parent_reference();
-        let error = NessionServerProjectSessionCreate
+        let error = NessionSessionCreate
             .call(&context(&recorder), arguments(request))
             .await
             .expect_err("unconfirmed parent");

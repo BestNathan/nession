@@ -9,6 +9,10 @@ This Skill is the cognitive entry point for the **Antigravity CLI (`agy`) capabi
 
 It is **not** general Antigravity CLI training. How to prompt `agy`, configure its upstream models, or manage Google authentication is owned by the user and upstream AGY.
 
+For Project work, use the core Nession Session creation procedure. Resolve the
+Project, create with Project scope and a stable attempt UUID, and verify the
+Session and instance in Project Session List before native enter/submit.
+
 ## Mental model: four distinct entities
 
 ```text

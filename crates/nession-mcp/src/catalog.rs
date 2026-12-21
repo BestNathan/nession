@@ -958,6 +958,17 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_cannot_restore_a_retired_session_creation_name() {
+        for name in [
+            "nession_agent_create_session",
+            "nession_server_project_session_create",
+        ] {
+            let provider = provider_of_one("fixtures", name);
+            assert!(McpCatalog::with_providers(&[provider]).is_err());
+        }
+    }
+
+    #[test]
     fn a_provider_name_cannot_shadow_a_baseline_tool() {
         let provider = provider_of_one("fixtures", "nession_server_list_agents");
         let error = match McpCatalog::with_providers(&[provider]) {

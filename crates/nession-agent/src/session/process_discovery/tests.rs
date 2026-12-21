@@ -37,7 +37,7 @@ fn facts(ppid: u32) -> ProcessFacts {
         ppid: Some(ppid),
         pgid: Some(ppid),
         sid: Some(ppid),
-        tty: Some("/dev/pts/1".to_string()),
+        tty: Some(super::ProcessTty::Named("/dev/pts/1".to_string())),
         start_time_ms: Some(1_000),
         rss_bytes: Some(2 * 1024 * 1024),
         threads: Some(4),

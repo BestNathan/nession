@@ -61,18 +61,18 @@ argument error, not a transport failure (`docs/architecture/mcp.md:352-353`). A
 capability absent from `tools/list` is not available over MCP even if the product
 describes it (`references/architecture.md`).
 
-The nineteen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:75-95`):
+The baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:75-95`):
 
 ```text
 nession_server_list_agents
 nession_server_project_list          nession_server_project_get
-nession_server_project_session_list  nession_server_project_session_create
+nession_server_project_session_list  nession_session_create
 nession_server_env_list              nession_server_env_get
 nession_server_env_write             nession_server_env_delete
 nession_server_session_env_binding_get
 nession_server_session_env_binding_set
 nession_server_session_env_binding_reapply
-nession_agent_list_sessions          nession_agent_create_session
+nession_agent_list_sessions
 nession_agent_kill_session           nession_agent_get_session_metadata
 nession_agent_update_session_metadata
 nession_agent_session_capture        nession_agent_session_input

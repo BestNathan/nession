@@ -219,6 +219,7 @@ fn directory_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     use nession_protocol::contracts::directory::v1 as directory;
     vec![
         decl_of::<directory::DirectoryErrorKind>(cfg),
+        decl_of::<directory::DirectoryRepository>(cfg),
         decl_of::<nession_protocol::contracts::file::v1::FileEntry>(cfg),
     ]
 }
@@ -2093,6 +2094,17 @@ wires: &["client.auth"],
         },
         Unit {
             owner: "core",
+            id: "agent.session.create-receipt",
+            version: 1,
+            wires: &["agent.session.create-receipt"],
+            decls: vec![decl_of::<nession_protocol::contracts::session::v1::SessionCreateReceiptQuery>(cfg)],
+            request: Some(("SessionCreateReceiptCall",
+                nession_protocol::contracts::session::v1::SessionCreateReceiptQuery::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionCreateReceiptQuery>)),
+            response: None,
+        },
+        Unit {
+            owner: "core",
             id: "agent.session.list",
             version: 1,
             wires: &["agent.session.list"],
@@ -2137,6 +2149,8 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload>(
                     cfg,
                 ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCreateContextError>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCreateScope>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::EnvSelectionMode>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::ClientManagedCreate>(cfg),
@@ -2150,6 +2164,40 @@ wires: &["client.auth"],
                 "SessionCreateCall",
                 nession_protocol::contracts::session::v1::ClientSessionCreatePayload::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ClientSessionCreatePayload>,
+            )),
+            response: Some((
+                "SessionCreateReply",
+                nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload,
+                >,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.create",
+            version: 2,
+            wires: &["server.session.create"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v2::ScopedSessionCreate>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCreateContextError>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCreateScope>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::EnvSelectionMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientManagedCreate>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedToolchainRequest>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvFileRef>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInitialMetadata>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionMetadata>(cfg),
+            ],
+            request: Some((
+                "SessionCreateCall",
+                nession_protocol::contracts::session::v2::ScopedSessionCreate::inline,
+                schema_of::<nession_protocol::contracts::session::v2::ScopedSessionCreate>,
             )),
             response: Some((
                 "SessionCreateReply",

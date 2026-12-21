@@ -38,6 +38,16 @@ impl ConnectionHandler {
                 .unwrap_or("unknown")
         );
 
+        if msg
+            .payload
+            .get("command")
+            .and_then(|command| command.as_str())
+            == Some("session.create")
+        {
+            self.db
+                .observe_create_receipt(&agent_id, &request_id, &msg.payload)
+                .await?;
+        }
         self.command_broker
             .resolve_command(&agent_id, &request_id, msg.payload)
             .await;

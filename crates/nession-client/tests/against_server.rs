@@ -214,6 +214,8 @@ async fn a_real_server_receives_the_typed_project_session_create() {
 
     let reply = client
         .create_session_payload(ClientSessionCreatePayload {
+            attempt_id: None,
+            scope: None,
             agent_id: "missing-agent".to_string(),
             name: "dev".to_string(),
             working_dir: Some("/srv/project".to_string()),

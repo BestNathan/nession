@@ -115,7 +115,7 @@ running*; a compatible Tool means *this Agent serves the approved contract*, not
 ```text
 nession_server_list_agents      which Agents exist, and their state
 nession_agent_list_sessions     what is actually running on one Agent
-nession_agent_create_session    a durable tmux Session (agent_id, name, working_dir?, metadata?)
+nession_session_create          create with verified scope, attempt_id, agent_id, name and target
 nession_claude_status           is Claude running there, doing what, in which conversation
 nession_claude_enter            start or select a conversation
 nession_claude_submit           one prompt line, to a verified idle conversation

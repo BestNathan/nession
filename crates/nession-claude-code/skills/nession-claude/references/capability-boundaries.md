@@ -81,7 +81,7 @@ describe them as available.
 | Approve a permission, trust or provider dialog | no Tool. The composer gate refuses instead of guessing |
 | Send an arbitrary in-process command | no argument accepts one. `enter` is the only path that sends a command into a running Claude, and it composes that command itself (`/clear` for a fresh conversation, `/resume <id>` for the named one) |
 | Choose or change the model | not exposed |
-| Session create/kill, rename, resize, terminal attach | none of these belong to this capability. Create and kill exist as core Tools (`nession_agent_create_session`, `nession_agent_kill_session`) owned by the core `nession` Skill — see `references/lifecycle.md`; renaming, resizing and attach are not MCP Tools at all, and the Claude capability has no fallback for them |
+| Session create/kill, rename, resize, terminal attach | none of these belong to this capability. Create and kill exist as core Tools (`nession_session_create`, `nession_agent_kill_session`) owned by the core `nession` Skill — see `references/lifecycle.md`; renaming, resizing and attach are not MCP Tools at all, and the Claude capability has no fallback for them |
 | Read or write files in the workspace | not this capability. File ownership lives with the Agent/Session surface |
 | Read Claude's Auto Memory, or the Configuration view | served to Nession's own Web workspace, not published as a Claude MCP Tool |
 | Add / update / remove an MCP server in Claude's config, or "Connect Nession" into Claude | the Claude Code Workspace owns that as a typed client integration; no MCP Tool performs the mutation |

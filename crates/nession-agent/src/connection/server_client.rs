@@ -2713,7 +2713,8 @@ mod tests {
                     "id": "cmd-1",
                     "timestamp": 1234567891,
                     "payload": {
-                        "request_id": "req-123",
+                        "request_id": "ca241010-4d15-470c-b3fc-a3a772d2ec85",
+                        "persist_receipt": true,
                         "name": session_name,
                         "width": 100,
                         "height": 30,
@@ -2725,6 +2726,19 @@ mod tests {
                 // Collect response.
                 while let Some(Ok(msg)) = stream.next().await {
                     if let WsMessage::Text(text) = msg {
+                        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                        if frame["payload"]["command"] == "session.create"
+                            && frame["payload"]["success"] == true
+                        {
+                            let receipt = serde_json::json!({
+                                "msg_type":"agent.session.create-receipt", "id":"reconnected-read", "timestamp":1234567892,
+                                "payload":{"request_id":"read-1","command_id":frame["payload"]["request_id"],
+                                    "name":session_name, "instance_id":frame["payload"]["instance_id"]}
+                            });
+                            sink.send(WsMessage::Text(receipt.to_string()))
+                                .await
+                                .unwrap();
+                        }
                         let _ = msg_tx.send(text.clone()).await;
                     }
                 }
@@ -2787,10 +2801,29 @@ mod tests {
         })
         .await
         .expect("timeout waiting for command response");
-        assert_eq!(parsed["payload"]["request_id"], "req-123");
+        assert_eq!(
+            parsed["payload"]["request_id"],
+            "ca241010-4d15-470c-b3fc-a3a772d2ec85"
+        );
         assert_eq!(parsed["payload"]["command"], "session.create");
         assert_eq!(parsed["payload"]["success"], true);
         assert_eq!(parsed["payload"]["session_name"], session_name.as_str());
+
+        // This exercises the real private tmux incarnation lookup, the durable
+        // receipt and the Server-only command handler together.
+        let receipt = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(text) = msg_rx.recv().await {
+                let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if frame["payload"]["command"] == "session.create-receipt" {
+                    return frame["payload"].clone();
+                }
+            }
+            panic!("receipt response channel closed");
+        })
+        .await
+        .expect("Agent receipt query timed out");
+        assert_eq!(receipt["success"], true, "{receipt}");
+        assert_eq!(receipt["receipt"], parsed["payload"]);
 
         // The contract's `working_dir` must be honoured on the relayed path,
         // not silently replaced by the Agent default (/tmp here) — #845's
@@ -5237,6 +5270,39 @@ core_routes!(agent, msg, responses;
                     };
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.session.create-receipt" => "agent.session.create-receipt" => 1 => Query => {
+        use nession_protocol::contracts::session::v1::{validate_session_name, SessionCreateReceiptQuery};
+        let request_id = str_field(&msg.payload, "request_id");
+        let receipt: anyhow::Result<serde_json::Value> = async {
+            let query: SessionCreateReceiptQuery = serde_json::from_value(msg.payload.clone())?;
+            validate_session_name(&query.name).map_err(|error| anyhow::anyhow!("{error}"))?;
+            let target = agent.tmux.tmux_dep().ops().list_sessions_with_ids_observing().await?
+                .into_iter()
+                .find(|session| session.name == query.name)
+                .ok_or_else(|| anyhow::anyhow!("Session name no longer exists"))?
+                .native_id;
+            let root = nession_common::paths::agent_sessions_dir()?;
+            let agent_id = agent.agent_id.clone();
+            let expected_instance = query.instance_id.clone();
+            let receipt = tokio::task::spawn_blocking(move || crate::session::create_receipt::read(
+                &root, &agent_id, &query.name, &query.command_id, &query.instance_id)).await??;
+            anyhow::ensure!(
+                agent.tmux.observed_instance_id(&target).await?.as_deref() == Some(expected_instance.as_str()),
+                "Session incarnation changed"
+            );
+            Ok(receipt)
+        }.await;
+        if let Err(error) = &receipt {
+            warn!(%request_id, %error, "Scoped Session create receipt unavailable");
+        }
+        let response = serde_json::json!({
+            "msg_type":"server.agent.command-response","id":uuid::Uuid::new_v4().to_string(),
+            "timestamp":chrono::Utc::now().timestamp().unsigned_abs(),
+            "payload":{"request_id":request_id,"command":"session.create-receipt",
+                "success":receipt.is_ok(),"receipt":receipt.ok()}
+        });
+        responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.session.create" => "agent.session.create" => 1 => Key(session_by_name(&msg.payload)) => {
                     let payload: ServerSessionCreatePayload =
                         match serde_json::from_value(msg.payload.clone()) {
@@ -5596,23 +5662,33 @@ core_routes!(agent, msg, responses;
                         }
                     }
 
+                    let acknowledgement = serde_json::json!({
+                        "request_id": request_id,
+                        "command": "session.create",
+                        "success": success,
+                        "error": error,
+                        "session_name": session_name,
+                        "warnings": warnings,
+                        "sandbox": sandbox_report,
+                        "workspace": workspace,
+                        "instance_id": instance_id,
+                        "metadata": metadata,
+                        "parent": parent,
+                    });
+                    if success && payload.persist_receipt {
+                        let root = nession_common::paths::agent_sessions_dir()?;
+                        let agent_id = agent.agent_id.clone();
+                        let receipt = acknowledgement.clone();
+                        // A lost acknowledgement can be recovered only after this
+                        // immutable receipt is durable. Never send success on a failed write.
+                        tokio::task::spawn_blocking(move || crate::session::create_receipt::persist(
+                            &root, &agent_id, &receipt)).await??;
+                    }
                     let response = serde_json::json!({
                         "msg_type": "server.agent.command-response",
                         "id": uuid::Uuid::new_v4().to_string(),
                         "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
-                        "payload": {
-                            "request_id": request_id,
-                            "command": "session.create",
-                            "success": success,
-                            "error": error,
-                            "session_name": session_name,
-                            "warnings": warnings,
-                            "sandbox": sandbox_report,
-                            "workspace": workspace,
-                            "instance_id": instance_id,
-                            "metadata": metadata,
-                            "parent": parent,
-                        }
+                        "payload": acknowledgement,
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
@@ -6540,12 +6616,13 @@ core_routes!(agent, msg, responses;
                             }
                         };
                     let limit = effective_directory_limit(payload.limit);
-                    let response = match agent.file_ops.as_ref() {
+                    let mut response = match agent.file_ops.as_ref() {
                         Some(file_ops) => match file_ops
                             .list_directories(&payload.path, limit as usize)
                             .await
                         {
                             Ok(listing) => DirectoryListResponse {
+                                repository: None,
                                 success: true,
                                 path: Some(listing.path),
                                 entries: listing.entries,
@@ -6563,6 +6640,25 @@ core_routes!(agent, msg, responses;
                             "this Agent has no filesystem view configured",
                         ),
                     };
+                    if payload.observe_repository {
+                        if let Some(path) = response.path.as_deref() {
+                            use nession_protocol::contracts::directory::v1::DirectoryRepository;
+                            let probe = nession_git::GitCmd::new("git", path);
+                            match nession_git::context::probe_directories(&probe).await {
+                                Ok(repository) => {
+                                    response.repository = Some(match repository {
+                                        Some(dirs) => DirectoryRepository::Worktree {
+                                            root: dirs.resource.worktree.path,
+                                            common_dir: dirs.resource.common_git_dir.path,
+                                        },
+                                        None => DirectoryRepository::Outside,
+                                    });
+                                }
+                                Err(_) => response = DirectoryListResponse::refused(
+                                    DirectoryErrorKind::Failed, "Agent could not verify repository identity"),
+                            }
+                        }
+                    }
                     let mut value = serde_json::to_value(&response)
                         .unwrap_or_else(|_| serde_json::json!({"success": false, "error_kind": "failed"}));
                     if let Some(object) = value.as_object_mut() {

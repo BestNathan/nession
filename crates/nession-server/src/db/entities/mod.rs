@@ -8,6 +8,7 @@ pub mod image_leases;
 pub mod images;
 pub mod projects;
 pub mod quick_commands;
+pub mod session_create_attempts;
 pub mod session_env_bindings;
 pub mod session_managed_context;
 pub mod session_project_bindings;

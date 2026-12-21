@@ -11,6 +11,12 @@ Use `nession_coding_agent_status` with a Session to identify the current runtime
 and binding. Call the operation directly and handle Unsupported if the adapter
 cannot perform it.
 
+For work in a Nession Project, resolve its ID through the Server and create
+the Session with `nession_session_create`, Project scope and a stable attempt UUID. Verify the returned Session and
+instance in the Project Session List before entering or submitting work.
+After a refusal or uncertain result, inspect the Project and Agent Session
+lists. Keep the dispatch pending until the expected association is confirmed.
+
 Use `nession_coding_agent_enter` to start a new interactive TUI or resume an
 explicit conversation. Use the verified Session incarnation, runtime instance,
 provider and conversation for `nession_coding_agent_submit`,

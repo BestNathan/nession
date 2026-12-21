@@ -217,6 +217,7 @@ fn test_client_session_attach_payload_with_env_snapshots() {
 #[test]
 fn test_server_session_create_payload() {
     let payload = ServerSessionCreatePayload {
+        persist_receipt: false,
         request_id: "req-1".to_string(),
         name: "my-session".to_string(),
         width: 120,
@@ -313,6 +314,8 @@ fn test_agent_command_response_payload_failure() {
 #[test]
 fn test_client_session_create_payload() {
     let payload = ClientSessionCreatePayload {
+        attempt_id: None,
+        scope: None,
         agent_id: "agent-1".to_string(),
         name: "new-session".to_string(),
         working_dir: None,
@@ -574,9 +577,11 @@ fn test_client_session_kill_payload() {
 #[test]
 fn test_client_session_create_response_payload() {
     let payload = ClientSessionCreateResponsePayload {
+        candidate_project_ids: Vec::new(),
         success: true,
         session_id: Some("agent-1:new-sess".to_string()),
         error: None,
+        context_error: None,
         warnings: Vec::new(),
         project_id: None,
         sandbox: None,

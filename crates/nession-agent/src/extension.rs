@@ -1549,7 +1549,7 @@ mod tests {
         // control channel and direct P2P management socket.
         assert_eq!(
             manifest.protocols.len(),
-            55,
+            56,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );
@@ -1570,6 +1570,17 @@ mod tests {
             vec!["agent.session.create".to_string()],
             "one protocol, one name, two sockets"
         );
+
+        // #5546 adds exact-command receipt readback to the Server control
+        // channel. Direct management clients cannot query these private ACKs.
+        let receipt = ProtocolId::new("agent.session.create-receipt").unwrap();
+        assert!(core.iter().any(|unit| unit.id == receipt));
+        assert!(!p2p.iter().any(|unit| unit.id == receipt));
+        assert_eq!(
+            manifest.protocols[&receipt].versions,
+            vec![ContractVersion::V1]
+        );
+        assert_eq!(manifest.protocols[&receipt].wire, vec![receipt.as_str()]);
 
         // Served only on the agent's own socket.
         assert!(manifest.offers(&ProtocolId::new("agent.terminal.input").unwrap()));

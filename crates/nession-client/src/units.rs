@@ -117,6 +117,12 @@ impl UnitRequest for ClientSessionCreatePayload {
     type Reply = ClientSessionCreateResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::session::v2::ScopedSessionCreate {
+    const VERSIONS: &'static [nession_protocol::ContractVersion] =
+        &[nession_protocol::ContractVersion::V2];
+    type Reply = ClientSessionCreateResponsePayload;
+}
+
 impl UnitRequest for ClientSessionKillPayload {
     type Reply = ClientSessionKillResponsePayload;
 }
@@ -684,6 +690,8 @@ impl ClientConnection {
         parent: Option<SessionRef>,
     ) -> Result<ClientSessionCreateResponsePayload, ClientError> {
         self.create_session_payload(ClientSessionCreatePayload {
+            attempt_id: None,
+            scope: None,
             agent_id: agent_id.to_string(),
             name: name.to_string(),
             working_dir: working_dir.map(str::to_owned),
@@ -708,6 +716,17 @@ impl ClientConnection {
         &mut self,
         payload: ClientSessionCreatePayload,
     ) -> Result<ClientSessionCreateResponsePayload, ClientError> {
+        if payload.scope.is_some() {
+            let request =
+                nession_protocol::contracts::session::v2::ScopedSessionCreate::try_from(payload)
+                    .map_err(ClientError::InvalidRequest)?;
+            return self
+                .request_within(
+                    proto_msg(wire::SERVER_SESSION_CREATE, request),
+                    SESSION_CREATE_TIMEOUT,
+                )
+                .await;
+        }
         self.request_within(
             proto_msg(wire::SERVER_SESSION_CREATE, payload),
             SESSION_CREATE_TIMEOUT,

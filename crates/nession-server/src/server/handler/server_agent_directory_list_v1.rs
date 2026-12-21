@@ -124,7 +124,7 @@ impl ConnectionHandler {
 /// (absolute canonical path, directories only, bounded count) and refuses an
 /// answer that does not hold it. Filtering an invalid entry out would turn an
 /// Agent defect into a silently smaller directory.
-fn directory_response_from_agent(
+pub(super) fn directory_response_from_agent(
     response: &serde_json::Value,
     limit: u32,
 ) -> DirectoryListResponse {
@@ -179,6 +179,7 @@ fn directory_response_from_agent(
         );
     }
     DirectoryListResponse {
+        repository: None,
         success: true,
         path: Some(path.to_string()),
         entries,

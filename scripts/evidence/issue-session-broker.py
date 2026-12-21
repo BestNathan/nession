@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import uuid
 
 REPO = "BestNathan/nession"
 ENVIRONMENT = "staging-01"
@@ -230,6 +231,7 @@ class Lease:
         assert receipt["environment_id"] == ENVIRONMENT and receipt["namespace"] == NAMESPACE
         assert receipt["source_sha"] == target and receipt["issue_deployment"]["issue_number"] == issue
         self.nonce = secrets.token_hex(8)
+        self.attempt_id = str(uuid.uuid4())
         self.name = "issue-session-" + self.nonce
         self.root = "/tmp/" + self.name
         self.workspace = self.root + "/work"
@@ -360,17 +362,18 @@ trust_level = "trusted"
         assert run["status"] == "in_progress"
         self.started = True
         self.run = (body["run_id"], body["run_attempt"])
-        return {"nonce":self.nonce,"project_id":self.project,"agent_id":self.agent,"workloads":self.workloads}
+        return {"nonce":self.nonce,"attempt_id":self.attempt_id,"project_id":self.project,"agent_id":self.agent,"workloads":self.workloads}
 
     def call(self, body):
         assert self.started and not self.finished
         tool, args = body["name"], body["args"]
         assert args.get("agent_id") == self.agent
         bound = {"agent_id":self.agent,"name":self.name,"expected_instance_id":self.instance}
-        if tool in ("nession_server_project_session_create", "nession_agent_session_input", "nession_agent_kill_session"):
+        if tool in ("nession_session_create", "nession_agent_session_input", "nession_agent_kill_session"):
             self.live()
-        if tool == "nession_server_project_session_create":
-            assert self.instance is None and args == {"project_id":self.project,"agent_id":self.agent,"name":self.name,
+        if tool == "nession_session_create":
+            assert self.instance is None and args == {"scope":{"kind":"project","project_id":self.project},
+              "attempt_id":self.attempt_id,"agent_id":self.agent,"name":self.name,
               "target":{"kind":"existing","working_dir":self.workspace},"environment":{"mode":"replace","env_files":[{"name":self.name+".env","source":"server"}]}}
             result = self.client.call(tool,args)
             self.instance = result["instance_id"]
@@ -536,12 +539,23 @@ def self_test():
     lease.started = True
     lease.project = "owned"
     lease.agent = "agent"
-    lease.instance = "instance"
     lease.live = lambda:None
     class Client:
         def call(self,tool,args):
+            if tool == "nession_session_create":
+                return {"instance_id":"instance"}
             return {"delivery":"applied"}
     lease.client = Client()
+    create = {"agent_id":lease.agent,"name":lease.name,"scope":{"kind":"project","project_id":lease.project},
+              "attempt_id":lease.attempt_id,"target":{"kind":"existing","working_dir":lease.workspace},
+              "environment":{"mode":"replace","env_files":[{"name":lease.name+".env","source":"server"}]}}
+    assert uuid.UUID(lease.attempt_id).version == 4
+    for override in [{"attempt_id":str(uuid.uuid4())},{"scope":{"kind":"project","project_id":"foreign"}},
+                     {"scope":{"kind":"standalone","reason":"test"}},{"project_id":lease.project}]:
+        refused(lambda:lease.call({"name":"nession_session_create","args":{**create,**override}}))
+    refused(lambda:lease.call({"name":"nession_server_project_session_create","args":create}))
+    assert lease.call({"name":"nession_session_create","args":create})["instance_id"] == lease.instance == "instance"
+    refused(lambda:lease.call({"name":"nession_session_create","args":create}))
     bound = {"agent_id":lease.agent,"name":lease.name,"expected_instance_id":lease.instance}
     refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":"arbitrary"}]}}))
     refused(lambda:lease.call({"name":"nession_agent_kill_session","args":{**bound,"name":"foreign"}}))

@@ -26,11 +26,11 @@ pub mod nession_server_image_pull;
 pub mod nession_server_list_agents;
 pub mod nession_server_project_get;
 pub mod nession_server_project_list;
-pub mod nession_server_project_session_create;
 pub mod nession_server_project_session_list;
 pub mod nession_server_session_env_binding_get;
 pub mod nession_server_session_env_binding_reapply;
 pub mod nession_server_session_env_binding_set;
+pub mod nession_session_create;
 
 use std::sync::Arc;
 
@@ -49,7 +49,7 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_project_list::NessionServerProjectList),
         Arc::new(nession_server_project_get::NessionServerProjectGet),
         Arc::new(nession_server_project_session_list::NessionServerProjectSessionList),
-        Arc::new(nession_server_project_session_create::NessionServerProjectSessionCreate),
+        Arc::new(nession_session_create::NessionSessionCreate),
         Arc::new(nession_server_env_list::NessionServerEnvList),
         Arc::new(nession_server_env_get::NessionServerEnvGet),
         Arc::new(nession_server_env_write::NessionServerEnvWrite),
@@ -60,7 +60,6 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_image_list::NessionServerImageList),
         Arc::new(nession_server_image_pull::NessionServerImagePull),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
-        Arc::new(nession_agent_create_session::NessionAgentCreateSession),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
         Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
         Arc::new(nession_agent_session_input::NessionAgentSessionInput),
@@ -87,7 +86,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_project_list",
     "nession_server_project_get",
     "nession_server_project_session_list",
-    "nession_server_project_session_create",
+    "nession_session_create",
     "nession_server_env_list",
     "nession_server_env_get",
     "nession_server_env_write",
@@ -98,7 +97,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_image_list",
     "nession_server_image_pull",
     "nession_agent_list_sessions",
-    "nession_agent_create_session",
     "nession_agent_kill_session",
     "nession_agent_session_capture",
     "nession_agent_session_input",
@@ -155,13 +153,6 @@ pub(crate) mod test_support {
         BindingSet(String, u64, Vec<EnvFileRef>),
         BindingReapply(String, u64),
         ListSessions(String),
-        CreateSession(
-            String,
-            String,
-            Option<String>,
-            Option<SessionInitialMetadata>,
-            Option<SessionRef>,
-        ),
         KillSession(String, String, String),
         CaptureSession(String, String, String, SessionCaptureMode, u32),
         InputSession(String, String, String, Vec<SessionInputAction>, bool),
@@ -181,9 +172,6 @@ pub(crate) mod test_support {
         /// Optional explicit create reply; `None` echoes the request's
         /// `project_id` as a confirmed association.
         pub create_project_session_reply: Mutex<Option<Value>>,
-        /// Optional explicit direct-create reply; `None` echoes the request
-        /// (including its declared parent).
-        pub create_session_reply: Mutex<Option<Value>>,
         /// Canned reply for the Agent metadata get/update seams.
         pub metadata_reply: Mutex<Value>,
         /// Optional explicit capture reply; `None` answers a small text capture.
@@ -204,7 +192,6 @@ pub(crate) mod test_support {
                     "project": project_fixture("project-123e4567-e89b-42d3-a456-426614174000")
                 })),
                 create_project_session_reply: Mutex::new(None),
-                create_session_reply: Mutex::new(None),
                 metadata_reply: Mutex::new(json!({
                     "success": true,
                     "metadata": { "revision": 0, "tags": [] },
@@ -271,13 +258,6 @@ pub(crate) mod test_support {
                 .create_project_session_reply
                 .lock()
                 .expect("create project session") = Some(reply);
-        }
-
-        pub fn set_create_session_reply(&self, reply: Value) {
-            *self
-                .create_session_reply
-                .lock()
-                .expect("create session reply") = Some(reply);
         }
 
         pub fn set_metadata_reply(&self, reply: Value) {
@@ -374,6 +354,7 @@ pub(crate) mod test_support {
                     "success": true,
                     "session_id": format!("{}:{}", payload.agent_id, payload.name),
                     "project_id": payload.project_id,
+                    "instance_id": "instance-a",
                     "warnings": []
                 })
             });
@@ -513,49 +494,13 @@ pub(crate) mod test_support {
 
         async fn create_session(
             &self,
-            agent_id: &str,
-            name: &str,
-            working_dir: Option<&str>,
-            initial_metadata: Option<&SessionInitialMetadata>,
-            parent: Option<&SessionRef>,
+            _agent_id: &str,
+            _name: &str,
+            _working_dir: Option<&str>,
+            _initial_metadata: Option<&SessionInitialMetadata>,
+            _parent: Option<&SessionRef>,
         ) -> Result<SessionCreatedOutput, ToolError> {
-            self.calls
-                .lock()
-                .expect("recording lock")
-                .push(Recorded::CreateSession(
-                    agent_id.to_string(),
-                    name.to_string(),
-                    working_dir.map(str::to_owned),
-                    initial_metadata.cloned(),
-                    parent.cloned(),
-                ));
-            if let Some(reply) = self
-                .create_session_reply
-                .lock()
-                .expect("create session reply")
-                .clone()
-            {
-                return serde_json::from_value(reply)
-                    .map_err(|error| ToolError::backend(error.to_string()));
-            }
-            let metadata = initial_metadata.map(|metadata| {
-                json!({
-                    "revision": 1,
-                    "title": metadata.title,
-                    "description": metadata.description,
-                    "tags": metadata.tags,
-                    "created_at": 1,
-                    "updated_at": 1,
-                })
-            });
-            serde_json::from_value(json!({
-                "name": name,
-                "warnings": [],
-                "instance_id": initial_metadata.map(|_| "instance-fixture"),
-                "metadata": metadata,
-                "parent": parent,
-            }))
-            .map_err(|error| ToolError::backend(error.to_string()))
+            panic!("external Session creation must pass through the Server")
         }
 
         async fn kill_session(
@@ -698,8 +643,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            24,
-            "the catalog is exactly 24 baseline Tools (19 session/project/env + 5 image/mount)"
+            23,
+            "the catalog is exactly 23 baseline Tools (18 session/project/env + 5 image/mount)"
         );
         for tool in tools {
             let schema = tool
@@ -801,9 +746,10 @@ mod tests {
                 }),
             ),
             (
-                "nession_server_project_session_create",
+                "nession_session_create",
                 serde_json::json!({
-                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "scope": {"kind":"project", "project_id":"project-123e4567-e89b-42d3-a456-426614174000"},
+                    "attempt_id":"11111111-1111-4111-8111-111111111111",
                     "agent_id": "agent-a",
                     "name": "dev",
                     "target": { "kind": "existing", "working_dir": "/srv/project" }
@@ -841,10 +787,6 @@ mod tests {
             (
                 "nession_agent_list_sessions",
                 serde_json::json!({ "agent_id": "agent-a" }),
-            ),
-            (
-                "nession_agent_create_session",
-                serde_json::json!({ "agent_id": "agent-a", "name": "dev" }),
             ),
             (
                 "nession_agent_kill_session",
@@ -886,7 +828,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 19);
+        assert_eq!(calls.len(), 18);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))

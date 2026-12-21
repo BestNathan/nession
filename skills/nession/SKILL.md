@@ -12,6 +12,12 @@ returning to work does not mean rebuilding the environment that work lives in.
 This is the entry point for using Nession's capabilities from outside its source
 tree. Read the one reference that matches your task; do not read all of them.
 
+For Project dispatch, resolve the Nession Project, call `nession_session_create`
+with Project scope and a stable attempt UUID, then verify the Session and
+instance in Project Session List before native enter/submit. Reconcile an
+uncertain result using the same attempt. Standalone scope requires explicitly
+independent work.
+
 ## Mental model
 
 ```text

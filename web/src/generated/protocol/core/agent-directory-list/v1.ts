@@ -21,12 +21,16 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type AgentDirectoryListPayload = { request_id: string, 
+export type AgentDirectoryListPayload = { 
+/**
+ * Request repository identity for cross-worktree Project suggestions.
+ */
+observe_repository: boolean, request_id: string, 
 /**
  * Empty asks the Agent for its configured file root.
  */
 path: string, limit?: number | null, };
-export type DirectoryListResponse = { success: boolean, 
+export type DirectoryListResponse = { repository?: DirectoryRepository | null, success: boolean, 
 /**
  * Canonical absolute directory the Agent listed.
  */
@@ -40,6 +44,7 @@ entries: Array<FileEntry>,
  */
 truncated: boolean, error?: string | null, error_kind?: DirectoryErrorKind | null, };
 export type DirectoryErrorKind = "invalid_request" | "not_found" | "not_a_directory" | "permission_denied" | "unsupported" | "offline" | "timeout" | "failed";
+export type DirectoryRepository = { "kind": "outside" } | { "kind": "worktree", root: string, common_dir: string, };
 export type FileEntry = { name: string, path: string, 
 /**
  * Absolute path on the filesystem, for actions like "copy full path".
@@ -57,7 +62,11 @@ is_binary: boolean, };
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type AgentDirectoryListCall = { request_id: string, 
+export type AgentDirectoryListCall = { 
+/**
+ * Request repository identity for cross-worktree Project suggestions.
+ */
+observe_repository: boolean, request_id: string, 
 /**
  * Empty asks the Agent for its configured file root.
  */

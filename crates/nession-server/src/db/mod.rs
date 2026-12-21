@@ -10,6 +10,7 @@
 //! Integer columns use SQLite's native `i32`/`i64` affinity; the DAO converts
 //! to/from the `u16`/`u32` shapes the domain types use.
 
+pub(crate) mod create_attempts;
 pub mod entities;
 mod images;
 pub mod migration;
@@ -760,6 +761,13 @@ impl Database {
 
     /// Insert or replace one Session's desired binding (replace-whole).
     pub async fn upsert_session_env_binding(&self, row: &SessionEnvBindingRow) -> Result<()> {
+        Self::upsert_session_env_binding_on(&self.conn, row).await
+    }
+
+    async fn upsert_session_env_binding_on(
+        connection: &impl ConnectionTrait,
+        row: &SessionEnvBindingRow,
+    ) -> Result<()> {
         session_env_bindings::Entity::insert(session_env_binding_model(row))
             .on_conflict(
                 OnConflict::column(session_env_bindings::Column::SessionId)
@@ -771,7 +779,7 @@ impl Database {
                     ])
                     .to_owned(),
             )
-            .exec(&self.conn)
+            .exec(connection)
             .await
             .context("failed to upsert session env binding")?;
         Ok(())
@@ -838,8 +846,15 @@ impl Database {
 
     /// Delete one Session's binding (idempotent).
     pub async fn delete_session_env_binding(&self, session_id: &str) -> Result<()> {
+        Self::delete_session_env_binding_on(&self.conn, session_id).await
+    }
+
+    async fn delete_session_env_binding_on(
+        connection: &impl ConnectionTrait,
+        session_id: &str,
+    ) -> Result<()> {
         session_env_bindings::Entity::delete_by_id(session_id.to_owned())
-            .exec(&self.conn)
+            .exec(connection)
             .await
             .context("failed to delete session env binding")?;
         Ok(())
@@ -992,6 +1007,13 @@ impl Database {
         &self,
         row: &SessionProjectBindingRow,
     ) -> Result<()> {
+        Self::upsert_session_project_binding_on(&self.conn, row).await
+    }
+
+    async fn upsert_session_project_binding_on(
+        connection: &impl ConnectionTrait,
+        row: &SessionProjectBindingRow,
+    ) -> Result<()> {
         let model = session_project_bindings::ActiveModel {
             session_id: Set(row.session_id.clone()),
             agent_id: Set(row.agent_id.clone()),
@@ -1019,7 +1041,7 @@ impl Database {
                     )
                     .to_owned(),
             )
-            .exec(&self.conn)
+            .exec(connection)
             .await
             .context("failed to upsert session project binding")?;
         Ok(())

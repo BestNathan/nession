@@ -98,6 +98,7 @@ pub(crate) fn build(
 
     let cluster = Arc::new(ServerClusterBackend {
         handler: handler.clone(),
+        mutations: Arc::clone(&mutations),
         extension_tools: Arc::clone(&extension_tools),
     });
     let node = Arc::new(ServerNodeBackend {
@@ -143,6 +144,7 @@ pub(crate) fn build(
 
 struct ServerClusterBackend {
     handler: ConnectionHandler,
+    mutations: Arc<KeyedLane<ResourceKey>>,
     /// The Server's capability evidence used to classify distributed
     /// candidates (#4825).
     extension_tools: Arc<crate::server::extension_tools::ExtensionToolCatalog>,
@@ -267,9 +269,18 @@ impl ClusterBackend for ServerClusterBackend {
         &self,
         payload: ClientSessionCreatePayload,
     ) -> Result<ClientSessionCreateResponsePayload, ToolError> {
+        let key = ResourceKey::Session(format!("{}:{}", payload.agent_id, payload.name));
+        let payload =
+            nession_protocol::contracts::session::v2::ScopedSessionCreate::try_from(payload)
+                .map_err(ToolError::invalid_argument)?;
         let payload =
             serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
-        dispatch_typed(self.handler.clone(), "server.session.create", payload).await
+        run_keyed(
+            &self.mutations,
+            key,
+            dispatch_typed(self.handler.clone(), "server.session.create", payload),
+        )
+        .await
     }
 
     async fn env_list(&self) -> Result<ClientEnvListResponsePayload, ToolError> {
@@ -404,6 +415,51 @@ struct ServerNodeBackend {
     mutations: Arc<KeyedLane<ResourceKey>>,
 }
 
+async fn run_keyed<T, F>(
+    mutations: &Arc<KeyedLane<ResourceKey>>,
+    key: ResourceKey,
+    work: F,
+) -> Result<T, ToolError>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T, ToolError>> + Send + 'static,
+{
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let (request, admission) = PendingMutation::new();
+    let mut lanes = Lanes::shared(
+        DEFAULT_QUERY_CONCURRENCY,
+        Arc::clone(mutations),
+        DEFAULT_MUTATIONS_IN_FLIGHT,
+        LANE_LABEL,
+    );
+    if let Err(error) = lanes
+        .try_key(
+            key,
+            Box::pin(async move {
+                // An expired MCP request must not start its queued mutation.
+                // Once admitted to execution, let the owner finish it; the
+                // caller may receive an indeterminate timeout instead.
+                if admission.try_begin() {
+                    let _ = reply.send(work.await);
+                }
+            }),
+        )
+        .await
+    {
+        return Err(match error {
+            AdmitError::Saturated => ToolError::backend(
+                "the Server's mutation lane is at its execution bound; retry the request",
+            ),
+            AdmitError::Closed => ToolError::backend("the Server's mutation lane is closed"),
+        });
+    }
+    let outcome = result
+        .await
+        .map_err(|_| ToolError::backend("the Server's mutation lane ended before answering"))?;
+    drop(request);
+    outcome
+}
+
 impl ServerNodeBackend {
     async fn require_online(&self, agent_id: &str) -> Result<(), ToolError> {
         match self.agent_registry.get(agent_id).await {
@@ -416,47 +472,6 @@ impl ServerNodeBackend {
                 "Agent '{agent_id}' is not in the registry"
             ))),
         }
-    }
-
-    async fn run_keyed<T, F>(&self, key: ResourceKey, work: F) -> Result<T, ToolError>
-    where
-        T: Send + 'static,
-        F: std::future::Future<Output = Result<T, ToolError>> + Send + 'static,
-    {
-        let (reply, result) = tokio::sync::oneshot::channel();
-        let (request, admission) = PendingMutation::new();
-        let mut lanes = Lanes::shared(
-            DEFAULT_QUERY_CONCURRENCY,
-            Arc::clone(&self.mutations),
-            DEFAULT_MUTATIONS_IN_FLIGHT,
-            LANE_LABEL,
-        );
-        if let Err(error) = lanes
-            .try_key(
-                key,
-                Box::pin(async move {
-                    // An expired MCP request must not start its queued mutation.
-                    // Once admitted to execution, let the owner finish it; the
-                    // caller may receive an indeterminate timeout instead.
-                    if admission.try_begin() {
-                        let _ = reply.send(work.await);
-                    }
-                }),
-            )
-            .await
-        {
-            return Err(match error {
-                AdmitError::Saturated => ToolError::backend(
-                    "the Server's mutation lane is at its execution bound; retry the request",
-                ),
-                AdmitError::Closed => ToolError::backend("the Server's mutation lane is closed"),
-            });
-        }
-        let outcome = result
-            .await
-            .map_err(|_| ToolError::backend("the Server's mutation lane ended before answering"))?;
-        drop(request);
-        outcome
     }
 }
 
@@ -612,37 +627,37 @@ impl NodeBackend for ServerNodeBackend {
         let initial_metadata = initial_metadata.cloned();
         let requested_parent = parent.cloned();
         let parent = parent.cloned();
-        let response = self
-            .run_keyed(
-                ResourceKey::Session(format!("{agent_id}:{name}")),
-                async move {
-                    handler
-                        .agent_command_with_timeout(
-                            &target,
-                            "agent.session.create",
-                            json!({
-                                "name": session_name,
-                                // Placeholders the Agent ignores: it creates at
-                                // its own release-selected width.
-                                "width": 80,
-                                "height": 24,
-                                "working_dir": working_dir,
-                                "env_snapshots": [],
-                                "binding_profiles": [],
-                                "binding_revision": null,
-                                // Initial work context committed with the
-                                // create by the Agent (#4081).
-                                "initial_metadata": initial_metadata,
-                                // Declared parent association (#4729).
-                                "parent": parent,
-                            }),
-                            std::time::Duration::from_secs(35),
-                        )
-                        .await
-                        .map_err(map_agent_error)
-                },
-            )
-            .await?;
+        let response = run_keyed(
+            &self.mutations,
+            ResourceKey::Session(format!("{agent_id}:{name}")),
+            async move {
+                handler
+                    .agent_command_with_timeout(
+                        &target,
+                        "agent.session.create",
+                        json!({
+                            "name": session_name,
+                            // Placeholders the Agent ignores: it creates at
+                            // its own release-selected width.
+                            "width": 80,
+                            "height": 24,
+                            "working_dir": working_dir,
+                            "env_snapshots": [],
+                            "binding_profiles": [],
+                            "binding_revision": null,
+                            // Initial work context committed with the
+                            // create by the Agent (#4081).
+                            "initial_metadata": initial_metadata,
+                            // Declared parent association (#4729).
+                            "parent": parent,
+                        }),
+                        std::time::Duration::from_secs(35),
+                    )
+                    .await
+                    .map_err(map_agent_error)
+            },
+        )
+        .await?;
         if response.get("success").and_then(Value::as_bool) != Some(true) {
             let message = response
                 .get("error")
@@ -716,27 +731,27 @@ impl NodeBackend for ServerNodeBackend {
         let target = agent_id.to_string();
         let session_name = name.to_string();
         let expected = expected_instance_id.to_string();
-        let response = self
-            .run_keyed(
-                ResourceKey::Session(format!("{agent_id}:{name}")),
-                async move {
-                    handler
-                        .agent_command_with_timeout(
-                            &target,
-                            "agent.session.kill",
-                            // The precondition rides the canonical command; the
-                            // Agent enforces it in its keyed mutation lane (#4302).
-                            json!({
-                                "name": session_name,
-                                "expected_instance_id": expected,
-                            }),
-                            std::time::Duration::from_secs(35),
-                        )
-                        .await
-                        .map_err(map_agent_error)
-                },
-            )
-            .await?;
+        let response = run_keyed(
+            &self.mutations,
+            ResourceKey::Session(format!("{agent_id}:{name}")),
+            async move {
+                handler
+                    .agent_command_with_timeout(
+                        &target,
+                        "agent.session.kill",
+                        // The precondition rides the canonical command; the
+                        // Agent enforces it in its keyed mutation lane (#4302).
+                        json!({
+                            "name": session_name,
+                            "expected_instance_id": expected,
+                        }),
+                        std::time::Duration::from_secs(35),
+                    )
+                    .await
+                    .map_err(map_agent_error)
+            },
+        )
+        .await?;
         if response.get("success").and_then(Value::as_bool) != Some(true) {
             let message = response
                 .get("error")

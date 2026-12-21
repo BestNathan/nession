@@ -50,9 +50,18 @@ Validation happens before side effects where the owner can know the answer:
   nonempty canonical identifiers and reject a self reference;
 - the Server refuses a **known** incarnation mismatch against its session
   registry and never rebinds a stale reference to the current same-name row;
-- an unknown, deleted or offline reference stays an opaque declared value;
+- scoped creation requires an observed parent incarnation. Legacy unscoped
+  protocol calls may retain an unobserved reference as an opaque declaration;
 - the direct-Agent route cannot verify a remote parent, so it preserves the
   declaration and makes no verified-provenance claim.
+
+On the Server create path, an exact parent instance with a persisted Project
+membership supplies the child's Project context. An explicit Project must
+agree with that membership. The chosen Project still validates the child's
+target and supplies its own create defaults. A conflict is refused before an
+Agent command. This uses the Server's binding for the observed parent, so an
+opaque reference or caller-supplied Project claim cannot establish a parent's
+membership.
 
 A peer that cannot persist a supplied parent must refuse or report an explicit
 partial outcome. The create reply therefore carries the committed parent; a

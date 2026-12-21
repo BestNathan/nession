@@ -178,7 +178,7 @@ fn record_from_row(row: SessionEnvBindingRow) -> Result<BindingRecord> {
 /// The one persisted projection of a desired binding. Both the unconditional
 /// replace and the compare-and-swap write through this shape, so the two paths
 /// cannot drift.
-fn binding_row(record: &BindingRecord) -> Result<SessionEnvBindingRow> {
+pub(crate) fn binding_row(record: &BindingRecord) -> Result<SessionEnvBindingRow> {
     let profiles_json = serde_json::to_string(&record.profiles)
         .context("serialising materialized env binding profiles")?;
     Ok(SessionEnvBindingRow {

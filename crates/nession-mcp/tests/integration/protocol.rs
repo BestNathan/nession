@@ -163,6 +163,7 @@ impl ClusterBackend for Recorder {
             "success": true,
             "session_id": format!("{}:{}", payload.agent_id, payload.name),
             "project_id": payload.project_id,
+                    "instance_id": "instance-a",
             "warnings": []
         }))
     }
@@ -937,7 +938,7 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_project_list",
             "nession_server_project_get",
             "nession_server_project_session_list",
-            "nession_server_project_session_create",
+            "nession_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -948,7 +949,6 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_image_list",
             "nession_server_image_pull",
             "nession_agent_list_sessions",
-            "nession_agent_create_session",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
             "nession_agent_session_input",
@@ -1052,10 +1052,16 @@ async fn modern_tool_calls_reach_the_semantic_backend() {
         harness.addr,
         "tools/call",
         tool_call_params(
-            "nession_agent_create_session",
-            json!({ "agent_id": "agent-1", "name": "work", "working_dir": "/tmp" }),
+            "nession_session_create",
+            json!({
+                "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+                "attempt_id": uuid::Uuid::new_v4().to_string(),
+                "agent_id": "agent-1",
+                "name": "work",
+                "target": {"kind":"existing","working_dir":"/tmp"}
+            }),
         ),
-        Some("nession_agent_create_session"),
+        Some("nession_session_create"),
     )
     .await;
     assert_eq!(created.status, 200, "{}", created.body);
@@ -1069,7 +1075,7 @@ async fn modern_tool_calls_reach_the_semantic_backend() {
             "cluster.session_env_binding_get:agent-1:work".to_string(),
             "cluster.session_env_binding_set:agent-1:work:3:1".to_string(),
             "cluster.session_env_binding_reapply:agent-1:work:4".to_string(),
-            "node.create:agent-1:work:Some(\"/tmp\")".to_string(),
+            "cluster.create_project_session:agent-1:work:none".to_string(),
         ]
     );
 }
@@ -1077,15 +1083,21 @@ async fn modern_tool_calls_reach_the_semantic_backend() {
 #[tokio::test]
 async fn invalid_and_unknown_tool_calls_are_tool_errors_not_transport_errors() {
     let harness = start(Arc::default()).await;
-    let unknown = modern(
-        harness.addr,
-        "tools/call",
-        tool_call_params("nession_server_get_info", json!({})),
-        Some("nession_server_get_info"),
-    )
-    .await;
-    assert_eq!(unknown.status, 200, "{}", unknown.body);
-    assert_eq!(unknown.json()["result"]["isError"], true);
+    for retired in [
+        "nession_server_get_info",
+        "nession_agent_create_session",
+        "nession_server_project_session_create",
+    ] {
+        let unknown = modern(
+            harness.addr,
+            "tools/call",
+            tool_call_params(retired, json!({"agent_id":"agent-1","name":"old-client"})),
+            Some(retired),
+        )
+        .await;
+        assert_eq!(unknown.status, 200, "{}", unknown.body);
+        assert_eq!(unknown.json()["result"]["isError"], true, "{retired}");
+    }
 
     let empty_agent = modern(
         harness.addr,
@@ -1150,7 +1162,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 24);
+    assert_eq!(tools.len(), 23);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -1163,9 +1175,10 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
             json!({ "project_id": "project-123e4567-e89b-42d3-a456-426614174000" }),
         ),
         (
-            "nession_server_project_session_create",
+            "nession_session_create",
             json!({
-                "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                "scope": {"kind": "project", "project_id": "project-123e4567-e89b-42d3-a456-426614174000"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
                 "agent_id": "agent-1",
                 "name": "dev",
                 "target": { "kind": "existing", "working_dir": "/srv/project" }
@@ -1197,10 +1210,6 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         (
             "nession_agent_list_sessions",
             json!({ "agent_id": "agent-1" }),
-        ),
-        (
-            "nession_agent_create_session",
-            json!({ "agent_id": "agent-1", "name": "dev" }),
         ),
         (
             "nession_agent_kill_session",
@@ -1527,7 +1536,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        24
+        23
     );
 
     let call = request(
@@ -2009,7 +2018,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 24);
+    assert_eq!(tools.tools.len(), 23);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -2044,14 +2053,19 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 24);
+    assert_eq!(tools.tools.len(), 23);
     let result = running
         .call_tool(
-            CallToolRequestParams::new("nession_agent_create_session").with_arguments(
-                json!({ "agent_id": "agent-1", "name": "legacy-work" })
-                    .as_object()
-                    .expect("arguments")
-                    .clone(),
+            CallToolRequestParams::new("nession_session_create").with_arguments(
+                json!({
+                    "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+                    "attempt_id": uuid::Uuid::new_v4().to_string(),
+                    "agent_id": "agent-1",
+                    "name": "legacy-work"
+                })
+                .as_object()
+                .expect("arguments")
+                .clone(),
             ),
         )
         .await
@@ -2060,7 +2074,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     assert!(harness
         .recorder
         .calls()
-        .contains(&"node.create:agent-1:legacy-work:None".to_string()));
+        .contains(&"cluster.create_project_session:agent-1:legacy-work:none".to_string()));
 
     running.cancel().await.expect("cancel");
 }

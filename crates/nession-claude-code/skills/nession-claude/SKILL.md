@@ -14,6 +14,10 @@ It is **not** Claude Code training. How to prompt Claude, what its slash command
 do, or how its plan mode works is upstream. What lives here is everything that is
 true only because Nession sits between you and that process.
 
+For Project work, use the core Nession Session creation procedure. Resolve the
+Project, create with Project scope and a stable attempt UUID, and verify the
+Session and instance in Project Session List before native enter/submit.
+
 ## Mental model: four different things
 
 Most wrong answers about this capability come from collapsing one of these into

@@ -160,6 +160,7 @@ server_routes!(handler, msg, payload;
     // env ones by the file. Create and kill name one session two ways and must
     // land on one key — see `session_by_parts` / `session_by_id`.
     "server.session.create" => "server.session.create" => 1 => Key(session_by_parts(payload)) => handler.handle_client_session_create(msg).await,
+    "server.session.create" => "server.session.create" => 2 => Key(session_by_parts(payload)) => handler.handle_client_scoped_session_create(msg).await,
     "server.session.kill" => "server.session.kill" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_kill(msg).await,
     // Agent-owned observation and input (#4860). Capture is a read: it never
     // attaches, resizes or takes the ControlLease, so it runs on the query

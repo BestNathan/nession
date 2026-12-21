@@ -58,8 +58,7 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_lease_release" => (false, true, false),
         // Launch or attach may execute user-controlled code. Image operations
         // can also acquire data from an open registry.
-        "nession_agent_create_session"
-        | "nession_server_project_session_create"
+        "nession_session_create"
         | "nession_agent_mount"
         | "nession_server_image_pull"
         | "nession_agent_session_input"

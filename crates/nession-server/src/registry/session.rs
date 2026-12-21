@@ -89,6 +89,22 @@ pub struct SessionProjectMembership {
     pub revision: u64,
 }
 
+fn project_membership_for_binding(
+    session: &SessionInfo,
+    binding: crate::db::SessionProjectBindingRow,
+) -> Option<SessionProjectMembership> {
+    let matches_incarnation = if binding.incarnation_id.is_empty() {
+        // Historical pending creates use the first report inside their short window.
+        session.created_at.timestamp() >= binding.updated_at.saturating_sub(300)
+    } else {
+        session.instance_id.as_deref() == Some(binding.incarnation_id.as_str())
+    };
+    matches_incarnation.then_some(SessionProjectMembership {
+        project_id: binding.project_id,
+        revision: binding.revision,
+    })
+}
+
 /// The bound on Activity levels held for Sessions whose inventory row has not
 /// been admitted yet (#4291).
 ///
@@ -296,22 +312,8 @@ impl SessionRegistry {
                     let session = sessions
                         .iter()
                         .find(|session| session.session_id == binding.session_id)?;
-                    let matches_incarnation = if !binding.incarnation_id.is_empty() {
-                        session.instance_id.as_deref() == Some(binding.incarnation_id.as_str())
-                    } else if session.instance_id.is_some() {
-                        // A pending create-time membership applies to the first
-                        // incarnation reported inside its short window.
-                        session.created_at.timestamp() >= binding.updated_at.saturating_sub(300)
-                    } else {
-                        session.created_at.timestamp() >= binding.updated_at.saturating_sub(300)
-                    };
-                    matches_incarnation.then_some((
-                        binding.session_id,
-                        SessionProjectMembership {
-                            project_id: binding.project_id,
-                            revision: binding.revision,
-                        },
-                    ))
+                    project_membership_for_binding(session, binding)
+                        .map(|membership| (session.session_id.clone(), membership))
                 })
                 .collect(),
             Err(e) => {
@@ -319,6 +321,20 @@ impl SessionRegistry {
                 HashMap::new()
             }
         }
+    }
+
+    /// Read one Session's persisted membership with the same incarnation
+    /// check as the list projection, preserving database errors for callers
+    /// that must confirm a write.
+    pub(crate) async fn project_membership_for(
+        &self,
+        session: &SessionInfo,
+    ) -> anyhow::Result<Option<SessionProjectMembership>> {
+        Ok(self
+            .db
+            .get_session_project_binding(&session.session_id)
+            .await?
+            .and_then(|binding| project_membership_for_binding(session, binding)))
     }
 
     /// All live Sessions with their Project membership.
