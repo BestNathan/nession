@@ -1,4 +1,4 @@
-import visibleText from '../../../crates/nession-chrome/src/visible_text.txt';
+import visibleText from '../../../crates/nession-chrome/assets/visible_text.txt';
 import type { Access, LocalTab } from "./messages";
 
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;

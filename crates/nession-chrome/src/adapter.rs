@@ -905,7 +905,7 @@ impl CdpDriver {
             let context = world.get("executionContextId").and_then(Value::as_i64)
                 .ok_or_else(|| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
             let reading = self.cdp.call("Runtime.callFunctionOn", json!({
-                "executionContextId": context, "functionDeclaration": include_str!("visible_text.txt"),
+                "executionContextId": context, "functionDeclaration": include_str!("../assets/visible_text.txt"),
                 "returnByValue": true, "arguments": [{"value":origin}, {"value":max_text_bytes}]
             }), Some(&sid)).await.map_err(|_| Fault::new(Code::Stale, "chrome_snapshot_document_changed"))?;
             let value = reading.pointer("/result/value").ok_or_else(||
