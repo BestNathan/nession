@@ -1250,6 +1250,33 @@ export function historicalCaseMayProject(issueBody, criterion, newRunId) {
   return Number.isSafeInteger(next) && next > Number(previousRun);
 }
 
+async function issueSlotGitopsUnchanged(item, currentGitopsSha, { repository, token, request }) {
+  if (!item?.issue_session_evidence || !currentGitopsSha) return false;
+  try {
+    const envId = item.deployment.environment_id;
+    const [expectedEntries, currentEntries, poolFile] = await Promise.all([
+      request('/repos/' + repository + '/contents/environments/' + envId + '?ref=' + item.deployment.gitops_revision, { token }),
+      request('/repos/' + repository + '/contents/environments/' + envId + '?ref=' + currentGitopsSha, { token }),
+      request('/repos/' + repository + '/contents/environments/issue-pool.json?ref=' + currentGitopsSha, { token }),
+    ]);
+    const normalize = entries => Array.isArray(entries) && entries.length > 0
+      ? entries.map(x => `${x.name}:${x.type}:${x.sha}`).sort().join('\n') : null;
+    const expNorm = normalize(expectedEntries);
+    const curNorm = normalize(currentEntries);
+    const pool = JSON.parse(Buffer.from(poolFile.content, 'base64').toString('utf8'));
+    const slot = pool.slots?.find(x => x.environment_id === envId);
+    return Boolean(
+      expNorm && curNorm === expNorm &&
+      slot?.state === 'allocated' &&
+      slot?.owner_issue === item.issue &&
+      slot?.allocation_id === item.issue_session_evidence.allocation_id &&
+      slot?.desired?.source_sha === item.target_sha
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function applyCaseRecord(record, { repository, token, request = githubRequest, deploymentRecords = null }) {
   const item = validateCaseRecord(record);
   const remoteMcp = item.runtime_profile === 'remote-staging' && item.deployment?.environment_id === 'staging';
@@ -1316,7 +1343,12 @@ export async function applyCaseRecord(record, { repository, token, request = git
     if (issueDeploymentHeld(issue)) return {projected: false, reason: 'Issue is held'};
     const revision = await request('/repos/' + repository + '/git/ref/heads/gitops', {token});
     if (revision.object?.sha !== item.deployment.gitops_revision) {
-      return {projected: false, reason: 'deployed Case GitOps revision is stale'};
+      const slotUnchanged = await issueSlotGitopsUnchanged(item, revision.object?.sha, {
+        repository, token, request,
+      });
+      if (!slotUnchanged) {
+        return {projected: false, reason: 'deployed Case GitOps revision is stale'};
+      }
     }
     const context = buildAcceptanceContext(issue, item.stage, {
       method: 'case',
@@ -2285,6 +2317,69 @@ async function selfTest() {
   assert.throws(() => caseIndexRecord(deployedEnriched), /requires trusted deployment records/);
   assert.throws(() => caseIndexRecord(deployedEnriched, { deploymentRecords: [] }),
     /missing or ambiguous/);
+
+  // #5560: an unrelated gitops advance (e.g. shared staging) must not block
+  // projecting an Issue-slot deployed Case when the slot overlay and allocation
+  // are unchanged; any overlay or allocation mutation must still fail closed.
+  const newerGitops = 'e'.repeat(40);
+  const slotOverlay = [{ name: 'isolated', type: 'dir', sha: 'a'.repeat(40) }];
+  const slotPool = (overrides = {}) => ({
+    content: Buffer.from(JSON.stringify({
+      schema_version: 1,
+      slots: [{
+        environment_id: 'staging-01',
+        state: 'allocated',
+        owner_issue: 1799,
+        allocation_id: 'alloc-5560',
+        desired: { source_sha: deploySource },
+        ...overrides,
+      }],
+    })).toString('base64'),
+  });
+  const issueSlotRecord = {
+    ...deployedEnriched,
+    issue_session_evidence: { allocation_id: 'alloc-5560' },
+  };
+  const makeSlotApi = ({ currentOverlay = slotOverlay, poolOverrides = {} } = {}) => async (apiPath) => {
+    if (apiPath === `/repos/BestNathan/nession/contents/environments/staging-01?ref=${deployBinding.gitops_revision}`) {
+      return slotOverlay;
+    }
+    if (apiPath === `/repos/BestNathan/nession/contents/environments/staging-01?ref=${newerGitops}`) {
+      return currentOverlay;
+    }
+    if (apiPath === `/repos/BestNathan/nession/contents/environments/issue-pool.json?ref=${newerGitops}`) {
+      return slotPool(poolOverrides);
+    }
+    throw new Error('unexpected slot fence API path: ' + apiPath);
+  };
+  assert.equal(
+    await issueSlotGitopsUnchanged(issueSlotRecord, newerGitops, {
+      repository: 'BestNathan/nession', token: 'offline-proof', request: makeSlotApi(),
+    }),
+    true,
+    'unchanged slot overlay and allocation must pass fence',
+  );
+  for (const [label, opts] of [
+    ['changed overlay', { currentOverlay: [{ name: 'isolated', type: 'dir', sha: 'b'.repeat(40) }] }],
+    ['changed allocation', { poolOverrides: { allocation_id: 'alloc-other' } }],
+    ['changed owner', { poolOverrides: { owner_issue: 9999 } }],
+    ['released slot', { poolOverrides: { state: 'free' } }],
+  ]) {
+    assert.equal(
+      await issueSlotGitopsUnchanged(issueSlotRecord, newerGitops, {
+        repository: 'BestNathan/nession', token: 'offline-proof', request: makeSlotApi(opts),
+      }),
+      false,
+      label + ' must fail closed',
+    );
+  }
+  assert.equal(
+    await issueSlotGitopsUnchanged(deployedEnriched, newerGitops, {
+      repository: 'BestNathan/nession', token: 'offline-proof', request: makeSlotApi(),
+    }),
+    false,
+    'non-issue-session record must not use slot fence',
+  );
 
   // #3611: historical exact-head PR Case ingestion and negative trust fixtures.
   const smokeSha = 'b'.repeat(40);
