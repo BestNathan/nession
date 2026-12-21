@@ -17645,7 +17645,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 992,
+      "line": 998,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17654,7 +17654,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 1208,
+      "line": 1214,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

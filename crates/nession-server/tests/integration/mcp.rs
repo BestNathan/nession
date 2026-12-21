@@ -769,6 +769,7 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                     .iter()
                     .map(|name| json!({
                         "name": name,
+                        "instance_id": format!("instance-{name}"),
                         "created_at": now,
                         "window_count": 1,
                         "attached_clients": 0,
@@ -790,7 +791,7 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                     let initial = parsed["payload"]["initial_metadata"].clone();
                     let mut answer = json!({
                         "session_name": name,
-                        "instance_id": "instance-embedded"
+                        "instance_id": format!("instance-{name}")
                     });
                     if initial.is_object() {
                         answer["metadata"] = json!({
@@ -878,7 +879,7 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
         json!(["bug", "probe"]),
         "the normalized context crossed the canonical Server payload: {created_reply}"
     );
-    assert_eq!(created_reply["instance_id"], "instance-embedded");
+    assert_eq!(created_reply["instance_id"], "instance-project-dev");
 
     let scoped = call_tool(
         addr,
@@ -891,6 +892,10 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     let scoped = text_of(&scoped);
     assert_eq!(scoped["sessions"][0]["name"], "project-dev");
     assert_eq!(scoped["sessions"][0]["agent_id"], "agent-1");
+    assert_eq!(
+        scoped["sessions"][0]["instance_id"],
+        created_reply["instance_id"]
+    );
 
     let plain = call_tool(
         addr,
@@ -918,6 +923,7 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
         .cloned()
         .expect("the Project Session");
     assert_eq!(project_entry["project_id"], project_id);
+    assert_eq!(project_entry["instance_id"], created_reply["instance_id"]);
     let plain_entry = listed["sessions"]
         .as_array()
         .expect("sessions")
