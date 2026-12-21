@@ -1506,6 +1506,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rust-src-dir: "trusted"
+          cache-workspaces: "trusted"
+      - name: Build trusted nession-cli
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cd trusted && cargo build --locked -p nession-cli
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -1529,6 +1539,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRUSTED_ROOT: ${{ github.workspace }}/trusted
+          NESSION_CLI_BIN: ${{ github.workspace }}/trusted/target/debug/nession
           CASE_ISSUE: ${{ inputs.issue_number }}
           CASE_CRITERION: ${{ inputs.criterion }}
           CASE_TARGET: ${{ inputs.target_sha }}

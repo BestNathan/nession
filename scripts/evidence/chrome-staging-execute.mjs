@@ -37,7 +37,7 @@ async function findSnapshotChromeArtifact(targetSha) {
   for (const run of matching) {
     const listing = await githubGet(`${repo}actions/runs/${run.id}/artifacts?per_page=100`);
     const found = (listing.artifacts ?? []).find(
-      a => !a.expired && /^chrome-extension-release(?:-|$)/.test(a.name),
+      a => !a.expired && a.name.startsWith(`chrome-extension-${targetSha}-`),
     );
     if (found) {
       return {
@@ -64,13 +64,15 @@ function downloadArtifact(url, destFile) {
 }
 
 function extractAgentBinaries(imageDigest, outBinDir) {
+  const cliBin = process.env.NESSION_CLI_BIN;
+  assert.ok(cliBin && fs.existsSync(cliBin), 'NESSION_CLI_BIN required');
   const ref = `ghcr.io/bestnathan/nession@${imageDigest}`;
-  execFileSync('docker', ['pull', '--quiet', ref], { stdio: 'inherit' });
-  const cid = execFileSync('docker', ['create', ref], { encoding: 'utf8' }).trim();
+  execFileSync('docker', ['pull', '--platform', 'linux/amd64', '--quiet', ref], { stdio: 'inherit' });
+  const cid = execFileSync('docker', ['create', '--platform', 'linux/amd64', ref], { encoding: 'utf8' }).trim();
   try {
     fs.mkdirSync(outBinDir, { recursive: true, mode: 0o755 });
     execFileSync('docker', ['cp', `${cid}:/usr/local/bin/nession-agent`, path.join(outBinDir, 'nession-agent')], { stdio: 'inherit' });
-    execFileSync('docker', ['cp', `${cid}:/usr/local/bin/nession`, path.join(outBinDir, 'nession')], { stdio: 'inherit' });
+    fs.copyFileSync(cliBin, path.join(outBinDir, 'nession'));
     fs.chmodSync(path.join(outBinDir, 'nession-agent'), 0o755);
     fs.chmodSync(path.join(outBinDir, 'nession'), 0o755);
   } finally {
