@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2193,
-    "references": 1390,
+    "entries": 2202,
+    "references": 1398,
     "unresolved": 0
   },
   "crates": [
@@ -1222,10 +1222,22 @@
       "line": 275
     },
     {
+      "file": "crates/nession-cli/src/terminal/control.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 299
+    },
+    {
       "file": "crates/nession-cli/src/terminal/escape.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 198
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/input_queue.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 343
     },
     {
       "file": "crates/nession-cli/src/terminal/io.rs",
@@ -1237,7 +1249,19 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 472
+      "line": 957
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/reconnect.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 68
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/stream.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 366
     },
     {
       "file": "crates/nession-cli/src/terminal/tty.rs",
@@ -1445,6 +1469,12 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/target_resolution.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -7800,6 +7830,26 @@
     },
     {
       "file": "e2e/acceptance/cases/4680/SC-08/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4695/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4695/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4695/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4695/SC-07/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -14768,6 +14818,78 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let mut command = Command::new(env!(\"CARGO_BIN_EXE_nession\"));",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 96,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let server_handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 175,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 180,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 238,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "std::thread::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 669,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let spy_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 865,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let fault_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 1049,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "explicit-test-service",
+      "reference": "let proxy_task = tokio::spawn(async move {",
+      "replacement": "explicit local test service/proxy fixture"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
+      "line": 1055,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
