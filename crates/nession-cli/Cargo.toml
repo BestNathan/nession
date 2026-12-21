@@ -54,6 +54,8 @@ rpassword = "7"
 url.workspace = true
 
 tempfile = "3.10"
+zip = { version = "4.6", default-features = false }
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 nession-chrome-bridge = { path = "../nession-chrome-bridge" }

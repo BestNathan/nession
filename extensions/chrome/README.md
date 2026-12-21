@@ -92,3 +92,48 @@ triggers Chrome's toolbar action to verify real active-tab permission.
 Playwright drives the packaged popup document and checks debugger access
 only on the disposable fixture tabs. The fixture also reloads the extension
 through Chrome’s extensions page and restarts the Agent and browser profiles.
+
+## Install and manage a released bundle
+
+With a Nession release that ships a Chrome extension, run:
+
+```sh
+nession chrome install
+nession chrome status
+nession chrome pair
+```
+
+Install resolves the exact CLI version and checks the running Agent version
+when available. The CLI verifies the published GitHub Release, its direct
+commit tag, the asset digests and the extension manifest before registration.
+Use the printed **Load unpacked** path in Chrome Developer mode. Paste the
+one-time code into the popup, then choose the pages to share.
+
+Example output (the profile-specific directory varies):
+
+```text
+Chrome extension 0.1.0 from vX.Y.Z (<source commit>)
+Load unpacked: /home/user/.nession/chrome/<profile-key>/installed/current
+Requires CLI/Agent X.Y.Z
+Agent X.Y.Z, connected Chrome profiles: 1
+```
+
+After explicitly updating the CLI and Agent to a compatible release, run
+`nession chrome upgrade` and reload the extension at the same path.
+`nession chrome rollback` reactivates the previous compatible bundle.
+`nession chrome uninstall` removes managed bundles and the native host.
+The browser profile, permissions and pairing remain under Chrome's control.
+The original `--extension-dir` registration and development channel remain
+available for source builds.
+
+For offline installation transfer the ZIP and its release JSON together.
+Obtain the SHA-256 **of the metadata asset** independently from the trusted
+GitHub Release asset record and supply its 64 hex digits:
+
+```sh
+nession chrome install --bundle-dir /media/release --metadata-sha256 "$METADATA_SHA256"
+```
+
+The same inputs work with `upgrade`. Use `--version X.Y.Z` to explicitly
+select the matching release. Installation uses the selected CLI and does
+not start or upgrade a daemon.

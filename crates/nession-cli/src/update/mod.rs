@@ -5,6 +5,7 @@
 
 pub mod cache;
 pub mod check;
+pub(crate) mod chrome;
 pub mod config_check;
 pub mod download;
 pub mod github;
