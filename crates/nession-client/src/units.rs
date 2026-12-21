@@ -571,113 +571,33 @@ impl ClientConnection {
         rows: u16,
         size_known: Option<bool>,
     ) -> Result<RelayBeginOutcome, ClientError> {
-        let wire_name = wire::SERVER_SESSION_RELAY_BEGIN;
-        let request = proto_msg(
-            wire::SERVER_SESSION_RELAY_BEGIN,
-            ClientRelayBeginPayload {
-                session_id: session_id.to_string(),
-                relay_url: None,
-                cols,
-                rows,
-                needs_bootstrap: None,
-                size_known,
-                subscription_id: None,
-                confirm_retirement: None,
+        let outcome = self
+            .relay_begin_with_options(
+                session_id,
+                RelayBeginOptions {
+                    cols,
+                    rows,
+                    size_known,
+                    needs_bootstrap: None,
+                    subscription_id: None,
+                    timeout: RELAY_BEGIN_TIMEOUT,
+                    max_buffered_frames: usize::MAX,
+                    max_buffered_bytes: usize::MAX,
+                },
+            )
+            .await?;
+        Ok(match outcome {
+            RelayBeginReceiptOutcome::Ready { buffered, .. } => {
+                RelayBeginOutcome::Ready { buffered }
+            }
+            RelayBeginReceiptOutcome::Refused { message } => RelayBeginOutcome::Refused { message },
+            RelayBeginReceiptOutcome::Unconfirmed { buffered } => {
+                RelayBeginOutcome::Unconfirmed { buffered }
+            }
+            RelayBeginReceiptOutcome::BufferOverflow { .. } => RelayBeginOutcome::Unconfirmed {
+                buffered: Vec::new(),
             },
-        );
-        let request_id = request.id.clone();
-        let encoded = serde_json::to_string(&request).map_err(|source| ClientError::Frame {
-            wire: wire_name.to_string(),
-            source,
-        })?;
-        self.ws
-            .send(WsMessage::Text(encoded))
-            .await
-            .map_err(|source| ClientError::Send {
-                wire: wire_name.to_string(),
-                source,
-            })?;
-
-        let deadline = tokio::time::Instant::now() + RELAY_BEGIN_TIMEOUT;
-        let mut buffered = Vec::new();
-        loop {
-            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining.is_zero() {
-                return Ok(RelayBeginOutcome::Unconfirmed { buffered });
-            }
-            let frame = match tokio::time::timeout(remaining, self.ws.next()).await {
-                Err(_) => return Ok(RelayBeginOutcome::Unconfirmed { buffered }),
-                Ok(None) => {
-                    return Err(ClientError::Closed {
-                        wire: wire_name.to_string(),
-                    })
-                }
-                Ok(Some(Err(source))) => {
-                    return Err(ClientError::Transport {
-                        wire: wire_name.to_string(),
-                        source,
-                    })
-                }
-                Ok(Some(Ok(frame))) => frame,
-            };
-            let text = match frame {
-                WsMessage::Text(text) => text,
-                WsMessage::Close(_) => {
-                    return Err(ClientError::Closed {
-                        wire: wire_name.to_string(),
-                    })
-                }
-                // Keepalives and binary frames are transport chatter, not
-                // relay evidence; the same rule `request` applies.
-                _ => continue,
-            };
-            let envelope: Message<serde_json::Value> =
-                serde_json::from_str(&text).map_err(|source| ClientError::Frame {
-                    wire: wire_name.to_string(),
-                    source,
-                })?;
-            match envelope.msg_type.as_str() {
-                wire::SERVER_SESSION_RELAY_READY => {
-                    let ours = envelope
-                        .payload
-                        .get("relay_request_id")
-                        .and_then(|value| value.as_str())
-                        == Some(request_id.as_str());
-                    if ours {
-                        return Ok(RelayBeginOutcome::Ready { buffered });
-                    }
-                    // A receipt for someone else's begin cannot prove ours.
-                    buffered.push(text);
-                }
-                "error" => {
-                    let message = envelope
-                        .payload
-                        .get("message")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("the relay failed")
-                        .to_string();
-                    return Ok(RelayBeginOutcome::Refused { message });
-                }
-                wire::SERVER_SESSION_RELAY_BEGIN => {
-                    // The unit's own refusal reply, sent instead of entering
-                    // forwarding.
-                    if envelope.payload.get("status").and_then(|v| v.as_str()) == Some("error") {
-                        let message = envelope
-                            .payload
-                            .get("message")
-                            .and_then(|value| value.as_str())
-                            .unwrap_or("the relay was refused")
-                            .to_string();
-                        return Ok(RelayBeginOutcome::Refused { message });
-                    }
-                    buffered.push(text);
-                }
-                // Terminal traffic — a bootstrap prefix can precede the
-                // receipt. It is the client's screen, not evidence, so it is
-                // kept for replay.
-                _ => buffered.push(text),
-            }
-        }
+        })
     }
 
     /// `server.session.relay.begin` with explicit options, bounded pre-receipt

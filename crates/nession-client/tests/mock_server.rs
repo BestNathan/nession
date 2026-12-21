@@ -958,6 +958,94 @@ async fn relay_begin_reports_the_units_own_refusal() {
     }
 }
 
+#[tokio::test]
+async fn relay_begin_with_options_reports_timeout_and_buffer_overflow() {
+    use nession_client::{RelayBeginOptions, RelayBeginReceiptOutcome};
+
+    // 1. Timeout -> Unconfirmed
+    let (listener, url) = bind().await.unwrap();
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        handshake(&mut ws).await?;
+        let _ = next_request(&mut ws).await?;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let (server, outcome) = tokio::join!(server, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url, "t"))
+            .await
+            .unwrap();
+        client
+            .relay_begin_with_options(
+                "a1:work",
+                RelayBeginOptions {
+                    timeout: Duration::from_millis(40),
+                    ..RelayBeginOptions::default()
+                },
+            )
+            .await
+            .expect("relay_begin_with_options")
+    });
+    server.unwrap();
+    assert!(matches!(
+        outcome,
+        RelayBeginReceiptOutcome::Unconfirmed { .. }
+    ));
+
+    // 2. BufferOverflow when pre-receipt frames exceed configured frame bound
+    let (listener2, url2) = bind().await.unwrap();
+    let server2 = async {
+        let mut ws = accept(&listener2).await?;
+        handshake(&mut ws).await?;
+        let _ = next_request(&mut ws).await?;
+        for i in 0..3 {
+            push(
+                &mut ws,
+                "agent.terminal.output",
+                &format!("o-{i}"),
+                json!({ "session_name": "work", "data": "YQ==" }),
+            )
+            .await?;
+        }
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let (server2, outcome2) = tokio::join!(server2, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url2, "t"))
+            .await
+            .unwrap();
+        client
+            .relay_begin_with_options(
+                "a1:work",
+                RelayBeginOptions {
+                    max_buffered_frames: 2,
+                    timeout: Duration::from_secs(2),
+                    ..RelayBeginOptions::default()
+                },
+            )
+            .await
+            .expect("relay_begin_with_options")
+    });
+    server2.unwrap();
+    assert!(matches!(
+        outcome2,
+        RelayBeginReceiptOutcome::BufferOverflow { frames: 2, .. }
+    ));
+
+    // 3. attach_frame_with_options preserves explicit options
+    let frame = nession_client::attach_frame_with_options(
+        "work",
+        100,
+        30,
+        Some(true),
+        Some(true),
+        Some("sub-1".into()),
+    );
+    assert_eq!(frame.payload.needs_bootstrap, Some(true));
+    assert_eq!(frame.payload.size_known, Some(true));
+    assert_eq!(frame.payload.subscription_id.as_deref(), Some("sub-1"));
+}
+
 /// All 12 Server-routed image catalog, pull, Agent mount pool, and Session
 /// mount client units (#4930) correlate cleanly over `ClientConnection`.
 #[tokio::test]
