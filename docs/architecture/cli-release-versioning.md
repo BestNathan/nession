@@ -30,6 +30,15 @@ The superseded rule "the new Current starts with built-in defaults"
 (#3173/#3232) no longer holds — single-active, archive isolation and
 transaction recovery do.
 
+## Chrome extension distribution
+
+Releases that include the Chrome extension ship a platform-independent ZIP and
+a machine-readable receipt alongside the native binaries. The draft becomes
+public after the publisher checks the complete asset inventory against GitHub
+digests. Older releases retain their original inventory. The native messaging
+compatibility policy requires the exact Nession release version. See the
+[extension download and registration contract](../../extensions/chrome/README.md).
+
 ## Layout
 
 ```text

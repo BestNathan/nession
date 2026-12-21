@@ -227,6 +227,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
+      - name: Build exact-source Chrome extension
+        run: python3 -B scripts/agent-plugins/chrome_bundle.py "$GITHUB_SHA" "$RUNNER_TEMP/chrome-extension"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chrome-extension-${{ github.sha }}
+          path: ${{ runner.temp }}/chrome-extension/
+          if-no-files-found: error
       - run: cd web && npm ci && npm run build && npm run build:mcp
         env:
           VITE_NESSION_TERMINAL_COLS: ${{ needs.version-check.outputs.terminal_cols }}
@@ -970,6 +977,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.build-agent-plugins.outputs.artifact }}
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: chrome-extension-${{ github.sha }}
           path: release-assets
       - name: Verify packages and publish the exact source Release
         env:
