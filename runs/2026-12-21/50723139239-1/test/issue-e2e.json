@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "5f5cae07f1acd7fa49935594f0315062fc591323",
+  "run_id": 50723139239,
+  "run_attempt": 1,
+  "plan_digest": "f4d01e91826d2a96130677949577551d0a921ad72413cf0a29462d192eb0d28b",
+  "artifact_digest": "sha256:6b9abb3adc02c1f40c17c5d3d1960fca6f466e68ed694b1be05d34f950f741b6",
+  "results": [
+    {
+      "id": "project-session-binding",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 44
+    },
+    {
+      "id": "project-session-create",
+      "result": "Pass",
+      "discovered": 12,
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 375
+    }
+  ]
+}
