@@ -1429,36 +1429,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # A GITHUB_TOKEN workflow_dispatch does not emit another workflow_run.
-  # This is a separate trusted router job with no product checkout and no
-  # untrusted Case code; both platform jobs already uploaded their artifacts.
-  wake-comment-ingest:
-    needs: [execute, execute-macos, execute-macos-self-hosted]
-    if: >-
-      always() && !cancelled() &&
-      github.repository == 'BestNathan/nession' &&
-      github.event_name == 'workflow_dispatch' &&
-      github.ref == 'refs/heads/main' &&
-      inputs.source_comment_id != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - name: Explicitly wake source-authenticated Case Ingest
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
-          # This is only a locator. Ingest re-reads the completed GitHub
-          # Run, path, actor, original comment identity and Case artifacts.
-          gh api --method POST \
-            "repos/${GITHUB_REPOSITORY}/dispatches" \
-            -f event_type=nession-comment-case-ingest \
-            -f "client_payload[source_run_id]=$GITHUB_RUN_ID"
-          echo "Requested authenticated Case Ingest for source run ${GITHUB_RUN_ID}" >> "$GITHUB_STEP_SUMMARY"
-
   execute-issue-session:
     if: >-
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
@@ -1513,3 +1483,33 @@ jobs:
       - name: Remove isolated Case runner files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/issue-session-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+  # A GITHUB_TOKEN workflow_dispatch does not emit another workflow_run.
+  # This is a separate trusted router job with no product checkout and no
+  # untrusted Case code; both platform jobs already uploaded their artifacts.
+  wake-comment-ingest:
+    needs: [execute, execute-macos, execute-macos-self-hosted]
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'BestNathan/nession' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.source_comment_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Explicitly wake source-authenticated Case Ingest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]*$ ]] || exit 1
+          # This is only a locator. Ingest re-reads the completed GitHub
+          # Run, path, actor, original comment identity and Case artifacts.
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/dispatches" \
+            -f event_type=nession-comment-case-ingest \
+            -f "client_payload[source_run_id]=$GITHUB_RUN_ID"
+          echo "Requested authenticated Case Ingest for source run ${GITHUB_RUN_ID}" >> "$GITHUB_STEP_SUMMARY"
