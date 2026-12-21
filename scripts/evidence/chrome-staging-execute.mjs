@@ -64,13 +64,15 @@ function downloadArtifact(url, destFile) {
 }
 
 function extractAgentBinaries(imageDigest, outBinDir) {
+  const cliBin = process.env.NESSION_CLI_BIN;
+  assert.ok(cliBin && fs.existsSync(cliBin), 'NESSION_CLI_BIN required');
   const ref = `ghcr.io/bestnathan/nession@${imageDigest}`;
-  execFileSync('docker', ['pull', '--quiet', ref], { stdio: 'inherit' });
-  const cid = execFileSync('docker', ['create', ref], { encoding: 'utf8' }).trim();
+  execFileSync('docker', ['pull', '--platform', 'linux/amd64', '--quiet', ref], { stdio: 'inherit' });
+  const cid = execFileSync('docker', ['create', '--platform', 'linux/amd64', ref], { encoding: 'utf8' }).trim();
   try {
     fs.mkdirSync(outBinDir, { recursive: true, mode: 0o755 });
     execFileSync('docker', ['cp', `${cid}:/usr/local/bin/nession-agent`, path.join(outBinDir, 'nession-agent')], { stdio: 'inherit' });
-    execFileSync('docker', ['cp', `${cid}:/usr/local/bin/nession`, path.join(outBinDir, 'nession')], { stdio: 'inherit' });
+    fs.copyFileSync(cliBin, path.join(outBinDir, 'nession'));
     fs.chmodSync(path.join(outBinDir, 'nession-agent'), 0o755);
     fs.chmodSync(path.join(outBinDir, 'nession'), 0o755);
   } finally {
