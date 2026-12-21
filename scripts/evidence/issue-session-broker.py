@@ -215,14 +215,14 @@ class Lease:
     def preparation(self, archive):
         self.pods = self.live()
         assert hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() == ARCHIVE_SHA256
-        self.execute(["sh","-c",f"umask 077; mkdir -p {self.workspace} {self.home}"])
+        self.execute(["sh","-c",f"umask 077; mkdir -p {self.workspace} {self.home} {self.root}/pkg"])
         with archive.open("rb") as source:
             upload = subprocess.run(["kubectl","exec","-i","-n",NAMESPACE,self.pods["agent"][0],"--","sh","-c",
                 f"umask 077; cat > {self.root}/codex.tar.gz"],stdin=source,capture_output=True,timeout=450)
             assert upload.returncode == 0
         assert self.execute(["sha256sum",self.root+"/codex.tar.gz"]).decode().split()[0] == ARCHIVE_SHA256
-        self.execute(["python3","-c","import tarfile,sys,pathlib,shutil,os\nroot=pathlib.Path(sys.argv[2]); archive=tarfile.open(sys.argv[1])\nfor member in archive:\n path=pathlib.PurePosixPath(member.name)\n assert not path.is_absolute() and '..' not in path.parts and (member.isfile() or member.isdir())\n dest=root.joinpath(*path.parts)\n if member.isdir():\n  dest.mkdir(mode=0o700,parents=True,exist_ok=True)\n else:\n  dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)\n  with archive.extractfile(member) as source, dest.open('xb') as target: shutil.copyfileobj(source,target)\n  dest.chmod(0o700 if member.mode & 0o111 else 0o600)\n",self.root+"/codex.tar.gz",self.root],timeout=120)
-        assert self.execute([self.root+"/bin/codex","--version"]).decode().strip() == "codex-cli 0.177.4"
+        self.execute(["python3","-c","import tarfile,sys,pathlib,shutil,os\nroot=pathlib.Path(sys.argv[2]); archive=tarfile.open(sys.argv[1])\nfor member in archive:\n path=pathlib.PurePosixPath(member.name)\n assert not path.is_absolute() and '..' not in path.parts and (member.isfile() or member.isdir())\n dest=root.joinpath(*path.parts)\n if member.isdir():\n  dest.mkdir(mode=0o700,parents=True,exist_ok=True)\n else:\n  dest.parent.mkdir(mode=0o700,parents=True,exist_ok=True)\n  with archive.extractfile(member) as source, dest.open('xb') as target: shutil.copyfileobj(source,target)\n  dest.chmod(0o700 if member.mode & 0o111 else 0o600)\n",self.root+"/codex.tar.gz",self.root+"/pkg"],timeout=120)
+        assert self.execute([self.root+"/pkg/bin/codex","--version"]).decode().strip() == "codex-cli 0.177.4"
         # Evict only the verified fixture files from this agent cgroup cache.
         self.execute(["python3","-c","import sys\nimport pathlib,os\nroot=pathlib.Path(sys.argv[1]);(root/'codex.tar.gz').unlink()\nfor path in root.rglob('*'):\n if path.is_file():\n  with path.open('rb') as file:\n   os.fsync(file.fileno());os.posix_fadvise(file.fileno(),0,0,os.POSIX_FADV_DONTNEED)\n",self.root],timeout=120)
         fixture = pathlib.Path(__file__).with_name("issue-session-model.py").read_bytes()
@@ -302,7 +302,7 @@ trust_level = "trusted"
         elif tool == "nession_agent_session_capture":
             assert args == {**bound,"mode":"text","history_lines":0}
         elif tool == "nession_agent_session_input":
-            launch = f"HOME={self.home} CODEX_HOME={self.home} ../bin/codex --no-alt-screen"
+            launch = f"HOME={self.home} CODEX_HOME={self.home} ../pkg/bin/codex --no-alt-screen"
             batches = [[{"type":"text","text":launch}],[{"type":"key","key":"enter"}],
                        [{"type":"text","text":self.prompt}],[{"type":"key","key":"enter"}]]
             assert self.operation < len(batches) and args == {**bound,"actions":batches[self.operation]}
@@ -433,7 +433,7 @@ def self_test():
     refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":"arbitrary"}]}}))
     refused(lambda:lease.call({"name":"nession_agent_kill_session","args":{**bound,"name":"foreign"}}))
     refused(lambda:lease.call({"name":"nession_server_env_write","args":{"agent_id":lease.agent}}))
-    launch = f"HOME={lease.home} CODEX_HOME={lease.home} ../bin/codex --no-alt-screen"
+    launch = f"HOME={lease.home} CODEX_HOME={lease.home} ../pkg/bin/codex --no-alt-screen"
     assert lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":launch}]}})["delivery"] == "applied"
     assert lease.operation == 1
     refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":lease.prompt}]}}))

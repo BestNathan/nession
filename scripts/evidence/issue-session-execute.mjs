@@ -125,12 +125,12 @@ async function main() {
     };
     const text = value => [{type:'text', text:value}];
     const enter = [{type:'key', key:'enter'}];
-    const launch = `HOME=${root}/home CODEX_HOME=${root}/home ../bin/codex --no-alt-screen`;
+    const launch = `HOME=${root}/home CODEX_HOME=${root}/home ../pkg/bin/codex --no-alt-screen`;
     await read(screen => !screen.includes(launch));
     await send(text(launch));
-    await read(screen => screen.replaceAll('\n', '').includes('../bin/codex --no-alt-screen'));
+    await read(screen => screen.replaceAll('\n', '').includes('../pkg/bin/codex --no-alt-screen'));
     await send(enter);
-    await read(screen => screen.toLowerCase().includes('codex') && screen.includes('›') && !screen.toLowerCase().includes('press enter') && !screen.includes(prompt));
+    await read(screen => screen.toLowerCase().includes('openai codex') && screen.includes('›') && !screen.toLowerCase().includes('error:') && !screen.toLowerCase().includes('press enter') && !screen.includes(prompt));
     await send(text(prompt));
     await read(screen => screen.includes(prompt) && !screen.includes(reply));
     await send(enter);
