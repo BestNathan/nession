@@ -973,23 +973,24 @@ done
             );
             let home = dir.path().join("home");
             std::fs::create_dir_all(&home).expect("fixture home");
-            tmux.create_session(
-                session.name(),
-                80,
-                24,
-                &dir.path().to_string_lossy(),
-                &[
-                    ("PATH".to_string(), path),
-                    ("HOME".to_string(), home.to_string_lossy().into_owned()),
-                ],
-            )
-            .await
-            .expect("the fixture creates its tmux Session");
+            // Start the fixture as the pane command. Sending its path into a
+            // newly created login shell races shell initialization and can leave
+            // observation waiting for a process that was never launched.
             tmux.tmux_dep()
                 .ops()
-                .send_keys(session.name(), &script)
+                .new_session(&nession_tmux::ops::NewSession {
+                    name: session.name().to_string(),
+                    working_dir: dir.path().to_string_lossy().into_owned(),
+                    width: 80,
+                    height: 24,
+                    env: vec![
+                        ("PATH".to_string(), path),
+                        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+                    ],
+                    command: vec!["/bin/sh".to_string(), script],
+                })
                 .await
-                .expect("the Pane runs the fake claude CLI");
+                .expect("the fixture starts the fake claude CLI in its tmux Session");
 
             let reader = Arc::new(RecordsReader {
                 path: state.join("records"),
