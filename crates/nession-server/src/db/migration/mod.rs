@@ -19,6 +19,7 @@ mod m010_session_managed_manifest;
 mod m011_session_project_binding_tombstones;
 mod m012_session_scoped_identity;
 mod m013_session_parent;
+mod m014_session_create_attempts;
 
 pub struct Migrator;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m011_session_project_binding_tombstones::Migration),
             Box::new(m012_session_scoped_identity::Migration),
             Box::new(m013_session_parent::Migration),
+            Box::new(m014_session_create_attempts::Migration),
         ]
     }
 }

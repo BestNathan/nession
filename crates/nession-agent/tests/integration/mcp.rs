@@ -294,6 +294,12 @@ async fn call_tool(addr: SocketAddr, session: &str, name: &str, arguments: Value
     response.json()["result"].clone()
 }
 
+/// Seed a Session through the authenticated Agent protocol. This standalone
+/// fixture has no Server to admit an MCP Session create.
+async fn create_fixture_session(addr: SocketAddr, name: &str) -> Value {
+    p2p_request(addr, "agent.session.create", json!({"name":name})).await
+}
+
 async fn list_tools(addr: SocketAddr, session: &str) -> Vec<Value> {
     let body = json!({
         "jsonrpc": "2.0",
@@ -388,7 +394,7 @@ impl McpToolProvider for FixtureExtensionProvider {
 }
 
 /// Send one business frame on an authenticated direct P2P connection.
-async fn p2p_request(addr: SocketAddr, payload: Value) -> Value {
+async fn p2p_request(addr: SocketAddr, wire: &str, payload: Value) -> Value {
     use futures_util::{SinkExt, StreamExt};
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
         .await
@@ -414,7 +420,7 @@ async fn p2p_request(addr: SocketAddr, payload: Value) -> Value {
         }
     }
     let request = json!({
-        "msg_type": "agent.mcp.tool.call",
+        "msg_type": wire,
         "id": "call-1",
         "timestamp": 0,
         "payload": payload
@@ -444,6 +450,7 @@ async fn agent_p2p_mcp_tool_call_executes_its_own_contribution() {
 
     let reply = p2p_request(
         addr,
+        "agent.mcp.tool.call",
         json!({
             "agent_id": TEST_AGENT_ID,
             "tool": "fixture_extension_echo",
@@ -460,6 +467,7 @@ async fn agent_p2p_mcp_tool_call_executes_its_own_contribution() {
     // A call naming a different Agent is refused, never executed locally.
     let foreign = p2p_request(
         addr,
+        "agent.mcp.tool.call",
         json!({
             "agent_id": "other-agent",
             "tool": "fixture_extension_echo",
@@ -474,6 +482,7 @@ async fn agent_p2p_mcp_tool_call_executes_its_own_contribution() {
     // baseline or a neighbour.
     let unknown = p2p_request(
         addr,
+        "agent.mcp.tool.call",
         json!({
             "agent_id": TEST_AGENT_ID,
             "tool": "missing_tool",
@@ -508,27 +517,19 @@ async fn a_created_session_reaches_the_composed_preparation_hook() {
     let (addr, handle) = start_agent_with_session_created_hook(hook.clone()).await;
     let session = initialize(addr).await;
     let name = unique_session_name("hook");
-    let created = call_tool(
-        addr,
-        &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
-    )
-    .await;
-    assert_eq!(created["isError"], false, "{created}");
+    let created = create_fixture_session(addr, &name).await;
     assert_eq!(
         hook.calls.load(Ordering::SeqCst),
         1,
         "the create must reach the composed hook exactly once"
     );
     assert!(
-        text_of(&created)["warnings"]
+        created["warnings"]
             .as_array()
             .expect("warnings")
             .iter()
             .any(|warning| warning == "fixture create warning"),
-        "the hook's warning belongs to the create reply: {}",
-        text_of(&created)
+        "the hook's warning belongs to the create reply: {created}"
     );
     // This test shares the run's private tmux socket with every other test
     // binary. Leaving the Session behind would make an unrelated test that
@@ -541,7 +542,7 @@ async fn a_created_session_reaches_the_composed_preparation_hook() {
         json!({
             "agent_id": TEST_AGENT_ID,
             "name": name,
-            "expected_instance_id": text_of(&created)["instance_id"]
+            "expected_instance_id": created["instance_id"]
                 .as_str()
                 .expect("the create reports its durable instance")
         }),
@@ -558,20 +559,24 @@ async fn agent_mcp_serves_local_tools_and_reports_a_missing_server() {
 
     let session = initialize(addr).await;
 
-    let created = call_tool(
+    let created = create_fixture_session(addr, &name).await;
+    assert_eq!(created["name"], name);
+    let refused = call_tool(
         addr,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
+        "nession_session_create",
+        json!({
+            "agent_id": TEST_AGENT_ID, "name": name,
+            "scope": {"kind":"standalone","reason":"independent fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string()
+        }),
     )
     .await;
-    assert_eq!(created["isError"], false, "{created}");
-    assert_eq!(text_of(&created)["name"], name);
-    assert_eq!(
-        created["structuredContent"],
-        text_of(&created),
-        "a successful Tool call carries the declared structured output"
-    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(text_of(&refused)["error"]["message"]
+        .as_str()
+        .expect("error")
+        .contains("standalone"));
 
     let listed = call_tool(
         addr,
@@ -653,7 +658,7 @@ async fn agent_mcp_serves_local_tools_and_reports_a_missing_server() {
         json!({
             "agent_id": TEST_AGENT_ID,
             "name": name,
-            "expected_instance_id": text_of(&created)["instance_id"]
+            "expected_instance_id": created["instance_id"]
                 .as_str()
                 .expect("the create reports its durable instance")
         }),
@@ -763,14 +768,7 @@ async fn agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcr
     assert!(text.contains("unknown tool"), "{text}");
 
     let name = unique_session_name("claude-read");
-    let created = call_tool(
-        addr,
-        &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
-    )
-    .await;
-    assert_eq!(created["isError"], false, "{created}");
+    let created = create_fixture_session(addr, &name).await;
     let target = format!("{TEST_AGENT_ID}:{name}");
 
     let listed = call_tool(
@@ -881,7 +879,7 @@ async fn agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcr
         json!({
             "agent_id": TEST_AGENT_ID,
             "name": name,
-            "expected_instance_id": text_of(&created)["instance_id"]
+            "expected_instance_id": created["instance_id"]
                 .as_str()
                 .expect("the create reports its durable instance")
         }),
@@ -983,7 +981,7 @@ async fn agent_mcp_composes_an_extension_tool_into_the_shared_catalog() {
 }
 
 /// Reproduce the actual MCP timeout across the Agent listener, shared lane and
-/// tmux owner. Both writes have been admitted to the queue but not started.
+/// tmux owner after the write has been admitted to the queue.
 /// The original implementation ran them after the HTTP request timed out.
 async fn abandoned_queued_call(
     addr: SocketAddr,
@@ -1048,52 +1046,15 @@ async fn abandoned_queued_call(
 }
 
 #[tokio::test]
-async fn agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state() {
+async fn agent_mcp_abandoned_queued_kill_preserves_tmux_state() {
     let mutations = nession_agent::execution::mutation_scheduler();
-    // The fixture deadline is not the subject of this test: the abandoned call
-    // times out deterministically because its blocker is held for the whole
-    // call. The deliberate readback-then-retry create runs real tmux work, and
-    // a one-second deadline races it when the integration binary runs its
-    // other real-runtime tests in parallel.
+    // The fixture deadline is not the subject of this test: the blocker stays held
+    // for the entire call so it times out while still queued.
     let (addr, handle) = start_agent_with_mcp_using(Arc::clone(&mutations), 5).await;
     let mcp_session = initialize(addr).await;
     let name = unique_session_name("mcp-timeout");
 
-    abandoned_queued_call(
-        addr,
-        &mcp_session,
-        &mutations,
-        &name,
-        "nession_agent_create_session",
-        None,
-    )
-    .await;
-    let absent = call_tool(
-        addr,
-        &mcp_session,
-        "nession_agent_list_sessions",
-        json!({ "agent_id": TEST_AGENT_ID }),
-    )
-    .await;
-    assert_eq!(absent["isError"], false, "{absent}");
-    assert!(
-        !text_of(&absent)["sessions"]
-            .as_array()
-            .expect("Agent sessions")
-            .iter()
-            .any(|item| item["name"] == name),
-        "a timed-out queued create changed tmux state"
-    );
-
-    // A deliberate readback-before-retry, not an implicit replay.
-    let created = call_tool(
-        addr,
-        &mcp_session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
-    )
-    .await;
-    assert_eq!(created["isError"], false, "{created}");
+    let created = create_fixture_session(addr, &name).await;
 
     abandoned_queued_call(
         addr,
@@ -1102,7 +1063,7 @@ async fn agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state() {
         &name,
         "nession_agent_kill_session",
         Some(
-            text_of(&created)["instance_id"]
+            created["instance_id"]
                 .as_str()
                 .expect("the create reports its durable instance"),
         ),
@@ -1131,7 +1092,7 @@ async fn agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state() {
         json!({
             "agent_id": TEST_AGENT_ID,
             "name": name,
-            "expected_instance_id": text_of(&created)["instance_id"]
+            "expected_instance_id": created["instance_id"]
                 .as_str()
                 .expect("the create reports its durable instance")
         }),
@@ -1167,15 +1128,8 @@ async fn a_queued_guarded_kill_conflicts_after_a_controlled_replacement() {
     let mcp_session = initialize(addr).await;
     let name = unique_session_name("mcp-aba");
 
-    let created = call_tool(
-        addr,
-        &mcp_session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
-    )
-    .await;
-    assert_eq!(created["isError"], false, "{created}");
-    let a = text_of(&created)["instance_id"]
+    let created = create_fixture_session(addr, &name).await;
+    let a = created["instance_id"]
         .as_str()
         .expect("the create reports its durable instance")
         .to_string();
@@ -1264,15 +1218,8 @@ async fn agent_mcp_kill_requires_and_enforces_the_observed_instance() {
     let mcp_session = initialize(addr).await;
     let name = unique_session_name("mcp-guard");
 
-    let created = call_tool(
-        addr,
-        &mcp_session,
-        "nession_agent_create_session",
-        json!({ "agent_id": TEST_AGENT_ID, "name": name }),
-    )
-    .await;
-    assert_eq!(created["isError"], false, "{created}");
-    let instance = text_of(&created)["instance_id"]
+    let created = create_fixture_session(addr, &name).await;
+    let instance = created["instance_id"]
         .as_str()
         .expect("the create reports its durable instance")
         .to_string();

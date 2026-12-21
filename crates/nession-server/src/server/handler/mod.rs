@@ -141,6 +141,8 @@ pub struct ConnectionHandler {
     extension_tools: Option<Arc<crate::server::extension_tools::ExtensionToolCatalog>>,
     config: ConnectionHandlerConfig,
     authenticated_client: bool,
+    /// Assigned by the embedded MCP adapter at construction, never by a client.
+    embedded_mcp: bool,
     registered_agent_id: Option<String>,
     /// Identity of the connection this handler serves, taken from the broker at
     /// construction.
@@ -210,6 +212,7 @@ impl Clone for ConnectionHandler {
                 mcp_path: self.config.mcp_path.clone(),
             },
             authenticated_client: self.authenticated_client,
+            embedded_mcp: self.embedded_mcp,
             registered_agent_id: self.registered_agent_id.clone(),
             connection_generation: self.connection_generation,
             client_sender: self.client_sender.clone(),
@@ -312,6 +315,7 @@ impl ConnectionHandler {
             extension_tools: deps.extension_tools,
             config,
             authenticated_client: false,
+            embedded_mcp: false,
             registered_agent_id: None,
             connection_generation,
             client_sender: None,
@@ -336,6 +340,7 @@ impl ConnectionHandler {
     ) -> Self {
         let mut handler = Self::new(deps, config);
         handler.authenticated_client = true;
+        handler.embedded_mcp = true;
         handler
     }
 
@@ -1343,6 +1348,22 @@ fn session_env_reply(
 /// Serialize a `server.session.create` reply. Same fallback reasoning as
 /// [`env_list_reply`].
 fn session_create_reply(id: &str, payload: ClientSessionCreateResponsePayload) -> HandlerAction {
+    let disposition = if payload.success {
+        "confirmed"
+    } else if payload.session_id.is_some() {
+        "partial"
+    } else {
+        "unsuccessful"
+    };
+    tracing::info!(
+        correlation_id = id,
+        disposition,
+        context_error = ?payload.context_error,
+        session_id = payload.session_id.as_deref(),
+        instance_id = payload.instance_id.as_deref(),
+        project_id = payload.project_id.as_deref(),
+        "Session create outcome"
+    );
     reply_json(
         id,
         "server.session.create",
@@ -1722,6 +1743,7 @@ mod server_session_attach_v1;
 mod server_session_capture_preview_v1;
 mod server_session_capture_v1;
 mod server_session_create_v1;
+mod server_session_create_v2;
 mod server_session_env_active_v1;
 mod server_session_env_apply_v1;
 mod server_session_env_binding_get_v1;

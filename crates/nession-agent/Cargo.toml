@@ -11,6 +11,7 @@ path = "src/main.rs"
 test-utils = []
 
 [dependencies]
+tempfile = "3"
 nession-coding-agent = { path = "../nession-coding-agent" }
 # The Protocol Kernel. A host runtime consumes the kernel; the kernel never
 # names a host runtime — see docs/architecture/protocol.md.
@@ -81,7 +82,6 @@ system-configuration = "0.6"
 # portable-pty owns the pty pair but exposes no raw-mode setter.
 [target.'cfg(unix)'.dependencies]
 aes-siv = "0.7"
-tempfile = "3"
 nession-codex = { path = "../nession-codex" }
 libc = "0.2"
 

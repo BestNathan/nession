@@ -963,10 +963,12 @@ async function runForwardHandoff(topology, options = {}) {
       '\n' + describe('server-a') + '\n' + describe('server-b') + '\n' + describe('agent'));
   }
 
-  const created = await serverMcpCall(service.port, topology.caCert, 'nession_agent_create_session', {
+  const created = await serverMcpCall(service.port, topology.caCert, 'nession_session_create', {
+    scope: { kind: 'standalone', reason: 'isolated Server handoff acceptance fixture' },
+    attempt_id: crypto.randomUUID(),
     agent_id: AGENT_ID,
     name: SESSION_NAME,
-    working_dir: topology.workspace,
+    target: { kind: 'existing', working_dir: topology.workspace },
   });
   assert.ok(created && created.instance_id, 'the Server MCP create returned no Session instance id');
   const instanceId = created.instance_id;

@@ -103,8 +103,7 @@ pub trait ClusterBackend: Send + Sync {
         payload: ProjectGetPayload,
     ) -> Result<ProjectGetResponsePayload, ToolError>;
 
-    /// `nession_server_project_session_create` — Server-owned Project-context
-    /// Session creation.
+    /// `nession_session_create` — Server admission for both Session scopes.
     ///
     /// Always routes through the Server's canonical `server.session.create`,
     /// which validates the Project and its Existing Location (or the Managed
@@ -226,7 +225,7 @@ pub trait NodeBackend: Send + Sync {
     /// `nession_agent_list_sessions`.
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError>;
 
-    /// `nession_agent_create_session`.
+    /// Internal Agent creation primitive. Client-facing Session creation uses the cluster backend.
     ///
     /// `initial_metadata` is the optional creation-time work context (#4081)
     /// and `parent` the optional declared parent association (#4729). The Tool

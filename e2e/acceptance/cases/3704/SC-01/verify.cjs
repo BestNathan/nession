@@ -6,12 +6,16 @@ const {run, targetSha, crateTests, assertRan, isolatedTmuxEnv} = require('../../
 run(({evidence}) => {
   const sha = targetSha();
   const out = crateTests('nession-agent', [
-    '--test', 'integration', 'mcp::agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state',
+    '--test', 'integration', 'mcp::agent_mcp_abandoned_queued_kill_preserves_tmux_state',
   ], 900000, isolatedTmuxEnv('nession-3704-sc01'));
-  assertRan(out, ['mcp::agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state']);
+  assertRan(out, ['mcp::agent_mcp_abandoned_queued_kill_preserves_tmux_state']);
+  const create = 'mcp::embedded_mcp_abandons_a_queued_scoped_create';
+  const server = crateTests('nession-server', ['--test', 'integration', create], 900000,
+    isolatedTmuxEnv('nession-3704-sc01-server'));
+  assertRan(server, [create]);
   evidence.push({
     type: 'runtime',
-    value: 'exact staging ' + sha + ': real Agent HTTP tools/call timed out behind the shared Session-key barrier; after FIFO release no abandoned create or kill changed the actual tmux Session list, and explicit readback/successful manual create+kill worked',
+    value: 'exact staging ' + sha + ': Server HTTP scoped create timed out behind a held kill and dispatched zero Agent create commands after FIFO release; the Agent HTTP kill timeout preserved the live tmux Session until explicit readback and retry',
   });
   return 'Abandoned queued Agent MCP create and kill have no late Session side effect';
 });

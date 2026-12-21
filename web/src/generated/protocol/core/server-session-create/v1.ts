@@ -21,7 +21,11 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ClientSessionCreatePayload = { agent_id: string, name: string, 
+export type ClientSessionCreatePayload = { 
+/**
+ * Stable caller-generated UUID for a scoped create and its retries.
+ */
+attempt_id?: string | null, scope?: SessionCreateScope | null, agent_id: string, name: string, 
 /**
  * Absolute path on the target agent for the session's initial cwd.
  */
@@ -81,7 +85,11 @@ initial_metadata?: SessionInitialMetadata | null,
  * and it grants no access to the parent Session.
  */
 parent?: SessionRef | null, };
-export type ClientSessionCreateResponsePayload = { success: boolean, session_id?: string | null, error?: string | null, 
+export type ClientSessionCreateResponsePayload = { 
+/**
+ * Declared Projects eligible for a corrected create on this Agent.
+ */
+candidate_project_ids?: Array<string>, success: boolean, session_id?: string | null, error?: string | null, 
 /**
  * Optional structured correction accompanying a Project-context refusal.
  */
@@ -115,6 +123,7 @@ metadata?: SessionMetadata | null,
  */
 parent?: SessionRef | null, };
 export type SessionCreateContextError = "PROJECT_CONTEXT_REQUIRED" | "PROJECT_CONTEXT_CONFLICT";
+export type SessionCreateScope = { "kind": "project", project_id: string, } | { "kind": "standalone", reason: string, };
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -204,7 +213,11 @@ updated_at?: number | null, };
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type SessionCreateCall = { agent_id: string, name: string, 
+export type SessionCreateCall = { 
+/**
+ * Stable caller-generated UUID for a scoped create and its retries.
+ */
+attempt_id?: string | null, scope?: SessionCreateScope | null, agent_id: string, name: string, 
 /**
  * Absolute path on the target agent for the session's initial cwd.
  */
@@ -266,7 +279,11 @@ initial_metadata?: SessionInitialMetadata | null,
 parent?: SessionRef | null, };
 
 /** The payload the provider answers with. */
-export type SessionCreateReply = { success: boolean, session_id?: string | null, error?: string | null, 
+export type SessionCreateReply = { 
+/**
+ * Declared Projects eligible for a corrected create on this Agent.
+ */
+candidate_project_ids?: Array<string>, success: boolean, session_id?: string | null, error?: string | null, 
 /**
  * Optional structured correction accompanying a Project-context refusal.
  */

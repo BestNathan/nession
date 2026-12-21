@@ -114,6 +114,7 @@ Repository architecture is under [docs/architecture/](docs/architecture/). Produ
 
 ## Working discipline
 
+- For Project-scoped agent dispatch, follow the [core Session creation procedure](skills/nession/references/project.md) and confirm the incarnation in Project Session List before native enter/submit.
 - Read the relevant owner before editing.
 - Prefer narrow proof while iterating; run the broader relevant Gate/suite before handoff.
 - Do not hide failures with skips, suppressions, weakened thresholds, or duplicated weaker checks.

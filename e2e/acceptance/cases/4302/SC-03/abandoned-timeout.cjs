@@ -7,7 +7,7 @@
 const { run, targetSha, crateTests, assertRan, isolatedTmuxEnv } =
   require('../../../shared/mcp-cases.cjs');
 
-const TEST = 'mcp::agent_mcp_abandoned_queued_create_and_kill_preserve_tmux_state';
+const TEST = 'mcp::agent_mcp_abandoned_queued_kill_preserves_tmux_state';
 
 run(({ evidence }) => {
   const sha = targetSha();

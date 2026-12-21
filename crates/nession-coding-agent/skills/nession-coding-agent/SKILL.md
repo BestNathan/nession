@@ -12,7 +12,7 @@ and binding. Call the operation directly and handle Unsupported if the adapter
 cannot perform it.
 
 For work in a Nession Project, resolve its ID through the Server and create
-the Session through the Project create tool. Verify the returned Session and
+the Session with `nession_session_create`, Project scope and a stable attempt UUID. Verify the returned Session and
 instance in the Project Session List before entering or submitting work.
 After a refusal or uncertain result, inspect the Project and Agent Session
 lists. Keep the dispatch pending until the expected association is confirmed.

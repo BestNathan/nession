@@ -53,7 +53,7 @@ host (`references/agent.md`).
 | Tool | Arguments | Returns |
 |---|---|---|
 | `nession_agent_list_sessions` | `agent_id` | `sessions`, `stale_agents` |
-| `nession_agent_create_session` | `agent_id`, `name`, optional `working_dir`, optional `metadata` | `name`, `warnings`, `instance_id`, `metadata` |
+| `nession_session_create` | `scope`, `attempt_id`, `agent_id`, `name`, optional `target`, optional `metadata` | `name`, `warnings`, `instance_id`, `metadata` |
 | `nession_agent_get_session_metadata` | `agent_id`, `name` | `session_id`, `instance_id`, `metadata` |
 | `nession_agent_update_session_metadata` | `agent_id`, `name`, `expected_instance_id`, `expected_revision`, `patch` | `session_id`, `instance_id`, `metadata` |
 | `nession_agent_kill_session` | `agent_id`, `name`, `expected_instance_id` | `name` |
@@ -61,7 +61,7 @@ host (`references/agent.md`).
 | `nession_agent_session_input` | `agent_id`, `name`, `expected_instance_id`, `actions`, optional `take_control` (default false) | input receipt: `operation_id`, `delivery`, `applied_actions`, `applied_bytes`, optional `control_generation` |
 
 (`crates/nession-mcp/src/tools/nession_agent_list_sessions.rs:39-44,137-144`,
-`…/nession_agent_create_session.rs:24-59`,
+`…/nession_session_create.rs`,
 `…/nession_agent_get_session_metadata.rs:23-42`,
 `…/nession_agent_update_session_metadata.rs:25-38`,
 `…/nession_agent_kill_session.rs:25-34`,
@@ -226,14 +226,10 @@ use the provider Skill for the composer, queue and permission semantics.
 
 ## Creating and annotating
 
-`nession_agent_create_session` creates on the named Agent; optional
-`working_dir` sets the initial directory. An optional `metadata` object
-(`title`, `description`, `tags`) is validated and committed **with** the create,
-so you get the record and the `instance_id` back in one call — no separate
-update round trip (`crates/nession-mcp/src/tools/nession_agent_create_session.rs:34-59,67-72`).
-It is input only: sending `revision`, `created_at`, `updated_at` or
-`instance_id` inside `metadata` is refused as an unknown field
-(`…/nession_agent_create_session.rs:36-40,205-229`).
+Use `nession_session_create` with an explicit scope and a stable UUID
+`attempt_id`. For Project work follow the resolve, create, and readback
+sequence in `references/project.md`. For independent work, provide a
+standalone reason. Initial metadata supports `title`, `description` and `tags`.
 
 Bounds and normalization belong to the shared contract: title at most 120
 characters, description at most 2000, at most 12 tags of at most 32 characters
@@ -241,12 +237,9 @@ each; values are trimmed, an all-whitespace title or description becomes absent,
 empty tags are rejected, and tags are case-insensitively unique in first-seen
 order (`crates/nession-protocol/src/contracts/session/v1.rs:1850-1856,2384-2449`).
 
-`nession_server_project_session_create` accepts the **same** optional top-level
-`metadata` object on a Project-context create. It uses the same validation and
-normalization, rides the canonical Server create payload, and the Agent commits
-it with the Project binding; the reply carries the committed `metadata` and
-authoritative `instance_id` (`references/project.md`). An omitted object
-preserves the previous Project create.
+The Agent commits supplied initial metadata with the new incarnation and
+returns its record and `instance_id`. A requested record that cannot be
+confirmed requires readback before retrying the same attempt.
 
 `nession_agent_update_session_metadata` sends a **patch** under two
 preconditions, `expected_instance_id` and `expected_revision`. Per field:
@@ -279,7 +272,7 @@ the Session list and metadata before retrying, and never retry blindly
 ## Provenance and version scope
 
 Read in this tree: `crates/nession-mcp/src/tools/nession_agent_list_sessions.rs`,
-`nession_agent_create_session.rs`, `nession_agent_get_session_metadata.rs`,
+`nession_session_create.rs`, `nession_agent_get_session_metadata.rs`,
 `nession_agent_update_session_metadata.rs`, `nession_agent_kill_session.rs`,
 `nession_agent_session_capture.rs`, `nession_agent_session_input.rs`,
 `env_target.rs`, `crates/nession-mcp/src/pending_mutation.rs`,

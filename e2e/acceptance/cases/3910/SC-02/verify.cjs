@@ -14,7 +14,7 @@ run(({ evidence }) => {
 
   const unit = crateTests(
     'nession-mcp',
-    ['--lib', 'tools::nession_server_project_session_create::tests::'],
+    ['--lib', 'tools::nession_session_create::tests::'],
     600_000,
     env,
   );

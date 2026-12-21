@@ -143,6 +143,9 @@ pub struct ClientManagedCreate {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerSessionCreatePayload {
+    /// Persist the final successful command receipt before acknowledgement.
+    #[serde(default)]
+    pub persist_receipt: bool,
     pub request_id: String,
     pub name: String,
     #[serde(default = "default_width")]
@@ -284,10 +287,25 @@ pub enum EnvSelectionMode {
     Replace,
 }
 
+/// Explicit creation intent supplied by external automation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SessionCreateScope {
+    Project { project_id: String },
+    Standalone { reason: String },
+}
+
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientSessionCreatePayload {
+    /// Stable caller-generated UUID for a scoped create and its retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<SessionCreateScope>,
     pub agent_id: String,
     pub name: String,
     /// Absolute path on the target agent for the session's initial cwd.
@@ -381,6 +399,9 @@ pub enum SessionCreateContextError {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientSessionCreateResponsePayload {
+    /// Declared Projects eligible for a corrected create on this Agent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidate_project_ids: Vec<String>,
     pub success: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -578,6 +599,18 @@ pub struct ClientSessionEnvUnsetPayload {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AgentSessionListPayload {}
+
+/// Server-only readback of one previously dispatched creation command.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCreateReceiptQuery {
+    pub request_id: String,
+    pub command_id: String,
+    pub name: String,
+    pub instance_id: String,
+}
 
 /// `server.session.env.active` — request and reply.
 ///

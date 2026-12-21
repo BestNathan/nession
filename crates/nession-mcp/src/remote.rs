@@ -205,6 +205,24 @@ impl ClusterBackend for RemoteClusterBackend {
         payload: ClientSessionCreatePayload,
     ) -> Result<ClientSessionCreateResponsePayload, ToolError> {
         let mut connection = self.connect().await?;
+        let info = connection
+            .get_server_info()
+            .await
+            .map_err(map_client_error)?;
+        use nession_client::UnitRequest;
+        use nession_protocol::contracts::session::v2::ScopedSessionCreate;
+        let supported = info.protocol_manifest.as_ref().is_some_and(|manifest| {
+            manifest
+                .unit_for_wire(nession_client::wire::SERVER_SESSION_CREATE)
+                .is_some_and(|id| {
+                    nession_protocol::resolve(id, ScopedSessionCreate::VERSIONS, manifest).is_ok()
+                })
+        });
+        if !supported {
+            Self::close(connection).await;
+            return Err(ToolError::unsupported("tool_contract_incompatible",
+                "This Server has not advertised scoped Session creation. Upgrade the Server before retrying."));
+        }
         let reply = connection
             .create_session_payload(payload)
             .await
@@ -1231,6 +1249,7 @@ fn delivered_refusal(
 
 fn map_client_error(error: ClientError) -> ToolError {
     match error {
+        ClientError::InvalidRequest(reason) => ToolError::invalid_argument(reason),
         ClientError::Connect { .. }
         | ClientError::Closed { .. }
         | ClientError::Transport { .. } => ToolError::unavailable(error.to_string()),

@@ -520,7 +520,11 @@ impl ServerHandler for RegistryServer {
         let mut instructions = String::from(
             "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
              registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
-             fall back to the host running MCP. For work in a Nession Project, resolve its              ID with Project List or Project Get, use `nession_server_project_session_create`,              and confirm the Session and instance with `nession_server_project_session_list`              before dispatching Coding Agent work. A failed or uncertain Project create              needs readback, never a standalone fallback.",
+             fall back to the host running MCP. Resolve the Nession Project with Project List \
+             or Project Get, then use `nession_session_create` with project scope. Reuse the \
+             same attempt_id on retry. Confirm the returned Session and instance in \
+             `nession_server_project_session_list` before native dispatch. Choose standalone \
+             scope only for explicitly independent work. Never fall back after a failed create.",
         );
         if published {
             instructions.push_str(
@@ -885,12 +889,18 @@ fn tool_reply_result(reply: &crate::tool::ToolReply) -> CallToolResult {
 
 /// The stable structured error shape for a tool-level failure.
 fn tool_error_result(error: &ToolError) -> CallToolResult {
-    let mut error_payload = json!({
-        "kind": error.kind.as_str(),
-        "message": error.message,
-    });
-    if let (Some(reason), Some(object)) = (&error.reason, error_payload.as_object_mut()) {
-        object.insert("reason".to_string(), json!(reason));
+    let mut error_payload = serde_json::Map::from_iter([
+        ("kind".to_owned(), json!(error.kind.as_str())),
+        ("message".to_owned(), json!(error.message)),
+    ]);
+    if let Some(reason) = &error.reason {
+        error_payload.insert("reason".to_owned(), json!(reason));
+    }
+    if !error.candidate_project_ids.is_empty() {
+        error_payload.insert(
+            "candidate_project_ids".to_owned(),
+            json!(error.candidate_project_ids),
+        );
     }
     let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
@@ -1102,7 +1112,7 @@ mod tests {
 
     #[test]
     fn execution_timeout_does_not_report_a_confirmed_failed_mutation() {
-        let error = execution_timeout("nession_agent_create_session");
+        let error = execution_timeout("nession_session_create");
         assert_eq!(error.kind, crate::error::ToolErrorKind::Timeout);
         assert!(error
             .message

@@ -169,6 +169,9 @@ nession_test_runtime_export() {
     unset ZDOTDIR NESSION_RUNTIME_USER_ZDOTDIR NESSION_RUNTIME_SESSION_ID ZSH
     unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     unset OPENAI_API_KEY OPENAI_BASE_URL OPENAI_ORG_ID
+    # The enclosing Agent may have applied AGY's pre-start extension default.
+    # Each test Session must instead acquire defaults from its own registry.
+    unset AGY_CLI_FORCE_FILE_TOKEN_STORAGE
     unset GITHUB_TOKEN GH_TOKEN GITHUB_PAT
     unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
     unset GOOGLE_APPLICATION_CREDENTIALS AZURE_CLIENT_SECRET

@@ -31,6 +31,9 @@ pub struct ClientDirectoryListPayload {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDirectoryListPayload {
+    /// Request repository identity for cross-worktree Project suggestions.
+    #[serde(default)]
+    pub observe_repository: bool,
     pub request_id: String,
     /// Empty asks the Agent for its configured file root.
     pub path: String,
@@ -66,11 +69,23 @@ pub enum DirectoryErrorKind {
     Failed,
 }
 
+/// An observation made in the same Agent filesystem view as the listing.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DirectoryRepository {
+    Outside,
+    Worktree { root: String, common_dir: String },
+}
+
 /// The Agent's answer, also the Server's client-facing answer.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectoryListResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<DirectoryRepository>,
     pub success: bool,
     /// Canonical absolute directory the Agent listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +105,7 @@ pub struct DirectoryListResponse {
 impl DirectoryListResponse {
     pub fn refused(kind: DirectoryErrorKind, message: impl Into<String>) -> Self {
         Self {
+            repository: None,
             success: false,
             path: None,
             entries: Vec::new(),

@@ -739,7 +739,7 @@ impl CommandBroker {
             agent_id, msg_type, request_id
         );
         match self
-            .send_command_inner(agent_id, None, msg_type, request_id, payload)
+            .try_send_command(agent_id, None, msg_type, request_id, payload)
             .await
         {
             Ok(receiver) => receiver,
@@ -781,11 +781,14 @@ impl CommandBroker {
         request_id: &str,
         payload: serde_json::Value,
     ) -> Result<oneshot::Receiver<serde_json::Value>, GenerationSendError> {
-        self.send_command_inner(agent_id, Some(generation), msg_type, request_id, payload)
+        self.try_send_command(agent_id, Some(generation), msg_type, request_id, payload)
             .await
     }
 
-    async fn send_command_inner(
+    /// A returned receiver means the command was accepted by the transport
+    /// queue. A refusal means it was never enqueued; a later receiver error
+    /// leaves its execution uncertain.
+    pub(super) async fn try_send_command(
         &self,
         agent_id: &str,
         pinned_generation: Option<ConnectionGeneration>,
@@ -927,6 +930,7 @@ impl CommandBroker {
             // already read that as "Agent disconnected", which is exactly
             // what this is (#960).
             self.revoke_pending(agent_id, request_id).await;
+            return Err(GenerationSendError::NoConnection);
         }
 
         Ok(rx)
@@ -1191,6 +1195,29 @@ mod tests {
             waiter.await.is_err(),
             "a genuinely disconnected agent must resolve its waiters with an error"
         );
+    }
+
+    #[tokio::test]
+    async fn admission_distinguishes_unsent_from_lost_reply() {
+        let broker = CommandBroker::new();
+        let (sender, receiver) = WsMessageSender::new();
+        broker
+            .claim_agent("a1", broker.new_connection_generation(), sender)
+            .await;
+        let admitted = broker
+            .try_send_command("a1", None, "agent.session.create", "sent", json!({}))
+            .await
+            .expect("command was enqueued");
+        drop(receiver);
+        assert_eq!(
+            broker
+                .try_send_command("a1", None, "agent.session.create", "unsent", json!({}))
+                .await
+                .expect_err("closed transport refused enqueue"),
+            GenerationSendError::NoConnection
+        );
+        broker.expire_pending("a1", "sent").await;
+        assert!(admitted.await.is_err());
     }
 
     /// #960, the enqueue half: a send that the transport refuses has already

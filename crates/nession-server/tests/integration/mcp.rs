@@ -261,6 +261,7 @@ async fn register_agent(
     agent_id: &str,
     ip: &str,
     port: u16,
+    receipt_capable: bool,
 ) -> (
     futures_util::stream::SplitSink<
         tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
@@ -274,6 +275,11 @@ async fn register_agent(
         .await
         .expect("agent socket");
     let (mut sink, stream) = ws.split();
+    let protocols = if receipt_capable {
+        json!({"agent.session.create-receipt": {"versions":[1], "wire":["agent.session.create-receipt"]}})
+    } else {
+        json!({})
+    };
     let register = json!({
         "msg_type": "server.agent.register",
         "id": "register-1",
@@ -284,7 +290,7 @@ async fn register_agent(
             "ip_address": ip,
             "port": port,
             "auth_token": "server-test-token",
-            "protocol_manifest": { "provider": "test-agent", "protocols": {} },
+            "protocol_manifest": { "provider": "test-agent", "protocols": protocols },
             "metadata": {
                 "tmux_version": "3.3",
                 "os_version": "Linux",
@@ -359,23 +365,25 @@ async fn answer_command(
     let Some(request_id) = parsed["payload"]["request_id"].as_str() else {
         return;
     };
-    let command = parsed["msg_type"].as_str().unwrap_or_default();
+    let command = match parsed["msg_type"].as_str() {
+        Some("agent.session.create") => "session.create",
+        Some("agent.session.create-receipt") => "session.create-receipt",
+        Some("agent.session.kill") => "session.kill",
+        Some("agent.session.list" | "agent.session.report") => "sessions.list",
+        Some("agent.directory.list") => "directory.list",
+        other => panic!("unexpected fixture command {other:?}"),
+    };
+    let mut answer = payload;
+    answer["request_id"] = json!(request_id);
+    answer["command"] = json!(command);
+    if answer.get("success").is_none() {
+        answer["success"] = json!(true);
+    }
     let response = json!({
         "msg_type": "server.agent.command-response",
         "id": format!("response-{request_id}"),
         "timestamp": 0,
-        "payload": {
-            "request_id": request_id,
-            "command": command,
-            "success": true,
-            "error": null,
-            "session_name": payload.get("session_name").cloned().unwrap_or(Value::Null),
-            "warnings": [],
-            "sessions": payload.get("sessions").cloned().unwrap_or(json!([])),
-            "stale_agents": [],
-            "instance_id": payload.get("instance_id").cloned().unwrap_or(Value::Null),
-            "metadata": payload.get("metadata").cloned().unwrap_or(Value::Null),
-        }
+        "payload": answer
     });
     let _ = sink.send(WsMessage::Text(response.to_string())).await;
 }
@@ -520,7 +528,7 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_project_list",
             "nession_server_project_get",
             "nession_server_project_session_list",
-            "nession_server_project_session_create",
+            "nession_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -531,7 +539,6 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_image_list",
             "nession_server_image_pull",
             "nession_agent_list_sessions",
-            "nession_agent_create_session",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
             "nession_agent_session_input",
@@ -543,6 +550,8 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
         ]
     );
     for removed in [
+        "nession_agent_create_session",
+        "nession_server_project_session_create",
         "nession_server_list_sessions",
         "nession_server_get_info",
         "nession_server_capture_session_preview",
@@ -628,7 +637,7 @@ async fn embedded_mcp_answers_server_owned_discovery_from_the_registry() {
 async fn embedded_mcp_node_tools_route_to_the_named_agent() {
     let (addr, _server, _db) = start_server(enabled_mcp()).await;
     let (mut agent_sink, mut agent_stream) =
-        register_agent(addr, "agent-1", "127.0.0.1", 19999).await;
+        register_agent(addr, "agent-1", "127.0.0.1", 19999, false).await;
     // The register acknowledgement.
     let _ = agent_stream.next().await;
 
@@ -706,7 +715,14 @@ async fn embedded_mcp_node_tools_route_to_the_named_agent() {
         json!({ "agent_id": "agent-1", "name": "work" }),
     )
     .await;
-    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(
+        created["isError"], true,
+        "retired create must be refused: {created}"
+    );
+    assert!(created["content"][0]["text"]
+        .as_str()
+        .expect("error")
+        .contains("unknown tool"));
 
     let killed = call_tool(
         addr,
@@ -750,11 +766,12 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     .expect("insert Project");
 
     let (mut agent_sink, mut agent_stream) =
-        register_agent(addr, "agent-1", "127.0.0.1", 19999).await;
+        register_agent(addr, "agent-1", "127.0.0.1", 19999, true).await;
     let _ = agent_stream.next().await;
     let sessions: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let task_sessions = Arc::clone(&sessions);
     let server_task = tokio::spawn(async move {
+        let mut receipts = std::collections::HashMap::<String, Value>::new();
         while let Some(Ok(frame)) = agent_stream.next().await {
             let Ok(text) = frame.to_text() else { continue };
             let Ok(parsed) = serde_json::from_str::<Value>(text) else {
@@ -779,6 +796,17 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                     .collect::<Vec<_>>())
             };
             match parsed["msg_type"].as_str() {
+                Some("agent.directory.list") => {
+                    answer_command(
+                        &mut agent_sink,
+                        &frame,
+                        json!({
+                            "success": true, "path": parsed["payload"]["path"],
+                            "repository": {"kind":"outside"}, "entries": []
+                        }),
+                    )
+                    .await;
+                }
                 Some("agent.session.create") => {
                     let name = parsed["payload"]["name"].as_str().unwrap_or("work");
                     task_sessions
@@ -803,7 +831,37 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                             "updated_at": 1
                         });
                     }
+                    if parsed["payload"]["persist_receipt"] == true {
+                        let id = parsed["payload"]["request_id"].as_str().unwrap();
+                        answer["request_id"] = json!(id);
+                        answer["success"] = json!(true);
+                        answer["command"] = json!("session.create");
+                        receipts.insert(id.to_owned(), answer.clone());
+                    }
                     answer_command(&mut agent_sink, &frame, answer).await;
+                }
+                Some("agent.session.create-receipt") => {
+                    let query = &parsed["payload"];
+                    let receipt = query["command_id"]
+                        .as_str()
+                        .and_then(|id| receipts.get(id))
+                        .filter(|ack| {
+                            ack["session_name"] == query["name"]
+                                && ack["instance_id"] == query["instance_id"]
+                        })
+                        .filter(|_| {
+                            task_sessions
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|name| query["name"].as_str() == Some(name.as_str()))
+                        });
+                    answer_command(
+                        &mut agent_sink,
+                        &frame,
+                        json!({"success":receipt.is_some(),"receipt":receipt}),
+                    )
+                    .await;
                 }
                 Some("agent.session.kill") => {
                     let name = parsed["payload"]["name"].as_str().unwrap_or_default();
@@ -849,23 +907,39 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     assert_eq!(project["isError"], false, "{project}");
     assert_eq!(text_of(&project)["locations"][0]["path"], "/srv/project");
 
-    let created = call_tool(
+    let misplaced = call_tool(
         addr,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": project_id,
-            "agent_id": "agent-1",
-            "name": "project-dev",
-            "target": { "kind": "existing", "working_dir": "/srv/project" },
-            "metadata": {
-                "title": "Fix #4760",
-                "description": "Repair probe routing",
-                "tags": ["bug", "probe"]
-            }
+            "agent_id": "agent-1", "name": "misplaced-shell",
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "scope": {"kind":"standalone","reason":"fixture"},
+            "target": {"kind":"existing","working_dir":"/srv/project/subdir"}
         }),
     )
     .await;
+    assert_eq!(misplaced["isError"], true, "{misplaced}");
+    let correction = text_of(&misplaced);
+    assert_eq!(
+        correction["error"]["candidate_project_ids"],
+        json!([project_id])
+    );
+    assert!(sessions.lock().expect("sessions").is_empty());
+
+    let arguments = json!({
+        "scope": {"kind":"project","project_id": project_id},
+        "attempt_id": uuid::Uuid::new_v4().to_string(),
+        "agent_id": "agent-1",
+        "name": "project-dev",
+        "target": { "kind": "existing", "working_dir": "/srv/project" },
+        "metadata": {
+            "title": "Fix #4760",
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"]
+        }
+    });
+    let created = call_tool(addr, &session, "nession_session_create", arguments.clone()).await;
     assert_eq!(created["isError"], false, "{created}");
     let created_reply = text_of(&created);
     assert_eq!(created_reply["project_id"], project_id);
@@ -880,6 +954,14 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
         "the normalized context crossed the canonical Server payload: {created_reply}"
     );
     assert_eq!(created_reply["instance_id"], "instance-project-dev");
+
+    let replay = call_tool(addr, &session, "nession_session_create", arguments).await;
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(text_of(&replay), created_reply);
+    assert_eq!(
+        sessions.lock().expect("sessions").as_slice(),
+        ["project-dev"]
+    );
 
     let scoped = call_tool(
         addr,
@@ -900,8 +982,11 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     let plain = call_tool(
         addr,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": "agent-1", "name": "plain-shell" }),
+        "nession_session_create",
+        json!({ "agent_id": "agent-1", "name": "plain-shell",
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "scope": {"kind":"standalone","reason":"isolated shell fixture"},
+            "target": {"kind":"existing","working_dir":"/srv/independent"} }),
     )
     .await;
     assert_eq!(plain["isError"], false, "{plain}");
@@ -934,6 +1019,78 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     assert_eq!(plain_entry["project_id"], Value::Null);
 
     server_task.abort();
+}
+
+/// Hold the canonical Session lane with an Agent ACK. An expired MCP create
+/// queued behind it must never dispatch, even after the lane becomes free.
+#[tokio::test]
+async fn embedded_mcp_abandons_a_queued_scoped_create() {
+    let (addr, _server, _db) = start_server(McpConfig {
+        tool_timeout_secs: 2,
+        ..enabled_mcp()
+    })
+    .await;
+    let (mut sink, mut stream) = register_agent(addr, "agent-1", "127.0.0.1", 19999, false).await;
+    let _ = stream.next().await;
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let agent = tokio::spawn(async move {
+        let mut barrier = Some((started_tx, release_rx));
+        let mut creates = 0;
+        while let Some(Ok(frame)) = stream.next().await {
+            let Ok(text) = frame.to_text() else { continue };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            match parsed["msg_type"].as_str() {
+                Some("agent.session.kill") => {
+                    if let Some((started, release)) = barrier.take() {
+                        started.send(()).expect("notify lane owner");
+                        release.await.expect("release lane");
+                    } else {
+                        answer_command(&mut sink, &frame, json!({})).await;
+                        return creates;
+                    }
+                    answer_command(&mut sink, &frame, json!({})).await;
+                }
+                Some("agent.session.create") => {
+                    creates += 1;
+                    answer_command(
+                        &mut sink,
+                        &frame,
+                        json!({"session_name":"work","instance_id":"instance-new"}),
+                    )
+                    .await;
+                }
+                Some("agent.session.list" | "agent.session.report") => {
+                    answer_command(&mut sink, &frame, json!({"sessions":[]})).await;
+                }
+                _ => {}
+            }
+        }
+        panic!("fixture Agent disconnected before sentinel kill");
+    });
+    let first = initialize(addr).await;
+    let second = initialize(addr).await;
+    let kill = json!({"agent_id":"agent-1","name":"work","expected_instance_id":"instance-old"});
+    let held_kill = kill.clone();
+    let held = tokio::spawn(async move {
+        call_tool(addr, &first, "nession_agent_kill_session", held_kill).await
+    });
+    tokio::time::timeout(Duration::from_secs(10), started_rx)
+        .await
+        .expect("kill reached Agent")
+        .expect("lane held");
+    let create = call_tool(addr, &second, "nession_session_create", json!({
+        "scope":{"kind":"standalone","reason":"independent fixture"}, "attempt_id":uuid::Uuid::new_v4().to_string(),
+        "agent_id":"agent-1","name":"work"
+    })).await;
+    assert_eq!(text_of(&create)["error"]["kind"], "timeout", "{create}");
+    release_tx.send(()).expect("release Agent");
+    let _ = held.await.expect("held MCP call completed");
+    let sentinel = call_tool(addr, &second, "nession_agent_kill_session", kill).await;
+    assert_eq!(sentinel["isError"], false, "{sentinel}");
+    assert_eq!(agent.await.expect("observed all ordered commands"), 0);
 }
 
 /// `#4767` SC-01: the Server-hosted endpoint rejects the removed raw
@@ -1035,7 +1192,7 @@ async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
     });
 
     let (mut caller_sink, mut caller_stream) =
-        register_agent(addr, "agent-caller", "127.0.0.1", 19998).await;
+        register_agent(addr, "agent-caller", "127.0.0.1", 19998, false).await;
     let _ = caller_stream.next().await;
     caller_sink
         .send(WsMessage::Text(

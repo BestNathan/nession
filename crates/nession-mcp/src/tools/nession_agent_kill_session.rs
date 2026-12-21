@@ -43,7 +43,7 @@ impl ToolHandler for NessionAgentKillSession {
         "Kill a tmux Session on one explicitly named Agent node. `agent_id`, `name` and \
          `expected_instance_id` are required; the call never falls back to the host running \
          MCP. `expected_instance_id` is the durable instance reported by \
-         `nession_agent_create_session`, `nession_agent_list_sessions` or \
+         `nession_session_create`, `nession_agent_list_sessions` or \
          `nession_agent_get_session_metadata`. A recreated same-name Session is a `conflict` \
          and is left running; re-read the current instance before an intentional kill."
     }

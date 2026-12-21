@@ -348,6 +348,10 @@ async fn register_real_agent_with(
         SecretString::new(AGENT_TOKEN),
         nession_agent::execution::mutation_scheduler(),
     )
+    .with_file_ops(Arc::new(nession_agent::fs::ops::FileOps::new(
+        nession_agent::fs::sandbox::PathSandbox::new(std::env::temp_dir())
+            .expect("fixture filesystem view"),
+    )))
     .with_session_metadata(session_metadata)
     .with_session_runtime(sessions, service);
     let (handle, _interval) = client.connect_and_run().await.expect("register agent");
@@ -618,7 +622,9 @@ async fn register_and_answer(addr: SocketAddr) -> (tokio::task::JoinHandle<()>, 
             "ip_address": "127.0.0.1",
             "port": 19999,
             "auth_token": SERVER_TOKEN,
-            "protocol_manifest": { "provider": "test-agent", "protocols": {} },
+            "protocol_manifest": { "provider": "test-agent", "protocols": {
+                "agent.session.create-receipt":{"versions":[1],"wire":["agent.session.create-receipt"]}
+            } },
             "metadata": {
                 "tmux_version": "3.3",
                 "os_version": "Linux",
@@ -632,6 +638,7 @@ async fn register_and_answer(addr: SocketAddr) -> (tokio::task::JoinHandle<()>, 
     let task_log = Arc::clone(&log);
     let answering_agent = CLUSTER_AGENT.to_string();
     let task = tokio::spawn(async move {
+        let mut receipts = std::collections::HashMap::<String, Value>::new();
         let mut heartbeat = tokio::time::interval(Duration::from_millis(500));
         loop {
             tokio::select! {
@@ -671,7 +678,7 @@ async fn register_and_answer(addr: SocketAddr) -> (tokio::task::JoinHandle<()>, 
                 }
                 sessions
                     .iter()
-                    .map(|name| json!({ "name": name }))
+                    .map(|name| json!({ "name": name, "instance_id":"instance-a" }))
                     .collect()
             };
             let response = {
@@ -688,9 +695,20 @@ async fn register_and_answer(addr: SocketAddr) -> (tokio::task::JoinHandle<()>, 
                     "success": success,
                     "error": if success { Value::Null } else { json!("tmux refused the binding") },
                     "session_name": session_name,
+                    "instance_id": "instance-a",
                     "sessions": reported,
                     "warnings": []
                 });
+                if command == "agent.session.create" && parsed["payload"]["persist_receipt"] == true {
+                    payload["command"] = json!("session.create");
+                    receipts.insert(request_id.to_owned(), payload.clone());
+                } else if command == "agent.session.create-receipt" {
+                    let query = &parsed["payload"];
+                    let receipt = query["command_id"].as_str().and_then(|id| receipts.get(id))
+                        .filter(|ack| ack["session_name"] == session_name && ack["instance_id"] == query["instance_id"])
+                        .filter(|_| reported.iter().any(|session| session["name"] == session_name && session["instance_id"] == query["instance_id"]));
+                    payload = json!({"request_id":request_id, "command":"session.create-receipt", "success":receipt.is_some(), "receipt":receipt});
+                }
                 if is_binding {
                     payload["observed"] = json!({
                         "applied_revision": if success { 1 } else { 0 },
@@ -905,7 +923,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
             .as_array()
             .expect("tools")
             .len(),
-        24
+        23
     );
 
     for target in [
@@ -980,7 +998,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
     let tools = tools_of(mcp_addr, MCP_TOKEN).await;
-    assert_eq!(tools.as_array().expect("tools").len(), 24);
+    assert_eq!(tools.as_array().expect("tools").len(), 23);
 
     let agents = call_tool(
         mcp_addr,
@@ -1000,8 +1018,13 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": CLUSTER_AGENT, "name": name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": CLUSTER_AGENT,
+            "name": name
+        }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
@@ -1081,6 +1104,60 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 /// The three binding Tools replace/get/reapply one Session through the real
 /// Server, keep the durable revision safe under a stale writer, and never put
 /// ENV values in a result.
+#[tokio::test]
+async fn a_v1_only_server_never_receives_the_scoped_create_mutation() {
+    use nession_mcp::backend::ClusterBackend;
+    use nession_mcp::remote::RemoteClusterBackend;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let cluster = RemoteClusterBackend::new(
+        format!("ws://{}", listener.local_addr().unwrap()),
+        SERVER_TOKEN,
+    );
+    let peer = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        for (expected, payload) in [
+            ("server.auth", json!({"status":"success","message":"ok"})),
+            (
+                "server.info",
+                json!({
+                    "version":"fixture","uptime_seconds":0,"agent_count":1,"online_agent_count":1,"session_count":0,
+                    "protocol_manifest":{"provider":"old-server","protocols":{
+                        "server.session.create":{"versions":[1],"wire":["server.session.create"]}
+                    }}
+                }),
+            ),
+        ] {
+            let frame = socket.next().await.unwrap().unwrap();
+            let request: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(request["msg_type"], expected);
+            let reply =
+                json!({"msg_type":expected, "id":request["id"], "timestamp":0, "payload":payload});
+            socket
+                .send(WsMessage::Text(reply.to_string()))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            socket.next().await,
+            None | Some(Ok(WsMessage::Close(_)))
+        ));
+    };
+    let request = serde_json::from_value(json!({
+        "agent_id":"a", "name":"isolated", "scope":{"kind":"standalone","reason":"fixture"},
+        "attempt_id":uuid::Uuid::new_v4().to_string()
+    }))
+    .unwrap();
+    let ((), refusal) = tokio::join!(peer, cluster.create_project_session(request));
+    assert_eq!(
+        refusal.unwrap_err().reason.as_deref(),
+        Some("tool_contract_incompatible")
+    );
+}
+
 #[tokio::test]
 async fn project_context_sessions_use_server_association_and_real_agent_runtime() {
     let (server_addr, server_task, db) = start_server_with_mcp(true).await;
@@ -1174,22 +1251,24 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     // inheriting its ENV defaults, and confirm the persisted association and
     // the committed metadata through both MCP projections immediately.
     let name = unique_name("project");
+    let request = json!({
+        "scope": {"kind": "project", "project_id": PROJECT_ID},
+        "attempt_id": uuid::Uuid::new_v4().to_string(),
+        "agent_id": PROJECT_AGENT,
+        "name": name,
+        "target": { "kind": "existing", "working_dir": project_path },
+        "metadata": {
+            "title": "Fix #4760",
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"]
+        }
+    });
     let created = call_tool(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
-        json!({
-            "project_id": PROJECT_ID,
-            "agent_id": PROJECT_AGENT,
-            "name": name,
-            "target": { "kind": "existing", "working_dir": project_path },
-            "metadata": {
-                "title": "Fix #4760",
-                "description": "Repair probe routing",
-                "tags": ["bug", "probe"]
-            }
-        }),
+        "nession_session_create",
+        request.clone(),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
@@ -1210,6 +1289,33 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         .as_str()
         .unwrap_or_else(|| panic!("the create reports the durable instance: {created}"))
         .to_string();
+
+    let replay = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_session_create",
+        request.clone(),
+    )
+    .await;
+    assert_eq!(replay["isError"], false, "{replay}");
+    assert_eq!(text_of(&replay), created);
+
+    let mut changed_intent = request;
+    changed_intent["name"] = json!(unique_name("different-intent"));
+    let conflict = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_session_create",
+        changed_intent,
+    )
+    .await;
+    assert_eq!(conflict["isError"], true, "{conflict}");
+    assert_eq!(
+        text_of(&conflict)["error"]["reason"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
 
     // Immediate Get observes the same incarnation-bound record; a second read
     // proves no follow-up mutation was needed or happened.
@@ -1243,9 +1349,10 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind": "project", "project_id": PROJECT_ID},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": PROJECT_AGENT,
             "name": name,
             "target": { "kind": "existing", "working_dir": project_path },
@@ -1348,9 +1455,10 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind": "project", "project_id": PROJECT_ID},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": PROJECT_AGENT,
             "name": plain_project,
             "target": { "kind": "existing", "working_dir": project_path }
@@ -1382,14 +1490,40 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         "an omitted metadata object keeps the confirmed revision-0 record"
     );
 
-    // A Session created through the Agent seam is explicitly unassociated.
+    let correction = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_session_create",
+        json!({
+            "scope": {"kind":"standalone", "reason":"independent fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": PROJECT_AGENT,
+            "name": unique_name("project-mismatch"),
+            "target": {"kind":"existing","working_dir": project_path}
+        }),
+    )
+    .await;
+    assert_eq!(correction["isError"], true, "{correction}");
+    let correction = text_of(&correction);
+    assert_eq!(correction["error"]["reason"], "PROJECT_CONTEXT_REQUIRED");
+    assert_eq!(
+        correction["error"]["candidate_project_ids"],
+        json!([PROJECT_ID])
+    );
+
+    // A distinct directory on this Agent permits explicitly independent work.
     let plain = unique_name("plain");
     let plain_created = call_tool(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": PROJECT_AGENT, "name": plain }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": PROJECT_AGENT, "name": plain,
+            "target": {"kind":"existing", "working_dir":dir.path()} }),
     )
     .await;
     assert_eq!(plain_created["isError"], false, "{plain_created}");
@@ -1509,9 +1643,10 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind": "project", "project_id": PROJECT_ID},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": PROJECT_AGENT,
             "name": unique_name("undeclared"),
             "target": { "kind": "existing", "working_dir": "/not/a/declared/location" }
@@ -1519,11 +1654,9 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     )
     .await;
     assert_eq!(undeclared["isError"], true, "{undeclared}");
-    assert!(
-        undeclared["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not an Existing Location"),
+    assert_eq!(
+        text_of(&undeclared)["error"]["reason"],
+        "PROJECT_CONTEXT_CONFLICT",
         "{undeclared}"
     );
 
@@ -1532,9 +1665,10 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": unknown_project,
+            "scope": {"kind": "project", "project_id": unknown_project},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": PROJECT_AGENT,
             "name": unique_name("unknown"),
             "target": { "kind": "existing", "working_dir": project_path }
@@ -1564,9 +1698,10 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_server_project_session_create",
+        "nession_session_create",
         json!({
-            "project_id": PROJECT_ID,
+            "scope": {"kind": "project", "project_id": PROJECT_ID},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": PROJECT_AGENT,
             "name": unique_name("managed"),
             "target": {
@@ -1654,8 +1789,13 @@ async fn standalone_binds_a_session_with_revision_cas_and_no_value_leakage() {
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": CLUSTER_AGENT, "name": name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": CLUSTER_AGENT,
+            "name": name
+        }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
@@ -1864,8 +2004,13 @@ async fn standalone_binds_a_session_with_revision_cas_and_no_value_leakage() {
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": CLUSTER_AGENT, "name": failing_name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": CLUSTER_AGENT,
+            "name": failing_name
+        }),
     )
     .await;
     assert_eq!(failing_created["isError"], false, "{failing_created}");
@@ -2043,8 +2188,13 @@ async fn standalone_manages_env_files_with_canonical_guards() {
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": CLUSTER_AGENT, "name": name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": CLUSTER_AGENT,
+            "name": name
+        }),
     )
     .await;
     assert_eq!(created_session["isError"], false, "{created_session}");
@@ -2198,7 +2348,22 @@ async fn standalone_manages_env_files_with_canonical_guards() {
 #[tokio::test]
 async fn standalone_direct_agent_mode_uses_the_real_agent_tmux() {
     let (server_addr, server_task, _db) = start_server_with_mcp(false).await;
-    let (agent_addr, agent_handle) = start_agent(AGENT_TOKEN, false).await;
+    let runtime = tempfile::tempdir().expect("Agent runtime");
+    let tmux = Arc::new(SessionManager::new());
+    let store = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&tmux),
+        runtime.path().join("sessions"),
+    ));
+    let (agent_addr, agent_handle) = start_agent_with(
+        AGENT_TOKEN,
+        false,
+        AGENT_ID,
+        Arc::clone(&tmux),
+        Arc::clone(&store),
+        runtime.path().to_string_lossy().into_owned(),
+    )
+    .await;
+    let server_client = register_real_agent_with(server_addr, AGENT_ID, tmux, store).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_direct_config(dir.path(), server_addr, agent_addr);
     let mut child = spawn_standalone(&config_path);
@@ -2210,8 +2375,13 @@ async fn standalone_direct_agent_mode_uses_the_real_agent_tmux() {
         mcp_addr,
         MCP_TOKEN,
         &session,
-        "nession_agent_create_session",
-        json!({ "agent_id": AGENT_ID, "name": name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": AGENT_ID,
+            "name": name
+        }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
@@ -2310,6 +2480,7 @@ async fn standalone_direct_agent_mode_uses_the_real_agent_tmux() {
 
     terminate_and_wait(&mut child.0).await;
     let _ = agent_handle.shutdown().await;
+    drop(server_client);
     server_task.abort();
 }
 
@@ -2396,8 +2567,13 @@ async fn session_metadata_tools_share_owner_truth_across_hosts() {
             server_addr,
             SERVER_TOKEN,
             &server_session,
-            "nession_agent_create_session",
-            json!({ "agent_id": AGENT_ID, "name": created_name }),
+            "nession_session_create",
+            json!({
+                "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+                "attempt_id": uuid::Uuid::new_v4().to_string(),
+                "agent_id": AGENT_ID,
+                "name": created_name
+            }),
         )
         .await;
         assert_eq!(created["isError"], false, "server: {created}");
@@ -2885,8 +3061,13 @@ async fn session_capture_and_input_are_native_across_hosts() {
         server_addr,
         SERVER_TOKEN,
         &server_session,
-        "nession_agent_create_session",
-        json!({ "agent_id": AGENT_ID, "name": name }),
+        "nession_session_create",
+        json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": AGENT_ID,
+            "name": name
+        }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
@@ -3304,10 +3485,37 @@ async fn session_metadata_creation_is_equivalent_across_hosts() {
             addr,
             token,
             session,
-            "nession_agent_create_session",
-            json!({ "agent_id": AGENT_ID, "name": name, "metadata": initial }),
+            "nession_session_create",
+            json!({
+                "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+                "attempt_id": uuid::Uuid::new_v4().to_string(),
+                "agent_id": AGENT_ID,
+                "name": name,
+                "metadata": initial
+            }),
         )
         .await;
+        if label == "agent" {
+            assert_eq!(
+                created["isError"], true,
+                "Agent-only MCP has no Server authority: {created}"
+            );
+            let refusal = text_of(&created);
+            assert_eq!(refusal["error"]["kind"], "unavailable", "{refusal}");
+            assert!(
+                refusal["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("Nession Server")),
+                "{refusal}"
+            );
+            assert!(!shared_tmux
+                .list_sessions()
+                .await
+                .expect("Agent inventory")
+                .iter()
+                .any(|session| session.name == name));
+            continue;
+        }
         assert_eq!(created["isError"], false, "{label}: {created}");
         let created = text_of(&created);
         assert_eq!(created["name"], name, "{label}");
@@ -3394,8 +3602,10 @@ async fn session_metadata_creation_is_equivalent_across_hosts() {
         direct_addr,
         MCP_TOKEN,
         &direct_session,
-        "nession_agent_create_session",
+        "nession_session_create",
         json!({
+            "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
             "agent_id": "some-other-agent",
             "name": unique_name("metadata-foreign"),
             "metadata": initial
@@ -3461,7 +3671,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let agent_tools = tools_of(agent_addr, AGENT_TOKEN).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
 
-    assert_eq!(server_tools.as_array().expect("tools").len(), 24);
+    assert_eq!(server_tools.as_array().expect("tools").len(), 23);
     let names: Vec<_> = server_tools
         .as_array()
         .expect("tools")
@@ -3475,7 +3685,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_server_project_list",
             "nession_server_project_get",
             "nession_server_project_session_list",
-            "nession_server_project_session_create",
+            "nession_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -3486,7 +3696,6 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_server_image_list",
             "nession_server_image_pull",
             "nession_agent_list_sessions",
-            "nession_agent_create_session",
             "nession_agent_kill_session",
             "nession_agent_session_capture",
             "nession_agent_session_input",
@@ -4059,7 +4268,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
 
     let first = legacy.list_tools(None).await.expect("tools/list");
     let first_revision = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 24);
+    assert_eq!(first.tools.len(), 23);
 
     // Reading and calling do not alter the catalog generation.
     let _ = legacy
@@ -4068,23 +4277,28 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("tools/call");
     let stable = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&stable), first_revision);
-    assert_eq!(stable.tools.len(), 24);
+    assert_eq!(stable.tools.len(), 23);
 
     // Ordinary Session runtime work is not a catalog event either.
     let _ = legacy
         .call_tool(
-            CallToolRequestParams::new("nession_agent_create_session").with_arguments(
-                json!({ "agent_id": CLUSTER_AGENT, "name": "runtime-churn" })
-                    .as_object()
-                    .expect("arguments")
-                    .clone(),
+            CallToolRequestParams::new("nession_session_create").with_arguments(
+                json!({
+                    "scope": {"kind": "standalone", "reason": "isolated integration fixture"},
+                    "attempt_id": uuid::Uuid::new_v4().to_string(),
+                    "agent_id": CLUSTER_AGENT,
+                    "name": "runtime-churn"
+                })
+                .as_object()
+                .expect("arguments")
+                .clone(),
             ),
         )
         .await
         .expect("session create");
     let after_session = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&after_session), first_revision);
-    assert_eq!(after_session.tools.len(), 24);
+    assert_eq!(after_session.tools.len(), 23);
 
     // Installing a manifest is an explicit catalog change: the connected
     // legacy session receives the list-change notification and the next list
@@ -5585,7 +5799,7 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
     use base64::Engine as _;
     use nession_protocol::contracts::mcp::v1::MAX_TOOL_IMAGE_BYTES;
 
-    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
 
     let png_bytes = b"\x89PNG\r\n\x1a\nnession-5521-test-png-payload";
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
@@ -5949,14 +6163,14 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
 
 /// `#5542`: standalone `nession-mcp` advertises `capabilities.tools.listChanged=true`
 /// and emits `notifications/tools/list_changed` when `spawn_skill_refresh` dynamically
-/// reconciles a 37 -> 60 tool catalog expansion (adding the 23 Chrome tools).
+/// reconciles a 36 -> 59 tool catalog expansion (adding the 23 Chrome tools).
 #[tokio::test]
 async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_updates_tools_list()
 {
     let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
 
     // 1. Register an Agent with the 13 real canonical non-Chrome extension tools
-    //    (Claude + Coding Agent: 24 baseline + 13 = 37 tools, matching hs-mac v1.4.2).
+    //    (Claude + Coding Agent: 23 baseline + 13 contributed tools).
     let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
         .expect("builtin canonical catalog");
     let baseline_ext: Vec<Value> = canonical
@@ -5972,14 +6186,14 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     )
     .await;
 
-    // Start standalone nession-mcp with bounded 10s refresh interval while only 37 tools exist.
+    // Start standalone nession-mcp with bounded 10s refresh interval while only 36 tools exist.
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = write_routed_config_with_refresh(dir.path(), server_addr, 10);
     let mut standalone = spawn_standalone(&config_path);
     let standalone_addr = await_listen_addr(&mut standalone.0).await;
     let uri = format!("http://{standalone_addr}/mcp");
 
-    // 2. Connect a legacy stateful client; verify listChanged=true and 37 initial tools.
+    // 2. Connect a legacy stateful client; verify listChanged=true and 36 initial tools.
     let (changed_tx, mut changed_rx) = tokio::sync::mpsc::unbounded_channel();
     let legacy = ToolListWatcher {
         changed: changed_tx,
@@ -6005,11 +6219,11 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     );
     let first = legacy.list_tools(None).await.expect("initial tools/list");
     let first_rev = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 37);
+    assert_eq!(first.tools.len(), 36);
     assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
 
     // 3. Dynamically register a Chrome-capable Agent with the 23 real canonical
-    //    Chrome tools (+23 Chrome tools -> 60 total, matching k8s-agent v1.5.1).
+    //    Chrome tools (+23 Chrome tools -> 59 total).
     let chrome_tools: Vec<Value> = canonical
         .tools()
         .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
@@ -6027,7 +6241,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     // notifications/tools/list_changed to the already-connected legacy session.
     tokio::time::timeout(Duration::from_secs(20), changed_rx.recv())
         .await
-        .expect("standalone must emit notifications/tools/list_changed on 37->60 transition")
+        .expect("standalone must emit notifications/tools/list_changed on 36->59 transition")
         .expect("notification channel must remain open");
 
     let updated = legacy.list_tools(None).await.expect("updated tools/list");
@@ -6036,7 +6250,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 60);
+    assert_eq!(updated.tools.len(), 59);
     assert_eq!(
         updated
             .tools
@@ -6046,7 +6260,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         23
     );
 
-    // 4. Fresh modern stateless client also observes all 60 tools and updated revision.
+    // 4. Fresh modern stateless client also observes all 59 tools and updated revision.
     let modern = ()
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -6060,7 +6274,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 60);
+    assert_eq!(modern_tools.tools.len(), 59);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");

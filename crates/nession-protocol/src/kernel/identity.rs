@@ -185,6 +185,8 @@ pub struct ContractVersion(u32);
 impl ContractVersion {
     /// The first version every contract starts at.
     pub const V1: Self = Self(1);
+    /// The second generation of a versioned contract.
+    pub const V2: Self = Self(2);
 
     /// Validate and wrap a version number.
     ///
@@ -199,7 +201,7 @@ impl ContractVersion {
         Ok(Self(value))
     }
 
-    pub fn get(self) -> u32 {
+    pub const fn get(self) -> u32 {
         self.0
     }
 }

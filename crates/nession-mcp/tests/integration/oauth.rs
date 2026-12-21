@@ -1796,28 +1796,29 @@ fn parse_sse_or_json(body: &str) -> Value {
     serde_json::from_str(body).expect("valid JSON or SSE JSON payload")
 }
 
-/// `#5542`: OAuth client connected to a 37-tool host before rollout sees
-/// `capabilities.tools.listChanged=true` and 37 tools; after rollout restart
-/// into a 60-tool host (+23 Chrome tools), old refresh/access tokens fail
+/// `#5542`: OAuth client connected to a 36-tool host before rollout sees
+/// `capabilities.tools.listChanged=true` and 36 tools; after rollout restart
+/// into a 59-tool host (+23 Chrome tools), old refresh/access tokens fail
 /// closed (`invalid_grant` / `401`), and after re-authorization both legacy
-/// `2025-03-26` and modern `2026-07-28` immediately return all 60 tools.
+/// `2025-03-26` and modern `2026-07-28` immediately return all 59 tools.
 #[tokio::test]
 async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_exposes_chrome_tools() {
     let baseline_ext = synthetic_extension_descriptors(13, "nession_baseline_ext", "baseline-ext");
-    let manifest_37 =
+    let manifest_base =
         nession_protocol::contracts::mcp::v1::McpToolManifest::new(baseline_ext.clone());
-    let catalog_37 = Arc::new(McpCatalog::from_manifest(&manifest_37).expect("37-tool catalog"));
-    assert_eq!(catalog_37.snapshot().tools().len(), 37);
-    let host_37 = build_oauth_host_with_catalog(catalog_37);
+    let catalog_base =
+        Arc::new(McpCatalog::from_manifest(&manifest_base).expect("36-tool catalog"));
+    assert_eq!(catalog_base.snapshot().tools().len(), 36);
+    let host_base = build_oauth_host_with_catalog(catalog_base);
 
-    // 1. Initial OAuth login on 37-tool host.
-    let (code_1, _) = run_authorize_flow(&host_37, "state-37").await;
-    let (status_1, token_1) = exchange_code(&host_37, &code_1).await;
+    // 1. Initial OAuth login on 36-tool host.
+    let (code_1, _) = run_authorize_flow(&host_base, "state-base").await;
+    let (status_1, token_1) = exchange_code(&host_base, &code_1).await;
     assert_eq!(status_1, StatusCode::OK);
     let access_1 = token_1["access_token"].as_str().expect("access_token");
     let refresh_1 = token_1["refresh_token"].as_str().expect("refresh_token");
 
-    let init_37_req = Request::builder()
+    let init_base_req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
         .header(HOST, "mcp-nession.bestnathan.top")
@@ -1838,27 +1839,27 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
             .to_string(),
         )))
         .expect("init req");
-    let init_37_resp = host_37.handle(init_37_req).await;
-    assert_eq!(init_37_resp.status(), StatusCode::OK);
-    let session_37 = init_37_resp
+    let init_base_resp = host_base.handle(init_base_req).await;
+    assert_eq!(init_base_resp.status(), StatusCode::OK);
+    let session_base = init_base_resp
         .headers()
         .get("mcp-session-id")
         .expect("mcp-session-id")
         .to_str()
         .expect("session header")
         .to_string();
-    let init_37_json = parse_sse_or_json(&body_text(init_37_resp).await);
+    let init_base_json = parse_sse_or_json(&body_text(init_base_resp).await);
     assert_eq!(
-        init_37_json["result"]["capabilities"]["tools"]["listChanged"],
+        init_base_json["result"]["capabilities"]["tools"]["listChanged"],
         json!(true)
     );
 
-    let list_37_req = Request::builder()
+    let list_base_req = Request::builder()
         .method(Method::POST)
         .uri("/mcp")
         .header(HOST, "mcp-nession.bestnathan.top")
         .header(AUTHORIZATION, format!("Bearer {access_1}"))
-        .header("mcp-session-id", &session_37)
+        .header("mcp-session-id", &session_base)
         .header("mcp-protocol-version", "2025-03-26")
         .header(CONTENT_TYPE, "application/json")
         .header("accept", "application/json, text/event-stream")
@@ -1866,24 +1867,25 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
             json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).to_string(),
         )))
         .expect("list req");
-    let list_37_resp = host_37.handle(list_37_req).await;
-    assert_eq!(list_37_resp.status(), StatusCode::OK);
-    let list_37_json = parse_sse_or_json(&body_text(list_37_resp).await);
-    let tools_37 = list_37_json["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools_37.len(), 37);
-    assert!(tools_37
+    let list_base_resp = host_base.handle(list_base_req).await;
+    assert_eq!(list_base_resp.status(), StatusCode::OK);
+    let list_base_json = parse_sse_or_json(&body_text(list_base_resp).await);
+    let tools_base = list_base_json["result"]["tools"].as_array().expect("tools");
+    assert_eq!(tools_base.len(), 36);
+    assert!(tools_base
         .iter()
         .all(|t| !t["name"].as_str().unwrap_or_default().contains("chrome")));
 
-    // 2. Rollout restart into 60-tool host (+23 real Chrome tools).
+    // 2. Rollout restart into 59-tool host (+23 real Chrome tools).
     let mut all_ext = baseline_ext;
     let chrome_tools = synthetic_extension_descriptors(23, "nession_chrome_tool", "chrome");
     assert_eq!(chrome_tools.len(), 23);
     all_ext.extend(chrome_tools);
-    let manifest_60 = nession_protocol::contracts::mcp::v1::McpToolManifest::new(all_ext);
-    let catalog_60 = Arc::new(McpCatalog::from_manifest(&manifest_60).expect("60-tool catalog"));
-    assert_eq!(catalog_60.snapshot().tools().len(), 60);
-    let host_60 = build_oauth_host_with_catalog(catalog_60);
+    let manifest_extended = nession_protocol::contracts::mcp::v1::McpToolManifest::new(all_ext);
+    let catalog_extended =
+        Arc::new(McpCatalog::from_manifest(&manifest_extended).expect("59-tool catalog"));
+    assert_eq!(catalog_extended.snapshot().tools().len(), 59);
+    let host_extended = build_oauth_host_with_catalog(catalog_extended);
 
     // Stale refresh token from pre-restart host fails closed with invalid_grant.
     let refresh_form = url::form_urlencoded::Serializer::new(String::new())
@@ -1892,7 +1894,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
         .append_pair("client_id", CLIENT_ID)
         .append_pair("resource", RESOURCE)
         .finish();
-    let stale_refresh_resp = host_60
+    let stale_refresh_resp = host_extended
         .handle(
             Request::builder()
                 .method(Method::POST)
@@ -1909,7 +1911,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     assert_eq!(stale_refresh_json["error"], "invalid_grant");
 
     // Stale access token from pre-restart host fails closed with 401.
-    let stale_list_resp = host_60
+    let stale_list_resp = host_extended
         .handle(
             Request::builder()
                 .method(Method::POST)
@@ -1939,13 +1941,13 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
         .await;
     assert_eq!(stale_list_resp.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. Re-authorization on 60-tool host immediately exposes listChanged=true and all 60 tools.
-    let (code_2, _) = run_authorize_flow(&host_60, "state-60").await;
-    let (status_2, token_2) = exchange_code(&host_60, &code_2).await;
+    // 3. Re-authorization on 59-tool host immediately exposes listChanged=true and all 59 tools.
+    let (code_2, _) = run_authorize_flow(&host_extended, "state-extended").await;
+    let (status_2, token_2) = exchange_code(&host_extended, &code_2).await;
     assert_eq!(status_2, StatusCode::OK);
     let access_2 = token_2["access_token"].as_str().expect("access_token");
 
-    let init_60_resp = host_60
+    let init_extended_resp = host_extended
         .handle(
             Request::builder()
                 .method(Method::POST)
@@ -1967,48 +1969,48 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
                     })
                     .to_string(),
                 )))
-                .expect("init 60 req"),
+                .expect("extended init req"),
         )
         .await;
-    assert_eq!(init_60_resp.status(), StatusCode::OK);
-    let session_60 = init_60_resp
+    assert_eq!(init_extended_resp.status(), StatusCode::OK);
+    let session_extended = init_extended_resp
         .headers()
         .get("mcp-session-id")
         .expect("mcp-session-id")
         .to_str()
         .expect("session header")
         .to_string();
-    let init_60_json = parse_sse_or_json(&body_text(init_60_resp).await);
+    let init_extended_json = parse_sse_or_json(&body_text(init_extended_resp).await);
     assert_eq!(
-        init_60_json["result"]["capabilities"]["tools"]["listChanged"],
+        init_extended_json["result"]["capabilities"]["tools"]["listChanged"],
         json!(true)
     );
 
-    let list_60_legacy_resp = host_60
+    let list_extended_legacy_resp = host_extended
         .handle(
             Request::builder()
                 .method(Method::POST)
                 .uri("/mcp")
                 .header(HOST, "mcp-nession.bestnathan.top")
                 .header(AUTHORIZATION, format!("Bearer {access_2}"))
-                .header("mcp-session-id", &session_60)
+                .header("mcp-session-id", &session_extended)
                 .header("mcp-protocol-version", "2025-03-26")
                 .header(CONTENT_TYPE, "application/json")
                 .header("accept", "application/json, text/event-stream")
                 .body(Full::new(Bytes::from(
                     json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}).to_string(),
                 )))
-                .expect("list 60 legacy req"),
+                .expect("extended legacy list req"),
         )
         .await;
-    assert_eq!(list_60_legacy_resp.status(), StatusCode::OK);
-    let list_60_legacy_json = parse_sse_or_json(&body_text(list_60_legacy_resp).await);
-    let tools_60_legacy = list_60_legacy_json["result"]["tools"]
+    assert_eq!(list_extended_legacy_resp.status(), StatusCode::OK);
+    let list_extended_legacy_json = parse_sse_or_json(&body_text(list_extended_legacy_resp).await);
+    let tools_extended_legacy = list_extended_legacy_json["result"]["tools"]
         .as_array()
         .expect("tools");
-    assert_eq!(tools_60_legacy.len(), 60);
+    assert_eq!(tools_extended_legacy.len(), 59);
     assert_eq!(
-        tools_60_legacy
+        tools_extended_legacy
             .iter()
             .filter(|t| t["name"]
                 .as_str()
@@ -2018,7 +2020,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
         23
     );
 
-    let list_60_modern_resp = host_60
+    let list_extended_modern_resp = host_extended
         .handle(
             Request::builder()
                 .method(Method::POST)
@@ -2043,17 +2045,17 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
                     })
                     .to_string(),
                 )))
-                .expect("list 60 modern req"),
+                .expect("extended modern list req"),
         )
         .await;
-    assert_eq!(list_60_modern_resp.status(), StatusCode::OK);
-    let list_60_modern_json = parse_sse_or_json(&body_text(list_60_modern_resp).await);
-    let tools_60_modern = list_60_modern_json["result"]["tools"]
+    assert_eq!(list_extended_modern_resp.status(), StatusCode::OK);
+    let list_extended_modern_json = parse_sse_or_json(&body_text(list_extended_modern_resp).await);
+    let tools_extended_modern = list_extended_modern_json["result"]["tools"]
         .as_array()
         .expect("tools");
-    assert_eq!(tools_60_modern.len(), 60);
+    assert_eq!(tools_extended_modern.len(), 59);
     assert_eq!(
-        tools_60_modern
+        tools_extended_modern
             .iter()
             .filter(|t| t["name"]
                 .as_str()

@@ -23,6 +23,9 @@ use std::time::Duration;
 /// Everything this boundary reports.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
+    /// A typed request is missing information required by its selected contract.
+    #[error("invalid request: {0}")]
+    InvalidRequest(&'static str),
     /// The socket could not be opened.
     #[error("failed to connect to `{url}`: {source}")]
     Connect {

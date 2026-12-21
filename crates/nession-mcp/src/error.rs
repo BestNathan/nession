@@ -69,6 +69,8 @@ pub struct ToolError {
     /// generation-refusal outcomes (`#4825`), e.g.
     /// `tool_contract_incompatible`.
     pub reason: Option<String>,
+    /// Authorized Project IDs offered by the Server to correct a create request.
+    pub candidate_project_ids: Vec<String>,
     /// The sentence a model or operator reads. Never contains a credential.
     pub message: String,
 }
@@ -79,6 +81,7 @@ impl ToolError {
         Self {
             kind,
             reason: None,
+            candidate_project_ids: Vec::new(),
             message: message.into(),
         }
     }
@@ -92,6 +95,7 @@ impl ToolError {
         Self {
             kind,
             reason: Some(reason.into()),
+            candidate_project_ids: Vec::new(),
             message: message.into(),
         }
     }

@@ -271,6 +271,9 @@ impl ClusterBackend for ServerClusterBackend {
     ) -> Result<ClientSessionCreateResponsePayload, ToolError> {
         let key = ResourceKey::Session(format!("{}:{}", payload.agent_id, payload.name));
         let payload =
+            nession_protocol::contracts::session::v2::ScopedSessionCreate::try_from(payload)
+                .map_err(ToolError::invalid_argument)?;
+        let payload =
             serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
         run_keyed(
             &self.mutations,

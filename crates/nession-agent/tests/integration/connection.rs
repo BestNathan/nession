@@ -675,6 +675,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
     let server_name = server_session.name().to_string();
     let (mock_addr, mock_handle, mut responses) =
         start_mock_server_sending_create(ServerSessionCreatePayload {
+            persist_receipt: false,
             request_id: "req-parity".to_string(),
             name: server_name.clone(),
             width: 80,

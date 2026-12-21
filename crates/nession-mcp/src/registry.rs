@@ -22,6 +22,9 @@ use crate::tool::{ToolContext, ToolHandler, ToolReply};
 /// Why a registry could not be built.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum RegistryError {
+    /// A contribution reuses a removed Session creation entry point.
+    #[error("retired MCP Tool `{0}` cannot be registered; use nession_session_create")]
+    RetiredSessionCreate(String),
     /// Two Tool modules claim the same MCP name.
     #[error("duplicate MCP Tool registration: `{0}` is registered more than once")]
     Duplicate(String),
@@ -92,6 +95,12 @@ impl ToolRegistry {
         let mut positions = HashMap::with_capacity(handlers.len());
         for (position, handler) in handlers.iter().enumerate() {
             let name = handler.name();
+            if matches!(
+                name,
+                "nession_agent_create_session" | "nession_server_project_session_create"
+            ) {
+                return Err(RegistryError::RetiredSessionCreate(name.to_owned()));
+            }
             if positions.insert(name.to_string(), position).is_some() {
                 return Err(RegistryError::Duplicate(name.to_string()));
             }

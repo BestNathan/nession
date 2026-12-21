@@ -26,7 +26,7 @@ export type ClientDirectoryListPayload = { agent_id: string,
  * Empty asks the Agent for its configured file root.
  */
 path: string, limit?: number | null, };
-export type DirectoryListResponse = { success: boolean, 
+export type DirectoryListResponse = { repository?: DirectoryRepository | null, success: boolean, 
 /**
  * Canonical absolute directory the Agent listed.
  */
@@ -40,6 +40,7 @@ entries: Array<FileEntry>,
  */
 truncated: boolean, error?: string | null, error_kind?: DirectoryErrorKind | null, };
 export type DirectoryErrorKind = "invalid_request" | "not_found" | "not_a_directory" | "permission_denied" | "unsupported" | "offline" | "timeout" | "failed";
+export type DirectoryRepository = { "kind": "outside" } | { "kind": "worktree", root: string, common_dir: string, };
 export type FileEntry = { name: string, path: string, 
 /**
  * Absolute path on the filesystem, for actions like "copy full path".
@@ -64,7 +65,7 @@ export type DirectoryListCall = { agent_id: string,
 path: string, limit?: number | null, };
 
 /** The payload the provider answers with. */
-export type DirectoryListReply = { success: boolean, 
+export type DirectoryListReply = { repository?: DirectoryRepository | null, success: boolean, 
 /**
  * Canonical absolute directory the Agent listed.
  */

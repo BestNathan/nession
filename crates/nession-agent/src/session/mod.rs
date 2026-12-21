@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub(crate) mod capture;
+pub(crate) mod create_receipt;
 pub mod identity;
 pub mod metadata;
 pub(crate) mod parent;

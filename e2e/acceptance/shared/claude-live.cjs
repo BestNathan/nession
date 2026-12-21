@@ -524,10 +524,12 @@ async function startLiveStack() {
 
 /** Create the named Session and wait until its shell is observable. */
 async function createSession(stack) {
-  const created = await stack.mcp.call('nession_agent_create_session', {
+  const created = await stack.mcp.call('nession_session_create', {
+    scope: { kind: 'standalone', reason: 'isolated Claude CLI acceptance fixture' },
+    attempt_id: crypto.randomUUID(),
     agent_id: stack.agentId,
     name: stack.sessionName,
-    working_dir: stack.workspace,
+    target: { kind: 'existing', working_dir: stack.workspace },
   });
   const target = { agent_id: stack.agentId, session_id: stack.sessionId };
   let last = null;

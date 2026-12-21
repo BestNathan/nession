@@ -139,11 +139,9 @@ writers, which is what the multiple-Sessions-per-home case needs.
 
 - Creation-time preparation runs after the Session exists with its environment
   binding, through the Agent's `SessionCreatedHook` seam. The runtime composes
-  the Claude hook once and shares it by the P2P listener (direct
-  `agent.session.create`, `client.session.create` and the MCP
-  `nession_agent_create_session` tool) and the central-server connection
-  (Server-relayed and Project-created creates), so every entrypoint prepares
-  identically. A create reply that carries `warnings` reports a failure there;
+  the Claude hook once and shares it across the direct P2P listener
+  (`agent.session.create`, `client.session.create`) and the Server-relayed
+  create path used by `nession_session_create`. A create reply that carries `warnings` reports a failure there;
   the `client.session.create` contract has no such member, so its failure is
   logged. A directly constructed `AgentServer` (tests) has no hook and writes
   nothing external. Failure never fails or rolls back the create; non-Claude

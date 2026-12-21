@@ -17,6 +17,7 @@ fn entry(name: &str, full_path: &str) -> FileEntry {
 #[test]
 fn a_response_omits_absent_optional_fields() {
     let response = DirectoryListResponse {
+        repository: None,
         success: true,
         path: Some("/Users/me/code".to_string()),
         entries: vec![entry("nession", "/Users/me/code/nession")],

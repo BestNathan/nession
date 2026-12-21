@@ -50,7 +50,8 @@ Validation happens before side effects where the owner can know the answer:
   nonempty canonical identifiers and reject a self reference;
 - the Server refuses a **known** incarnation mismatch against its session
   registry and never rebinds a stale reference to the current same-name row;
-- an unknown, deleted or offline reference stays an opaque declared value;
+- scoped creation requires an observed parent incarnation. Legacy unscoped
+  protocol calls may retain an unobserved reference as an opaque declaration;
 - the direct-Agent route cannot verify a remote parent, so it preserves the
   declaration and makes no verified-provenance claim.
 

@@ -13,7 +13,7 @@ const tools = path.join(root, 'crates/nession-mcp/src/tools');
 const names = [
   'nession_server_list_agents',
   'nession_agent_list_sessions',
-  'nession_agent_create_session',
+  'nession_session_create',
   'nession_agent_kill_session',
 ];
 
@@ -27,7 +27,7 @@ run(({ evidence }) => {
     'registry::tests::an_unknown_tool_is_an_argument_error',
     'tools::nession_server_list_agents::tests::an_unexpected_argument_is_refused',
     'tools::nession_agent_list_sessions::tests::a_missing_target_is_refused',
-    'tools::nession_agent_create_session::tests::an_empty_name_is_refused',
+    'tools::nession_session_create::tests::an_empty_name_is_refused',
     'tools::nession_agent_kill_session::tests::a_missing_name_is_refused',
   ]);
 

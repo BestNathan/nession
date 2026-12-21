@@ -1065,6 +1065,12 @@ different protocols answering different questions — that distinction is
 `protocol-identity.md`'s subject, and `#912` is where the tree came to agree
 with it.
 
+External MCP clients use `nession_session_create` to reach `server.session.create`.
+The Server admits the declared scope and attempt before it asks the Agent to
+materialize a Session. The shared Agent unit remains the runtime primitive.
+See [MCP Session creation](mcp.md#project-context-session-access-3910) for
+retry and readback semantics.
+
 **One unit can share a wire name across transports.** `agent.session.capture-preview`
 arrives from both halves — the server sends it to the agent, and a browser
 connecting directly sends it too — and that is one unit, so both dispatchers
@@ -1422,3 +1428,66 @@ from that crate's own `lib.rs`. Deliberately **not** linked from
 `docs/design/README.md`: that tree's rule is one canonical owner per concept, and
 a wire protocol is not a product design concept — a link there would read as the
 design tree owning this one.
+
+### Session creation and Project context
+
+The authenticated Server owns Project admission and persisted membership. The
+MCP create request carries an explicit Project or standalone scope and an
+attempt ID. Remote MCP consults `server.info` on the same authenticated
+connection and resolves `server.session.create` v2 before sending the
+mutation. A v1-only Server receives no create command. Both versions use
+the same wire, Session key and creation handler.
+
+A parent contributes context only after the Server matches its
+observed incarnation and durable binding. The internal create handler can also
+receive a Server-loaded Project row from an authenticated product conversation.
+The public protocol dispatcher supplies no such row. The current repository
+has a Project UI fixture and no production Project conversation Harness that
+supplies this argument. Future product integration must supply the row out of
+band. An external ChatGPT Project label, environment variable or tool argument
+cannot confer that identity.
+
+Project ENV inheritance uses the existing Server-owned binding. Managed
+creation also requires the Project image and its artifact grants. Admission
+uses the Server's existing authenticated principal. Project declarations can
+store a `sandbox_policy_ref`, but the repository has no owner that resolves
+such a reference to an enforceable Sandbox policy. Scoped Project creation
+with this default is refused before reserving an attempt, preparing a managed
+workspace, or asking an Agent to create a Session.
+
+For scoped standalone requests, the Server reads the Projects visible to the
+authenticated principal and asks the addressed Agent for directory identities.
+The Agent uses its filesystem view and the read-only Git repository probe.
+Canonical containment suggests declared locations, including symlink aliases
+and nested directories. A declared checkout location also suggests its
+corresponding subtree in linked worktrees sharing its Git common directory. Multiple matches are returned
+together. Failed observations require correction and retry. Project selection
+still uses the declared location or managed target. A standalone reason cannot
+override confirmed parent, Harness or location context.
+
+Upgrade and reconnect target Agents before enabling scoped callers. The
+Server requires receipt readback v1 in the live Agent manifest before
+reserving an attempt or preparing resources and pins the mutation to that
+connection generation. For a scoped create, the Agent writes the complete successful command response
+to its private Session incarnation directory before acknowledging the Server.
+A retry with a pending Server reservation can query the original command on
+a reconnected Agent that advertises `agent.session.create-receipt`. The
+read requires the current Session, observed instance and original command
+identity to agree. The Server applies its normal membership checks to that
+receipt. An unsupported Agent, unavailable receipt or changed incarnation
+leaves the attempt unresolved. Recovery never sends another create command.
+
+For diagnosis, correlate Server admission and outcome events by correlation ID,
+and correlate Agent creation with the create request ID. Admission records the
+entry and scope. Resolution records context source and Project identity, the
+validated reason on standalone admission, or the refused context classification.
+Outcome records the confirmed or partial Session identity when available.
+Supply a short operational reason that contains no credentials. These events
+do not serialize ENV selections, values or the complete create request.
+
+To inspect unassociated Sessions, query the Server Session List on the
+addressed Agent and inspect rows with an absent Project ID. Compare the
+observed instance with the Project Session List, declaration and audit events.
+Missing historical events leave attribution unknown. An observed path alone
+does not authorize a membership change. See the [Session Project binding
+contract](../design/project.md) for the metadata and location owners.

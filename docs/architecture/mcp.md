@@ -36,7 +36,7 @@ The baseline catalog has nineteen Tools:
 | Server | `nession_server_project_list` | `server.project.list` (Project discovery) |
 | Server | `nession_server_project_get` | `server.project.get` (canonical declaration) |
 | Server | `nession_server_project_session_list` | `server.session.list` filtered by current Project association |
-| Server | `nession_server_project_session_create` | `server.session.create` with Project validation and association |
+| Server | `nession_session_create` | `server.session.create` with Project validation and association |
 | Server | `nession_server_env_list` | `server.env.list` (Server and online-Agent file metadata) |
 | Server | `nession_server_env_get` | `server.env.get` (read raw file content) |
 | Server | `nession_server_env_write` | `server.env.write` (create/overwrite with in-use guards) |
@@ -45,7 +45,6 @@ The baseline catalog has nineteen Tools:
 | Server | `nession_server_session_env_binding_set` | `server.session.env.binding.set` (whole ordered replacement, revision CAS) |
 | Server | `nession_server_session_env_binding_reapply` | `server.session.env.binding.reapply` (re-resolve at a new revision) |
 | Agent | `nession_agent_list_sessions` | the named Agent's live Session state |
-| Agent | `nession_agent_create_session` | `agent.session.create` on the named Agent |
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
 | Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
@@ -64,7 +63,7 @@ is refused rather than redirected.
 ### Session Kill instance precondition (#4302)
 
 `nession_agent_kill_session` requires `expected_instance_id`: the durable tmux
-incarnation the caller observed from `nession_agent_create_session`,
+incarnation the caller observed from `nession_session_create`,
 `nession_agent_list_sessions` or `nession_agent_get_session_metadata`. A
 missing or empty value is an `invalid_argument` refusal at the Tool.
 
@@ -182,7 +181,7 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 | `nession_server_get_info` | no MCP replacement (Server diagnostics stay on the Web/CLI) |
 | `nession_server_capture_session_preview` | no replacement by that name: the distinct Agent-owned `nession_agent_session_capture` contract (`#4860`) observes the active pane with instance fencing and native image content; the legacy Web preview route is unchanged |
 | `nession_server_get_session_attach_info` | no MCP replacement (attach is an interactive terminal action) |
-| `nession_server_create_session` | `nession_agent_create_session` |
+| `nession_server_create_session` | `nession_session_create` |
 | `nession_server_kill_session` | `nession_agent_kill_session` |
 | `nession_server_rename_agent` | no MCP replacement |
 | `nession_server_delete_agent` | no MCP replacement |
@@ -330,29 +329,46 @@ a missing or malformed output contract fails publication.
 
 ## Project-context Session access (#3910)
 
-A Project is a Server-owned declaration; a Session remains one Agent-owned
-runtime domain. MCP therefore exposes **two creation paths, not two Session
-types**:
+Upgrade each AI-facing MCP host before refreshing client discovery. Updated hosts advertise
+`nession_session_create`. Clients with cached
+`nession_agent_create_session` or `nession_server_project_session_create`
+must refresh tool discovery. Those retired names cannot initiate a create.
 
-| Path | Tool | Ownership |
-|---|---|---|
-| Agent-owned creation | `nession_agent_create_session` | no `project_id` argument and no implicit Project lookup; an optional initial `metadata` object is committed with the create (#4081) |
-| Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association; the same optional top-level `metadata` is committed with the create (#4761) |
+For Project work, resolve an authorized Nession Project with Project List/Get.
+Pass `scope: {"kind":"project","project_id":"…"}`, the target, Agent and name,
+and a caller-generated UUID in `attempt_id`. After a successful create,
+check the returned Session and instance against Project Session List before
+entering or submitting work to a native Coding Agent. After an uncertain
+outcome reconcile the exact identities and retry with the original attempt
+and unchanged intent. External ChatGPT Project metadata carries no Nession
+authority.
 
-Before sending a Project task to a Coding Agent, resolve the Nession Project
-through Project List or Project Get, create through the Project path, and
-read Project Session List for the returned Session and instance. If the create
-times out or returns an unconfirmed association, reconcile those identities
-with the Server and the Agent before retrying. A direct Agent create cannot
-repair an unconfirmed Project create.
+For independent work, supply `scope: {"kind":"standalone","reason":"…"}`.
+A directory candidate is a prompt to verify attribution. Resolve ambiguity
+before retrying. Standalone scope cannot repair a partial Project create.
 
 The embedded Server MCP create uses the same per-Session mutation lane as
 Server protocol clients. On acknowledgment from a current Agent, the Server
 pins the membership to the reported instance and uses the list projection to
 confirm the persisted association before replying with Project create
 success. An Agent acknowledgment can therefore yield a partial outcome with
-Session identifiers and an association error. The historical pending binding
-path remains for a legacy Agent reply or an ambiguous create outcome.
+Session identifiers and an association error.
+
+The Server reserves the caller's attempt UUID in its database before sending
+an Agent create. The reservation binds the intent to a Server-generated Agent
+command ID. A matching retry can replay the confirmed outcome after checking
+the current incarnation and Project membership. A late authenticated Agent
+receipt can be reconciled with inventory for that incarnation. An attempt with
+no receipt remains unresolved. Reusing its UUID with changed intent returns a
+conflict. Environment snapshots are excluded from the attempt table.
+
+For creation audits, correlate Server admission and outcome records by
+correlation ID. The Agent request record includes the scope, Project source,
+selected Project, create request ID and explicit standalone reason. Keep
+standalone reasons descriptive and free of credentials. For an inventory of
+unassociated Sessions, list Sessions on each authorized Agent through the
+Server and select entries with null Project membership. Record stale Agents
+separately and preserve the Session ID, instance ID and observation time.
 
 For an existing unassociated Session, compare the Server and Agent inventory
 using both Session and instance IDs. Confirm the intended Project using
@@ -370,7 +386,7 @@ optional, durable `project_id` on the Server-owned association, keyed to the
 Session **incarnation** so a reused `agent_id:session_name` never inherits a
 previous Project.
 
-`nession_server_project_session_create` accepts a discriminated `target`:
+`nession_session_create` accepts a discriminated `target`:
 
 - `target.kind=existing` names a `working_dir` that must be an Existing
   Location `{agent_id, path}` the Project declares. The Server rejects an
@@ -392,7 +408,7 @@ binding; a later Project edit never rebinds an existing Session.
 An optional top-level `metadata: { title?, description?, tags? }` supplies the
 Session's initial work context. It is the same input-only
 `SessionInitialMetadata` contract, normalization and bounds as
-`nession_agent_create_session` (#4081/#4761); unknown/owner-written fields are
+`nession_session_create` (#4081/#4761); unknown/owner-written fields are
 refused before the Server or Agent is asked to create anything. The Tool
 forwards the normalized object as `initial_metadata` on the canonical
 `server.session.create` payload, so Existing, Managed, Project ENV and Project
@@ -401,13 +417,14 @@ revision 1 before reporting success.
 
 An optional top-level `parent: { session_id, instance_id }` declares the
 Session's creation-time parent association (#4729). It is the same typed
-`SessionRef` on both creation Tools and therefore the same field on the
+`SessionRef` in either scope and therefore the same field on the
 canonical create routes. It is **declared context, not authenticated
 provenance or authority**: it grants no permission, the owning Agent is its
 only writer, and no caller can discover or mutate it after creation. The pair
 is exact — a name alone is not an identity. The Server refuses a known
 incarnation mismatch against its registry and never substitutes a same-name
-replacement; an unknown reference stays opaque as declared. When the Server
+replacement. A scoped request with an unobserved parent is refused. Older unscoped
+protocol callers may carry an opaque parent reference. When the Server
 can confirm a parent Project, a different requested Project returns
 `PROJECT_CONTEXT_CONFLICT` before sending the create command. See
 [Session parent context](session-parent.md) for inheritance. The Agent
@@ -499,9 +516,8 @@ reconciliation. Listing never creates or writes metadata.
 
 ### Creation-time initial metadata (#4081, #4761)
 
-Both creation paths accept the same optional
-`metadata: { title?, description?, tags? }` — top-level on
-`nession_agent_create_session` and on `nession_server_project_session_create`.
+`nession_session_create` accepts optional top-level `metadata: { title?,
+description?, tags? }` in both scopes.
 It is **initial input**, not the persisted read model: `revision`, timestamps
 and the tmux instance identity are owner-written and rejected as unknown
 fields. The same `validate_session_metadata` normalization and bounds as
@@ -548,9 +564,8 @@ crates/nession-mcp/src/
     ├── nession_server_project_list.rs
     ├── nession_server_project_get.rs
     ├── nession_server_project_session_list.rs
-    ├── nession_server_project_session_create.rs
+    ├── nession_session_create.rs
     ├── nession_agent_list_sessions.rs
-    ├── nession_agent_create_session.rs
     ├── nession_agent_kill_session.rs
     ├── nession_agent_get_session_metadata.rs
     ├── nession_agent_update_session_metadata.rs
@@ -1371,7 +1386,7 @@ serialized in the same order as the standard flags.
 | server_env_write, server_env_delete | false | true | false | ENV content overwrite/delete and in-use policy |
 | server_session_env_binding_set, server_session_env_binding_reapply | false | true | false | Replace desired binding or reapply environment |
 | agent_unmount | false | true | false | Removes Session image mount |
-| agent_create_session, server_project_session_create | false | true | true | Launch path can run user-controlled programs and prepare project/environment state |
+| session_create | false | true | true | Launch path can run user-controlled programs and prepare project/environment state |
 | agent_mount, server_image_pull | false | true | true | Mount preparation and image acquisition; pull also has a status-only mode |
 | agent_session_input | false | true | true | Arbitrary terminal input under fenced control lease |
 | claude_status, claude_get_conversation | false | true | true | Session-local observation can reach the user CLI probe (`claude_control.rs`), including optional Session selector |
