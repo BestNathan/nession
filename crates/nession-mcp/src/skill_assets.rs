@@ -257,6 +257,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_dispatch_guidance_requires_readback_and_bounded_recovery() {
+        use crate::tool::ToolHandler;
+        use crate::tools::nession_agent_session_capture::NessionAgentSessionCapture;
+        use crate::tools::nession_agent_session_input::NessionAgentSessionInput;
+
+        let guide = include_str!("../../../skills/nession/references/session.md");
+        for required in [
+            "Capture → Input → Capture",
+            "after every state-changing input batch",
+            "at most one such recovery",
+            "Never blindly resend text",
+            "queued",
+            "Unknown",
+        ] {
+            assert!(guide.contains(required), "missing guidance: {required}");
+        }
+        for description in [
+            NessionAgentSessionCapture.description(),
+            NessionAgentSessionInput.description(),
+        ] {
+            assert!(description.contains("before"));
+            assert!(description.contains("after every state-changing"));
+            assert!(description.contains("submission"));
+        }
+    }
+
+    #[test]
     fn every_json_example_in_the_core_bundle_parses() {
         // A malformed example is worse than no example: an agent may copy it
         // verbatim into a Tool call.
