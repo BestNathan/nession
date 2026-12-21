@@ -31,3 +31,5 @@ spec:
           env:
             - name: SERVER_ALLOWED_ORIGINS
               value: "http://staging.nession.nhome.local,http://staging.ui.nession.nhome.local,http://staging.nession.bestnathan.top,https://staging.nession.bestnathan.top,http://staging.ui.nession.bestnathan.top,https://staging.ui.nession.bestnathan.top,https://staging-nession.bestnathan.top,https://staging-ui-nession.bestnathan.top"
+            - name: NESSION_IMAGE_PULL_ORIGINS
+              value: "ghcr.io/bestnathan/nession-toolchain"
