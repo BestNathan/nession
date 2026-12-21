@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 50854068413,
+    "run_attempt": 1,
+    "event": "workflow_dispatch",
+    "head_sha": "38abbe8556764e111c1d86421f0e8d67a23ba0e1",
+    "head_branch": "main",
+    "workflow_id": 378275235,
+    "source_kind": "remote-chrome-staging",
+    "observation_digest": "d000eef1d7bce02a6f73a1dd62b50142b5b55cf50e46f706d97691e21526c6ea",
+    "assertion_artifact": {
+      "id": 17461740509,
+      "digest": "sha256:e37046f8da9a9e1cd7325398ac31345ea9181ec9803d047312e196bd31da2132",
+      "name": "acceptance-case-results-chrome-staging-50854068413-1"
+    }
+  },
+  "record": "runs/2026-12-21/50854068413-1/5555/SC-03.json",
+  "execution_id": "9611f9922f2fc2259d606e4ecd1799d5746ade45c5446b4a4ee16fc863b29cb1",
+  "target_sha": "728b4ebb2b22be934718e7f722c1b334fa494fb1",
+  "issue": 5555,
+  "criterion": "SC-03",
+  "stage": "post-merge",
+  "case_tree_sha": "2a7a332803f35964193eef79cc3aba4794f9de85",
+  "contract_sha256": "87c6a95902d1a85093883aafe876332f43abeab70a90e80764b51a6a2d23f529",
+  "deployment": {
+    "environment_id": "staging",
+    "source_sha": "728b4ebb2b22be934718e7f722c1b334fa494fb1",
+    "gitops_revision": "03379e00a06a864aae6e694aefdd6fcd3d354807",
+    "attestation_execution_id": "283a240ac0b3a3bf929b3fe592a24db368120280f31566b2ca4fab8a357118fc"
+  }
+}
