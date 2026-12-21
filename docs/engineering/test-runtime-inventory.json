@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2186,
+    "entries": 2187,
     "references": 1378,
     "unresolved": 0
   },
@@ -715,7 +715,13 @@
       "file": "crates/nession-chrome/src/manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 828
+      "line": 1106
+    },
+    {
+      "file": "crates/nession-chrome/src/process.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 655
     },
     {
       "file": "crates/nession-chrome/src/protocol/mod.rs",
@@ -13434,7 +13440,7 @@
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 845,
+      "line": 846,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13443,7 +13449,7 @@
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 850,
+      "line": 851,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -23703,7 +23709,7 @@
     },
     {
       "file": "scripts/trusted-case-discovery-selftest.mjs",
-      "line": 71,
+      "line": 75,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

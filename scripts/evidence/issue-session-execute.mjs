@@ -26,7 +26,17 @@ async function checkedPoll(probe) {
 
 async function currentAllocation(receipt) {
   const revision = (await githubGet(repo + 'git/ref/heads/gitops')).object.sha;
-  assert.equal(revision, receipt.gitops_revision);
+  if (revision !== receipt.gitops_revision) {
+    const [expectedEntries, currentEntries] = await Promise.all([
+      githubGet(`${repo}contents/environments/${ISSUE_SESSION_ENVIRONMENT}?ref=${receipt.gitops_revision}`),
+      githubGet(`${repo}contents/environments/${ISSUE_SESSION_ENVIRONMENT}?ref=${revision}`),
+    ]);
+    const normalize = entries => {
+      assert.ok(Array.isArray(entries) && entries.length > 0);
+      return entries.map(x => `${x.name}:${x.type}:${x.sha}`).sort();
+    };
+    assert.deepEqual(normalize(currentEntries), normalize(expectedEntries));
+  }
   const file = await githubGet(repo + 'contents/environments/issue-pool.json?ref=' + revision);
   const pool = JSON.parse(Buffer.from(file.content, 'base64'));
   const slot = pool.slots.find(x => x.environment_id === ISSUE_SESSION_ENVIRONMENT);

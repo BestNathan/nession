@@ -272,6 +272,12 @@ pub struct ChromeSnapshotView {
     pub elements: Vec<ChromeSnapshotElement>,
     pub readable_text: String,
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_max_elements: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_max_text_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<String>,
 }
 
 /// Bounded PNG screenshot with document and viewport metadata (#5309).
@@ -397,6 +403,9 @@ pub struct ChromeDiagnostics {
 }
 
 /// Host Chrome runtime capability probe summary (redacted, read-only).
+// Note: computed and cached when ChromeManager opens; `headful_supported` and
+// `sandbox_supported` indicate launch prerequisites at probe time (not live
+// runtime usability — actual readiness requires a successful launch + CDP handshake).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeRuntimeAvailability {

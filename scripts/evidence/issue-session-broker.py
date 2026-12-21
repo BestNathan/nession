@@ -69,6 +69,22 @@ class RejectRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("upstream redirect rejected")
 
 
+def rpc_response(raw, request_id):
+    if raw.lstrip().startswith("{"):
+        value = json.loads(raw)
+        if value.get("id") == request_id:
+            return value
+    else:
+        # SSE includes keepalive and control frames with empty or non-JSON data.
+        # Only an actual JSON-RPC response for this request may settle the call.
+        for line in raw.splitlines():
+            if line.startswith("data:") and line[5:].lstrip().startswith("{"):
+                value = json.loads(line[5:])
+                if value.get("id") == request_id:
+                    return value
+    raise RuntimeError("matching MCP response missing")
+
+
 class MCP:
     def __init__(self, port, token):
         self.url = f"http://127.0.0.1:{port}/mcp"
@@ -96,11 +112,7 @@ class MCP:
             raw = response.read(4 * 1024 * 1024).decode()
         if notification:
             return None
-        if raw.lstrip().startswith("{"):
-            value = json.loads(raw)
-        else:
-            value = next(data for line in raw.splitlines() if line.startswith("data:")
-                         for data in [json.loads(line[5:])] if data.get("id") == self.request_id)
+        value = rpc_response(raw, self.request_id)
         if "error" in value:
             raise RuntimeError("RPC failed")
         return value["result"]
@@ -164,28 +176,47 @@ def scan():
    args=(proc/'cmdline').read_bytes(); cwd=os.readlink(proc/'cwd'); exe=os.readlink(proc/'exe')
    if not (owned.encode() in args or cwd.startswith(owned) or exe.startswith(owned)):continue
    same_uid=proc.stat().st_uid==os.getuid()
-   codex=exe.startswith(str(root/'pkg')+'/') and cwd.startswith(owned) and owned.encode() in args
+   codex=(exe.startswith(str(root/'pkg')+'/') or exe.startswith(str(root/'home'/'packages')+'/')) and cwd.startswith(owned) and owned.encode() in args
+   codex_child=False
+   try:
+    codex_child=cwd.startswith(owned) and (b'CODEX_HOME='+str(root/'home').encode()+b'\x00') in (proc/'environ').read_bytes()
+   except OSError:pass
    model=fixture in args and pathlib.Path(exe).name.startswith('python')
-   if same_uid and (codex or model):
+   if same_uid and (codex or codex_child or model):
     selected[int(proc.name)]=(proc/'stat').read_text().rpartition(')')[2].split()[19]
    else:foreign.append(int(proc.name))
   except OSError:pass
  return selected,foreign
 selected,foreign=scan()
 assert not foreign,'foreign process references test scratch'
-for pid,start in selected.items():
- proc=pathlib.Path('/proc')/str(pid)
- try:
-  if (proc/'stat').read_text().rpartition(')')[2].split()[19]==start:os.kill(pid,signal.SIGTERM)
- except OSError:pass
-for _ in range(40):
+def signal_owned(targets,sig):
+ for pid,start in targets.items():
+  proc=pathlib.Path('/proc')/str(pid)
+  try:
+   if (proc/'stat').read_text().rpartition(')')[2].split()[19]==start:os.kill(pid,sig)
+  except OSError:pass
+signal_owned(selected,signal.SIGTERM)
+for _ in range(12):
  remaining,foreign=scan()
  if not remaining and not foreign:break
  time.sleep(.25)
+if remaining and not foreign:
+ signal_owned(remaining,signal.SIGKILL)
+ for _ in range(20):
+  remaining,foreign=scan()
+  if not remaining and not foreign:break
+  time.sleep(.25)
 assert not remaining and not foreign,'test process cleanup incomplete'
 shutil.rmtree(root)
 assert not root.exists()
 """
+
+
+def verify_overlay_unchanged(expected_entries, current_entries):
+    def digest(entries):
+        assert isinstance(entries, list) and entries
+        return sorted((x["name"], x["type"], x["sha"]) for x in entries)
+    assert digest(current_entries) == digest(expected_entries)
 
 
 class Lease:
@@ -229,8 +260,13 @@ class Lease:
         assert slot["desired_request_id"] == self.receipt["issue_deployment"]["request_id"]
 
     def live(self):
-        assert gh("git/ref/heads/gitops")["object"]["sha"] == self.revision
-        content = gh("contents/environments/issue-pool.json?ref=" + self.revision)
+        head = gh("git/ref/heads/gitops")["object"]["sha"]
+        if head != self.revision:
+            verify_overlay_unchanged(
+                gh(f"contents/environments/{ENVIRONMENT}?ref={self.revision}"),
+                gh(f"contents/environments/{ENVIRONMENT}?ref={head}"),
+            )
+        content = gh("contents/environments/issue-pool.json?ref=" + head)
         pool = json.loads(base64.b64decode(content["content"]))
         self.verify_slot(pool)
         pods = {}
@@ -456,6 +492,30 @@ def serve(lease):
 def self_test():
     from copy import deepcopy
     compile(CLEANUP_SCRIPT,"owned-cleanup","exec")
+    model_ns = {}
+    exec(compile(pathlib.Path(__file__).with_name("issue-session-model.py").read_text(),"issue-session-model.py","exec"), model_ns)
+    is_aux = model_ns["is_auxiliary_title_request"]
+    assert not is_aux({"tools":[{"type":"function"}],"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"user"})}})
+    assert is_aux({"text":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"}}}}}})
+    assert is_aux({"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"thread_title"})}})
+    overlay = [{"name":"isolated","type":"dir","sha":"a"*40},{"name":"shared-rwx","type":"dir","sha":"b"*40}]
+    verify_overlay_unchanged(overlay, list(reversed(overlay)))
+    try:
+        verify_overlay_unchanged(overlay, [{"name":"isolated","type":"dir","sha":"c"*40},{"name":"shared-rwx","type":"dir","sha":"b"*40}])
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("mutated staging-01 overlay accepted")
+    response = {"jsonrpc":"2.0","id":7,"result":{"ok":True}}
+    frames = "event: ping\ndata:\n\ndata: [DONE]\n\ndata: " + json.dumps({**response,"id":6}) + "\n\ndata: " + json.dumps(response) + "\n\n"
+    assert rpc_response(frames,7) == response
+    assert rpc_response(json.dumps(response),7) == response
+    try:
+        rpc_response(frames,8)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("foreign response settled MCP request")
     receipt = {"environment_id":ENVIRONMENT,"namespace":NAMESPACE,"source_sha":"a"*40,
                "gitops_revision":"b"*40,"issue_deployment":{"issue_number":123,"allocation_id":"c","request_id":"d","workloads":[]}}
     lease = Lease(receipt,123,"SC-04","a"*40)

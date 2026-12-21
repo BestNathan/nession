@@ -162,6 +162,11 @@ impl Browser {
                 executable_found: executable_version.is_some(),
                 executable_version,
                 headless_supported,
+                // Cached launch prerequisites (executable + sandbox eligibility
+                // + display session check at ChromeManager::open, e.g.
+                // `launchctl print gui/<uid>` on macOS). Indicates launch
+                // conditions are met, not guaranteed live runtime usability;
+                // actual readiness requires a successful launch + CDP handshake.
                 headful_supported,
                 // Indicates an eligible host. Actual readiness requires a
                 // browser handshake with sandboxing left enabled.

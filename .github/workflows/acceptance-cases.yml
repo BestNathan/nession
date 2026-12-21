@@ -37,7 +37,7 @@ on:
         required: true
         default: full-stack-local
         type: choice
-        options: [full-stack-local, remote-issue-staging]
+        options: [full-stack-local, remote-issue-staging, remote-chrome-staging]
       bridge_port:
         description: One-use local Issue Session broker port
         required: false
@@ -1483,6 +1483,80 @@ jobs:
       - name: Remove isolated Case runner files
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/issue-session-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+
+  execute-chrome-staging:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
+      github.triggering_actor == 'BestNathan' && inputs.runtime_profile == 'remote-chrome-staging' &&
+      inputs.stage == 'deployed' && inputs.environment == 'staging' && inputs.source_comment_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rust-src-dir: "trusted"
+          cache-workspaces: "trusted"
+      - name: Build trusted nession-cli
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cd trusted && cargo build --locked -p nession-cli
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Bind Chrome Staging ${{ inputs.issue_number }} ${{ inputs.criterion }} ${{ inputs.target_sha }} staging
+        shell: bash
+        env:
+          CASE_ISSUE: ${{ inputs.issue_number }}
+          CASE_CRITERION: ${{ inputs.criterion }}
+          CASE_TARGET: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CASE_ISSUE" =~ ^[1-9][0-9]*$ && "$CASE_CRITERION" =~ ^SC-[0-9]{2,}$ && "$CASE_TARGET" =~ ^[0-9a-f]{40}$ ]]
+          git -C trusted fetch --depth=1 origin acceptance-results
+          store="$RUNNER_TEMP/chrome-staging-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 "$store"
+          git -C trusted archive FETCH_HEAD | tar -x -C "$store"
+          node trusted/scripts/deployment-binding-lookup.mjs collect "$store" "$store/records.json"
+      - name: Execute disposable Chrome release assertion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_ROOT: ${{ github.workspace }}/trusted
+          NESSION_CLI_BIN: ${{ github.workspace }}/trusted/target/debug/nession
+          CASE_ISSUE: ${{ inputs.issue_number }}
+          CASE_CRITERION: ${{ inputs.criterion }}
+          CASE_TARGET: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          store="$RUNNER_TEMP/chrome-staging-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          node trusted/scripts/evidence/chrome-staging-execute.mjs "$store/records.json" "$store/chrome.case.json"
+      - name: Upload Chrome Staging Case result
+        uses: actions/upload-artifact@v4
+        with:
+          name: acceptance-case-results-chrome-staging-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chrome-staging-store-${{ github.run_id }}-${{ github.run_attempt }}/chrome.case.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Remove Chrome Staging Case runner files
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/chrome-staging-store-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   # A GITHUB_TOKEN workflow_dispatch does not emit another workflow_run.
   # This is a separate trusted router job with no product checkout and no

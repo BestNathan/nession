@@ -6847,6 +6847,22 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "effective_max_elements": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "effective_max_text_bytes": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "elements": {
                     "items": {
                       "$ref": "#/$defs/ChromeSnapshotElement"
@@ -6870,6 +6886,12 @@
                   },
                   "truncated": {
                     "type": "boolean"
+                  },
+                  "truncation_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "url": {
                     "type": "string"
