@@ -1,0 +1,31 @@
+<main id="discussion"><h1>Fixture conversation</h1>
+  <article><p>Review the snapshot changes.</p></article>
+  <div id="fixture-results"></div>
+  <p hidden>hidden-fixture-marker</p>
+  <p aria-hidden="true">unavailable-fixture-marker</p>
+</main>
+<footer>Fixture footer</footer>
+<script>
+  let results = document.querySelector('#fixture-results');
+  for (let i = 0; i < 14; i++) {
+    const group = document.createElement('section');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Results');
+    results.append(group);
+    results = group;
+  }
+  const list = document.createElement('ul');
+  for (const title of ['Preserve Unicode 世界', 'Read visible rows 🧭']) {
+    const li = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '#review';
+    for (const character of title) {
+      const span = document.createElement('span');
+      span.textContent = character;
+      link.append(span);
+    }
+    li.append(link);
+    list.append(li);
+  }
+  results.append(list);
+</script>
