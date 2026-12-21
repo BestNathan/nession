@@ -1,0 +1,242 @@
+{
+  "schema_version": 2,
+  "kind": "nession_deployment_attestation",
+  "status": "Attested",
+  "environment_id": "staging-01",
+  "namespace": "nession",
+  "cluster_context": "ci",
+  "gitops_revision": "c25ce09b3527494b4b1263044095aa81904396b6",
+  "observed_at": "2026-12-21T09:42:55.000Z",
+  "source_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+  "role_contract": {
+    "schema_version": 1,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "overlays": [
+      "environments/staging-01/shared-rwx/kustomization.yaml"
+    ]
+  },
+  "build": {
+    "schema_version": 1,
+    "kind": "nession_snapshot_build_source",
+    "repository": "BestNathan/nession",
+    "source_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+    "build_config_digest": "sha256:8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+    "head_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+    "event": "workflow_dispatch",
+    "head_branch": "main",
+    "path": ".github/workflows/release-snapshot.yml",
+    "run_id": 50769134540,
+    "run_attempt": 1,
+    "workflow_id": 444900917,
+    "artifact_id": 17425282619,
+    "artifact_name": "nession-build-provenance-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+    "artifact_digest": "sha256:f00cd16f3dce3df40fc2037906325be7840eebf74aae72960157029f9b7c83ab",
+    "provenance_sha256": "a1996d9dc2928b6f107f285ab8d1210acd2b30ef6067f474e92fca0b7b518eee"
+  },
+  "images": [
+    {
+      "role": "agent",
+      "repository": "ghcr.io/bestnathan/nession",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "tag": "agent-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+      "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+      "pinned_digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb"
+    },
+    {
+      "role": "server",
+      "repository": "ghcr.io/bestnathan/nession",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "tag": "server-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+      "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+      "pinned_digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b"
+    },
+    {
+      "role": "ui",
+      "repository": "ghcr.io/bestnathan/nession",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "tag": "ui-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+      "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+      "pinned_digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30"
+    }
+  ],
+  "workloads": [
+    {
+      "role": "agent",
+      "name": "nession-agent-staging-01-isolated",
+      "namespace": "nession",
+      "uid": "52e812d8-ed1b-4d85-89c6-d5f15d23310b",
+      "generation": 41,
+      "observed_generation": 41,
+      "ready": true,
+      "image": "ghcr.io/bestnathan/nession:agent-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879@sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+      "image_id": "ghcr.io/bestnathan/nession@sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "repository": "ghcr.io/bestnathan/nession",
+      "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb"
+    },
+    {
+      "role": "server",
+      "name": "nession-server-staging-01-isolated",
+      "namespace": "nession",
+      "uid": "7a92692d-f1d5-4918-9243-15f2b5b84e91",
+      "generation": 41,
+      "observed_generation": 41,
+      "ready": true,
+      "image": "ghcr.io/bestnathan/nession:server-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879@sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+      "image_id": "ghcr.io/bestnathan/nession@sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "repository": "ghcr.io/bestnathan/nession",
+      "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b"
+    },
+    {
+      "role": "ui",
+      "name": "nession-ui-staging-01-isolated",
+      "namespace": "nession",
+      "uid": "0f33bbeb-133c-49c3-a1cf-da3bddc7e97e",
+      "generation": 30,
+      "observed_generation": 30,
+      "ready": true,
+      "image": "ghcr.io/bestnathan/nession:ui-snapshot-93010788f2ce06bbde1e5a07ed2c473626c86c92-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879@sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+      "image_id": "ghcr.io/bestnathan/nession@sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+      "declared_repository": "ghcr.io/bestnathan/nession",
+      "repository": "ghcr.io/bestnathan/nession",
+      "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30"
+    }
+  ],
+  "remote_observation": {
+    "schema_version": 1,
+    "kind": "nession_remote_staging_observation",
+    "profile": "remote-staging",
+    "status": "Observed",
+    "evaluation": null,
+    "environment_id": "staging-01",
+    "source_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+    "gitops_revision": "c25ce09b3527494b4b1263044095aa81904396b6",
+    "attestation_observed_at": "2026-12-21T09:42:55.000Z",
+    "samples": [
+      {
+        "at": "2026-12-21T09:43:01.134Z",
+        "offset_ms": 5678,
+        "workloads": [
+          {
+            "role": "agent",
+            "uid": "52e812d8-ed1b-4d85-89c6-d5f15d23310b",
+            "generation": 41,
+            "observed_generation": 41,
+            "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+            "ready": true
+          },
+          {
+            "role": "server",
+            "uid": "7a92692d-f1d5-4918-9243-15f2b5b84e91",
+            "generation": 41,
+            "observed_generation": 41,
+            "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+            "ready": true
+          },
+          {
+            "role": "ui",
+            "uid": "0f33bbeb-133c-49c3-a1cf-da3bddc7e97e",
+            "generation": 30,
+            "observed_generation": 30,
+            "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+            "ready": true
+          }
+        ]
+      },
+      {
+        "at": "2026-12-21T09:43:05.623Z",
+        "offset_ms": 10165,
+        "workloads": [
+          {
+            "role": "agent",
+            "uid": "52e812d8-ed1b-4d85-89c6-d5f15d23310b",
+            "generation": 41,
+            "observed_generation": 41,
+            "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+            "ready": true
+          },
+          {
+            "role": "server",
+            "uid": "7a92692d-f1d5-4918-9243-15f2b5b84e91",
+            "generation": 41,
+            "observed_generation": 41,
+            "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+            "ready": true
+          },
+          {
+            "role": "ui",
+            "uid": "0f33bbeb-133c-49c3-a1cf-da3bddc7e97e",
+            "generation": 30,
+            "observed_generation": 30,
+            "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+            "ready": true
+          }
+        ]
+      }
+    ]
+  },
+  "issue_deployment": {
+    "schema_version": 1,
+    "kind": "nession_issue_deployment_evidence",
+    "repository": "BestNathan/nession",
+    "environment_id": "staging-01",
+    "source_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+    "gitops_revision": "c25ce09b3527494b4b1263044095aa81904396b6",
+    "result": "success",
+    "startup": "success",
+    "health": "success",
+    "issue_number": 5548,
+    "allocation_id": "007bf3a4-a80a-487d-8090-3330fc1ffa33",
+    "request_id": "github:comment:7907432790",
+    "workloads": [
+      {
+        "role": "agent",
+        "uid": "52e812d8-ed1b-4d85-89c6-d5f15d23310b",
+        "generation": 41,
+        "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "server",
+        "uid": "7a92692d-f1d5-4918-9243-15f2b5b84e91",
+        "generation": 41,
+        "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "ui",
+        "uid": "0f33bbeb-133c-49c3-a1cf-da3bddc7e97e",
+        "generation": 30,
+        "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+        "started": true,
+        "ready": true,
+        "available": true
+      }
+    ]
+  },
+  "execution_id": "34eaa89eff92b1a4414e402eebfdc30d3b71abed2b61d016dd39767a3e1aa18d",
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50772290794,
+      "run_attempt": 1,
+      "workflow_id": 395306893,
+      "event": "workflow_dispatch",
+      "head_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+      "head_branch": "main",
+      "run_environment": "staging-01"
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50772290794",
+    "record_path": "runs/2026-12-21/50772290794-1/deployment/staging-01.json",
+    "source_record_sha256": "b46001cc77b669797f735535d5519644af5334d42398af8197e8542d135e55e8"
+  }
+}
