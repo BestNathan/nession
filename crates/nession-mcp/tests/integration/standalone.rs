@@ -5543,14 +5543,18 @@ async fn mcp_apps_packaged_standalone_binary_serves_manifest_bytes() {
             &std::fs::read(Path::new(path).join("manifest.json")).expect("manifest"),
         )
         .expect("parsed manifest");
-        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 3);
+        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 6);
         for entry in manifest["entries"].as_array().expect("entries") {
             let uri = format!(
                 "{}?sha256={}",
                 entry["uri"].as_str().expect("base URI"),
                 entry["sha256"].as_str().expect("digest")
             );
-            assert!(apps.contains(&uri.as_str()));
+            // This fixture has no Chrome contributor. Its packaged resources
+            // remain readable without advertising tools unavailable on the node.
+            if !uri.starts_with("ui://nession/chrome-") {
+                assert!(apps.contains(&uri.as_str()));
+            }
             let read = send(
                 addr,
                 "POST",
@@ -5587,7 +5591,7 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
 
     let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
 
-    let png_bytes = b"\x89PNG\r\n\x1a\nnession-5521-test-png-payload";
+    let png_bytes = include_bytes!("fixtures/chrome-screenshot.png");
     let png_b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes);
     let secret_b64 = base64::engine::general_purpose::STANDARD.encode(b"private-tab-pixels");
     let svg_b64 = base64::engine::general_purpose::STANDARD.encode(b"<svg onload=alert(1)/>");
@@ -5666,8 +5670,8 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
                     let tab_id = parsed["payload"]["arguments"]["tab_id"]
                         .as_str()
                         .unwrap_or_default();
-                    let payload = match tab_id {
-                        "tab-ok" => json!({
+                    let mut payload = match tab_id {
+                        "tab-ok" | "tab-metadata-only" => json!({
                             "request_id": request_id,
                             "command": command,
                             "success": true,
@@ -5677,7 +5681,7 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
                                 "handle": {
                                     "chrome_id": "chrome-1",
                                     "instance_id": "inst-1",
-                                    "tab_id": "tab-ok"
+                                    "tab_id": tab_id
                                 },
                                 "document_epoch": 1,
                                 "url": "https://example.com/",
@@ -5766,6 +5770,9 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
                             "error": { "kind": "not_found", "message": "unknown tab" }
                         }),
                     };
+                    if tab_id == "tab-metadata-only" {
+                        payload.as_object_mut().expect("reply").remove("content");
+                    }
                     let response = json!({
                         "msg_type": "server.agent.command-response",
                         "id": format!("response-{request_id}"),
@@ -5861,6 +5868,18 @@ async fn relayed_chrome_screenshot_preserves_native_image_block_and_enforces_bou
         );
         assert_eq!(blocks[1]["mimeType"], "image/png", "{label}");
         assert_eq!(blocks[1]["data"], png_b64, "{label}");
+
+        let missing = call_tool(
+            addr,
+            token,
+            session,
+            "nession_chrome_screenshot",
+            json!({"agent_id": CLUSTER_AGENT, "chrome_id": "chrome-1",
+                "expected_instance_id": "inst-1", "tab_id": "tab-metadata-only"}),
+        )
+        .await;
+        assert_eq!(missing["isError"], true, "{label}");
+        assert!(missing["structuredContent"].is_null(), "{label}");
 
         // 2. Error/privacy negative case: unauthorized tab never leaks image bytes or structuredContent.
         let denied = call_tool(

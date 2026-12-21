@@ -434,7 +434,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
     assert.ok(mcpSessionId, "expected mcp-session-id header");
 
     let rpcId = 2;
-    async function mcpCall(name, args) {
+    async function mcpCall(name, args, raw = false) {
       const res = await fetch(mcpUrl, {
         method: "POST",
         headers: {
@@ -448,6 +448,7 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
       assert.equal(res.status, 200);
       const body = parseMcpBody(await res.text());
       assert.ok(!body.error, `MCP RPC error for ${name}: ${JSON.stringify(body.error)}`);
+      if (raw) return body.result;
       const textContent = body.result.content.find((c) => c.type === "text")?.text;
       assert.ok(textContent, `Missing text content in ${name} reply`);
       return JSON.parse(textContent);
@@ -465,6 +466,18 @@ async function verifyPairedExtensionBoundsAndClick5522({ cli, agent, tmux, execu
       instanceId = inst.instance_id;
       tabId = inst.shared_tabs[0].handle.tab_id;
     });
+
+    const screenshot = await mcpCall("nession_chrome_screenshot", {
+      agent_id: "chrome-5522", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: tabId,
+    }, true);
+    assert.equal(screenshot.isError, false);
+    const pixels = screenshot.content.find(block => block.type === "image");
+    assert.equal(pixels?.mimeType, "image/png");
+    const image = Buffer.from(pixels.data, "base64");
+    assert.equal(image.length, screenshot.structuredContent.byte_length);
+    assert.equal(image.readUInt32BE(16), screenshot.structuredContent.width_px);
+    assert.equal(image.readUInt32BE(20), screenshot.structuredContent.height_px);
+    assert.ok(!JSON.stringify(screenshot.structuredContent).includes(pixels.data));
 
     const snapRes = await mcpCall("nession_chrome_snapshot", {
       agent_id: "chrome-5522",
