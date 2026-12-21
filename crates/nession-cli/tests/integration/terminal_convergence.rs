@@ -476,6 +476,13 @@ async fn sc04_two_peer_control_lease_handoff_and_fixed_column_geometry() {
         }
     };
     assert!(cli_gen2 > peer_a_gen2);
+    // Synchronize on the CLI's own takeover confirmation before sending input.
+    wait_for_pty(
+        &output,
+        "[nession] Control acquired.",
+        "CLI control takeover acknowledgement",
+    )
+    .await;
 
     writer.write_all(b"echo SC04_CLI_CTRL_OK\r").unwrap();
     writer.flush().unwrap();

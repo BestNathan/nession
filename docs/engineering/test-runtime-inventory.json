@@ -1249,7 +1249,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 957
+      "line": 965
     },
     {
       "file": "crates/nession-cli/src/terminal/reconnect.rs",
@@ -14858,7 +14858,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
-      "line": 669,
+      "line": 676,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14867,7 +14867,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
-      "line": 865,
+      "line": 872,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14876,7 +14876,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
-      "line": 1049,
+      "line": 1056,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "explicit-test-service",
@@ -14885,7 +14885,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/terminal_convergence.rs",
-      "line": 1055,
+      "line": 1062,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

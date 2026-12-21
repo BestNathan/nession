@@ -371,7 +371,7 @@ impl<T: TerminalTransport> TerminalSession<T> {
         let mut geometry =
             GeometryPolicy::new(cfg.receipt.terminal_cols, cfg.local_cols, cfg.local_rows);
         let mut stream = StreamConsumer::from_receipt(&cfg.receipt);
-        let mut pending_acquire_id: Option<String> = None;
+        let mut pending_acquire_id: Option<(String, bool)> = None;
         let mut pending_resume_id: Option<String> = None;
         let mut geometry_paused = false;
 
@@ -384,7 +384,7 @@ impl<T: TerminalTransport> TerminalSession<T> {
                     "control acquire send failed: {err}"
                 )));
             }
-            pending_acquire_id = Some(req_id);
+            pending_acquire_id = Some((req_id, false));
         }
 
         // Check initial geometry compatibility and announce rows if Controller & compatible.
@@ -600,7 +600,7 @@ impl<T: TerminalTransport> TerminalSession<T> {
         control: &ControlState,
         geometry_paused: bool,
         input_queue: &mut PendingInputQueue,
-        pending_acquire_id: &mut Option<String>,
+        pending_acquire_id: &mut Option<(String, bool)>,
         stdout: &mut BoundedStdoutWriter,
     ) -> Result<Option<ExitReason>> {
         match event {
@@ -652,7 +652,7 @@ impl<T: TerminalTransport> TerminalSession<T> {
                                 "control acquire send failed: {err}"
                             ))));
                         }
-                        *pending_acquire_id = Some(req_id);
+                        *pending_acquire_id = Some((req_id, true));
                         Ok(None)
                     }
                     None => Ok(None),
@@ -670,7 +670,7 @@ impl<T: TerminalTransport> TerminalSession<T> {
         geometry_paused: &mut bool,
         stream: &mut StreamConsumer,
         input_queue: &mut PendingInputQueue,
-        pending_acquire_id: &mut Option<String>,
+        pending_acquire_id: &mut Option<(String, bool)>,
         pending_resume_id: &mut Option<String>,
         stdout: &mut BoundedStdoutWriter,
     ) -> Result<Option<ExitReason>> {
@@ -696,13 +696,21 @@ impl<T: TerminalTransport> TerminalSession<T> {
 
         // Correlated replies to our control.acquire or stream.resume requests.
         if envelope.msg_type == "ok" {
-            if pending_acquire_id.as_deref() == Some(envelope.id.as_str()) {
-                *pending_acquire_id = None;
+            if pending_acquire_id
+                .as_ref()
+                .is_some_and(|(id, _)| id == &envelope.id)
+            {
+                let manual_takeover = pending_acquire_id.take().is_some_and(|(_, manual)| manual);
                 if let Ok(resp) =
                     serde_json::from_value::<TerminalControlAcquireResponse>(envelope.payload)
                 {
                     let role = control.apply_acquire_response(&resp);
                     input_queue.set_control_generation(control.control_generation);
+                    if manual_takeover && role == ControlRole::Controller {
+                        let _ = stdout
+                            .write(b"\r\n[nession] Control acquired.\r\n".to_vec())
+                            .await;
+                    }
                     let verdict = geometry.evaluate(role);
                     *geometry_paused = !verdict.is_compatible();
                     if let Some(notice) = verdict.pause_notice() {
