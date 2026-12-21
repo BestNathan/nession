@@ -102,6 +102,13 @@ environment belong to other Nession owners, not to this capability.
    logged in, trusted for that directory, or has the integration Nession needs.
    Observe, and report an unobservable state as unobservable.
 
+For explicit terminal interaction when native control is unsupported, follow
+**Capture → Input → Capture** in the core Nession Skill
+(`skill://nession/references/session.md`). PTY delivery does not prove
+submission. Claude may retain a paste placeholder or wrapped draft; ambiguous
+composer contents require observation, not retry. Never use raw input to bypass
+the native idle, identity, permission or composer refusal.
+
 ## Task routing
 
 SKILL.md is the only route into these references. Read the one that matches your

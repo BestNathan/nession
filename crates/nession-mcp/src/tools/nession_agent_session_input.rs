@@ -108,7 +108,10 @@ impl ToolHandler for NessionAgentSessionInput {
          byte; 64 actions and 16 KiB maximum. Input is written through the Session runtime \
          under the canonical ControlLease: a lease held by a Web controller refuses the batch \
          unless `take_control` is true. The receipt reports delivery applied/partial/refused/\
-         unknown; `applied` never means a command succeeded."
+         unknown; `applied` proves PTY delivery only, not submission or execution. Capture the same \
+         Session before input and after every state-changing batch. Prefer native Coding Agent \
+         submit and conversation read-back when supported. Verify the composer, submission or \
+         queue against the baseline; never blindly resend text or Enter or bypass a refusal."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
