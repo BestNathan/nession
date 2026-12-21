@@ -93,7 +93,24 @@
         "a16ad438dd2eb4c9e54c5e1405a695e6dcd2bce8",
         "3e455485c6106449b82b27a87f50ba811b68ceac"
       ],
-      "revocation_digest": "sha256:cd068788fa18c80e9ef2d2848e76449e74f3de586c442e9b4a1897db6f11c214"
+      "revocation_digest": "sha256:cd068788fa18c80e9ef2d2848e76449e74f3de586c442e9b4a1897db6f11c214",
+      "release": {
+        "revision": "9abb70fdcba13c6ea82003c539aa25e4dc7f7007",
+        "cleanup_attempt": 50740327065,
+        "superseded_jobs": [],
+        "cleanup_deadline": 1797833317,
+        "cleanup_platform_proof": {
+          "repository": "BestNathan/nession",
+          "workflow_id": 447117537,
+          "run_id": 50740327065,
+          "run_attempt": 1,
+          "actor_id": 26139217,
+          "head_sha": "a1ab82a540a85379222b5718e425959057df970a",
+          "dispatched_at": "2026-12-21T06:06:43Z",
+          "receipt_sha256": "9b21630f8ee8218bb9363403433d99fb1be14549bea52e449c120901b9bcbd4a",
+          "observed_at": "2026-12-21T06:06:37.589Z"
+        }
+      }
     }
   ],
   "last_requests": {
