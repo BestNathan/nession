@@ -61,6 +61,10 @@ try {
   assert.equal(discoverCases(root)[0].manifest.runtime, 'remote-staging');
   fs.writeFileSync(assertion, '{"operation":"terminal-session-readback","command":"arbitrary"}');
   expectRejected(() => discoverCases(root), /unsupported remote Staging assertion/);
+  fs.writeFileSync(assertion, '{"operation":"chrome-release-pairing"}');
+  assert.equal(discoverCases(root)[0].manifest.runtime, 'remote-staging');
+  fs.writeFileSync(assertion, '{"operation":"chrome-release-pairing","url":"https://unapproved.invalid"}');
+  expectRejected(() => discoverCases(root), /unsupported remote Staging assertion/);
   fs.writeFileSync(assertion, '{"operation":"mcp-catalog"}');
   fs.writeFileSync(manifest, deployed.replace('post-merge', 'pr'));
   expectRejected(() => discoverCases(root), /requires one isolated post-merge protocol assertion/);

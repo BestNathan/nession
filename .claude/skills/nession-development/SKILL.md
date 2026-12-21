@@ -92,11 +92,15 @@ Commit subject. Publish an English PR to main with `Refs #<issue_number>`,
 the change, relevant checks and evidence gaps.
 
 Follow the 2026-12-17 ordinary-vs-managed PR boundary:
-- **Ordinary Session PRs** (owner-dispatched interactive development) require
-  all applicable protected quality/security gates passing and a conflict-free,
-  up-to-date `main` head to merge normally (`gh pr merge <N> --squash
-  --match-head-commit <sha>`). They do **not** require `Agent / Review`, PR
-  Adoption, or a separate GitHub account; optional code review via
+- **Ordinary Session PRs** (owner-dispatched interactive development) run under
+  **Loose required status checks** (`strict: false` on `main`): they require all
+  applicable protected quality/security gates passing on their exact PR HEAD and
+  a conflict-free merge into `main` (`gh pr merge <N> --squash
+  --match-head-commit <sha>`). Do **not** reflexively `update-branch` or merge
+  `main` into an already-green, conflict-free PR; sync with `main` only on merge
+  conflict or explicit integration risk (post-merge `main` push CI retains
+  integration verification). Ordinary PRs do **not** require `Agent / Review`,
+  PR Adoption, or a separate GitHub account; optional code review via
   [nession-code-review](../nession-code-review/SKILL.md) remains available when
   requested.
 - **Automated managed Agent Workflow PRs** (identified by trusted

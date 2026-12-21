@@ -73,9 +73,13 @@ supersedes blanket pre-merge deployment and acceptance from #5029, and the
 2026-12-17 owner decision distinguishes **ordinary Session PRs** from
 **automated managed Agent Workflow PRs** by trusted source (`nession-publisher[bot]`
 and/or durable `agent-store` binding, never untrusted PR text/labels):
-- **Ordinary Session PRs:** applicable protected build/Quality checks and a
-  conflict-free, up-to-date `main` head govern integration; no Reviewer,
-  PR Adoption, or second GitHub account is required.
+- **Ordinary Session PRs:** under **Loose required status checks** (`strict:
+  false` on `main`), applicable protected build/Quality checks passing on the
+  exact PR HEAD and a conflict-free merge into `main` govern integration — do
+  not force `update-branch` on an already-green, conflict-free PR; sync with
+  `main` only on merge conflict or explicit integration risk (post-merge `main`
+  push CI in `ci-quality.yml` preserves integration checks). No Reviewer, PR
+  Adoption, or second GitHub account is required.
 - **Automated managed Agent Workflow PRs:** retain independent Reviewer,
   feedback-to-Developer repair loop, and latest-HEAD review approval before
   merge; managed PRs cannot downgrade to ordinary to bypass review.

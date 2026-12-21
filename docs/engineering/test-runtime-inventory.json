@@ -23682,7 +23682,7 @@
     },
     {
       "file": "scripts/trusted-case-discovery-selftest.mjs",
-      "line": 71,
+      "line": 75,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

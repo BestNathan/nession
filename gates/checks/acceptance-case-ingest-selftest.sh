@@ -18,6 +18,8 @@ GATE_INPUTS=(
   'scripts/evidence/issue-session-execute.mjs'
   'scripts/evidence/issue-session-broker.py'
   'scripts/evidence/issue-session-model.py'
+  'scripts/evidence/chrome-staging-case.mjs'
+  'scripts/evidence/chrome-staging-execute.mjs'
   'scripts/evidence/staging-mcp-case-binding.mjs'
   'scripts/acceptance-executor.mjs'
   'scripts/deployment-attestation-ingest.mjs'

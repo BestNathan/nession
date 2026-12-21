@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
+  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, CHROME_RELEASE_STAGING_ASSERTION, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
 } from '../../e2e/acceptance/contract/cases.mjs';
 import { buildAcceptanceContext } from '../acceptance-executor.mjs';
 import { githubGet } from '../acceptance-ci-evidence.mjs';
@@ -54,7 +54,7 @@ async function readCaseFile(get, files, name) {
 }
 
 export async function readStagingMcpCaseBinding({locator, target, runId,
-  get = githubGet, requirePending = true, environment = 'staging'}) {
+  get = githubGet, requirePending = true, environment = 'staging', expectedOperation = null}) {
   assert.ok(['staging', 'staging-01'].includes(environment));
   const match = LOCATOR.exec(locator ?? '');
   assert.ok(match && Number.isSafeInteger(Number(match[1])), 'expected exact Issue/SC locator');
@@ -94,7 +94,11 @@ export async function readStagingMcpCaseBinding({locator, target, runId,
   assert.equal(manifest.issue, Number(issueNumber));
   assert.equal(manifest.criterion, criterion);
   const operation = validateRemoteStagingAssertion(JSON.parse(assertionText));
-  assert.equal(operation, environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION);
+  const expected = expectedOperation ?? (environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION);
+  assert.ok(environment === 'staging'
+    ? [STAGING_MCP_CATALOG_ASSERTION, CHROME_RELEASE_STAGING_ASSERTION].includes(expected)
+    : expected === ISSUE_SESSION_ASSERTION);
+  assert.equal(operation, expected);
   return {issue: Number(issueNumber), criterion, criterion_text: selected.text, target_sha: target,
     case_tree_sha: treeSha, contract_sha256: context.contract_sha256, operation};
 }
