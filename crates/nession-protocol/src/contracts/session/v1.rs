@@ -366,6 +366,17 @@ pub struct ClientSessionKillPayload {
 
 // --- Server → Client session command response payloads ---
 
+/// Machine-readable corrections for Project context resolution at creation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionCreateContextError {
+    #[serde(rename = "PROJECT_CONTEXT_REQUIRED")]
+    ProjectContextRequired,
+    #[serde(rename = "PROJECT_CONTEXT_CONFLICT")]
+    ProjectContextConflict,
+}
+
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,6 +386,9 @@ pub struct ClientSessionCreateResponsePayload {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Optional structured correction accompanying a Project-context refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_error: Option<SessionCreateContextError>,
     /// Non-fatal warnings from resolving/materializing the initial Environment
     /// Binding (reserved-key collisions, parse warnings). Empty on refusal.
     #[serde(default)]

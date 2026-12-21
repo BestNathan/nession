@@ -83,6 +83,10 @@ initial_metadata?: SessionInitialMetadata | null,
 parent?: SessionRef | null, };
 export type ClientSessionCreateResponsePayload = { success: boolean, session_id?: string | null, error?: string | null, 
 /**
+ * Optional structured correction accompanying a Project-context refusal.
+ */
+context_error?: SessionCreateContextError | null, 
+/**
  * Non-fatal warnings from resolving/materializing the initial Environment
  * Binding (reserved-key collisions, parse warnings). Empty on refusal.
  */
@@ -110,6 +114,7 @@ metadata?: SessionMetadata | null,
  * parent omitted here is an explicit partial failure, not success.
  */
 parent?: SessionRef | null, };
+export type SessionCreateContextError = "PROJECT_CONTEXT_REQUIRED" | "PROJECT_CONTEXT_CONFLICT";
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -262,6 +267,10 @@ parent?: SessionRef | null, };
 
 /** The payload the provider answers with. */
 export type SessionCreateReply = { success: boolean, session_id?: string | null, error?: string | null, 
+/**
+ * Optional structured correction accompanying a Project-context refusal.
+ */
+context_error?: SessionCreateContextError | null, 
 /**
  * Non-fatal warnings from resolving/materializing the initial Environment
  * Binding (reserved-key collisions, parse warnings). Empty on refusal.

@@ -407,7 +407,10 @@ provenance or authority**: it grants no permission, the owning Agent is its
 only writer, and no caller can discover or mutate it after creation. The pair
 is exact — a name alone is not an identity. The Server refuses a known
 incarnation mismatch against its registry and never substitutes a same-name
-replacement; an unknown/offline reference stays opaque as declared. The Agent
+replacement; an unknown reference stays opaque as declared. When the Server
+can confirm a parent Project, a different requested Project returns
+`PROJECT_CONTEXT_CONFLICT` before sending the create command. See
+[Session parent context](session-parent.md) for inheritance. The Agent
 commits it with the child incarnation before reporting success. A requested
 parent missing from the success reply is an explicit partial outcome, exactly
 like unconfirmed initial metadata, never a silent drop. See

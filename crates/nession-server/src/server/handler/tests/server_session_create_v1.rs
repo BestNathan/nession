@@ -1299,6 +1299,10 @@ async fn project_session_create_rejects_an_unknown_project() {
     .await;
 
     assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_REQUIRED"
+    );
     assert!(reply["payload"]["error"]
         .as_str()
         .unwrap()
@@ -1997,6 +2001,107 @@ async fn session_create_refuses_malformed_and_self_parents_before_side_effects()
             reply["payload"]["error"]
         );
     }
+}
+
+async fn seed_project_parent(h: &ConnectionHandler) {
+    seed_project(h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let (agent_id, session_name) = PARENT_REF.0.split_once(':').unwrap();
+    let parent = crate::server::handler::parse_agent_sessions(
+        agent_id,
+        &json!({"sessions": [{
+            "name": session_name,
+            "instance_id": PARENT_REF.1,
+        }]}),
+    )
+    .pop()
+    .unwrap();
+    let mutation = crate::db::SessionProjectBindingSet {
+        session_id: parent.session_id.clone(),
+        agent_id: parent.agent_id.clone(),
+        project_id: PROJECT_ID.to_string(),
+        incarnation_id: PARENT_REF.1.to_string(),
+        agent_created_at: parent.created_at.timestamp(),
+        updated_at: parent.created_at.timestamp(),
+    };
+    h.session_registry.update_session(parent).await;
+    assert!(matches!(
+        h.db.set_session_project_binding_if_revision(&mutation, Some(0))
+            .await
+            .unwrap(),
+        crate::db::SessionProjectBindingSetOutcome::Applied(_)
+    ));
+}
+
+#[tokio::test]
+async fn project_session_create_inherits_persisted_membership_from_the_exact_parent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project_parent(&h).await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1", "name": "inherited-project",
+            "working_dir": "/srv/project", "parent": parent_json(),
+        }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut sink).await;
+        assert_eq!(command["payload"]["parent"], parent_json());
+        broker
+            .resolve_command(
+                "a1",
+                command["payload"]["request_id"].as_str().unwrap(),
+                json!({
+                    "success": true, "instance_id": "6b17346f-89da-467d-97a2-cc89b5125f20",
+                    "parent": parent_json(),
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+}
+
+#[tokio::test]
+async fn project_session_create_rejects_a_project_conflicting_with_the_parent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project_parent(&h).await;
+    let other_project = "project-f8ca064c-9e67-4acb-848e-d0a7b1991aaa";
+    seed_project(&h, other_project, vec![location("a1", "/srv/project")]).await;
+    let (sender, mut sink) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.create",
+            json!({
+                "agent_id": "a1", "name": "conflicting-project",
+                "working_dir": "/srv/project", "parent": parent_json(),
+                "project_id": other_project,
+            }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["context_error"],
+        "PROJECT_CONTEXT_CONFLICT"
+    );
+    assert!(
+        sink.try_recv().is_err(),
+        "the refusal must precede an Agent command"
+    );
+    assert!(h
+        .session_registry
+        .get("a1:conflicting-project")
+        .await
+        .is_none());
 }
 
 #[tokio::test]

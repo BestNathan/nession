@@ -8,10 +8,11 @@ use super::{
 };
 use nession_erofs::oci::descriptor::Platform;
 use nession_protocol::contracts::image::v1::{normalize_image_digest, ImageSource};
+use nession_protocol::contracts::project::v1::is_valid_project_id;
 use nession_protocol::contracts::session::v1::{
-    is_scoped_session_id, validate_session_name, validate_session_ref, ClientManagedCreate,
-    EnvSelectionMode, ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole,
-    ManagedSessionImages, SessionInitialMetadata, SessionMetadata, SessionRef,
+    validate_session_name, validate_session_ref, ClientManagedCreate, EnvSelectionMode,
+    ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages,
+    SessionCreateContextError, SessionInitialMetadata, SessionMetadata, SessionRef,
 };
 
 use crate::image::{agent_platform, ImageResolution};
@@ -97,12 +98,25 @@ impl ConnectionHandler {
             success: false,
             session_id: None,
             error: Some(error.to_string()),
+            context_error: None,
             warnings: Vec::new(),
             project_id: None,
             sandbox: None,
             instance_id: None,
             metadata: None,
             parent: None,
+        };
+
+        let context_refusal = |classification, message: &str| {
+            info!(
+                correlation_id = %msg.id,
+                ?classification,
+                "Session create refused during Project context resolution"
+            );
+            ClientSessionCreateResponsePayload {
+                context_error: Some(classification),
+                ..refusal(message)
+            }
         };
 
         if !self.authenticated_client {
@@ -218,14 +232,9 @@ impl ConnectionHandler {
         };
         let agent_id = agent_id.as_str();
 
-        // #4729: validate the declared parent before staging any create state.
-        // The Server verifies the incarnation only when its registry already
-        // holds the named Session; an unknown or offline parent stays an
-        // opaque declared reference (never resolved from a name), and a known
-        // mismatch is refused rather than silently rebound.
-        let parent = match parent {
+        let parent_project = match parent.as_ref() {
             Some(parent) => {
-                if let Err(error) = validate_session_ref(&parent) {
+                if let Err(error) = validate_session_ref(parent) {
                     return Ok(session_create_reply(
                         &msg.id,
                         refusal(&format!("invalid parent: {error}")),
@@ -237,30 +246,41 @@ impl ConnectionHandler {
                         refusal("a Session cannot declare itself as its parent"),
                     ));
                 }
-                // A scoped id is self-contained (agent/server/native/instance)
-                // and this legacy registry key cannot resolve it yet (#4601);
-                // `validate_session_ref` already proved its embedded
-                // incarnation agrees with `instance_id`. Only a legacy address
-                // names a primary row that could have been replaced.
-                if !is_scoped_session_id(&parent.session_id) {
-                    if let Some(known) = self.session_registry.get(&parent.session_id).await {
-                        if let Some(known_instance) = known.instance_id.as_deref() {
-                            if known_instance != parent.instance_id {
-                                return Ok(session_create_reply(
-                                    &msg.id,
-                                    refusal(&format!(
-                                        "parent Session '{}' is now incarnation {known_instance}, not the requested {}; a same-name replacement is never substituted",
-                                        parent.session_id, parent.instance_id
-                                    )),
-                                ));
-                            }
-                        }
+                match self.resolve_create_parent_project(parent).await {
+                    Ok(project) => project,
+                    Err(error) => {
+                        return Ok(session_create_reply(
+                            &msg.id,
+                            context_refusal(
+                                SessionCreateContextError::ProjectContextConflict,
+                                &error,
+                            ),
+                        ));
                     }
                 }
-                Some(parent)
             }
             None => None,
         };
+        if let (Some(explicit), Some(inherited)) =
+            (project_id.as_deref(), parent_project.as_deref())
+        {
+            if explicit != inherited {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    context_refusal(
+                        SessionCreateContextError::ProjectContextConflict,
+                        &format!("Requested Project '{explicit}' conflicts with parent Session Project '{inherited}'"),
+                    ),
+                ));
+            }
+        }
+        let project_source = match (project_id.as_ref(), parent_project.as_ref()) {
+            (Some(_), Some(_)) => "explicit_and_parent",
+            (Some(_), None) => "explicit",
+            (None, Some(_)) => "parent",
+            (None, None) => "legacy",
+        };
+        let project_id = project_id.or(parent_project);
 
         // A Project is a declaration; the Session owns its realized
         // environment (#3025). Naming one ties this create to an Existing
@@ -268,12 +288,24 @@ impl ConnectionHandler {
         // arbitrary Agent/path pair by asserting a Project id. The Project may
         // be edited or deleted later without mutating this Session.
         let project = if let Some(project_id) = project_id.as_deref() {
+            if !is_valid_project_id(project_id) {
+                return Ok(session_create_reply(
+                    &msg.id,
+                    context_refusal(
+                        SessionCreateContextError::ProjectContextRequired,
+                        "Resolve a valid Nession Project ID before creating this Session",
+                    ),
+                ));
+            }
             let project = match self.db.get_project(project_id).await {
                 Ok(Some(project)) => project,
                 Ok(None) => {
                     return Ok(session_create_reply(
                         &msg.id,
-                        refusal(&format!("Project '{project_id}' not found")),
+                        context_refusal(
+                            SessionCreateContextError::ProjectContextRequired,
+                            &format!("Project '{project_id}' not found"),
+                        ),
                     ));
                 }
                 Err(e) => {
@@ -460,10 +492,14 @@ impl ConnectionHandler {
         };
 
         info!(
-            "Client requested session create on agent {}: name={}, env_files={}",
+            correlation_id = %msg.id,
+            create_request_id = %request_id,
             agent_id,
-            name,
-            env_refs.len()
+            session_name = %name,
+            scope = if project_id.is_some() { "project" } else { "legacy_unscoped" },
+            project_source,
+            project_id = project_id.as_deref(),
+            "Requesting Session create from the Agent"
         );
 
         // An ambiguous create reply (disconnect/timeout) must not overwrite
@@ -752,6 +788,7 @@ impl ConnectionHandler {
                                 error: Some(format!(
                                     "Session '{session_id_for_binding}' was created, but its Project membership could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
                                 )),
+                                context_error: None,
                                 session_id,
                                 warnings,
                                 project_id: None,
@@ -782,6 +819,7 @@ impl ConnectionHandler {
                                     error: Some(format!(
                                         "Session '{sid}' was created, but the requested parent association could not be confirmed. Read the Agent's Sessions before retrying; do not create the Session again."
                                     )),
+                                    context_error: None,
                                     session_id: Some(sid),
                                     warnings,
                                     project_id,
@@ -810,6 +848,7 @@ impl ConnectionHandler {
                                 error: Some(format!(
                                     "Session '{sid}' was created, but the Agent did not confirm the requested Managed workspace context. Read the Agent's Sessions and the Session's Managed context before retrying; do not create the Session again."
                                 )),
+                                context_error: None,
                                 session_id: Some(sid),
                                 warnings,
                                 project_id,
@@ -840,6 +879,7 @@ impl ConnectionHandler {
                                     error: Some(format!(
                                         "Session '{sid}' was created, but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
                                     )),
+                                    context_error: None,
                                     session_id: Some(sid),
                                     warnings,
                                     project_id,
@@ -853,12 +893,22 @@ impl ConnectionHandler {
                     }
                 }
 
+                info!(
+                    correlation_id = %msg.id,
+                    create_request_id = %request_id,
+                    session_id = session_id.as_deref(),
+                    instance_id = instance_id.as_deref(),
+                    project_id = project_id.as_deref(),
+                    success,
+                    "Session create completed"
+                );
                 Ok(session_create_reply(
                     &msg.id,
                     ClientSessionCreateResponsePayload {
                         success,
                         session_id,
                         error,
+                        context_error: None,
                         warnings,
                         project_id,
                         sandbox: sandbox_report,
@@ -932,6 +982,46 @@ impl ConnectionHandler {
                     refusal("Timeout waiting for agent response"),
                 ))
             }
+        }
+    }
+
+    /// Resolve only an observed parent incarnation and its persisted Project
+    /// membership. An unobserved legacy reference remains an opaque link.
+    async fn resolve_create_parent_project(
+        &self,
+        parent: &SessionRef,
+    ) -> Result<Option<String>, String> {
+        let Some(known) = self.session_registry.get(&parent.session_id).await else {
+            return Ok(None);
+        };
+        let _lifecycle = self
+            .session_registry
+            .lifecycle_guard(&parent.session_id)
+            .await;
+        let Some(known) = self.session_registry.get(&known.session_id).await else {
+            return Err("The parent Session disappeared while resolving Project context".into());
+        };
+        let Some(instance) = known.instance_id.as_deref() else {
+            return Ok(None);
+        };
+        if instance != parent.instance_id {
+            return Err(format!(
+                "parent Session '{}' is now incarnation {instance}, not the requested {}; a same-name replacement is never substituted",
+                parent.session_id, parent.instance_id
+            ));
+        }
+        let binding = self
+            .db
+            .get_session_project_binding(&known.session_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(session_id = %parent.session_id, %error, "Failed to resolve parent Project");
+                "The parent Session's Project membership could not be verified".to_string()
+            })?;
+        match binding {
+            Some(binding) if binding.incarnation_id == instance => Ok(Some(binding.project_id)),
+            Some(_) => Err("The parent Session's persisted Project binding is not confirmed for this incarnation".into()),
+            None => Ok(None),
         }
     }
 

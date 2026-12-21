@@ -577,6 +577,7 @@ fn test_client_session_create_response_payload() {
         success: true,
         session_id: Some("agent-1:new-sess".to_string()),
         error: None,
+        context_error: None,
         warnings: Vec::new(),
         project_id: None,
         sandbox: None,

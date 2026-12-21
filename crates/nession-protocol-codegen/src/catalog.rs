@@ -2137,6 +2137,7 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload>(
                     cfg,
                 ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCreateContextError>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::EnvSelectionMode>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::ClientManagedCreate>(cfg),

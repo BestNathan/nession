@@ -22,12 +22,13 @@ use nession_protocol::contracts::env::v1::EnvFileRef;
 use nession_protocol::contracts::project::v1::{is_valid_project_id, ProjectValidationError};
 use nession_protocol::contracts::session::v1::{
     validate_session_ref, ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode,
-    ManagedToolchainRequest, SessionInitialMetadata, SessionMetadata, SessionRef,
+    ManagedToolchainRequest, SessionCreateContextError, SessionInitialMetadata, SessionMetadata,
+    SessionRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::error::ToolError;
+use crate::error::{ToolError, ToolErrorKind};
 use crate::tool::{non_empty, parse_arguments, reply_value, schema_for, ToolContext, ToolHandler};
 
 /// The Tool definition.
@@ -190,10 +191,18 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError> {
+        if !arguments.get("project_id").is_some_and(Value::is_string) {
+            return Err(ToolError::with_reason(
+                ToolErrorKind::InvalidArgument,
+                "PROJECT_CONTEXT_REQUIRED",
+                "Resolve and supply the Nession Project ID before creating this Session",
+            ));
+        }
         let arguments: Arguments = parse_arguments(arguments)?;
-        non_empty(&arguments.project_id, "project_id")?;
         if !is_valid_project_id(&arguments.project_id) {
-            return Err(ToolError::invalid_argument(
+            return Err(ToolError::with_reason(
+                ToolErrorKind::InvalidArgument,
+                "PROJECT_CONTEXT_REQUIRED",
                 ProjectValidationError::InvalidProjectId.message(),
             ));
         }
@@ -297,9 +306,22 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         };
         let reply = context.cluster.create_project_session(payload).await?;
         if !reply.success {
-            return Err(create_refusal(reply.error.unwrap_or_else(|| {
-                "the Server refused the Project Session create".to_string()
-            })));
+            let message = reply
+                .error
+                .unwrap_or_else(|| "the Server refused the Project Session create".to_string());
+            return Err(match reply.context_error {
+                Some(SessionCreateContextError::ProjectContextRequired) => ToolError::with_reason(
+                    ToolErrorKind::InvalidArgument,
+                    "PROJECT_CONTEXT_REQUIRED",
+                    message,
+                ),
+                Some(SessionCreateContextError::ProjectContextConflict) => ToolError::with_reason(
+                    ToolErrorKind::Conflict,
+                    "PROJECT_CONTEXT_CONFLICT",
+                    message,
+                ),
+                None => create_refusal(message),
+            });
         }
         let session_id = reply
             .session_id
@@ -898,6 +920,24 @@ mod tests {
         assert_eq!(payload["managed"]["toolchains"][0]["target"], "/opt/rust");
         assert_eq!(payload["initial_metadata"]["title"], "Managed work");
         assert_eq!(payload["initial_metadata"]["tags"], json!(["bug", "probe"]));
+    }
+
+    #[tokio::test]
+    async fn project_resolution_returns_a_typed_correction_before_calling_the_backend() {
+        let recorder = Arc::new(Recording::default());
+        let mut missing = existing_arguments();
+        missing.as_object_mut().unwrap().remove("project_id");
+        let mut invalid = existing_arguments();
+        invalid["project_id"] = json!("external-project");
+        for request in [missing, invalid] {
+            let error = NessionServerProjectSessionCreate
+                .call(&context(&recorder), arguments(request))
+                .await
+                .expect_err("the Project ID has not been resolved");
+            assert_eq!(error.kind, ToolErrorKind::InvalidArgument);
+            assert_eq!(error.reason.as_deref(), Some("PROJECT_CONTEXT_REQUIRED"));
+        }
+        assert!(recorder.calls().is_empty());
     }
 
     #[tokio::test]
