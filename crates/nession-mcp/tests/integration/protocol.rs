@@ -872,6 +872,41 @@ async fn modern_discover_reports_both_versions_and_the_server_identity() {
         "nession"
     );
     assert!(result["capabilities"]["tools"].is_object());
+    assert_eq!(
+        result["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "server/discover must advertise tools.listChanged=true (#5542)"
+    );
+}
+
+#[tokio::test]
+async fn legacy_initialize_advertises_tools_list_changed() {
+    let harness = start(Arc::default()).await;
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": LEGACY,
+            "capabilities": {},
+            "clientInfo": { "name": "test-client", "version": "1.0" }
+        }
+    });
+    let response = request(
+        harness.addr,
+        "POST",
+        &with_auth(Vec::new()),
+        &body.to_string(),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.body);
+    let result = &response.json()["result"];
+    assert_eq!(result["protocolVersion"], LEGACY);
+    assert_eq!(
+        result["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "legacy initialize must advertise tools.listChanged=true (#5542)"
+    );
 }
 
 #[tokio::test]
