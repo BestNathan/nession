@@ -1,15 +1,21 @@
+import { validPng } from './png'
+import { chromeArguments, isChromeEntry, decodeChrome, type ChromeData, type ChromeEntry } from './chrome'
 import type { SessionInventoryItem, SessionSnapshot } from '@/product/session/observationTypes'
 import type { WebAgentInfo } from '@/generated/protocol/core/server-agent-list/v1'
 import type { ToolResult, ToolArguments } from '@/platform/mcp-apps/bridge'
 
-export type Entry = 'agent-list' | 'session-list' | 'session-capture'
+export type Entry = ChromeEntry | 'agent-list' | 'session-list' | 'session-capture'
 export const tools: Record<Entry, string> = {
+  'chrome-list': 'nession_chrome_list',
+  'chrome-tabs': 'nession_chrome_tabs',
+  'chrome-view': 'nession_chrome_screenshot',
+
   'agent-list': 'nession_server_list_agents',
   'session-list': 'nession_agent_list_sessions',
   'session-capture': 'nession_agent_session_capture',
 }
 
-const inputFields: Record<Entry, readonly string[]> = {
+const inputFields: Record<Exclude<Entry, ChromeEntry>, readonly string[]> = {
   'agent-list': [],
   'session-list': ['agent_id'],
   'session-capture': ['agent_id', 'name', 'expected_instance_id', 'mode', 'history_lines'],
@@ -18,10 +24,11 @@ const inputFields: Record<Entry, readonly string[]> = {
 export function appToolInput(kind: Entry, args: ToolArguments): ToolArguments {
   // The Host owns connection selection. Its initial input may include fields
   // outside the original tool's business schema.
+  if (isChromeEntry(kind)) {return chromeArguments(kind, args)}
   return Object.fromEntries(inputFields[kind].filter(key => Object.prototype.hasOwnProperty.call(args, key)).map(key => [key, args[key]]))
 }
 
-export type Data =
+export type Data = ChromeData
   | { kind: 'agent-list'; agents: WebAgentInfo[] }
   | { kind: 'session-list'; sessions: SessionInventoryItem[]; stale_agents: string[] }
   | { kind: 'session-capture'; capture: SessionSnapshot; png?: string }
@@ -37,6 +44,9 @@ export function decode(kind: Entry, result: ToolResult, args: ToolArguments): Da
   const value = result.structuredContent
   if (!isObject(value)) {
     throw new Error('Tool result is unavailable.')
+  }
+  if (kind === 'chrome-list' || kind === 'chrome-tabs' || kind === 'chrome-view') {
+    return decodeChrome(kind, value, result, args)
   }
   if (kind === 'agent-list' && Array.isArray(value.agents)) {
     return { kind, agents: value.agents as WebAgentInfo[] }
@@ -79,20 +89,4 @@ function toolFailure(text: string): Error {
     // Some hosts return a plain error string instead of the MCP JSON text.
   }
   return new Error(text)
-}
-
-function validPng(data: string, descriptor: NonNullable<SessionSnapshot['image']>): boolean {
-  if (data.length > 2_796_204 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-    return false
-  }
-  try {
-    const decoded = atob(data)
-    if (decoded.length !== descriptor.byte_length || decoded.slice(0, 8) !== '\x89PNG\r\n\x1a\n') {
-      return false
-    }
-    const header = new DataView(Uint8Array.from(decoded.slice(16, 24), char => char.charCodeAt(0)).buffer)
-    return header.getUint32(0) === descriptor.width_px && header.getUint32(4) === descriptor.height_px
-  } catch {
-    return false
-  }
 }

@@ -1423,12 +1423,11 @@ Ordinary MCP arguments and output fields are unchanged.
 The Apps-capable request declares `io.modelcontextprotocol/ui` with
 `text/html;profile=mcp-app` among the supported MIME types. The service adds
 standard `_meta.ui.resourceUri` and visibility `["model", "app"]` to the
-three existing Tools only when the packaged resources and client capability
+registered Tools only when the packaged resources and client capability
 are present. The URI is content-addressed (base names
-`ui://nession/session-capture.html`, `session-list.html`, and
-`agent-list.html` with a SHA-256 query). Resources list and read use the
+`ui://nession/session-capture.html`, `session-list.html`, `agent-list.html`, `chrome-list.html`, `chrome-tabs.html`, and `chrome-view.html` with a SHA-256 query). Resources list and read use the
 existing authenticated service and standard HTML MIME/CSP metadata. Legacy
-clients that negotiate UI can consume the three resources independently of
+clients that negotiate UI can consume the packaged resources independently of
 the modern Skills extension; other legacy clients retain Tools only.
 
 From one Web dependency installation:
@@ -1459,6 +1458,14 @@ display mode, resizing and teardown. Navigation stays within one view's
 memory and requires exact Session identity. Refresh atomically replaces
 the result or retains stale data on recoverable errors. No background
 polling, local terminal persistence or external requests are required.
+
+Chrome list, authorized tabs, and screenshot use the same bridge and resource pack.
+The browser view receives a bounded native PNG and checks the returned Agent, instance,
+tab, document epoch and image descriptor. Captures are explicit. While a frame is
+visible, the App checks tab authorization through the scoped tab inventory. A failed
+check, document change, hidden view or teardown clears the frame. The screenshot
+Tool requires a native PNG even when the client does not negotiate Apps. ChatGPT
+rendering and model receipt each require a separate host observation.
 
 The standard host harness and isolated runtime cases provide local and
 CI evidence for protocol, packaging and behavior. Real ChatGPT developer-mode
