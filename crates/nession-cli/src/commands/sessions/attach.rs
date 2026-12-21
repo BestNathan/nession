@@ -15,8 +15,12 @@ use crate::terminal::attach::{
     confirm_p2p_attach, validate_relay_receipt, AttachReceipt, AttachState,
     P2P_ATTACH_RECEIPT_TIMEOUT, PRE_RECEIPT_MAX_BYTES, PRE_RECEIPT_MAX_FRAMES,
 };
-use crate::terminal::raw::ExitReason;
-use crate::terminal::tty::TtySize;
+use crate::terminal::escape::{InputFilter, LocalEscapeAction};
+use crate::terminal::input_queue::{InputReconcileOutcome, PendingInputQueue};
+use crate::terminal::io::{BoundedStdoutWriter, RawInputEvent, RawInputReader};
+use crate::terminal::raw::{ExitReason, SessionLegConfig, TerminalTransport};
+use crate::terminal::reconnect::{PinnedAttachContext, ReconnectPolicy};
+use crate::terminal::tty::{RawTerminal, TtySize};
 
 /// How the CLI chooses a route to the Agent (`#2811`).
 ///
@@ -425,27 +429,37 @@ pub async fn run(
         "Requesting to attach to session '{session_id}' (mode: {})...",
         policy.as_str()
     );
-    _state = AttachState::Connecting;
+    let _state = AttachState::Connecting;
     let route = resolve_attach_route(client, session_id, policy, size.cols, size.rows).await?;
     if !route.relay {
         println!("Using P2P route {}.", route.route);
     }
-    attach_and_run(route, size.cols, size.rows).await
+    let pinned = PinnedAttachContext {
+        server_url: server_url.to_string(),
+        auth_token: auth_token.to_string(),
+        session_id: session_id.to_string(),
+        session_name: route.session_name.clone(),
+        subscription_id: route.subscription_id.clone(),
+    };
+    attach_and_run(route, pinned, policy, size.cols, size.rows).await
 }
 
 /// Confirm `agent.attach` on a P2P transport (Relay already confirmed via
-/// `server.session.relay.ready`) and run the terminal until the session ends
-/// or the user detaches.
-async fn attach_and_run(mut route: AttachRoute, cols: u16, rows: u16) -> Result<()> {
-    let session_name = route.session_name.clone();
-    let _receipt = if route.relay {
-        route.receipt.take().ok_or_else(|| {
-            anyhow::anyhow!("relay route missing verified positive attach receipt")
-        })?
+/// `server.session.relay.ready`).
+async fn confirm_route_receipt(
+    route: &mut AttachRoute,
+    cols: u16,
+    rows: u16,
+) -> Result<AttachReceipt> {
+    if route.relay {
+        route
+            .receipt
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("relay route missing verified positive attach receipt"))
     } else {
         let confirmed = confirm_p2p_attach(
             &mut route.transport,
-            &session_name,
+            &route.session_name,
             cols,
             rows,
             &route.subscription_id,
@@ -457,30 +471,288 @@ async fn attach_and_run(mut route: AttachRoute, cols: u16, rows: u16) -> Result<
                 .transport
                 .prepend_pending(confirmed.pre_receipt_frames);
         }
-        confirmed.receipt
-    };
+        Ok(confirmed.receipt)
+    }
+}
+
+/// Wait for `delay` while allowing immediate user detach (`~.`) or termination signal.
+async fn cancellable_backoff(
+    delay: Duration,
+    input: &mut RawInputReader,
+    filter: &mut InputFilter,
+) -> Option<ExitReason> {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    #[cfg(unix)]
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    #[cfg(unix)]
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut sleep => return None,
+            event = input.recv() => {
+                match event {
+                    Some(RawInputEvent::Bytes(bytes)) => {
+                        let out = filter.feed(&bytes);
+                        if out.action == Some(LocalEscapeAction::Detach) {
+                            return Some(ExitReason::UserDetach);
+                        }
+                    }
+                    Some(RawInputEvent::Eof) | None => return Some(ExitReason::StdinEof),
+                    Some(RawInputEvent::Error(_)) => return Some(ExitReason::StdinEof),
+                }
+            }
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sigterm.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGTERM")),
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sigint.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGINT")),
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sighup.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGHUP")),
+        }
+    }
+}
+
+/// Confirm `agent.attach` on a P2P transport (Relay already confirmed via
+/// `server.session.relay.ready`) and run the terminal with Phase 3–5 control,
+/// stream/input reconciliation, and bounded reconnect until detach or failure.
+async fn attach_and_run(
+    mut route: AttachRoute,
+    pinned: PinnedAttachContext,
+    policy: AttachPolicy,
+    cols: u16,
+    rows: u16,
+) -> Result<()> {
+    let session_name = pinned.session_name.clone();
+    let mut receipt = confirm_route_receipt(&mut route, cols, rows).await?;
 
     // Only print attached AFTER positive receipt verification (#4695 Phase 2).
     if route.relay {
         println!(
-            "Attached to session '{session_name}' via relay. Detach with Enter then ~. (~~ for literal ~)."
+            "Attached to session '{session_name}' via relay. Detach with Enter then ~. (~~ for literal ~, ~c to take control)."
         );
     } else {
         println!(
-            "Attached to session '{session_name}'. Detach with Enter then ~. (~~ for literal ~)."
+            "Attached to session '{session_name}'. Detach with Enter then ~. (~~ for literal ~, ~c to take control)."
         );
     }
 
+    let reconnect_policy = ReconnectPolicy::default();
+    let mut raw = RawTerminal::enter()?;
+    let mut input = RawInputReader::start_stdin().context("start terminal input reader")?;
+    let mut stdout = BoundedStdoutWriter::start_stdout().context("start bounded stdout writer")?;
+    let mut input_queue = PendingInputQueue::new(
+        session_name.clone(),
+        receipt.input_epoch,
+        receipt.input_applied_through,
+        receipt.control_generation,
+    );
+
     let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-    let session =
-        crate::terminal::TerminalSession::new(session_name.clone(), route.transport, cancel_rx);
+    let mut is_reconnect = false;
+    let mut current_transport = route.transport;
+    let final_reason: Result<ExitReason>;
 
-    let reason = session.run().await?;
+    loop {
+        let (cur_cols, cur_rows) = RawTerminal::size().unwrap_or((cols, rows));
+        let mut session = crate::terminal::TerminalSession::new(
+            session_name.clone(),
+            current_transport,
+            cancel_rx.clone(),
+        );
+        let leg_result = session
+            .run_leg(
+                &mut input,
+                &mut stdout,
+                &mut input_queue,
+                SessionLegConfig {
+                    subscription_id: pinned.subscription_id.clone(),
+                    receipt: receipt.clone(),
+                    local_cols: cur_cols,
+                    local_rows: cur_rows,
+                    is_reconnect,
+                    reconnect_policy,
+                },
+            )
+            .await;
 
-    // All diagnostics print AFTER RawTerminal has restored the normal screen.
+        let disconnect_reason = match leg_result {
+            Ok(ExitReason::TransportLost(r)) | Ok(ExitReason::ReattachRequired(r)) => r,
+            other => {
+                final_reason = other;
+                break;
+            }
+        };
+
+        // Phase 5: Bounded, cancellable reconnect using the pinned connection context.
+        let mut recovered = None;
+        let mut cancel_filter = InputFilter::new(true);
+        let mut cancelled_during_recovery = None;
+
+        for attempt in 1..=reconnect_policy.max_attempts {
+            let delay = reconnect_policy.backoff_for_attempt(attempt);
+            let _ = stdout
+                .write(
+                    format!(
+                        "\r\n[nession] Connection lost ({disconnect_reason}). Reconnecting ({attempt}/{}) in {:?}... (Enter then ~. to detach)\r\n",
+                        reconnect_policy.max_attempts, delay
+                    )
+                    .into_bytes(),
+                )
+                .await;
+
+            if let Some(reason) = cancellable_backoff(delay, &mut input, &mut cancel_filter).await {
+                cancelled_during_recovery = Some(reason);
+                break;
+            }
+
+            let (m_cols, m_rows) = RawTerminal::size().unwrap_or((cols, rows));
+            let client = match connect(&pinned.server_url, &pinned.auth_token).await {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!("[nession] Reconnect attempt {attempt} failed: {err}\r\n")
+                                .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+            let mut next_route = match resolve_attach_route(
+                client,
+                &pinned.session_id,
+                policy,
+                m_cols,
+                m_rows,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!(
+                                "[nession] Reconnect route attempt {attempt} failed: {err}\r\n"
+                            )
+                            .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+            // Keep our pinned subscription identity across passive reconnects.
+            next_route.subscription_id = pinned.subscription_id.clone();
+
+            let next_receipt = match confirm_route_receipt(&mut next_route, m_cols, m_rows).await {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!(
+                                "[nession] Reconnect receipt attempt {attempt} failed: {err}\r\n"
+                            )
+                            .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+
+            // Refuse silent attach to a different Session identity.
+            if next_receipt.session_name != pinned.session_name {
+                let _ = stdout
+                    .write(
+                        format!(
+                            "[nession] Refusing reconnect: server returned session '{}' instead of pinned '{}'\r\n",
+                            next_receipt.session_name, pinned.session_name
+                        )
+                        .into_bytes(),
+                    )
+                    .await;
+                break;
+            }
+
+            // Reconcile pending input (#1307) on the same proven identity before resuming.
+            match input_queue.reconcile_after_reconnect(
+                true,
+                next_receipt.input_epoch,
+                next_receipt.input_applied_through,
+                next_receipt.control_generation,
+                std::time::Instant::now(),
+            ) {
+                InputReconcileOutcome::Clean { .. } => {}
+                InputReconcileOutcome::Resend { frames, .. } => {
+                    for frame in frames {
+                        let _ = next_route.transport.send_text(frame).await;
+                    }
+                }
+                InputReconcileOutcome::UncertainDropped { reason, .. } => {
+                    let _ = stdout
+                        .write(format!("[nession] {reason}\r\n").into_bytes())
+                        .await;
+                }
+            }
+
+            recovered = Some((next_route.transport, next_receipt));
+            break;
+        }
+
+        if let Some(reason) = cancelled_during_recovery {
+            final_reason = Ok(reason);
+            break;
+        }
+
+        match recovered {
+            Some((next_transport, next_receipt)) => {
+                current_transport = next_transport;
+                receipt = next_receipt;
+                is_reconnect = true;
+                let _ = stdout
+                    .write(b"[nession] Reconnected (passive; use Enter then ~c to take control if observer).\r\n".to_vec())
+                    .await;
+            }
+            None => {
+                final_reason = Err(anyhow::anyhow!(
+                    "session '{session_name}' lost connection ({disconnect_reason}) and reconnect failed after {} attempts",
+                    reconnect_policy.max_attempts
+                ));
+                break;
+            }
+        }
+    }
+
+    // Stop workers BEFORE restoring local TTY.
+    input.shutdown();
+    stdout.shutdown();
+    raw.deactivate();
+
+    let reason = final_reason?;
     match reason {
         ExitReason::UserDetach => println!("\nDetached from session '{session_name}'."),
-        ExitReason::SessionEnded => println!("\nSession '{session_name}' connection closed."),
+        ExitReason::TransportLost(r) => {
+            println!("\nSession '{session_name}' connection closed ({r}).")
+        }
+        ExitReason::ReattachRequired(r) => {
+            println!("\nSession '{session_name}' stopped ({r}).")
+        }
         ExitReason::Signal(sig) => println!("\nDetached from session '{session_name}' on {sig}."),
         ExitReason::StdinEof => {
             println!("\nDetached from session '{session_name}' (local stdin EOF).")
