@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2184,
-    "references": 1374,
+    "entries": 2185,
+    "references": 1373,
     "unresolved": 0
   },
   "crates": [
@@ -8241,6 +8241,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5549/SC-01/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/565/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -16393,7 +16398,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1704,
+      "line": 1741,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16402,7 +16407,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1710,
+      "line": 1747,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16411,7 +16416,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1890,
+      "line": 1927,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16420,7 +16425,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
-      "line": 1936,
+      "line": 1973,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -20551,16 +20556,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 32,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "runtime-constant",
-      "reference": "execFileSync('npm', ['run', 'build:mcp'], { cwd: web, stdio: 'inherit' })",
-      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
-    },
-    {
-      "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 38,
+      "line": 19,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20569,7 +20565,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 39,
+      "line": 20,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20578,7 +20574,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 55,
+      "line": 36,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20587,7 +20583,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 57,
+      "line": 38,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20596,7 +20592,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 58,
+      "line": 39,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20605,7 +20601,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 61,
+      "line": 42,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "runtime-constant",
@@ -20614,7 +20610,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 66,
+      "line": 47,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20623,7 +20619,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 70,
+      "line": 51,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20632,7 +20628,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 71,
+      "line": 52,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20641,7 +20637,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 77,
+      "line": 58,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -20650,7 +20646,7 @@
     },
     {
       "file": "e2e/tests/browser/mcp-apps-readonly-workspace.spec.ts",
-      "line": 79,
+      "line": 60,
       "kind": "delete",
       "effect": "delete",
       "disposition": "runtime-constant",
