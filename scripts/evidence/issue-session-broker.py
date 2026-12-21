@@ -465,6 +465,12 @@ def serve(lease):
 def self_test():
     from copy import deepcopy
     compile(CLEANUP_SCRIPT,"owned-cleanup","exec")
+    model_ns = {}
+    exec(compile(pathlib.Path(__file__).with_name("issue-session-model.py").read_text(),"issue-session-model.py","exec"), model_ns)
+    is_aux = model_ns["is_auxiliary_title_request"]
+    assert not is_aux({"tools":[{"type":"function"}],"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"user"})}})
+    assert is_aux({"text":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"title":{"type":"string"}}}}}})
+    assert is_aux({"client_metadata":{"x-codex-turn-metadata":json.dumps({"thread_source":"thread_title"})}})
     response = {"jsonrpc":"2.0","id":7,"result":{"ok":True}}
     frames = "event: ping\ndata:\n\ndata: [DONE]\n\ndata: " + json.dumps({**response,"id":6}) + "\n\ndata: " + json.dumps(response) + "\n\n"
     assert rpc_response(frames,7) == response
