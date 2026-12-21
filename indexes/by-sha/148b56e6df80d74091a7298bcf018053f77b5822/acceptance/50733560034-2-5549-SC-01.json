@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 50733560034,
+    "run_attempt": 2,
+    "event": "pull_request",
+    "head_sha": "148b56e6df80d74091a7298bcf018053f77b5822",
+    "head_branch": "fix/5549-mcp-app-refresh",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 5550,
+      "issue": 5549,
+      "head_sha": "148b56e6df80d74091a7298bcf018053f77b5822",
+      "case_job_id": 156559770880,
+      "artifact_id": 17410127847,
+      "quality_run_id": 50733560042,
+      "e2e_run_id": 50733560028
+    }
+  },
+  "record": "runs/2026-12-21/50733560034-2/5549/SC-01.json",
+  "execution_id": "e2fd3a2dcae861500f57794fb483b5a0ed4f75997cc661cd294c18bf22f515d6",
+  "target_sha": "148b56e6df80d74091a7298bcf018053f77b5822",
+  "issue": 5549,
+  "criterion": "SC-01",
+  "stage": "pr",
+  "case_tree_sha": "ac9faa5e330eff8e2be72f4c7c40f01036a3c654",
+  "contract_sha256": "d5b7d4a0aa9cb624cbbbed6dcdc8071847587a05f84601f15e0c91a90d74b0db"
+}
