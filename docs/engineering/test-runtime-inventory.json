@@ -13410,7 +13410,7 @@
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 845,
+      "line": 846,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13419,7 +13419,7 @@
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 850,
+      "line": 851,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

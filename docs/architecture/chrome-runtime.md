@@ -91,3 +91,14 @@ seccomp filters, and `NoNewPrivs`. It also checks renderer exit after shutdown.
 The acceptance receipt belongs to the trusted run that executes this fixture.
 
 [Agent protocol architecture](protocol.md) · [Chrome runtime requirement](https://github.com/BestNathan/nession/issues/5307) · [Chrome automation requirement](https://github.com/BestNathan/nession/issues/5309)
+
+
+### Semantic snapshots
+
+Managed and Paired snapshots traverse authorized AX frames in child order and prioritize
+the main landmark within the element budget. Action references retain their backend node,
+frame, bounds and document identity. The shared fixed reader collects visible text in a
+CDP isolated world, merging inline text and separating blocks. It starts with the visible
+main landmark and skips form values, hidden subtrees and foreign frame documents.
+Callers supply numeric budgets. The response reports effective caps and a reason when
+traversal, frame availability or payload limits cut the result short.
