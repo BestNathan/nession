@@ -83,6 +83,18 @@ read-only observation of the exact owned TUI pane. Recognized update,
 authentication and trust prompts require operator resolution. Unknown startup
 screens remain unbound and cannot authorize a mutation.
 
+The startup reason codes identify the supported operator action.
+
+- `startup_update` asks the operator to skip the offered update and retain the
+  configured version. A managed new launch suppresses the update prompt.
+- `startup_authentication` asks the operator to complete Codex's supported
+  sign-in flow.
+- `startup_trust` asks the operator to review the exact working directory and
+  explicitly decide whether to trust it in Codex.
+- `startup_unbound` asks the operator to inspect the managed TUI and resolve the
+  remaining startup condition. Mutations remain fenced until native binding and
+  readiness are verified.
+
 The managed adapter verifies the current native Thread before applying a
 mutation. The native idle check can race terminal input from the Remote TUI.
 Cancel acknowledges a request and clients use status to observe termination.
