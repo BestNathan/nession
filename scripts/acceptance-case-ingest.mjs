@@ -1277,6 +1277,24 @@ async function issueSlotGitopsUnchanged(item, currentGitopsSha, { repository, to
   }
 }
 
+async function stagingEnvironmentGitopsUnchanged(item, currentGitopsSha, { repository, token, request }) {
+  if (!currentGitopsSha || item?.deployment?.environment_id !== "staging") return false;
+  if (item.runtime_profile !== CHROME_STAGING_PROFILE && item.runtime_profile !== "remote-staging") return false;
+  try {
+    const [expectedEntries, currentEntries] = await Promise.all([
+      request("/repos/" + repository + "/contents/environments/staging?ref=" + item.deployment.gitops_revision, { token }),
+      request("/repos/" + repository + "/contents/environments/staging?ref=" + currentGitopsSha, { token }),
+    ]);
+    const normalize = entries => Array.isArray(entries) && entries.length > 0
+      ? entries.map(x => `${x.name}:${x.type}:${x.sha}`).sort().join("\n") : null;
+    const expNorm = normalize(expectedEntries);
+    const curNorm = normalize(currentEntries);
+    return Boolean(expNorm && curNorm === expNorm);
+  } catch {
+    return false;
+  }
+}
+
 export async function applyCaseRecord(record, { repository, token, request = githubRequest, deploymentRecords = null }) {
   const item = validateCaseRecord(record);
   const remoteMcp = item.runtime_profile === 'remote-staging' && item.deployment?.environment_id === 'staging';
@@ -1343,10 +1361,12 @@ export async function applyCaseRecord(record, { repository, token, request = git
     if (issueDeploymentHeld(issue)) return {projected: false, reason: 'Issue is held'};
     const revision = await request('/repos/' + repository + '/git/ref/heads/gitops', {token});
     if (revision.object?.sha !== item.deployment.gitops_revision) {
-      const slotUnchanged = await issueSlotGitopsUnchanged(item, revision.object?.sha, {
+      const gitopsUnchanged = await issueSlotGitopsUnchanged(item, revision.object?.sha, {
+        repository, token, request,
+      }) || await stagingEnvironmentGitopsUnchanged(item, revision.object?.sha, {
         repository, token, request,
       });
-      if (!slotUnchanged) {
+      if (!gitopsUnchanged) {
         return {projected: false, reason: 'deployed Case GitOps revision is stale'};
       }
     }
@@ -2379,6 +2399,43 @@ async function selfTest() {
     }),
     false,
     'non-issue-session record must not use slot fence',
+  );
+  const stagingTree = [{ name: 'nession', type: 'dir', sha: 'c'.repeat(40) }, { name: 'mcp', type: 'dir', sha: 'd'.repeat(40) }];
+  const chromeStagingRecord = {
+    ...deployedEnriched,
+    runtime_profile: CHROME_STAGING_PROFILE,
+    deployment: { ...deployedEnriched.deployment, environment_id: 'staging' },
+  };
+  const makeStagingTreeApi = (currentTree = stagingTree) => async (apiPath) => {
+    if (apiPath === `/repos/BestNathan/nession/contents/environments/staging?ref=${chromeStagingRecord.deployment.gitops_revision}`) {
+      return stagingTree;
+    }
+    if (apiPath === `/repos/BestNathan/nession/contents/environments/staging?ref=${newerGitops}`) {
+      return currentTree;
+    }
+    throw new Error('unexpected staging fence API path: ' + apiPath);
+  };
+  assert.equal(
+    await stagingEnvironmentGitopsUnchanged(chromeStagingRecord, newerGitops, {
+      repository: 'BestNathan/nession', token: 'offline-proof', request: makeStagingTreeApi(),
+    }),
+    true,
+    'unchanged staging overlay must pass fence across unrelated gitops commits',
+  );
+  assert.equal(
+    await stagingEnvironmentGitopsUnchanged(chromeStagingRecord, newerGitops, {
+      repository: 'BestNathan/nession', token: 'offline-proof',
+      request: makeStagingTreeApi([{ name: 'nession', type: 'dir', sha: 'e'.repeat(40) }]),
+    }),
+    false,
+    'changed staging overlay must fail closed',
+  );
+  assert.equal(
+    await stagingEnvironmentGitopsUnchanged(deployedEnriched, newerGitops, {
+      repository: 'BestNathan/nession', token: 'offline-proof', request: makeStagingTreeApi(),
+    }),
+    false,
+    'non-staging-profile record must fail closed',
   );
 
   // #3611: historical exact-head PR Case ingestion and negative trust fixtures.
