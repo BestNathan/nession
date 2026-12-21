@@ -175,9 +175,13 @@ def scan():
    args=(proc/'cmdline').read_bytes(); cwd=os.readlink(proc/'cwd'); exe=os.readlink(proc/'exe')
    if not (owned.encode() in args or cwd.startswith(owned) or exe.startswith(owned)):continue
    same_uid=proc.stat().st_uid==os.getuid()
-   codex=exe.startswith(str(root/'pkg')+'/') and cwd.startswith(owned) and owned.encode() in args
+   codex=(exe.startswith(str(root/'pkg')+'/') or exe.startswith(str(root/'home'/'packages')+'/')) and cwd.startswith(owned) and owned.encode() in args
+   codex_child=False
+   try:
+    codex_child=cwd.startswith(owned) and (b'CODEX_HOME='+str(root/'home').encode()+b'\x00') in (proc/'environ').read_bytes()
+   except OSError:pass
    model=fixture in args and pathlib.Path(exe).name.startswith('python')
-   if same_uid and (codex or model):
+   if same_uid and (codex or codex_child or model):
     selected[int(proc.name)]=(proc/'stat').read_text().rpartition(')')[2].split()[19]
    else:foreign.append(int(proc.name))
   except OSError:pass
