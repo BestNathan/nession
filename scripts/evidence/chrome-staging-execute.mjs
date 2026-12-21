@@ -37,7 +37,7 @@ async function findSnapshotChromeArtifact(targetSha) {
   for (const run of matching) {
     const listing = await githubGet(`${repo}actions/runs/${run.id}/artifacts?per_page=100`);
     const found = (listing.artifacts ?? []).find(
-      a => !a.expired && /^chrome-extension-release(?:-|$)/.test(a.name),
+      a => !a.expired && a.name.startsWith(`chrome-extension-${targetSha}-`),
     );
     if (found) {
       return {
