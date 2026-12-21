@@ -615,3 +615,13 @@ installation client context (#4682) is owned by
 `crates/nession-cli/src/profile/`, `crates/nession-cli/src/connection/mod.rs`
 and `crates/nession-common/src/paths.rs`; see
 [cli-connection-profiles.md](cli-connection-profiles.md).
+
+### Chrome bundle lifecycle
+
+`nession chrome install` selects the extension using the invoking CLI release
+and checks the discovered running Agent. The Chrome native messaging
+registration retains the exact CLI executable and runtime socket. Managed
+bundles use a stable per-registration load directory under `NESSION_HOME`.
+An explicit upgrade switches the current and previous generations under a
+user-level lock. See [Chrome extension installation](../../extensions/chrome/README.md#install-and-manage-a-released-bundle)
+for offline verification and rollback.

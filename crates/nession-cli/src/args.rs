@@ -462,14 +462,36 @@ pub enum AgentAction {
     },
 }
 
+#[derive(clap::Args)]
+pub struct ChromeReleaseArgs {
+    /// Exact compatible Nession release (defaults to this CLI version)
+    #[arg(long)]
+    pub version: Option<String>,
+    /// Offline directory containing the release receipt and archive
+    #[arg(long, requires = "metadata_sha256")]
+    pub bundle_dir: Option<std::path::PathBuf>,
+    /// Independently obtained GitHub Release asset SHA-256 of the metadata
+    #[arg(long, requires = "bundle_dir")]
+    pub metadata_sha256: Option<String>,
+}
+
 /// Chrome Native Messaging installation and local pairing.
 #[derive(Subcommand)]
 pub enum ChromeAction {
     /// Register an exact extension bundle with Chrome
     Install {
-        #[arg(long)]
-        extension_dir: std::path::PathBuf,
+        #[arg(long, conflicts_with_all = ["version", "bundle_dir"])]
+        extension_dir: Option<std::path::PathBuf>,
+        #[command(flatten)]
+        release: ChromeReleaseArgs,
     },
+    /// Explicitly activate a verified replacement bundle
+    Upgrade {
+        #[command(flatten)]
+        release: ChromeReleaseArgs,
+    },
+    /// Restore the previously installed compatible Chrome bundle
+    Rollback,
     /// Show the selected registration and local Agent connection
     Status,
     /// Remove the selected Nession registration
@@ -1407,7 +1429,20 @@ mod tests {
                 ]),
             ),
             ("agents list".to_string(), strings(&[])),
-            ("chrome install".to_string(), strings(&["--extension-dir"])),
+            (
+                "chrome install".to_string(),
+                strings(&[
+                    "--bundle-dir",
+                    "--extension-dir",
+                    "--metadata-sha256",
+                    "--version",
+                ]),
+            ),
+            (
+                "chrome upgrade".to_string(),
+                strings(&["--bundle-dir", "--metadata-sha256", "--version"]),
+            ),
+            ("chrome rollback".to_string(), strings(&[])),
             ("chrome pair".to_string(), strings(&[])),
             ("chrome status".to_string(), strings(&[])),
             ("chrome uninstall".to_string(), strings(&[])),

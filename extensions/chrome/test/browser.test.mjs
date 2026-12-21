@@ -133,17 +133,29 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
     }
   }
 
+  const releaseFixture = process.env.NESSION_CHROME_TEST_RELEASES
+    ? JSON.parse(await readFile(process.env.NESSION_CHROME_TEST_RELEASES, "utf8")) : undefined;
+  function releaseArgs(record) {
+    assert.ok(isAbsolute(record.directory));
+    assert.match(record.metadata_sha256, /^[0-9a-f]{64}$/);
+    return ["--bundle-dir", record.directory, "--metadata-sha256", record.metadata_sha256];
+  }
+
   async function profile(name) {
     const data = join(root, name);
-    const installArgs = ["install", "--chrome-data-dir", data, "--extension-dir", extension];
+    const managed = releaseFixture && name === "profile-a";
+    const installArgs = ["install", "--chrome-data-dir", data, ...(managed
+      ? releaseArgs(releaseFixture.initial) : ["--extension-dir", extension])];
     const installed = await command(...installArgs);
     assert.match(installed.stdout, new RegExp(release.id));
     assert.equal((await command(...installArgs)).stdout, installed.stdout);
     const registration = JSON.parse(await readFile(join(data, "NativeMessagingHosts", release.host + ".json")));
     assert.deepEqual(registration.allowed_origins, [`chrome-extension://${release.id}/`]);
+    const loadPath = managed ? installed.stdout.match(/^Load unpacked: (.+)$/m)?.[1] : extension;
+    assert.ok(loadPath && isAbsolute(loadPath), "expected absolute unpacked extension path");
     const context = await chromium.launchPersistentContext(data, {
       channel: "chromium", executablePath, headless: true, chromiumSandbox: true,
-      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+      args: ["--enable-unsafe-extension-debugging", `--disable-extensions-except=${loadPath}`, `--load-extension=${loadPath}`],
     });
     contexts.push(context);
     context.setDefaultTimeout(quiet.timeout);
@@ -232,23 +244,41 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
 
   await mode.selectOption("read_only", quiet);
   await debuggerAttached(a.popup, nextUrl, true);
-  const chromeExtensions = await a.context.newPage();
-  await chromeExtensions.goto("chrome://extensions");
-  await chromeExtensions.locator("#devMode").click(quiet);
-  const popupClosed = a.popup.waitForEvent("close", quiet);
-  await chromeExtensions.locator(`extensions-item[id="${release.id}"]`)
-    .locator("#dev-reload-button").click(quiet);
-  await popupClosed;
-  await chromeExtensions.close();
-  a.popup = await a.context.newPage();
-  await until(() => a.popup.goto(`chrome-extension://${release.id}/popup.html`, { timeout: 2_000 }));
-  await triggerToolbar(a.context, a.page);
-  mode = a.popup.getByLabel("Tab access");
-  await a.popup.getByText("Profile paired.").waitFor(quiet);
-  await debuggerAttached(a.popup, nextUrl, false);
-  await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
-  await mode.selectOption("read_only", quiet);
-  await debuggerAttached(a.popup, nextUrl, true);
+  async function reloadAndRead(enableDeveloperMode) {
+    const chromeExtensions = await a.context.newPage();
+    await chromeExtensions.goto("chrome://extensions");
+    if (enableDeveloperMode) await chromeExtensions.locator("#devMode").click(quiet);
+    const popupClosed = a.popup.waitForEvent("close", quiet);
+    await chromeExtensions.locator(`extensions-item[id="${release.id}"]`)
+      .locator("#dev-reload-button").click(quiet);
+    await popupClosed;
+    await chromeExtensions.close();
+    a.popup = await a.context.newPage();
+    await until(() => a.popup.goto(`chrome-extension://${release.id}/popup.html`, { timeout: 2_000 }));
+    await triggerToolbar(a.context, a.page);
+    mode = a.popup.getByLabel("Tab access");
+    await a.popup.getByText("Profile paired.").waitFor(quiet);
+    await debuggerAttached(a.popup, nextUrl, false);
+    await until(async () => assert.equal(await mode.inputValue(), "not_shared"));
+    await mode.selectOption("read_only", quiet);
+    await debuggerAttached(a.popup, nextUrl, true);
+  }
+  if (releaseFixture) {
+    const upgrade = await command("upgrade", "--chrome-data-dir", a.data, ...releaseArgs(releaseFixture.upgrade));
+    assert.match(upgrade.stdout, /Reload the extension/);
+  }
+  await reloadAndRead(true);
+  if (releaseFixture) {
+    const rollback = await command("rollback", "--chrome-data-dir", a.data);
+    assert.match(rollback.stdout, /Reload the extension/);
+    await reloadAndRead(false);
+    const status = (await command("status", "--chrome-data-dir", a.data)).stdout;
+    const connected = status.match(/^Agent ([0-9.]+), connected Chrome profiles: ([1-9][0-9]*)$/m);
+    assert.ok(connected);
+    assert.match(status, new RegExp(release.id));
+    console.log(JSON.stringify({ agent_version: connected[1], connected_profiles: Number(connected[2]),
+      registered_extension_id: release.id, paired_after_rollback: true, read_after_reload: true }));
+  }
 
   assert.equal(await a.page.textContent("body"), "Disposable Chrome fixture");
   await a.context.close();

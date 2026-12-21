@@ -24,6 +24,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(4);
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Approve {},
+    InstallationStatus {},
     Status {},
     Pair {
         profile_id: Uuid,
@@ -68,6 +69,10 @@ pub(crate) enum Access {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Reply {
+    InstallationStatus {
+        version: String,
+        connected_profiles: usize,
+    },
     Approval {
         nonce: String,
     },
@@ -116,7 +121,7 @@ impl Request {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Status {} => true,
-            Self::Approve {} => false,
+            Self::Approve {} | Self::InstallationStatus {} => false,
             Self::Pair {
                 profile_id,
                 expected_agent_id,
@@ -155,6 +160,9 @@ impl Request {
     fn accepts(&self, reply: &Reply) -> bool {
         match (self, reply) {
             (_, Reply::Denied {}) => true,
+            (Self::InstallationStatus {}, Reply::InstallationStatus { version, .. }) => {
+                label(version, 64)
+            }
             (Self::Approve {}, Reply::Approval { nonce }) => secret(nonce),
             (
                 Self::Status {},
@@ -364,7 +372,7 @@ pub fn bridge(args: Vec<std::ffi::OsString>) -> io::Result<()> {
                     let request = res?;
                     let allowed = match &request {
                         Request::Status {} => true,
-                        Request::Approve {} => false,
+                        Request::Approve {} | Request::InstallationStatus {} => false,
                         Request::Pair { .. } | Request::Attach { .. } => generation.is_none(),
                         Request::Inventory {
                             generation: expected,
@@ -441,6 +449,21 @@ pub async fn approve(path: &Path) -> io::Result<String> {
         let mut socket = connect(path).await?;
         match exchange(&mut socket, &Request::Approve {}).await? {
             Reply::Approval { nonce } => Ok(nonce),
+            _ => Err(rejected()),
+        }
+    })
+    .await?
+}
+
+/// Same-user CLI observation. The native messaging bridge rejects this request.
+pub async fn installation_status(path: &Path) -> io::Result<(String, usize)> {
+    timeout(DEADLINE, async {
+        let mut socket = connect(path).await?;
+        match exchange(&mut socket, &Request::InstallationStatus {}).await? {
+            Reply::InstallationStatus {
+                version,
+                connected_profiles,
+            } => Ok((version, connected_profiles)),
             _ => Err(rejected()),
         }
     })
