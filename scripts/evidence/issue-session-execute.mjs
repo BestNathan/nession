@@ -83,6 +83,7 @@ async function main() {
   assert.deepEqual(setup.workloads, fence.workloads);
   assert.match(setup.nonce, /^[a-f0-9]{16}$/);
   assert.match(setup.project_id, /^project-[a-f0-9-]{36}$/);
+  assert.match(setup.attempt_id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   const name = 'issue-session-' + setup.nonce;
   const root = '/tmp/' + name;
   const workspace = root + '/work';
@@ -94,7 +95,8 @@ async function main() {
   const captures = [], snapshots = [], operations = [];
   let conversationDigest;
   try {
-    const created = await call('nession_server_project_session_create', {project_id: setup.project_id, agent_id, name,
+    const created = await call('nession_session_create', {scope: {kind: 'project', project_id: setup.project_id},
+      attempt_id: setup.attempt_id, agent_id, name,
       target: {kind: 'existing', working_dir: workspace}, environment: {mode: 'replace', env_files: [{name: name + '.env', source: 'server'}]}});
     instance = created.instance_id;
     assert.equal(created.project_id, setup.project_id);

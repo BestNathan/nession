@@ -97,13 +97,13 @@ reason. Preserve the original client-side observations for provenance and
 the independent provider-side readback for the actual reply. Share only
 fixture records and public deployment metadata.
 
-The Case writer needs execution evidence bound to the selected Case tree,
-Issue contract and exact source. The current protected staging executor
-accepts only the fixed `mcp-catalog` operation. Its verdict covers catalog
-discovery. The historical #5095/#5096 external observation collector is
-pinned to those Issues and their releases. #5546 remains pending until the
-trusted Case consumer can authenticate the actual native invocation, its
-correlated runtime observations and the relevant deployment window.
+The Case writer binds evidence to the selected Case tree, Issue contract and
+exact source. On the registered `staging` target, `mcp-catalog` proves tool
+discovery. The protected `terminal-session-readback` operation introduced by
+#5560 runs on an Issue-owned `staging-01` allocation. It verifies Project
+membership, terminal input and conversation readback for its declared Case.
+Its terminal fixture does not exercise ChatGPT's native enter/submit calls.
 
-See [the Case contract](../architecture/acceptance-cases.md) and [Project
-Session creation](../architecture/mcp.md#project-context-session-access-3910).
+Keep the allocation, Case and deployment evidence for each Issue separate.
+SC-07 and SC-09 remain pending until the trusted writer can authenticate
+the ChatGPT invocation, provider reply and deployment window required above.
