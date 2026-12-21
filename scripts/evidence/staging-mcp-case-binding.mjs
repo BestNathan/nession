@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, CHROME_RELEASE_STAGING_ASSERTION, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
+  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, CHROME_STAGING_ASSERTIONS, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
 } from '../../e2e/acceptance/contract/cases.mjs';
 import { buildAcceptanceContext } from '../acceptance-executor.mjs';
 import { githubGet } from '../acceptance-ci-evidence.mjs';
@@ -94,11 +94,13 @@ export async function readStagingMcpCaseBinding({locator, target, runId,
   assert.equal(manifest.issue, Number(issueNumber));
   assert.equal(manifest.criterion, criterion);
   const operation = validateRemoteStagingAssertion(JSON.parse(assertionText));
-  const expected = expectedOperation ?? (environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION);
-  assert.ok(environment === 'staging'
-    ? [STAGING_MCP_CATALOG_ASSERTION, CHROME_RELEASE_STAGING_ASSERTION].includes(expected)
-    : expected === ISSUE_SESSION_ASSERTION);
-  assert.equal(operation, expected);
+  const allowed = Array.isArray(expectedOperation)
+    ? expectedOperation
+    : [expectedOperation ?? (environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION)];
+  assert.ok(allowed.length > 0 && allowed.every(op => environment === 'staging'
+    ? [STAGING_MCP_CATALOG_ASSERTION, ...CHROME_STAGING_ASSERTIONS].includes(op)
+    : op === ISSUE_SESSION_ASSERTION));
+  assert.ok(allowed.includes(operation), 'unexpected remote Staging assertion operation: ' + operation);
   return {issue: Number(issueNumber), criterion, criterion_text: selected.text, target_sha: target,
     case_tree_sha: treeSha, contract_sha256: context.contract_sha256, operation};
 }

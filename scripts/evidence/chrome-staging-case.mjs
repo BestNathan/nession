@@ -1,7 +1,12 @@
 // Fixed, owner-dispatched shared-staging Chrome release acceptance. Target trees are data.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { CHROME_RELEASE_STAGING_ASSERTION } from '../../e2e/acceptance/contract/cases.mjs';
+import {
+  CHROME_RELEASE_STAGING_ASSERTION,
+  CHROME_INSTALL_STAGING_ASSERTION,
+  CHROME_SNAPSHOT_STAGING_ASSERTION,
+  CHROME_STAGING_ASSERTIONS,
+} from '../../e2e/acceptance/contract/cases.mjs';
 import { readStagingMcpCaseBinding } from './staging-mcp-case-binding.mjs';
 import { completedStep, only, successfulJob } from './quality-attempt.mjs';
 import { validateStoredRecord } from '../deployment-attestation-ingest.mjs';
@@ -18,13 +23,13 @@ const semver = /^\d+\.\d+\.\d+$/;
 const artifactUrl = /^https:\/\/api\.github\.com\/repos\/BestNathan\/nession\/actions\/artifacts\/[1-9]\d*\/zip$/;
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export function verifyChromeStagingObservation(item, entry) {
+export function verifyChromeStagingObservation(item, entry, expectedOperation = null) {
   const receipt = validateStoredRecord(entry.record);
   verifyDeployedProof(item, [entry]);
-  return verifyChromeStagingEvidence(item, entry.path, receipt.item);
+  return verifyChromeStagingEvidence(item, entry.path, receipt.item, expectedOperation);
 }
 
-function verifyChromeStagingEvidence(item, recordPath, receipt) {
+function verifyChromeStagingEvidence(item, recordPath, receipt, expectedOperation = null) {
   assert.equal(item.runtime_profile, CHROME_STAGING_PROFILE);
   assert.equal(item.result, 'Pass');
   assert.equal(item.deployment?.environment_id, CHROME_STAGING_ENVIRONMENT);
@@ -51,6 +56,29 @@ function verifyChromeStagingEvidence(item, recordPath, receipt) {
   assert.equal(evidence.read_verified, true);
   assert.equal(evidence.revocation_verified, true);
   assert.equal(evidence.fixture_passed, true);
+  const op = evidence.operation ?? CHROME_RELEASE_STAGING_ASSERTION;
+  assert.ok(CHROME_STAGING_ASSERTIONS.includes(op));
+  if (expectedOperation) assert.equal(op, expectedOperation);
+  if (op === CHROME_INSTALL_STAGING_ASSERTION) {
+    assert.match(evidence.upgrade_metadata_sha256, sha);
+    assert.match(evidence.upgrade_extension_zip_sha256, sha);
+    assert.match(evidence.upgrade_extension_version, semver);
+    assert.notEqual(evidence.upgrade_extension_version, evidence.extension_version);
+    assert.match(evidence.agent_version, semver);
+    assert.ok(Number.isSafeInteger(evidence.connected_profiles) && evidence.connected_profiles >= 1);
+    assert.equal(evidence.upgrade_reload_verified, true);
+    assert.equal(evidence.rollback_reload_verified, true);
+    assert.equal(evidence.host_status_verified, true);
+  } else if (op === CHROME_SNAPSHOT_STAGING_ASSERTION) {
+    assert.equal(evidence.spa_heading_verified, true);
+    assert.equal(evidence.unicode_rows_verified, true);
+    assert.equal(evidence.password_redacted, true);
+    assert.equal(evidence.empty_hidden_verified, true);
+    assert.equal(evidence.bounded_truncation_verified, true);
+    assert.ok(Number.isSafeInteger(evidence.snapshot_text_bytes) && evidence.snapshot_text_bytes > 0);
+    assert.match(evidence.snapshot_text_sha256, sha);
+    assert.equal(evidence.no_private_user_data, true);
+  }
   assert.equal(item.verifiers.length, 1);
   assert.equal(item.verifiers[0].entry, 'assertion.json');
   assert.equal(item.verifiers[0].type, 'protocol');
@@ -90,13 +118,13 @@ export async function verifyChromeStagingRun(item, source, get, {requirePending 
     get,
     requirePending,
     environment: CHROME_STAGING_ENVIRONMENT,
-    expectedOperation: CHROME_RELEASE_STAGING_ASSERTION,
+    expectedOperation: CHROME_STAGING_ASSERTIONS,
   });
   assert.equal(binding.case_tree_sha, item.case_tree_sha);
   assert.equal(binding.contract_sha256, item.contract_sha256);
   assert.equal(binding.criterion_text, item.criterion_text);
   const receipt = await readChromeStagingDeployment(item.chrome_staging_evidence.deployment_record, get);
-  const observation_digest = verifyChromeStagingObservation(item, receipt);
+  const observation_digest = verifyChromeStagingObservation(item, receipt, binding.operation);
   const listing = await get(repo + 'actions/runs/' + item.run_id + '/artifacts?per_page=100');
   assert.ok(listing.artifacts.length === listing.total_count && listing.total_count < 100);
   const artifact = only(
@@ -168,7 +196,66 @@ export function selfTestChromeStagingCase() {
     chrome_staging_evidence: evidence,
     verifiers: [{type: 'protocol', entry: 'assertion.json', result: 'Pass', evidence: [{type: 'digest', value: digest(evidence)}]}],
   };
-  assert.equal(verifyChromeStagingEvidence(item, recordPath, receipt), digest(evidence));
+  assert.equal(verifyChromeStagingEvidence(item, recordPath, receipt, CHROME_RELEASE_STAGING_ASSERTION), digest(evidence));
+  const installEvidence = {
+    ...evidence,
+    operation: CHROME_INSTALL_STAGING_ASSERTION,
+    upgrade_metadata_sha256: 'e'.repeat(64),
+    upgrade_extension_zip_sha256: 'f'.repeat(64),
+    upgrade_extension_version: '0.1.1',
+    agent_version: '1.5.1',
+    connected_profiles: 2,
+    upgrade_reload_verified: true,
+    rollback_reload_verified: true,
+    host_status_verified: true,
+  };
+  const installItem = {
+    ...item,
+    issue: 5553,
+    chrome_staging_evidence: installEvidence,
+    verifiers: [{type: 'protocol', entry: 'assertion.json', result: 'Pass', evidence: [{type: 'digest', value: digest(installEvidence)}]}],
+  };
+  assert.equal(verifyChromeStagingEvidence(installItem, recordPath, receipt, CHROME_INSTALL_STAGING_ASSERTION), digest(installEvidence));
+  for (const mutation of [
+    x => x.chrome_staging_evidence.upgrade_extension_version = x.chrome_staging_evidence.extension_version,
+    x => x.chrome_staging_evidence.rollback_reload_verified = false,
+    x => x.chrome_staging_evidence.host_status_verified = false,
+    x => x.chrome_staging_evidence.connected_profiles = 0,
+  ]) {
+    const bad = structuredClone(installItem);
+    mutation(bad);
+    bad.verifiers[0].evidence = [{type: 'digest', value: digest(bad.chrome_staging_evidence)}];
+    assert.throws(() => verifyChromeStagingEvidence(bad, recordPath, receipt, CHROME_INSTALL_STAGING_ASSERTION));
+  }
+  const snapshotEvidence = {
+    ...evidence,
+    operation: CHROME_SNAPSHOT_STAGING_ASSERTION,
+    spa_heading_verified: true,
+    unicode_rows_verified: true,
+    password_redacted: true,
+    empty_hidden_verified: true,
+    bounded_truncation_verified: true,
+    snapshot_text_bytes: 128,
+    snapshot_text_sha256: '1'.repeat(64),
+    no_private_user_data: true,
+  };
+  const snapshotItem = {
+    ...item,
+    issue: 5555,
+    chrome_staging_evidence: snapshotEvidence,
+    verifiers: [{type: 'protocol', entry: 'assertion.json', result: 'Pass', evidence: [{type: 'digest', value: digest(snapshotEvidence)}]}],
+  };
+  assert.equal(verifyChromeStagingEvidence(snapshotItem, recordPath, receipt, CHROME_SNAPSHOT_STAGING_ASSERTION), digest(snapshotEvidence));
+  for (const mutation of [
+    x => x.chrome_staging_evidence.password_redacted = false,
+    x => x.chrome_staging_evidence.no_private_user_data = false,
+    x => x.chrome_staging_evidence.snapshot_text_bytes = 0,
+  ]) {
+    const bad = structuredClone(snapshotItem);
+    mutation(bad);
+    bad.verifiers[0].evidence = [{type: 'digest', value: digest(bad.chrome_staging_evidence)}];
+    assert.throws(() => verifyChromeStagingEvidence(bad, recordPath, receipt, CHROME_SNAPSHOT_STAGING_ASSERTION));
+  }
   for (const mutation of [
     x => x.deployment.environment_id = 'production',
     x => x.chrome_staging_evidence.agent_image_digest = 'sha256:' + 'f'.repeat(64),
