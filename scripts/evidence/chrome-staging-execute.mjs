@@ -119,6 +119,7 @@ cleanup() {
     sudo -n userdel "$account" || :
   fi
   if [[ "$profile_loaded" == true ]]; then sudo -n apparmor_parser --remove "$profile" || :; fi
+  sudo -n rm -rf -- "$work/fixture" || :
   if [[ "$root_created" == true ]]; then sudo -n rm -rf -- "$root" || :; fi
 }
 trap cleanup EXIT
