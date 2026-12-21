@@ -67,7 +67,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     require(git("rev-parse", "HEAD") == args.source, "checkout differs from Chrome release source")
     require(not git("status", "--porcelain", "--", "extensions/chrome",
-                    "crates/nession-chrome-bridge/assets"), "dirty Chrome release inputs")
+                    "crates/nession-chrome-bridge/assets", "crates/nession-chrome/src/visible_text.txt"),
+            "dirty Chrome release inputs")
     version = json.loads(git("show", f"{args.source}:web/package.json"))["version"]
     subprocess.run(["npm", "ci"], cwd=EXTENSION, check=True)
     subprocess.run(["npm", "run", "build"], cwd=EXTENSION, check=True)
