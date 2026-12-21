@@ -3,6 +3,10 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { ISSUE_SESSION_PROFILE, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
 
 import {
   applyAcceptanceResultToBody,
@@ -280,7 +284,14 @@ async function attestCaseRun(event, { repository, token, request }) {
     throw new Error('cancelled Case source attempt disagrees with GitHub');
   }
 
-  const { jobs, total_count: total } = await request(attempt + '/jobs?per_page=100', { token });
+  const inventory = await request(attempt + '/jobs?per_page=100', { token });
+  const remote = inventory.jobs?.filter(job => job.name === 'execute-issue-session') ?? [];
+  if (remote.length > 1 || remote.some(job => job.conclusion !== 'skipped' || job.run_id !== source.run_id ||
+    job.run_attempt !== source.run_attempt || job.head_sha !== source.head_sha || job.runner_id != null || job.steps?.length)) {
+    throw new Error('cancelled native Case has an unexpected executed remote job');
+  }
+  const jobs = inventory.jobs?.filter(job => job.name !== 'execute-issue-session');
+  const total = inventory.total_count - remote.length;
   const expectedNames = total === 3
     ? ['execute', 'execute-macos', 'wake-comment-ingest']
     : total === 4
@@ -906,10 +917,10 @@ async function authenticateStoredStagingMcpCase(item, {repository, token, reques
     '/actions/runs/' + item.run_id, recordPath: durablePath, source: recomputed.source}), item);
 }
 
-function stagingMcpClosureLocator(evidence) {
-  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment staging; /.exec(evidence);
+function stagingMcpClosureLocator(evidence, environment = "staging") {
+  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment (staging(?:-01)?); /.exec(evidence);
   const records = [...String(evidence ?? '').matchAll(/; record: (runs\/\d{4}-\d{2}-\d{2}\/[1-9]\d*-[1-9]\d*\/[1-9]\d*\/SC-\d{2,}\.json)(?=;)/g)];
-  if (!source || records.length !== 1) return null;
+  if (!source || source[3] !== environment || records.length !== 1) return null;
   return {run: Number(source[1]), target: source[2], path: records[0][1]};
 }
 
@@ -930,6 +941,49 @@ export async function verifyStagingMcpCaseForClosure(issue, criterion, row, opti
   return item.target_sha;
 }
 
+// Download the exact named artifact independently at each trust boundary.
+async function authenticateIssueSession(item, source, {repository, token, request}, requirePending = false) {
+  const verified = await verifyIssueSessionRun(item, source, p => request(p, {token}), {requirePending});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-session-case-'));
+  try {
+    execFileSync('gh', ['run', 'download', String(item.run_id), '--repo', repository,
+      '--name', verified.assertion_artifact.name, '--dir', dir], {stdio:'ignore', timeout:30000,
+      env:{...process.env, GH_TOKEN:token}});
+    assert.deepEqual(fs.readdirSync(dir), ['session.case.json']);
+    const file = path.join(dir, 'session.case.json');
+    assert.ok(fs.statSync(file).size < 65536);
+    const artifact = validateCaseRecord(JSON.parse(fs.readFileSync(file)));
+    if (item.provenance) {
+      assert.deepEqual(enrichCaseRecord(artifact, {workflowUrl:'https://github.com/' + repository + '/actions/runs/' + item.run_id,
+        recordPath:recordPath(item),source:verified}), item);
+    } else assert.deepEqual(artifact, item);
+  } finally { fs.rmSync(dir, {recursive:true,force:true}); }
+  return verified;
+}
+
+async function authenticateStoredIssueSession(item, options, alreadyRead = false) {
+  if (!alreadyRead) assert.deepEqual(await readStoredStagingMcpCase(recordPath(item), options), item);
+  const run = await options.request('/repos/' + options.repository + '/actions/runs/' + item.run_id +
+    '/attempts/' + item.run_attempt, {token:options.token});
+  const source = sourceRunIdentity({workflow_run:run}, options.repository);
+  const verified = await authenticateIssueSession(item, source, options);
+  assert.deepEqual(item.provenance?.verified_source, verified);
+}
+
+export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options) {
+  assert.equal(row?.result, 'Pass');
+  const locator = stagingMcpClosureLocator(row.evidence, 'staging-01');
+  assert.ok(locator);
+  const item = await readStoredStagingMcpCase(locator.path, options);
+  assert.equal(recordPath(item), locator.path);
+  assert.equal(item.issue, issue);
+  assert.equal(item.criterion, criterion);
+  assert.equal(item.run_id, locator.run);
+  assert.equal(item.target_sha, locator.target);
+  await authenticateStoredIssueSession(item, options, true);
+  return item.target_sha;
+}
+
 async function attestCaseRecord(record, {
   event, repository, token, request = githubRequest, deploymentRecords = null,
 }) {
@@ -940,6 +994,11 @@ async function attestCaseRecord(record, {
     return {item: assertDeployedSourceRecord(item, source, deploymentRecords), source};
   }
   const original = await attestCaseRun(event, { repository, token, request });
+  if (candidate.runtime_profile === ISSUE_SESSION_PROFILE) {
+    const item = assertDeployedSourceRecord(candidate, original, deploymentRecords);
+    const source = await authenticateIssueSession(item, original, {repository, token, request}, true);
+    return {item, source};
+  }
   const source = original.source_kind === 'pr-smoke'
     ? await attestPrSmokeSource(candidate, original, { repository, token, request })
     : await attestManualStagingSource(candidate, original, { repository, token, request });
@@ -1157,6 +1216,7 @@ export async function applyCaseRecord(record, { repository, token, request = git
   const item = validateCaseRecord(record);
   const remoteMcp = item.runtime_profile === 'remote-staging' && item.deployment?.environment_id === 'staging';
   if (remoteMcp) await authenticateStoredStagingMcpCase(item, {repository, token, request});
+  else if (item.runtime_profile === ISSUE_SESSION_PROFILE) await authenticateStoredIssueSession(item, {repository, token, request});
   else requireDeployedApplicationEvidence(item);
   const [owner, name] = String(repository ?? '').split('/');
   if (!owner || !name) throw new Error('repository must be owner/name');
@@ -1317,6 +1377,7 @@ function fixtureRecord(overrides = {}) {
 }
 
 async function selfTest() {
+  selfTestIssueSessionCase();
   const caseRow = 'run 100; ref ' + 'a'.repeat(40) + '; source case-runner; deployment staging; ';
   const locator = 'runs/2026-12-17/100-1/5383/SC-06.json';
   assert.deepEqual(stagingMcpClosureLocator(caseRow + 'case: fixture; record: ' + locator + '; summary: known'),

@@ -17,7 +17,7 @@ function devWsProxyTarget(mode: string): string {
 }
 
 function mcpConfig(mcpTarget: string) {
-    if (!['agent-list', 'session-list', 'session-capture'].includes(mcpTarget)) {
+    if (!['agent-list', 'session-list', 'session-capture', 'chrome-list', 'chrome-tabs', 'chrome-view'].includes(mcpTarget)) {
       throw new Error('Unknown MCP app target')
     }
     return {

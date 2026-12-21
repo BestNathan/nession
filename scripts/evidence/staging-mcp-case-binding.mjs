@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  REMOTE_STAGING_PROFILE, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
+  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
 } from '../../e2e/acceptance/contract/cases.mjs';
 import { buildAcceptanceContext } from '../acceptance-executor.mjs';
 import { githubGet } from '../acceptance-ci-evidence.mjs';
@@ -54,7 +54,8 @@ async function readCaseFile(get, files, name) {
 }
 
 export async function readStagingMcpCaseBinding({locator, target, runId,
-  get = githubGet, requirePending = true}) {
+  get = githubGet, requirePending = true, environment = 'staging'}) {
+  assert.ok(['staging', 'staging-01'].includes(environment));
   const match = LOCATOR.exec(locator ?? '');
   assert.ok(match && Number.isSafeInteger(Number(match[1])), 'expected exact Issue/SC locator');
   assert.match(target ?? '', SHA);
@@ -70,7 +71,7 @@ export async function readStagingMcpCaseBinding({locator, target, runId,
   }
   const context = buildAcceptanceContext(issue, 'post-merge', {
     method: 'case', targetRef: target, runId,
-    deploymentBinding: {environment_id: 'staging', attested: true},
+    deploymentBinding: {environment_id: environment, attested: true},
   });
   const selected = context.criteria.find(entry => entry.criterion === criterion);
   assert.ok(selected, 'Issue contract does not select this deployed Staging Case');
@@ -93,6 +94,7 @@ export async function readStagingMcpCaseBinding({locator, target, runId,
   assert.equal(manifest.issue, Number(issueNumber));
   assert.equal(manifest.criterion, criterion);
   const operation = validateRemoteStagingAssertion(JSON.parse(assertionText));
+  assert.equal(operation, environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION);
   return {issue: Number(issueNumber), criterion, criterion_text: selected.text, target_sha: target,
     case_tree_sha: treeSha, contract_sha256: context.contract_sha256, operation};
 }
