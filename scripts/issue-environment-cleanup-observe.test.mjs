@@ -4,7 +4,7 @@ import test from 'node:test';
 import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
 import { verifyIssueEnvironmentQuiescence, verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
 import { renderIssueEnvironmentCleanupJob } from './issue-environment-cleanup-job.mjs';
-import { ISSUE_ENVIRONMENT_TOOL_IMAGE, ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS } from './issue-environment-image.mjs';
+import { ISSUE_ENVIRONMENT_TOOL_IMAGE, ISSUE_ENVIRONMENT_TOOL_IMAGE_INDEX_DIGEST, ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS } from './issue-environment-image.mjs';
 import { advanceIssueEnvironmentRelease } from './issue-environment-release.mjs';
 import {
   issueEnvironmentCredentialProofJobName, issueEnvironmentCredentialTransitionId,
@@ -89,6 +89,7 @@ function completedFixture() {
   const labels = { 'nession.dev/cleanup': topology.environment_id };
   const spec = {
     automountServiceAccountToken: false, serviceAccountName: 'nession-slot-cleanup', restartPolicy: 'Never',
+    nodeSelector: { 'kubernetes.io/os': 'linux', 'kubernetes.io/arch': 'amd64' },
     volumes: [{ name: 'slot-state', persistentVolumeClaim: { claimName } }],
     containers: [{
       name: 'cleanup', image, command: ['/bin/sh', '-ceu'], args: ['approved cleanup fixture'],
@@ -417,6 +418,18 @@ test('the pinned tool build may resolve through its recorded trusted mirror dige
   assert.equal(verifyIssueEnvironmentCleanup(input).data_reset, true);
 });
 
+test('the exact OCI index is accepted only for the pinned linux/amd64 cleanup', () => {
+  const input = completedFixture();
+  for (const target of [input.expected, input.job.spec.template.spec.containers[0], input.pods[1].spec.containers[0]]) {
+    target.image = ISSUE_ENVIRONMENT_TOOL_IMAGE;
+  }
+  input.pods[1].status.containerStatuses[0].imageID =
+    'ghcr.io/bestnathan/nession@' + ISSUE_ENVIRONMENT_TOOL_IMAGE_INDEX_DIGEST;
+  assert.equal(verifyIssueEnvironmentCleanup(input).data_reset, true);
+  input.pods[1].spec.nodeSelector['kubernetes.io/arch'] = 'arm64';
+  assert.throws(() => verifyIssueEnvironmentCleanup(input), /cleanup Job and Pod/);
+});
+
 test('an unrecorded mirror digest, unknown repository or non-tool expected image cannot match', () => {
   const [repository, digest] = Object.entries(ISSUE_ENVIRONMENT_TOOL_IMAGE_MIRRORS)[0];
   for (const [expectedImage, imageID] of [
@@ -424,6 +437,7 @@ test('an unrecorded mirror digest, unknown repository or non-tool expected image
     [ISSUE_ENVIRONMENT_TOOL_IMAGE, 'ghcr.io/bestnathan/nession@sha256:' + 'c'.repeat(64)],
     [ISSUE_ENVIRONMENT_TOOL_IMAGE, 'registry.example.invalid/nession@' + digest],
     [image, repository + '@' + digest],
+    [image, 'ghcr.io/bestnathan/nession@' + ISSUE_ENVIRONMENT_TOOL_IMAGE_INDEX_DIGEST],
   ]) {
     const input = completedFixture();
     for (const target of [input.expected, input.job.spec.template.spec.containers[0], input.pods[1].spec.containers[0]]) {
