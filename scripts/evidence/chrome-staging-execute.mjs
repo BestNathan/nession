@@ -257,7 +257,7 @@ for p in sorted(src.iterdir()):
         if p.name == "manifest.json":
             m = json.loads(b.decode("utf-8"))
             m["version"] = up_ver
-            b = (json.dumps(m, indent=2) + "\n").encode("utf-8")
+            b = (json.dumps(m, indent=2) + chr(10)).encode("utf-8")
         files[p.name] = b
 zip_path = out / archive_name
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
@@ -272,7 +272,7 @@ up_meta = dict(meta)
 up_meta["extension_version"] = up_ver
 up_meta["size"] = len(zbytes)
 up_meta["sha256"] = zsha
-mbytes = (json.dumps(up_meta, indent=2, sort_keys=False) + "\n").encode("utf-8")
+mbytes = (json.dumps(up_meta, indent=2, sort_keys=False) + chr(10)).encode("utf-8")
 (out / "chrome-extension-release.json").write_bytes(mbytes)
 print(json.dumps({"metadata_sha256": hashlib.sha256(mbytes).hexdigest(), "zip_sha256": zsha, "version": up_ver}))
 `, extractedDist, upgradeDir, meta.archive, upgradeVersion, JSON.stringify(meta)], { encoding: 'utf8' }).trim();
