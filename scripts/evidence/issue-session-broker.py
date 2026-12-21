@@ -143,6 +143,50 @@ setTimeout(()=>process.exit(1),45000).unref();
 """
 
 
+# Session termination does not guarantee that a manually launched Codex has
+# exited. Only signal processes that independently match this lease's UID,
+# executable, working directory and command identity. Never signal foreign
+# processes merely because they have an open file in the workspace.
+CLEANUP_SCRIPT = r"""
+import os,pathlib,re,signal,sys,time,shutil
+root=pathlib.Path(sys.argv[1])
+assert root.parent==pathlib.Path('/tmp') and re.fullmatch(r'issue-session-[a-f0-9]{16}',root.name)
+if not root.exists(): sys.exit(0)
+assert root.stat().st_uid==os.getuid() and not root.is_symlink()
+owned=str(root)+'/'
+fixture=str(root/'model.py').encode()
+def scan():
+ selected={}; foreign=[]
+ for proc in pathlib.Path('/proc').iterdir():
+  if not proc.name.isdigit() or int(proc.name)==os.getpid():continue
+  try:
+   args=(proc/'cmdline').read_bytes(); cwd=os.readlink(proc/'cwd'); exe=os.readlink(proc/'exe')
+   if not (owned.encode() in args or cwd.startswith(owned) or exe.startswith(owned)):continue
+   same_uid=proc.stat().st_uid==os.getuid()
+   codex=exe.startswith(str(root/'pkg')+'/') and cwd.startswith(owned) and owned.encode() in args
+   model=fixture in args and pathlib.Path(exe).name.startswith('python')
+   if same_uid and (codex or model):
+    selected[int(proc.name)]=(proc/'stat').read_text().rpartition(')')[2].split()[19]
+   else:foreign.append(int(proc.name))
+  except OSError:pass
+ return selected,foreign
+selected,foreign=scan()
+assert not foreign,'foreign process references test scratch'
+for pid,start in selected.items():
+ proc=pathlib.Path('/proc')/str(pid)
+ try:
+  if (proc/'stat').read_text().rpartition(')')[2].split()[19]==start:os.kill(pid,signal.SIGTERM)
+ except OSError:pass
+for _ in range(40):
+ remaining,foreign=scan()
+ if not remaining and not foreign:break
+ time.sleep(.25)
+assert not remaining and not foreign,'test process cleanup incomplete'
+shutil.rmtree(root)
+assert not root.exists()
+"""
+
+
 class Lease:
     def __init__(self, receipt, issue, criterion, target):
         self.receipt = receipt
@@ -173,6 +217,7 @@ class Lease:
         self.client = None
         self.profile = False
         self.pods = None
+        self.scratch_cleaned = False
         self.deadline = time.monotonic() + 900
 
     def verify_slot(self, pool):
@@ -333,6 +378,7 @@ trust_level = "trusted"
         sessions = self.client.call("nession_agent_list_sessions",{"agent_id":self.agent})["sessions"]
         assert not any(s.get("instance_id") == self.instance or s["name"] == self.name for s in sessions)
         self.cleanup()
+        self.cleanup_scratch()
         self.live()
         self.finished = True
         return {"workloads":self.workloads,"cleanup_readback":True}
@@ -357,16 +403,22 @@ trust_level = "trusted"
             self.project_request(self.project)
             self.project = None
 
+    def cleanup_scratch(self):
+        if self.pods and not self.scratch_cleaned:
+            self.live()
+            self.execute(["python3","-c",CLEANUP_SCRIPT,self.root],timeout=30)
+            self.scratch_cleaned = True
+
     def stop(self):
         try:
-            self.cleanup()
+            if not self.finished:
+                self.cleanup()
+                self.cleanup_scratch()
         finally:
             if self.fixture:
                 self.fixture.terminate()
             if self.forward:
                 self.forward.terminate()
-            if self.pods:
-                self.execute(["sh","-c",f'''if test -f {self.root}/model-pid; then p=$(cat {self.root}/model-pid); if tr '\\000' ' ' < /proc/$p/cmdline | grep -Fq {self.root}/model.py; then kill -TERM "$p"; fi; fi; rm -rf -- {self.root}'''])
 
 
 def serve(lease):
@@ -400,6 +452,7 @@ def serve(lease):
 
 def self_test():
     from copy import deepcopy
+    compile(CLEANUP_SCRIPT,"owned-cleanup","exec")
     receipt = {"environment_id":ENVIRONMENT,"namespace":NAMESPACE,"source_sha":"a"*40,
                "gitops_revision":"b"*40,"issue_deployment":{"issue_number":123,"allocation_id":"c","request_id":"d","workloads":[]}}
     lease = Lease(receipt,123,"SC-04","a"*40)
