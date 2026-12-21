@@ -25,18 +25,18 @@ resources:
 - pvc-server-data.yaml
 
 images:
-- digest: sha256:dfd2858d74284151e7970f443fb9754e5dc285502cd8eccd82ccce45c825ca28
+- digest: sha256:31cb022743ea0103e0a4ea07c4b0ee447322de6356acc6ca80e5e8e8db9624e9
   name: ghcr.io/bestnathan/nession-agent
   newName: ghcr.io/bestnathan/nession
-  newTag: agent-snapshot-2efea6b3d16a8d406448af8f8ab8163713efa6ce-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
-- digest: sha256:4329e6daa05a641aadf506c6e259dcf98141bc4233167a9fadfad0cb2bb4cac9
+  newTag: agent-snapshot-b0de169db57fea7387868fb811dbee3fce8943e2-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
+- digest: sha256:7e5483c35b99acbba3a332dda08fb12d2463b87c5c432953ee8436c433d57cfa
   name: ghcr.io/bestnathan/nession-server
   newName: ghcr.io/bestnathan/nession
-  newTag: server-snapshot-2efea6b3d16a8d406448af8f8ab8163713efa6ce-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
-- digest: sha256:17758c780b275501ce0179bb835e44303783299dc9efd3922b873dc723fe95e5
+  newTag: server-snapshot-b0de169db57fea7387868fb811dbee3fce8943e2-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
+- digest: sha256:e08c42297f44af1e93c07ac91e3e102e4202624006635bf9c24ae26e21ebecea
   name: ghcr.io/bestnathan/nession-ui
   newName: ghcr.io/bestnathan/nession
-  newTag: ui-snapshot-2efea6b3d16a8d406448af8f8ab8163713efa6ce-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
+  newTag: ui-snapshot-b0de169db57fea7387868fb811dbee3fce8943e2-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
 
 patchesStrategicMerge:
 - patch-imagepullsecrets.yaml
@@ -82,4 +82,4 @@ patches:
     kind: Deployment
     name: nession-agent
 commonAnnotations:
-  nession.dev/snapshot-artifact-id: "17430713485"
+  nession.dev/snapshot-artifact-id: "17434989248"
