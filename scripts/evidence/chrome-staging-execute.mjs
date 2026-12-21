@@ -244,9 +244,11 @@ async function main() {
       const upgradeDir = path.join(workDir, 'upgrade-bundle');
       fs.mkdirSync(upgradeDir, { recursive: true });
       const upgradeJson = execFileSync('python3', ['-c', `
-import hashlib, json, sys, zipfile
+import hashlib, json, sys
 from pathlib import Path
-src_dir, out_dir, archive_name, up_ver, meta_raw = sys.argv[1:]
+trusted_root, src_dir, out_dir, archive_name, up_ver, meta_raw = sys.argv[1:]
+sys.path.insert(0, str(Path(trusted_root) / "scripts/agent-plugins"))
+from packages import json_bytes, zip_bytes
 src = Path(src_dir)
 out = Path(out_dir)
 meta = json.loads(meta_raw)
@@ -257,25 +259,19 @@ for p in sorted(src.iterdir()):
         if p.name == "manifest.json":
             m = json.loads(b.decode("utf-8"))
             m["version"] = up_ver
-            b = (json.dumps(m, indent=2) + chr(10)).encode("utf-8")
+            b = json_bytes(m)
         files[p.name] = b
-zip_path = out / archive_name
-with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as zf:
-    for name in sorted(files):
-        zi = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
-        zi.compress_type = zipfile.ZIP_STORED
-        zi.external_attr = 0o644 << 16
-        zf.writestr(zi, files[name])
-zbytes = zip_path.read_bytes()
+zbytes = zip_bytes(files)
+(out / archive_name).write_bytes(zbytes)
 zsha = hashlib.sha256(zbytes).hexdigest()
 up_meta = dict(meta)
 up_meta["extension_version"] = up_ver
 up_meta["size"] = len(zbytes)
 up_meta["sha256"] = zsha
-mbytes = (json.dumps(up_meta, indent=2, sort_keys=False) + chr(10)).encode("utf-8")
+mbytes = json_bytes(up_meta)
 (out / "chrome-extension-release.json").write_bytes(mbytes)
 print(json.dumps({"metadata_sha256": hashlib.sha256(mbytes).hexdigest(), "zip_sha256": zsha, "version": up_ver}))
-`, extractedDist, upgradeDir, meta.archive, upgradeVersion, JSON.stringify(meta)], { encoding: 'utf8' }).trim();
+`, TRUSTED_ROOT, extractedDist, upgradeDir, meta.archive, upgradeVersion, JSON.stringify(meta)], { encoding: 'utf8' }).trim();
       upgradeInfo = JSON.parse(upgradeJson);
       releaseBundles = {
         initialDir: envelopeDir,
