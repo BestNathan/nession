@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "run_id": 50791696973,
+  "run_attempt": 1,
+  "target_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+  "issue": 5548,
+  "criterion": "SC-04",
+  "contract_sha256": "015ef90961508ef9c4994c608200e5c38fc4be8d24cdfcb85f8898fb5d653ea9",
+  "case_tree_sha": "50beb6519b5f9d79999dade169be8e5f9aece29c",
+  "kind": "acceptance_case_result",
+  "criterion_text": "Isolated staging real terminal fallback verification demonstrates prompt submission read-back, without production changes.",
+  "case_revision": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+  "execution_id": "b4947dadb174bc3e0c94837d1dca7424a7df955ca87b8b5cfc7d383aa49b211a",
+  "stage": "post-merge",
+  "runtime_profile": "remote-issue-staging",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-21T11:35:31.429Z",
+  "finished_at": "2026-12-21T11:36:46.059Z",
+  "duration_ms": 74630,
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "93010788f2ce06bbde1e5a07ed2c473626c86c92",
+    "attestation_execution_id": "34eaa89eff92b1a4414e402eebfdc30d3b71abed2b61d016dd39767a3e1aa18d",
+    "gitops_revision": "c25ce09b3527494b4b1263044095aa81904396b6",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+      "server": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+      "ui": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30"
+    }
+  },
+  "issue_session_evidence": {
+    "deployment_record": "runs/2026-12-21/50772290794-1/deployment/staging-01.json",
+    "allocation_id": "007bf3a4-a80a-487d-8090-3330fc1ffa33",
+    "workloads": [
+      {
+        "role": "agent",
+        "uid": "52e812d8-ed1b-4d85-89c6-d5f15d23310b",
+        "generation": 41,
+        "digest": "sha256:b668c2a8f6088a150b1289d5af1efb5fb4191e0ab43b3ba7180ceebf06f33ddb",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "server",
+        "uid": "7a92692d-f1d5-4918-9243-15f2b5b84e91",
+        "generation": 41,
+        "digest": "sha256:b4c3e74ec8d936de21cc3f9451350ff41258588c23ba7dd94c3a897332223e9b",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "ui",
+        "uid": "0f33bbeb-133c-49c3-a1cf-da3bddc7e97e",
+        "generation": 30,
+        "digest": "sha256:b0b56270bd3dbf0cfebb4119e61e4bba343178cb68b6758ba3ffe7fae5bffe30",
+        "started": true,
+        "ready": true,
+        "available": true
+      }
+    ],
+    "project_id": "project-72b4189f-c9d7-430c-aa85-39249c300576",
+    "instance_id": "8db0570b-a521-41ff-ab19-1dae57f9ecbf",
+    "prompt_sha256": "0938054ee03f2c4cd19deb7232a71b300ae3ba72c81e7ff1b20186d9afeee6d8",
+    "reply_sha256": "28530bb9c825505e420afdbd5370ab29de27e68bbdb58f367d52567c0038bf57",
+    "project_readback": true,
+    "native_user_messages": 1,
+    "native_reply_readback": true,
+    "cleanup_readback": true,
+    "capture_hashes": [
+      "0e77a3e2a478e666ca3578ae1b41fbc927cbbebd92873223331654d560477cc5",
+      "7919c4e276ccb27808124b5969f826caa28f00ea3119f3c701a14ca2c9ff2a9f",
+      "a43aeddc1d3668003e9d2dbf37433dccc4f3ad1a955a4edd6753e5714a57f9a2",
+      "45c6885db9d8f9593c4d45359cabc7060e28b28d9a8ce16e43fa88d4c1812468",
+      "d29c214191b4384a49678eb67d0d2116d0a4a622e0a56b28b56fbb43dae78681"
+    ],
+    "snapshots": [
+      "dbafe193-f52e-4550-befd-8ed3fec40a7a",
+      "c39cc03b-7de1-44aa-a137-c0356262bc0c",
+      "7839a653-2905-4b85-ac7b-85df3aecd276",
+      "80bb742e-6488-4a2f-8bc0-377d5abb7c75",
+      "354e5dc9-ec5a-40a7-9453-127898a736f4"
+    ],
+    "operations": [
+      "f5d946c3-95b6-4c14-8d08-ba56a3c26b44",
+      "38c146c7-2473-4ceb-a961-00402511c9cd",
+      "d3c0357c-f5f6-497c-b795-f65de8e0a44b",
+      "beb88a6d-9dda-4df5-b7ea-fc7b2b653125"
+    ],
+    "conversation_sha256": "2dcc68d3c510366b8620eb630c7588fbadd5e3c4d1345d780786e6915165e133",
+    "model_requests_before_submit": 0,
+    "model_requests_after_submit": 1
+  },
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "assertion.json",
+      "result": "Pass",
+      "summary": "Project association, terminal readback and native conversation verified",
+      "evidence": [
+        {
+          "type": "digest",
+          "value": "e14a5713cc7c0efa446912b9a9599ff0d8560b706cd25353461a1c2e2a8e7cc9"
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50791696973,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "3698c037661d7fbb2c25bfe1008de9f316fa23d1",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "source_kind": "remote-issue-staging",
+      "observation_digest": "e14a5713cc7c0efa446912b9a9599ff0d8560b706cd25353461a1c2e2a8e7cc9",
+      "assertion_artifact": {
+        "id": 17432878617,
+        "digest": "sha256:4edae1280393dcb0ed2df92d69b6b3594bb6e23a4c0d34b2daaa4dfdc8ae8be9",
+        "name": "acceptance-case-results-issue-session-50791696973-1"
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50791696973",
+    "record_path": "runs/2026-12-21/50791696973-1/5548/SC-04.json",
+    "source_result_sha256": "9abf864baff29a481936fd5dbd8a7d5347eda965a9a74256982d4a35e8af31be"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50791696973-1",
+    "sha256": "9abf864baff29a481936fd5dbd8a7d5347eda965a9a74256982d4a35e8af31be",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50791696973",
+    "durability": "time-limited; object archival not configured"
+  }
+}
