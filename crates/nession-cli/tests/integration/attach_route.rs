@@ -1249,8 +1249,9 @@ mod interactive_ctrl_d_pty {
             wait_for_pane(&tmux, &session_name, &format!("Ct{}", round + 4872)).await;
         }
 
-        // Send the detach key with no quiet period after the last command.
-        write_pty(&mut writer, &[0x02]); // Ctrl+B
+        // Send the documented SSH-style line-boundary detach escape (`~.` after newline)
+        // with no quiet period after the last command.
+        write_pty(&mut writer, b"\r~.");
         let deadline = Instant::now() + Duration::from_secs(20);
         let status = loop {
             if let Some(status) = child.try_wait() {
@@ -1270,7 +1271,7 @@ mod interactive_ctrl_d_pty {
         );
         wait_for_pty_output(
             &output,
-            "Detached from session.",
+            "Detached from session",
             "the detach acknowledgement",
         )
         .await;

@@ -8,8 +8,15 @@ use crate::connection::connect;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nession_client::{AttachMode, ClientConnection, RelayBeginOutcome};
+use nession_client::{AttachMode, ClientConnection, RelayBeginOptions, RelayBeginReceiptOutcome};
 use nession_protocol::contracts::session::v1::ClientSessionAttachReply;
+
+use crate::terminal::attach::{
+    confirm_p2p_attach, validate_relay_receipt, AttachReceipt, AttachState,
+    P2P_ATTACH_RECEIPT_TIMEOUT, PRE_RECEIPT_MAX_BYTES, PRE_RECEIPT_MAX_FRAMES,
+};
+use crate::terminal::raw::ExitReason;
+use crate::terminal::tty::TtySize;
 
 /// How the CLI chooses a route to the Agent (`#2811`).
 ///
@@ -56,6 +63,12 @@ pub struct AttachRoute {
     pub relay: bool,
     /// The Agent address a P2P route dialled, or `"relay"`.
     pub route: String,
+    /// Verified positive attach receipt when already confirmed during route
+    /// establishment (Relay confirms via `server.session.relay.ready`; P2P
+    /// confirms on `agent.attach` in `attach_and_run`).
+    pub receipt: Option<AttachReceipt>,
+    /// Stable per-attach subscription identity used for ControlLease & receipt correlation.
+    pub subscription_id: String,
 }
 
 /// How long one advertised P2P candidate may take to accept a WebSocket.
@@ -230,6 +243,8 @@ pub async fn resolve_attach_route(
                             session_name,
                             relay: false,
                             route: url.clone(),
+                            receipt: None,
+                            subscription_id: format!("cli-{}", uuid::Uuid::new_v4()),
                         });
                     }
                     Ok(Err(error)) => {
@@ -303,11 +318,24 @@ async fn enter_relay(
     let session_name = attach_session_name(session_id, attach.session_name.as_deref());
     println!("Using relay mode (server proxies I/O)...");
 
+    let subscription_id = format!("cli-{}", uuid::Uuid::new_v4());
     // `size_known: Some(true)` because this is a measurement of the terminal
-    // the process is running in, not the 80x24 placeholder a client that has
-    // not measured would state (#1265).
+    // the process is running in, and `needs_bootstrap: Some(true)` because a
+    // fresh CLI process has no prior terminal buffer (#4695 Phase 2).
     let outcome = client
-        .relay_begin(session_id, cols, rows, Some(true))
+        .relay_begin_with_options(
+            session_id,
+            RelayBeginOptions {
+                cols,
+                rows,
+                size_known: Some(true),
+                needs_bootstrap: Some(true),
+                subscription_id: Some(subscription_id.clone()),
+                timeout: P2P_ATTACH_RECEIPT_TIMEOUT,
+                max_buffered_frames: PRE_RECEIPT_MAX_FRAMES,
+                max_buffered_bytes: PRE_RECEIPT_MAX_BYTES,
+            },
+        )
         .await
         .with_context(|| {
             format!(
@@ -315,11 +343,33 @@ async fn enter_relay(
                 p2p_context(p2p_failure.as_ref())
             )
         })?;
-    let buffered = match outcome {
-        RelayBeginOutcome::Ready { buffered } | RelayBeginOutcome::Unconfirmed { buffered } => {
-            buffered
+    let (buffered, receipt) = match outcome {
+        RelayBeginReceiptOutcome::Ready {
+            buffered,
+            receipt_payload,
+        } => {
+            let receipt =
+                validate_relay_receipt(&session_name, &receipt_payload).with_context(|| {
+                    format!(
+                        "{}Relay attach receipt failed validation",
+                        p2p_context(p2p_failure.as_ref())
+                    )
+                })?;
+            (buffered, receipt)
         }
-        RelayBeginOutcome::Refused { message } => {
+        RelayBeginReceiptOutcome::Unconfirmed { .. } => {
+            anyhow::bail!(
+                "{}Relay attach timed out without a positive confirmation receipt from the server/agent",
+                p2p_context(p2p_failure.as_ref())
+            )
+        }
+        RelayBeginReceiptOutcome::BufferOverflow { frames, bytes } => {
+            anyhow::bail!(
+                "{}Relay pre-receipt buffer overflow ({frames} frames, {bytes} bytes) before confirmation",
+                p2p_context(p2p_failure.as_ref())
+            )
+        }
+        RelayBeginReceiptOutcome::Refused { message } => {
             anyhow::bail!(
                 "{}Relay attach failed: {message}",
                 p2p_context(p2p_failure.as_ref())
@@ -339,6 +389,8 @@ async fn enter_relay(
         session_name,
         relay: true,
         route: "relay".to_string(),
+        receipt: Some(receipt),
+        subscription_id,
     })
 }
 
@@ -365,74 +417,76 @@ pub async fn run(
     // Measured once: the P2P attach frame and the relay begin both state the
     // terminal this process is running in.
     let (cols, rows) = crate::terminal::raw::RawTerminal::size()?;
+    let size = TtySize::validate(cols, rows)?;
 
+    let mut _state = AttachState::Resolving;
     let client = connect(server_url, auth_token).await?;
     println!(
         "Requesting to attach to session '{session_id}' (mode: {})...",
         policy.as_str()
     );
-    let route = resolve_attach_route(client, session_id, policy, cols, rows).await?;
+    _state = AttachState::Connecting;
+    let route = resolve_attach_route(client, session_id, policy, size.cols, size.rows).await?;
     if !route.relay {
         println!("Using P2P route {}.", route.route);
     }
-    attach_and_run(
-        route.transport,
-        &route.session_name,
-        route.relay,
-        cols,
-        rows,
-    )
-    .await
+    attach_and_run(route, size.cols, size.rows).await
 }
 
-/// Send `agent.attach` on a P2P transport (the Server already sent it on a
-/// relay) and run the terminal until the session ends or the user detaches.
-async fn attach_and_run<T: crate::terminal::TerminalTransport>(
-    transport: T,
-    session_name: &str,
-    relay: bool,
-    cols: u16,
-    rows: u16,
-) -> Result<()> {
-    let mut transport = transport;
-    if !relay {
-        // One builder for both transports. `send_text` comes from the
-        // `T: TerminalTransport` bound on this function, so the trait needs no
-        // import of its own here.
-        let attach_msg = nession_client::attach_frame(session_name, cols, rows);
-        transport
-            .send_text(serde_json::to_string(&attach_msg)?)
-            .await?;
-    }
-
-    if relay {
-        println!("Attached to session '{session_name}' via relay.");
+/// Confirm `agent.attach` on a P2P transport (Relay already confirmed via
+/// `server.session.relay.ready`) and run the terminal until the session ends
+/// or the user detaches.
+async fn attach_and_run(mut route: AttachRoute, cols: u16, rows: u16) -> Result<()> {
+    let session_name = route.session_name.clone();
+    let _receipt = if route.relay {
+        route.receipt.take().ok_or_else(|| {
+            anyhow::anyhow!("relay route missing verified positive attach receipt")
+        })?
     } else {
-        println!("Attached to session '{session_name}'. Press Ctrl+B then D to detach.");
+        let confirmed = confirm_p2p_attach(
+            &mut route.transport,
+            &session_name,
+            cols,
+            rows,
+            &route.subscription_id,
+            P2P_ATTACH_RECEIPT_TIMEOUT,
+        )
+        .await?;
+        if !confirmed.pre_receipt_frames.is_empty() {
+            route
+                .transport
+                .prepend_pending(confirmed.pre_receipt_frames);
+        }
+        confirmed.receipt
+    };
+
+    // Only print attached AFTER positive receipt verification (#4695 Phase 2).
+    if route.relay {
+        println!(
+            "Attached to session '{session_name}' via relay. Detach with Enter then ~. (~~ for literal ~)."
+        );
+    } else {
+        println!(
+            "Attached to session '{session_name}'. Detach with Enter then ~. (~~ for literal ~)."
+        );
     }
 
-    // Create cancellation channel
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-
-    // Spawn Ctrl+C handler
-    tokio::spawn(async move {
-        tokio::signal::ctrl_c().await.ok();
-        let _ = cancel_tx.send(true);
-    });
-
-    // Create and run terminal session
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
     let session =
-        crate::terminal::TerminalSession::new(session_name.to_string(), transport, cancel_rx);
+        crate::terminal::TerminalSession::new(session_name.clone(), route.transport, cancel_rx);
 
-    // Detach key: Ctrl+B followed by 'd'
-    let detach_key = crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::Char('b'),
-        crossterm::event::KeyModifiers::CONTROL,
-    );
+    let reason = session.run().await?;
 
-    session.run(Some(detach_key)).await?;
-
-    println!("\nDetached from session.");
+    // All diagnostics print AFTER RawTerminal has restored the normal screen.
+    match reason {
+        ExitReason::UserDetach => println!("\nDetached from session '{session_name}'."),
+        ExitReason::SessionEnded => println!("\nSession '{session_name}' connection closed."),
+        ExitReason::Signal(sig) => println!("\nDetached from session '{session_name}' on {sig}."),
+        ExitReason::StdinEof => {
+            println!("\nDetached from session '{session_name}' (local stdin EOF).")
+        }
+        ExitReason::Cancelled => println!("\nDetached from session '{session_name}' (cancelled)."),
+    }
 
     Ok(())
 }

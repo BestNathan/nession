@@ -254,6 +254,50 @@ const SESSION_INPUT_TIMEOUT: Duration = Duration::from_secs(35);
 /// case — so the caller continues instead of failing a working relay.
 const RELAY_BEGIN_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Options for [`ClientConnection::relay_begin_with_options`] (`#4695` Phase 2).
+#[derive(Debug, Clone)]
+pub struct RelayBeginOptions {
+    pub cols: u16,
+    pub rows: u16,
+    pub size_known: Option<bool>,
+    pub needs_bootstrap: Option<bool>,
+    pub subscription_id: Option<String>,
+    pub timeout: Duration,
+    pub max_buffered_frames: usize,
+    pub max_buffered_bytes: usize,
+}
+
+impl Default for RelayBeginOptions {
+    fn default() -> Self {
+        Self {
+            cols: 80,
+            rows: 24,
+            size_known: Some(true),
+            needs_bootstrap: Some(true),
+            subscription_id: None,
+            timeout: RELAY_BEGIN_TIMEOUT,
+            max_buffered_frames: 256,
+            max_buffered_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+/// Strict receipt outcome for [`ClientConnection::relay_begin_with_options`].
+#[derive(Debug)]
+pub enum RelayBeginReceiptOutcome {
+    /// Positive `server.session.relay.ready` receipt correlated to this begin.
+    Ready {
+        buffered: Vec<String>,
+        receipt_payload: serde_json::Value,
+    },
+    /// Explicit refusal from Server or Agent.
+    Refused { message: String },
+    /// No positive receipt arrived before timeout.
+    Unconfirmed { buffered: Vec<String> },
+    /// Pre-receipt buffer exceeded its configured frame or byte bound.
+    BufferOverflow { frames: usize, bytes: usize },
+}
+
 /// What `server.session.relay.begin` established before it returned.
 #[derive(Debug)]
 pub enum RelayBeginOutcome {
@@ -632,6 +676,148 @@ impl ClientConnection {
                 // receipt. It is the client's screen, not evidence, so it is
                 // kept for replay.
                 _ => buffered.push(text),
+            }
+        }
+    }
+
+    /// `server.session.relay.begin` with explicit options, bounded pre-receipt
+    /// buffering, and full `server.session.relay.ready` receipt payload (`#4695`).
+    pub async fn relay_begin_with_options(
+        &mut self,
+        session_id: &str,
+        options: RelayBeginOptions,
+    ) -> Result<RelayBeginReceiptOutcome, ClientError> {
+        let wire_name = wire::SERVER_SESSION_RELAY_BEGIN;
+        let request = proto_msg(
+            wire::SERVER_SESSION_RELAY_BEGIN,
+            ClientRelayBeginPayload {
+                session_id: session_id.to_string(),
+                relay_url: None,
+                cols: options.cols,
+                rows: options.rows,
+                needs_bootstrap: options.needs_bootstrap,
+                size_known: options.size_known,
+                subscription_id: options.subscription_id,
+                confirm_retirement: None,
+            },
+        );
+        let request_id = request.id.clone();
+        let encoded = serde_json::to_string(&request).map_err(|source| ClientError::Frame {
+            wire: wire_name.to_string(),
+            source,
+        })?;
+        self.ws
+            .send(WsMessage::Text(encoded))
+            .await
+            .map_err(|source| ClientError::Send {
+                wire: wire_name.to_string(),
+                source,
+            })?;
+
+        let deadline = tokio::time::Instant::now() + options.timeout;
+        let mut buffered: Vec<String> = Vec::new();
+        let mut buffered_bytes: usize = 0;
+
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(RelayBeginReceiptOutcome::Unconfirmed { buffered });
+            }
+            let frame = match tokio::time::timeout(remaining, self.ws.next()).await {
+                Err(_) => return Ok(RelayBeginReceiptOutcome::Unconfirmed { buffered }),
+                Ok(None) => {
+                    return Err(ClientError::Closed {
+                        wire: wire_name.to_string(),
+                    })
+                }
+                Ok(Some(Err(source))) => {
+                    return Err(ClientError::Transport {
+                        wire: wire_name.to_string(),
+                        source,
+                    })
+                }
+                Ok(Some(Ok(frame))) => frame,
+            };
+            let text = match frame {
+                WsMessage::Text(text) => text,
+                WsMessage::Close(_) => {
+                    return Err(ClientError::Closed {
+                        wire: wire_name.to_string(),
+                    })
+                }
+                _ => continue,
+            };
+            let envelope: Message<serde_json::Value> =
+                serde_json::from_str(&text).map_err(|source| ClientError::Frame {
+                    wire: wire_name.to_string(),
+                    source,
+                })?;
+            match envelope.msg_type.as_str() {
+                wire::SERVER_SESSION_RELAY_READY => {
+                    let ours = envelope
+                        .payload
+                        .get("relay_request_id")
+                        .and_then(|value| value.as_str())
+                        == Some(request_id.as_str());
+                    if ours {
+                        return Ok(RelayBeginReceiptOutcome::Ready {
+                            buffered,
+                            receipt_payload: envelope.payload,
+                        });
+                    }
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
+                    buffered.push(text);
+                }
+                "error" => {
+                    let message = envelope
+                        .payload
+                        .get("message")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("the relay failed")
+                        .to_string();
+                    return Ok(RelayBeginReceiptOutcome::Refused { message });
+                }
+                wire::SERVER_SESSION_RELAY_BEGIN => {
+                    if envelope.payload.get("status").and_then(|v| v.as_str()) == Some("error") {
+                        let message = envelope
+                            .payload
+                            .get("message")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or("the relay was refused")
+                            .to_string();
+                        return Ok(RelayBeginReceiptOutcome::Refused { message });
+                    }
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
+                    buffered.push(text);
+                }
+                _ => {
+                    if buffered.len() >= options.max_buffered_frames
+                        || buffered_bytes + text.len() > options.max_buffered_bytes
+                    {
+                        return Ok(RelayBeginReceiptOutcome::BufferOverflow {
+                            frames: buffered.len(),
+                            bytes: buffered_bytes,
+                        });
+                    }
+                    buffered_bytes += text.len();
+                    buffered.push(text);
+                }
             }
         }
     }

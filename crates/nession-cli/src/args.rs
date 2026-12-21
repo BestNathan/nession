@@ -1016,7 +1016,12 @@ pub enum SessionsAction {
         #[arg(short = 'a', long)]
         agent_id: Option<String>,
     },
-    /// Attach to a session (interactive terminal)
+    /// Attach to a session (interactive native terminal; detach with Enter then ~.)
+    ///
+    /// Forwards raw host TTY bytes directly to the remote Session without
+    /// altering remote tmux prefixes (Ctrl+B) or Ctrl+C. Interactive Ctrl+D is
+    /// consumed locally (#4872). Local escapes at line start: `~.` detaches,
+    /// `~~` sends a literal `~`, and `~c` requests ControlLease takeover.
     Attach {
         /// Session ID in format "agent_id:session_name"
         #[arg(short = 's', long)]
