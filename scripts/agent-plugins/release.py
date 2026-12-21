@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import chrome_bundle
+from packages import git
 from distribution import project, publish
 from packages import RECEIPT, ROOT, SHA, STABLE_VERSION, digest, require, verify
 
@@ -26,15 +28,18 @@ def file_digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def expected_names(version, receipt):
+def expected_names(version, receipt, chrome=True):
     platforms = ["linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"]
     binaries = {f"nession-{version}-{platform}.tar.gz" for platform in platforms}
     plugins = {item["archive"] for item in receipt["targets"].values()} | {RECEIPT}
+    if chrome:
+        plugins |= {chrome_bundle.archive_name(version), chrome_bundle.RECEIPT}
     return binaries | plugins | {"install.sh"}, plugins
 
 
 def prepare(directory, checksums, source, version):
     receipt, _ = verify(directory, source, version)
+    chrome_bundle.verify(directory, source, version)
     names, plugins = expected_names(version, receipt)
     require({p.name for p in directory.iterdir()} == names, "unexpected or missing release assets")
     hashes = {}
@@ -162,6 +167,9 @@ def fetch_published(reader, source, version, folder):
     release = load_release(reader, version)
     require(release and not release["draft"], "plugin distributor requires a public stable Release")
     names = [f"nession-plugin{suffix}-{version}.zip" for suffix in ("", "-claude", "-agy")]
+    chrome = bool(git("ls-tree", source, "--", "scripts/agent-plugins/chrome_bundle.py"))
+    if chrome:
+        names.extend([chrome_bundle.RECEIPT, chrome_bundle.archive_name(version)])
     for name in names + [RECEIPT, CHECKSUMS]:
         assets = [asset for asset in release["assets"] if asset["name"] == name]
         require(len(assets) == 1 and 0 < assets[0]["size"] <= 32 * 1024 * 1024
@@ -172,7 +180,9 @@ def fetch_published(reader, source, version, folder):
         require(len(data) == assets[0]["size"] and assets[0]["digest"] == f"sha256:{digest(data)}",
                 f"published plugin asset readback differs: {name}")
     receipt, targets = verify(folder, source, version, original_definitions=True)
-    expected, plugins = expected_names(version, receipt)
+    expected, plugins = expected_names(version, receipt, chrome)
+    if chrome:
+        chrome_bundle.verify(folder, source, version)
     checksums = (folder / CHECKSUMS).read_bytes()
     hashes = {}
     for line in checksums.decode().splitlines():

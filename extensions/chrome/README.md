@@ -8,6 +8,24 @@ Navigation, tab close, the browser's Cancel control, revocation and a lost
 connection discard the corresponding grants. Reconnect publishes an empty
 inventory and asks the user to share pages again.
 
+## Release download
+
+For a Nession tag `vX.Y.Z`, download `nession-chrome-extension-X.Y.Z.zip`,
+`chrome-extension-release.json` and `checksums.txt` from the same GitHub Release
+as the CLI and Agent. The receipt records schema version 1, the tag, source
+commit, archive filename, byte size, SHA-256, extension manifest version
+(`extension_version`), release extension ID and exact compatible Nession version
+(`compatible_nession`). Match both local CLI and Agent to that version. Check
+the Release asset digest and checksum before extracting into a stable directory.
+The Release ZIP contains the manifest at its root.
+
+Run `nession chrome install --extension-dir /absolute/path/to/extracted-directory`.
+Enable Developer mode on `chrome://extensions`, choose **Load unpacked**, select
+that directory, then use `nession chrome pair` and enter the code in the popup.
+A GitHub download requires these manual Chrome steps. Chrome Web Store
+distribution is a separate channel. CRX sideloading is unsupported as the
+default installation path on ordinary macOS and Windows.
+
 ## Build and register
 
 Build the CLI and Agent from the same repository revision as the extension.
