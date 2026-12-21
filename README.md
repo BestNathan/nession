@@ -15,6 +15,7 @@
 
 ## MCP Apps
 
+- [#5554 · Chrome browser view](chrome-mcp-apps-5554/index.html) · [Fidelity](chrome-mcp-apps-5554/README.md)
 - [#5196 · Read-only MCP workspace](mcp-apps-5196/index.html) · [Fidelity and verification](mcp-apps-5196/README.md)
 
 ## Catalog
