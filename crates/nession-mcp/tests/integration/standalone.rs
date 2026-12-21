@@ -5343,6 +5343,30 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
         (direct_addr, MCP_TOKEN),
     ] {
         let session = initialize_with(addr, token).await;
+        let tools = tools_of(addr, token).await;
+        let discovery = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["name"] == "nession_coding_agent_list_providers")
+            .expect("published discovery tool");
+        assert_eq!(discovery["inputSchema"]["required"], json!(["agent_id"]));
+        assert!(discovery["inputSchema"]["properties"]
+            .get("session")
+            .is_none());
+        let registry_receipt = call_tool(
+            addr,
+            token,
+            &session,
+            "nession_coding_agent_list_providers",
+            json!({"agent_id": AGENT_ID}),
+        )
+        .await;
+        assert_eq!(registry_receipt["isError"], false, "{registry_receipt}");
+        assert_eq!(
+            registry_receipt["structuredContent"],
+            json!({"result": registry["result"]})
+        );
         let receipt = call_tool(
             addr,
             token,

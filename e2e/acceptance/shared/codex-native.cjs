@@ -14,6 +14,10 @@ const artifacts = {
     'x86_64-unknown-linux-musl': '9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619',
     'aarch64-unknown-linux-musl': 'a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc',
   },
+  '0.177.4': {
+    'aarch64-apple-darwin': '3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1',
+    'x86_64-apple-darwin': '9e1e400b020b294c79b3b4ea9a29a7c55a87c7ad6a8d242cbda2ecb9a51a139d',
+  },
   '0.174.0': {
     'x86_64-unknown-linux-musl': 'f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1',
     'aarch64-unknown-linux-musl': '0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f',
@@ -22,13 +26,18 @@ const artifacts = {
 
 const roundtrip = 'codex_session_host::tests::native_codex_tui_rpc_roundtrip_refuses_busy_and_resumes';
 const manual = 'codex_session_host::tests::native_codex_manual_discovery_survives_service_recreation';
+const pending = 'codex_session_host::tests::native_codex_pending_enter_reconciles_writer_claim';
 
 function verifyNativeCase(evidence, proof, version) {
   const sha = targetSha();
   const arch = { x64: 'x86_64', arm64: 'aarch64' }[process.arch];
-  const target = arch + '-unknown-linux-musl';
+  const suffix = { linux: 'unknown-linux-musl', darwin: 'apple-darwin' }[process.platform];
+  const target = arch + '-' + suffix;
   const digest = artifacts[version][target];
-  if (process.platform !== 'linux' || !digest) throw new Error('approved Linux binary unavailable');
+  if (!digest) throw new Error('approved native Codex binary unavailable');
+  const sha256 = (file) => process.platform === 'darwin'
+    ? checked('shasum', ['-a', '256', file], 20000).split(/\s+/)[0]
+    : checked('sha256sum', [file], 20000).split(/\s+/)[0];
   const directory = fs.mkdtempSync(path.join('/tmp', 'ns-codex-case-'));
   const name = 'codex-' + target;
   const archive = path.join(directory, name + '.tar.gz');
@@ -47,10 +56,10 @@ function verifyNativeCase(evidence, proof, version) {
   try {
     checked('curl', ['--fail', '--silent', '--show-error', '--location',
       '--max-time', '180', '--output', archive, source], 190000);
-    const actual = checked('sha256sum', [archive], 20000).split(/\s+/)[0];
+    const actual = sha256(archive);
     if (actual !== digest) throw new Error('Codex release archive digest mismatch');
     checked('tar', ['-xzf', archive, '-C', directory, name], 30000);
-    const binaryDigest = checked('sha256sum', [cleanEnv.NESSION_TEST_CODEX_BIN], 20000).split(/\s+/)[0];
+    const binaryDigest = sha256(cleanEnv.NESSION_TEST_CODEX_BIN);
     fs.mkdirSync(cleanEnv.CODEX_HOME);
     const cli = execFileSync(cleanEnv.NESSION_TEST_CODEX_BIN, ['--version'], {
       env: cleanEnv,
@@ -89,4 +98,8 @@ function verifyManualDiscovery(evidence) {
   verifyNativeCase(evidence, manual, '0.174.0');
 }
 
-module.exports = { verifyNativeRoundtrip, verifyManualDiscovery };
+function verifyNativePending(evidence) {
+  verifyNativeCase(evidence, pending, '0.177.4');
+}
+
+module.exports = { verifyNativeRoundtrip, verifyManualDiscovery, verifyNativePending };

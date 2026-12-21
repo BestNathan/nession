@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -74,6 +77,11 @@ pub trait Host: Send + Sync {
     ) -> Result<Window, Refusal>;
 
     async fn exists(&self, context: &LaunchContext, window: &Window) -> Result<bool, Refusal>;
+    async fn startup_screen(
+        &self,
+        context: &LaunchContext,
+        window: &Window,
+    ) -> Result<String, Refusal>;
     async fn focus(&self, context: &LaunchContext, window: &Window) -> Result<(), Refusal>;
 
     /// Remove only this exact owned Window in the verified Session incarnation.
@@ -96,6 +104,7 @@ struct Runtime {
     server: Window,
     tui: Mutex<Option<Window>>,
     thread: Mutex<Option<String>>,
+    claimed: AtomicBool,
 }
 
 impl Runtime {
@@ -232,6 +241,19 @@ impl CodexProvider {
         if target.expected_conversation_ref.as_ref() != Some(&conversation) {
             return Err(Refusal::Conflict);
         }
+        // Enter may have timed out before the TUI loaded its thread. Complete
+        // the durable claim only under mutation admission, after matching the
+        // caller's exact runtime and conversation. Never replace another claim.
+        if !runtime.claimed.load(Ordering::Acquire) {
+            let _restore = self
+                .resume_admission
+                .try_lock()
+                .map_err(|_| Refusal::Conflict)?;
+            self.host
+                .claim_thread(&runtime.context, &runtime.server, &conversation)
+                .await?;
+            runtime.claimed.store(true, Ordering::Release);
+        }
         self.host
             .verify_writer(&runtime.context, &runtime.server, &conversation)
             .await?;
@@ -277,6 +299,7 @@ impl CodexProvider {
             server,
             tui: Mutex::new(None),
             thread: Mutex::new(resume),
+            claimed: AtomicBool::new(false),
         });
         self.runtimes.lock().await.insert(
             runtime.context.session.session.clone(),
@@ -287,6 +310,8 @@ impl CodexProvider {
 
     async fn launch_tui(&self, runtime: &Runtime, resume: Option<&str>) -> Result<(), Refusal> {
         let mut args = vec![
+            "-c".into(),
+            "check_for_update_on_startup=false".into(),
             "--remote".into(),
             format!("unix://{}", runtime.socket.display()),
         ];
@@ -434,7 +459,8 @@ impl Provider for CodexProvider {
                 observation: Box::new(observation),
             });
         };
-        let managed = self.tui_window(&runtime).await?.is_some_and(|window| {
+        let window = self.tui_window(&runtime).await?;
+        let managed = window.as_ref().is_some_and(|window| {
             runtime_reference(
                 session,
                 &runtime.context.instance,
@@ -479,7 +505,19 @@ impl Provider for CodexProvider {
                         turn,
                     )
                 }
-                Ok(None) => (RuntimeActivity::Unknown, Binding::Unbound, None),
+                Ok(None) => {
+                    let screen = match window.as_ref() {
+                        Some(window) => self
+                            .host
+                            .startup_screen(&runtime.context, window)
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    observation.waiting_reason =
+                        Some(crate::native::startup_reason(screen.as_deref()).into());
+                    (RuntimeActivity::Waiting, Binding::Unbound, None)
+                }
                 Err(Refusal::Conflict) => (RuntimeActivity::Unknown, Binding::Ambiguous, None),
                 Err(_) => (RuntimeActivity::Unknown, Binding::Stale, None),
             };
@@ -565,6 +603,9 @@ impl Provider for CodexProvider {
                 return Ok(EnterOutcome::Indeterminate);
             }
         }
+        if resume.is_some() {
+            runtime.claimed.store(true, Ordering::Release);
+        }
         let mut client = match self.wait_client(&runtime).await {
             Ok(client) => client,
             Err(error) => {
@@ -617,6 +658,14 @@ impl Provider for CodexProvider {
         match thread {
             Ok(Ok((thread, reference))) => {
                 let conversation = runtime.conversation(thread.id);
+                let _new_claim = if resume.is_none() {
+                    match self.resume_admission.try_lock() {
+                        Ok(guard) => Some(guard),
+                        Err(_) => return Ok(EnterOutcome::Pending),
+                    }
+                } else {
+                    None
+                };
                 if self
                     .host
                     .claim_thread(&runtime.context, &runtime.server, &conversation)
@@ -625,6 +674,7 @@ impl Provider for CodexProvider {
                 {
                     return Ok(EnterOutcome::Indeterminate);
                 }
+                runtime.claimed.store(true, Ordering::Release);
                 Ok(EnterOutcome::Entered {
                     runtime_ref: Box::new(reference),
                     conversation_ref: Some(conversation),

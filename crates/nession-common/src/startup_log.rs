@@ -224,7 +224,8 @@ fn sanitize_phase(phase: &str) -> String {
     }
 }
 
-fn strip_ansi(text: &str) -> String {
+/// Remove terminal CSI formatting from diagnostic text.
+pub fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
