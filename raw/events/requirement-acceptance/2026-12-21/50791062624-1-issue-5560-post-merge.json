@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "kind": "agent_execution_trace",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_run_id": 50791062624,
+    "github_run_attempt": 1,
+    "unique_run_name": "50791062624-1-issue-5560-post-merge",
+    "repository": "BestNathan/nession"
+  },
+  "task": {
+    "id": "issue-5560-post-merge",
+    "type": "acceptance",
+    "issue": 5560,
+    "target_sha": "3698c037661d7fbb2c25bfe1008de9f316fa23d1"
+  },
+  "agent": {
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "provider": "claude-code",
+    "harness_sha256": null
+  },
+  "timing": {
+    "started_at": "2026-12-21T11:32:41.036Z",
+    "finished_at": "2026-12-21T11:33:03.023Z"
+  },
+  "coverage": {
+    "model": "unobserved",
+    "tools": "unobserved",
+    "skills": "unobserved",
+    "mcp": "unobserved"
+  },
+  "events": []
+}
