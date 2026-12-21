@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "58314488d9ddda90ed4ab49b6896f512fd329dc6",
+  "run_id": 50859443178,
+  "run_attempt": 1,
+  "plan_digest": "02c95efd5d86c46ffa95d13634d0021bf835b60c6061240223aa46df45814c82",
+  "artifact_digest": "sha256:2feb770664870d589d540dac15e8c17e181e64808c0b9cb5c12ae193dc6a7e15",
+  "results": [
+    {
+      "id": "chrome-workspace",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 33
+    }
+  ]
+}
