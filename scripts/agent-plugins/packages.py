@@ -5,6 +5,7 @@ import base64
 import hashlib
 import io
 import json
+import posixpath
 import re
 import stat
 import subprocess
@@ -23,6 +24,13 @@ MANIFESTS = {
     "claude": ".claude-plugin/plugin.json",
     "agy": ".antigravity-plugin/plugin.json",
 }
+EXPECTED_SKILL_ROOTS = (
+    "nession",
+    "nession-coding-agent",
+    "nession-claude",
+    "nession-agy",
+    "nession-chrome",
+)
 STABLE_VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 SHA = re.compile(r"[0-9a-f]{40}")
 HASH = re.compile(r"[0-9a-f]{64}")
@@ -32,6 +40,40 @@ SECRET = re.compile(
     rb"|github_pat_[A-Za-z0-9_]{30,}|sk-(?:proj-)?[A-Za-z0-9_-]{30,}"
     rb"|AKIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{20,})\b"
 )
+PUBLIC_RELEASE_URL = re.compile(
+    r"https://github\.com/BestNathan/nession/releases/[^\s)`\"']+"
+)
+PROHIBITED_SKILL_PATTERNS = (
+    (
+        "internal source path",
+        re.compile(
+            r"(?:\b(?:crates|scripts|gates)/|\bweb/src/|\.github/|\bdocs/(?:architecture|design)/"
+            r"|\bDockerfile\.[A-Za-z0-9_.-]+|\bCargo\.toml\b|\brust-toolchain\.toml\b"
+            r"|\b[A-Za-z0-9_-]+\.(?:rs|tsx?|py|sh)\b)"
+        ),
+    ),
+    (
+        "source line reference",
+        re.compile(r"\.(?:rs|md|toml|tsx?|py|sh):[0-9]+(?:-[0-9]+)?\b"),
+    ),
+    (
+        "historical issue or PR reference",
+        re.compile(r"(?<![A-Za-z0-9_/])#[0-9]{3,6}\b|\bPR\s*#?[0-9]+\b"),
+    ),
+    (
+        "manual provenance or static historical version prose",
+        re.compile(
+            r"(?mi)^##\s+Provenance\b|\bVerified against\b.*\b(?:workspace version|release tag|worktree)\b"
+            r"|\bnewest observed release tag\b|\bworktree\b"
+        ),
+    ),
+    (
+        "development skill or internal surface leakage",
+        re.compile(r"\.claude/skills|\.agents/skills|\bSuperpowers\b|\bImpeccable\b"),
+    ),
+)
+MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+SKILL_URI_REF = re.compile(r"skill://([a-z0-9-]+/[A-Za-z0-9_./-]+\.md)")
 MAX_ARCHIVE = 32 * 1024 * 1024
 REGULAR = stat.S_IFREG | 0o644
 RECEIPT = "plugin-release.json"
@@ -94,12 +136,57 @@ def check_paths(paths):
                     f"file shadows a directory: {path}")
 
 
+def check_skill_markdown(path, text, skill_files):
+    sanitized = PUBLIC_RELEASE_URL.sub("", text)
+    for label, pattern in PROHIBITED_SKILL_PATTERNS:
+        match = pattern.search(sanitized)
+        require(
+            match is None,
+            f"product Skill {path} violates content boundary ({label}): {match.group(0)!r}"
+            if match
+            else "",
+        )
+    for raw_target in MARKDOWN_LINK.findall(text):
+        if raw_target.startswith(("http://", "https://", "#")):
+            continue
+        target = raw_target.split("#", 1)[0]
+        if not target:
+            continue
+        if target.startswith("skill://"):
+            if "<" in target or ">" in target:
+                continue
+            resolved = "skills/" + target[len("skill://"):]
+            require(
+                resolved in skill_files,
+                f"product Skill {path} has unresolved skill URI: {raw_target}",
+            )
+            continue
+        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+        require(
+            resolved.startswith("skills/") and resolved in skill_files,
+            f"product Skill {path} has unresolved relative link: {raw_target} -> {resolved}",
+        )
+    for rel_uri in SKILL_URI_REF.findall(text):
+        resolved = f"skills/{rel_uri}"
+        require(
+            resolved in skill_files,
+            f"product Skill {path} has unresolved cross-skill URI: skill://{rel_uri}",
+        )
+
+
 def check_content(files):
     check_paths(list(files))
+    skill_files = {p for p in files if p.startswith("skills/")}
     for path, data in files.items():
         require(b"\x00" not in data and not SECRET.search(data), f"unsafe content in {path}")
         require(path.rsplit("/", 1)[-1].casefold() not in {"agents.md", "claude.md"},
                 f"development instructions in package: {path}")
+        if path in skill_files:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ValueError(f"non-UTF-8 product Skill {path}: {error}") from error
+            check_skill_markdown(path, text, skill_files)
 
 
 def zip_bytes(files):
@@ -329,7 +416,10 @@ def verify(directory, source, version, *, original_definitions=False):
                 and all(path.startswith(f"skills/{root}/") and HASH.fullmatch(value)
                         for path, value in hashes.items()), f"invalid Skill file receipt for {root}")
         skills.update(hashes)
-    require("nession" in roots and len(roots) > 1, "missing core or extension Skill package")
+    require(
+        roots == set(EXPECTED_SKILL_ROOTS),
+        f"unexpected Skill roots: {sorted(roots)} (expected {sorted(EXPECTED_SKILL_ROOTS)})",
+    )
     verified = {}
     for target, asset in receipt["targets"].items():
         name = archive_name(target, version)

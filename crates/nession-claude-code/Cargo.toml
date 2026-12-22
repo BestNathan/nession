@@ -43,8 +43,10 @@ codegen = ["dep:ts-rs", "nession-protocol/codegen"]
 libc = "0.2"
 
 [dev-dependencies]
-# The release-only Skill exporter links the other approved owner.
+# The release-only Skill exporter links the other approved owners.
 nession-agy = { path = "../nession-agy" }
+nession-chrome = { path = "../nession-chrome" }
+nession-coding-agent = { path = "../nession-coding-agent" }
 tempfile = "3"
 
 [lints]

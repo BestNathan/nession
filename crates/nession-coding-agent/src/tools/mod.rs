@@ -83,17 +83,7 @@ impl McpToolProvider for CodingAgentTools {
         Option<nession_mcp::skills::McpSkillContribution>,
         nession_mcp::skills::SkillPackageError,
     > {
-        Ok(Some(
-            nession_mcp::skills::McpSkillContribution::from_static(
-                OWNER,
-                env!("CARGO_PKG_VERSION"),
-                "nession-coding-agent",
-                &[(
-                    "SKILL.md",
-                    include_bytes!("../../skills/nession-coding-agent/SKILL.md"),
-                )],
-            ),
-        ))
+        Ok(Some(crate::skill_assets::coding_agent_contribution()))
     }
 
     fn tools(&self) -> Result<Vec<Arc<dyn ToolHandler>>, ToolProviderError> {

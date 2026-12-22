@@ -2535,6 +2535,8 @@ dependencies = [
  "dirs",
  "libc",
  "nession-agy",
+ "nession-chrome",
+ "nession-coding-agent",
  "nession-common",
  "nession-mcp",
  "nession-protocol",

@@ -31,10 +31,6 @@ pub const CLAUDE_SKILL_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../skills/nession-claude/SKILL.md"),
     ),
     (
-        "references/architecture.md",
-        include_bytes!("../skills/nession-claude/references/architecture.md"),
-    ),
-    (
         "references/capability-boundaries.md",
         include_bytes!("../skills/nession-claude/references/capability-boundaries.md"),
     ),
@@ -43,28 +39,8 @@ pub const CLAUDE_SKILL_FILES: &[(&str, &[u8])] = &[
         include_bytes!("../skills/nession-claude/references/configuration.md"),
     ),
     (
-        "references/session.md",
-        include_bytes!("../skills/nession-claude/references/session.md"),
-    ),
-    (
         "references/interaction.md",
         include_bytes!("../skills/nession-claude/references/interaction.md"),
-    ),
-    (
-        "references/lifecycle.md",
-        include_bytes!("../skills/nession-claude/references/lifecycle.md"),
-    ),
-    (
-        "references/recovery.md",
-        include_bytes!("../skills/nession-claude/references/recovery.md"),
-    ),
-    (
-        "references/mcp.md",
-        include_bytes!("../skills/nession-claude/references/mcp.md"),
-    ),
-    (
-        "references/skills.md",
-        include_bytes!("../skills/nession-claude/references/skills.md"),
     ),
     (
         "references/troubleshooting.md",
