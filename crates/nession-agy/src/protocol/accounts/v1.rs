@@ -30,6 +30,8 @@ pub enum AgyAccountsActionV1 {
     Enroll,
     Reconcile,
     Remove,
+    Import,
+    AssociateAlias,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +45,14 @@ pub struct AgyAccountsRequestV1 {
     pub display_identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_cli_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_import_consent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,4 +66,18 @@ pub struct AgyAccountsResponseV1 {
     pub account: Option<AgyAccountSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usable_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_reconciled_at: Option<String>,
 }

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2208,
+    "entries": 2209,
     "references": 1414,
     "unresolved": 0
   },
@@ -668,6 +668,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 767
+    },
+    {
+      "file": "crates/nession-agy/tests/account_manager_5624.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
@@ -13533,7 +13539,7 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
-      "line": 522,
+      "line": 526,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",

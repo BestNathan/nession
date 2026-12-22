@@ -1424,6 +1424,11 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 decl_of::<nession_agy::accounts::AgyAccountSummary>(cfg),
                 decl_of::<nession_agy::accounts::AccountAuthKind>(cfg),
                 decl_of::<nession_agy::accounts::AccountState>(cfg),
+                decl_of::<nession_agy::account_manager::AccountInventoryState>(cfg),
+                decl_of::<nession_agy::account_manager::CredentialObservation>(cfg),
+                decl_of::<nession_agy::account_manager::VerifiedAuthState>(cfg),
+                decl_of::<nession_agy::account_manager::AccountProvenanceCategory>(cfg),
+                decl_of::<nession_agy::account_manager::AcpSelectionSupport>(cfg),
             ],
             request: Some((
                 "AgyAccountsRequest",

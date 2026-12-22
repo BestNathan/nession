@@ -304,6 +304,10 @@ async fn sc04_authorized_capability_list_enroll_remove_in_use_refusal_and_non_se
                 alias: None,
                 display_identity: None,
                 observed_cli_version: None,
+                account_id: None,
+                explicit_import_consent: None,
+                limit: None,
+                cursor: None,
             })
             .unwrap(),
         )

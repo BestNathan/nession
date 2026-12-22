@@ -17,6 +17,7 @@
 //!   (`artifacts`), versioned Protocol Units (`protocol`), and Agent dispatcher
 //!   (`agent`).
 
+pub mod account_manager;
 pub mod accounts;
 pub mod acp;
 pub mod acp_client;

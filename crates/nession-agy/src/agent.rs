@@ -26,6 +26,9 @@ use nession_common::extension::{
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde_json::Value;
 
+use crate::account_manager::{
+    AgyAccountManager, IdentityResolver, RuntimeUsageSnapshot, UnavailableIdentityResolver,
+};
 use crate::accounts::{
     detect_vendor_auth_conflict, validate_account_alias, AccountStoreError, AgyAccountStore,
     IsolationProbeCache, NativeIsolationSupport,
@@ -90,6 +93,8 @@ pub const AGY_FORCE_FILE_TOKEN_STORAGE_DEFAULT: &str = "1";
 pub struct AgyAgentExtension {
     context: Arc<dyn AgySessionContext>,
     extension_context: Option<ExtensionContext>,
+    authorized_default_root: Option<std::path::PathBuf>,
+    identity_resolver: Arc<dyn IdentityResolver>,
     isolation_probe_cache: IsolationProbeCache,
     selected_sessions: Mutex<BTreeMap<String, String>>,
 }
@@ -99,6 +104,8 @@ impl AgyAgentExtension {
         Self {
             context,
             extension_context: None,
+            authorized_default_root: None,
+            identity_resolver: Arc::new(UnavailableIdentityResolver),
             isolation_probe_cache: IsolationProbeCache::default(),
             selected_sessions: Mutex::new(BTreeMap::new()),
         }
@@ -113,9 +120,23 @@ impl AgyAgentExtension {
         Self {
             context,
             extension_context: Some(extension_context),
+            authorized_default_root: None,
+            identity_resolver: Arc::new(UnavailableIdentityResolver),
             isolation_probe_cache: IsolationProbeCache::default(),
             selected_sessions: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Configure an explicitly authorized default native root and identity
+    /// resolver for discovery-first account management (#5624).
+    pub fn with_account_discovery(
+        mut self,
+        authorized_default_root: Option<std::path::PathBuf>,
+        identity_resolver: Arc<dyn IdentityResolver>,
+    ) -> Self {
+        self.authorized_default_root = authorized_default_root;
+        self.identity_resolver = identity_resolver;
+        self
     }
 
     /// Host-injected durable extension context, when composed by the Agent host.
@@ -132,6 +153,21 @@ impl AgyAgentExtension {
             ));
         };
         AgyAccountStore::new(ctx.data_dir().to_path_buf())
+    }
+
+    /// Open the discovery-first AGY Account Manager under the host-injected
+    /// `ExtensionContext.data_dir` (#5624).
+    pub fn account_manager(&self) -> Result<AgyAccountManager, AccountStoreError> {
+        let Some(ctx) = self.extension_context.as_ref() else {
+            return Err(AccountStoreError::StorageError(
+                "extension_data_root_unavailable".to_string(),
+            ));
+        };
+        AgyAccountManager::new(
+            ctx.data_dir().to_path_buf(),
+            self.authorized_default_root.clone(),
+            Arc::clone(&self.identity_resolver),
+        )
     }
 
     /// Record a Session instance as actively using `alias` (also populated
@@ -165,31 +201,46 @@ impl AgyAgentExtension {
     }
 
     async fn handle_accounts(&self, payload: Value) -> anyhow::Result<Value> {
+        let empty_resp = |state: AgyAccountsStateV1, error: Option<String>| AgyAccountsResponseV1 {
+            state,
+            accounts: Vec::new(),
+            account: None,
+            error,
+            total: None,
+            truncated: None,
+            next_cursor: None,
+            discovered_count: None,
+            verified_count: None,
+            usable_count: None,
+            last_reconciled_at: None,
+        };
+
         let req: AgyAccountsRequestV1 = match serde_json::from_value(payload) {
             Ok(r) => r,
             Err(e) => {
-                return Ok(serde_json::to_value(AgyAccountsResponseV1 {
-                    state: AgyAccountsStateV1::Error,
-                    accounts: Vec::new(),
-                    account: None,
-                    error: Some(format!("bad_request: {e}")),
-                })?);
+                return Ok(serde_json::to_value(empty_resp(
+                    AgyAccountsStateV1::Error,
+                    Some(format!("bad_request: {e}")),
+                ))?);
             }
         };
 
-        let store = match self.account_store() {
-            Ok(s) => s,
+        let manager = match self.account_manager() {
+            Ok(m) => m,
             Err(e) => {
-                return Ok(serde_json::to_value(AgyAccountsResponseV1 {
-                    state: AgyAccountsStateV1::Unavailable,
-                    accounts: Vec::new(),
-                    account: None,
-                    error: Some(e.to_string()),
-                })?);
+                return Ok(serde_json::to_value(empty_resp(
+                    AgyAccountsStateV1::Unavailable,
+                    Some(e.to_string()),
+                ))?);
             }
         };
 
         let active_aliases = self.active_selected_aliases().await;
+        let usage = RuntimeUsageSnapshot {
+            active_aliases,
+            active_account_ids: BTreeSet::new(),
+            usage_ambiguous: false,
+        };
         let map_err = |e: AccountStoreError| -> AgyAccountsResponseV1 {
             let state = match e {
                 AccountStoreError::NotFound => AgyAccountsStateV1::NotFound,
@@ -198,80 +249,156 @@ impl AgyAgentExtension {
                 | AccountStoreError::OwnerMismatch
                 | AccountStoreError::PermissionDenied
                 | AccountStoreError::ConflictingIdentity
-                | AccountStoreError::AccountRevoked => AgyAccountsStateV1::Denied,
+                | AccountStoreError::AccountRevoked
+                | AccountStoreError::ImportConsentRequired
+                | AccountStoreError::LiveSwitchDenied => AgyAccountsStateV1::Denied,
                 _ => AgyAccountsStateV1::Error,
             };
-            AgyAccountsResponseV1 {
-                state,
-                accounts: Vec::new(),
-                account: None,
-                error: Some(e.to_string()),
-            }
+            empty_resp(state, Some(e.to_string()))
         };
 
+        let limit = req.limit.map(|v| v as usize);
         let resp = match req.action {
-            AgyAccountsActionV1::List => match store.list_accounts(&active_aliases) {
-                Ok(accounts) => AgyAccountsResponseV1 {
-                    state: AgyAccountsStateV1::Ready,
-                    accounts,
-                    account: None,
-                    error: None,
-                },
-                Err(e) => map_err(e),
-            },
-            AgyAccountsActionV1::Reconcile => {
-                match store.reconcile_all_persisted(&active_aliases) {
-                    Ok(accounts) => AgyAccountsResponseV1 {
+            AgyAccountsActionV1::List => {
+                match manager.list_inventory(&usage, false, limit, req.cursor.as_deref()) {
+                    Ok(page) => AgyAccountsResponseV1 {
                         state: AgyAccountsStateV1::Ready,
-                        accounts,
+                        accounts: page.accounts,
                         account: None,
                         error: None,
+                        total: Some(u32::try_from(page.total).unwrap_or(u32::MAX)),
+                        truncated: Some(page.truncated),
+                        next_cursor: page.next_cursor,
+                        discovered_count: Some(
+                            u32::try_from(page.discovered_count).unwrap_or(u32::MAX),
+                        ),
+                        verified_count: Some(
+                            u32::try_from(page.verified_count).unwrap_or(u32::MAX),
+                        ),
+                        usable_count: Some(u32::try_from(page.usable_count).unwrap_or(u32::MAX)),
+                        last_reconciled_at: Some(page.last_reconciled_at),
                     },
                     Err(e) => map_err(e),
                 }
             }
+            AgyAccountsActionV1::Reconcile => match manager.reconcile_all(&usage, false) {
+                Ok(page) => AgyAccountsResponseV1 {
+                    state: AgyAccountsStateV1::Ready,
+                    accounts: page.accounts,
+                    account: None,
+                    error: None,
+                    total: Some(u32::try_from(page.total).unwrap_or(u32::MAX)),
+                    truncated: Some(page.truncated),
+                    next_cursor: page.next_cursor,
+                    discovered_count: Some(
+                        u32::try_from(page.discovered_count).unwrap_or(u32::MAX),
+                    ),
+                    verified_count: Some(u32::try_from(page.verified_count).unwrap_or(u32::MAX)),
+                    usable_count: Some(u32::try_from(page.usable_count).unwrap_or(u32::MAX)),
+                    last_reconciled_at: Some(page.last_reconciled_at),
+                },
+                Err(e) => map_err(e),
+            },
             AgyAccountsActionV1::Enroll => {
                 let Some(alias) = req.alias.as_deref() else {
-                    return Ok(serde_json::to_value(AgyAccountsResponseV1 {
-                        state: AgyAccountsStateV1::Error,
-                        accounts: Vec::new(),
-                        account: None,
-                        error: Some("bad_request: alias is required for enroll".to_string()),
-                    })?);
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: alias is required for enroll".to_string()),
+                    ))?);
                 };
-                match store.enroll_account(
+                match manager.enroll_alias(
                     alias,
                     req.display_identity.as_deref(),
                     req.observed_cli_version.as_deref(),
+                    &usage,
+                    false,
                 ) {
-                    Ok(mut summary) => {
-                        summary.in_use = active_aliases.contains(&summary.alias);
-                        AgyAccountsResponseV1 {
-                            state: AgyAccountsStateV1::Ready,
-                            accounts: Vec::new(),
-                            account: Some(summary),
-                            error: None,
-                        }
-                    }
+                    Ok(summary) => AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Ready,
+                        accounts: Vec::new(),
+                        account: Some(summary),
+                        error: None,
+                        total: None,
+                        truncated: None,
+                        next_cursor: None,
+                        discovered_count: None,
+                        verified_count: None,
+                        usable_count: None,
+                        last_reconciled_at: None,
+                    },
+                    Err(e) => map_err(e),
+                }
+            }
+            AgyAccountsActionV1::Import => {
+                let Some(account_id) = req.account_id.as_deref() else {
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: account_id is required for import".to_string()),
+                    ))?);
+                };
+                let Some(alias) = req.alias.as_deref() else {
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: alias is required for import".to_string()),
+                    ))?);
+                };
+                let consent = req.explicit_import_consent.unwrap_or(false);
+                match manager.import_discovered_account(account_id, alias, consent, &usage, false) {
+                    Ok(summary) => AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Ready,
+                        accounts: Vec::new(),
+                        account: Some(summary),
+                        error: None,
+                        total: None,
+                        truncated: None,
+                        next_cursor: None,
+                        discovered_count: None,
+                        verified_count: None,
+                        usable_count: None,
+                        last_reconciled_at: None,
+                    },
+                    Err(e) => map_err(e),
+                }
+            }
+            AgyAccountsActionV1::AssociateAlias => {
+                let Some(account_id) = req.account_id.as_deref() else {
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: account_id is required for associate_alias".to_string()),
+                    ))?);
+                };
+                let Some(alias) = req.alias.as_deref() else {
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: alias is required for associate_alias".to_string()),
+                    ))?);
+                };
+                match manager.associate_alias(account_id, alias, &usage, false) {
+                    Ok(summary) => AgyAccountsResponseV1 {
+                        state: AgyAccountsStateV1::Ready,
+                        accounts: Vec::new(),
+                        account: Some(summary),
+                        error: None,
+                        total: None,
+                        truncated: None,
+                        next_cursor: None,
+                        discovered_count: None,
+                        verified_count: None,
+                        usable_count: None,
+                        last_reconciled_at: None,
+                    },
                     Err(e) => map_err(e),
                 }
             }
             AgyAccountsActionV1::Remove => {
-                let Some(alias) = req.alias.as_deref() else {
-                    return Ok(serde_json::to_value(AgyAccountsResponseV1 {
-                        state: AgyAccountsStateV1::Error,
-                        accounts: Vec::new(),
-                        account: None,
-                        error: Some("bad_request: alias is required for remove".to_string()),
-                    })?);
+                let Some(target) = req.account_id.as_deref().or(req.alias.as_deref()) else {
+                    return Ok(serde_json::to_value(empty_resp(
+                        AgyAccountsStateV1::Error,
+                        Some("bad_request: account_id or alias is required for remove".to_string()),
+                    ))?);
                 };
-                match store.remove_account(alias, &active_aliases) {
-                    Ok(()) => AgyAccountsResponseV1 {
-                        state: AgyAccountsStateV1::Ready,
-                        accounts: Vec::new(),
-                        account: None,
-                        error: None,
-                    },
+                match manager.remove_account(target, &usage) {
+                    Ok(()) => empty_resp(AgyAccountsStateV1::Ready, None),
                     Err(e) => map_err(e),
                 }
             }

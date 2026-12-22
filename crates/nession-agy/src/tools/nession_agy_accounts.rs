@@ -25,17 +25,29 @@ pub const NAME: &str = "nession_agy_accounts";
 pub struct AgyAccountsToolInput {
     /// Owning Agent identifier. Must match the local Agent serving this Tool.
     pub agent_id: String,
-    /// Operation to perform: `list`, `enroll`, `reconcile`, or `remove`.
+    /// Operation to perform: `list`, `enroll`, `reconcile`, `remove`, `import`, or `associate_alias`.
     pub action: AgyAccountsActionV1,
-    /// Non-secret opaque account alias (required for `enroll` and `remove`).
+    /// Non-secret opaque account alias (required for `enroll`, `import`, `associate_alias`, and `remove` when `account_id` is omitted).
     #[serde(default)]
     pub alias: Option<String>,
-    /// Optional verified non-secret display identity for `enroll`.
+    /// Optional non-secret display label for `enroll`.
     #[serde(default)]
     pub display_identity: Option<String>,
     /// Optional observed AGY CLI version string for `enroll`.
     #[serde(default)]
     pub observed_cli_version: Option<String>,
+    /// Optional stable opaque `account_id` for `import`, `associate_alias`, or `remove`.
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// Explicit user opt-in consent required for `import` from default native root.
+    #[serde(default)]
+    pub explicit_import_consent: Option<bool>,
+    /// Optional bounded page size for `list` / `reconcile`.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Optional opaque pagination cursor for `list`.
+    #[serde(default)]
+    pub cursor: Option<String>,
 }
 
 /// Typed output reply.
@@ -100,6 +112,10 @@ impl ToolHandler for NessionAgyAccounts {
             alias: input.alias,
             display_identity: input.display_identity,
             observed_cli_version: input.observed_cli_version,
+            account_id: input.account_id,
+            explicit_import_consent: input.explicit_import_consent,
+            limit: input.limit,
+            cursor: input.cursor,
         })
         .map_err(|e| ToolError::backend(format!("serialize agy.accounts request failed: {e}")))?;
 
