@@ -192,8 +192,10 @@ fn available_space_bytes(path: &Path) -> Option<u64> {
         if rc != 0 {
             return None;
         }
-        let bavail = u64::try_from(stat.f_bavail).ok()?;
-        let frsize = u64::try_from(stat.f_frsize).ok()?;
+        #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+        let bavail = stat.f_bavail as u64;
+        #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+        let frsize = stat.f_frsize as u64;
         Some(bavail.saturating_mul(frsize))
     }
     #[cfg(not(unix))]

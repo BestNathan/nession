@@ -196,16 +196,92 @@ pub fn build_with_runtime(
                 // overrides the read-only Project image.
                 args.push("--tmpfs".to_string());
                 args.push("/".to_string());
-                push_bind(
-                    &mut args,
-                    if resolved.base_writable {
-                        "--bind"
-                    } else {
-                        "--ro-bind"
-                    },
-                    base,
-                    Path::new("/"),
-                );
+                if resolved.compose_root_from_entries && !resolved.base_writable {
+                    let mut entries: Vec<_> = std::fs::read_dir(base)
+                        .map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot list Base Runtime root {}: {error}",
+                                base.display()
+                            ))
+                        })?
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot read Base Runtime root entry under {}: {error}",
+                                base.display()
+                            ))
+                        })?;
+                    entries.sort_by_key(|entry| entry.file_name());
+                    for entry in entries {
+                        let name = entry.file_name();
+                        let Some(name_str) = name.to_str() else {
+                            continue;
+                        };
+                        if matches!(
+                            name_str,
+                            "workspace" | "dev" | "proc" | "tmp" | "home" | "run"
+                        ) || (name_str == "opt"
+                            && resolved.private_opt_tmpfs
+                            && !resolved.toolchains.is_empty())
+                        {
+                            continue;
+                        }
+                        let host_entry = entry.path();
+                        let dest = PathBuf::from(format!("/{name_str}"));
+                        let meta = std::fs::symlink_metadata(&host_entry).map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot inspect Base Runtime entry {}: {error}",
+                                host_entry.display()
+                            ))
+                        })?;
+                        if meta.file_type().is_symlink() {
+                            let target = std::fs::read_link(&host_entry).map_err(|error| {
+                                SandboxError::Prepare(format!(
+                                    "cannot read Base Runtime symlink {}: {error}",
+                                    host_entry.display()
+                                ))
+                            })?;
+                            args.push("--symlink".to_string());
+                            args.push(path_string(&target)?);
+                            args.push(path_string(&dest)?);
+                        } else {
+                            push_bind(&mut args, "--ro-bind", &host_entry, &dest);
+                        }
+                    }
+                    args.push("--dir".to_string());
+                    args.push("/dev".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/proc".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/tmp".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/home".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/run".to_string());
+                    if resolved.workspace.is_some() {
+                        args.push("--dir".to_string());
+                        args.push("/workspace".to_string());
+                    }
+                    if resolved.private_opt_tmpfs && !resolved.toolchains.is_empty() {
+                        args.push("--dir".to_string());
+                        args.push("/opt".to_string());
+                    }
+                } else {
+                    push_bind(
+                        &mut args,
+                        if resolved.base_writable {
+                            "--bind"
+                        } else {
+                            "--ro-bind"
+                        },
+                        base,
+                        Path::new("/"),
+                    );
+                    if resolved.base_writable && resolved.workspace.is_some() {
+                        args.push("--dir".to_string());
+                        args.push("/workspace".to_string());
+                    }
+                }
                 if let Some(workspace) = &resolved.workspace {
                     match workspace {
                         crate::linux::erofs::WorkspaceMount::Bind(path)
@@ -227,6 +303,8 @@ pub fn build_with_runtime(
                 args.push("/tmp".to_string());
                 args.push("--tmpfs".to_string());
                 args.push("/home".to_string());
+                args.push("--tmpfs".to_string());
+                args.push("/run".to_string());
                 if let Some(dns) = execution_dns {
                     push_bind(
                         &mut args,
@@ -243,6 +321,10 @@ pub fn build_with_runtime(
                         apt_conf,
                         Path::new("/etc/apt/apt.conf.d/99nession-sandbox"),
                     );
+                }
+                if resolved.compose_root_from_entries && !resolved.base_writable {
+                    args.push("--remount-ro".to_string());
+                    args.push("/".to_string());
                 }
                 warnings.push(if resolved.base_writable {
                     "filesystem composition: empty tmpfs root with transient writable Base Runtime, \
@@ -710,6 +792,7 @@ mod tests {
             base: None,
             base_writable: false,
             private_opt_tmpfs: false,
+            compose_root_from_entries: false,
             workspace: Some(crate::linux::erofs::WorkspaceMount::Bind(PathBuf::from(
                 "/tmp/ws",
             ))),
