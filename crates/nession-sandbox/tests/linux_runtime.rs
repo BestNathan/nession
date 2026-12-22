@@ -5164,7 +5164,7 @@ fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc
         session_name: live_session_name,
         pane_id: "%999".to_string(),
     }];
-    let outcomes = reconcile(&settings, &live);
+    let outcomes = nession_sandbox::reconcile(&settings, &live).expect("reconcile");
     assert!(
         !interrupted_upper.exists(),
         "reconcile must dispose recovery_pending transient upper even while Native Session lives: {outcomes:?}"
