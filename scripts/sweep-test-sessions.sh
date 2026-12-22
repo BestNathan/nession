@@ -106,6 +106,29 @@ run_root_verified() {
     return 0
 }
 
+# macOS periodic /tmp cleanup deletes regular files (manifest.json, owner.pid)
+# older than 3 days while leaving Unix sockets (tmux.sock) and empty subdirs
+# behind. Reclaim such a root only when it is owned by the current UID, has
+# neither manifest.json nor owner.pid, holds a current-UID-owned tmux.sock, and
+# contains no regular files anywhere inside (so empty forged look-alikes and
+# directories holding user files stay unverified and untouched).
+is_aged_socket_orphan() {
+    local dir="$1" sock="$1/tmux.sock"
+    [[ ! -L $dir && -O $dir ]] || return 1
+    [[ ! -e $dir/manifest.json && ! -e $dir/owner.pid ]] || return 1
+    [[ -S $sock && ! -L $sock && -O $sock ]] || return 1
+    [[ -z $(find "$dir" -mindepth 1 -type f -print -quit 2>/dev/null) ]] || return 1
+    return 0
+}
+
+canonical_socket_matches() {
+    local reported="$1" sock="$2" dir canonical_dir
+    [[ $reported == "$sock" ]] && return 0
+    dir=$(dirname "$sock")
+    canonical_dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 1
+    [[ $reported == "${canonical_dir}/$(basename "$sock")" ]]
+}
+
 # ── Live-run detection ──────────────────────────────────────────────────────
 # The run writes <dir>/owner.pid at directory creation time, holding the PID
 # of the process that runs the run (see scripts/tmux-run-socket.sh and
@@ -128,7 +151,7 @@ owner_is_live() {
 # project-owned patterns.
 remove_dir() {
     local dir="$1"
-    if is_owned_dir "$dir" && { ! requires_manifest "$dir" || run_root_verified "$dir"; }; then
+    if is_owned_dir "$dir" && { ! requires_manifest "$dir" || run_root_verified "$dir" || is_aged_socket_orphan "$dir"; }; then
         rm -rf "$dir"
     else
         echo -e "${RED}refusing to remove ${dir} — not a verified nession run directory${NC}" >&2
@@ -155,10 +178,16 @@ reclaim_dir() {
     fi
 
     # A pattern match is not ownership. Current-regime roots must prove their
-    # manifest; an unverified directory is listed and left for a human.
+    # manifest, unless macOS /tmp cleanup stripped manifest.json and owner.pid
+    # leaving only a current-UID-owned tmux.sock and no regular files.
+    local aged_note=""
     if requires_manifest "$dir" && ! run_root_verified "$dir"; then
-        echo -e "${RED}unverified${NC} ${tag} — no valid ownership manifest; not touched" >&2
-        return 0
+        if is_aged_socket_orphan "$dir"; then
+            aged_note=" (aged, manifest swept)"
+        else
+            echo -e "${RED}unverified${NC} ${tag} — no valid ownership manifest; not touched" >&2
+            return 0
+        fi
     fi
 
     if [[ ! -S $sock ]]; then
@@ -176,18 +205,18 @@ reclaim_dir() {
     reported=$(tmux -S "$sock" display-message -p '#{socket_path}' 2>/dev/null || true)
     if [[ -z $reported ]]; then
         # Socket file present but no server answering — stale leftovers.
-        echo -e "${YELLOW}stale${NC} ${tag} (no server on socket)"
+        echo -e "${YELLOW}stale${NC} ${tag}${aged_note} (no server on socket)"
         reclaimable=$((reclaimable + 1))
         [[ $kill_mode == true ]] && remove_dir "$dir"
         return 0
     fi
-    if [[ $reported != "$sock" ]]; then
+    if ! canonical_socket_matches "$reported" "$sock"; then
         echo -e "${RED}refusing kill-server: socket at ${sock} reported ${reported}${NC}" >&2
         echo "  fix: inspect the socket by hand — this should be impossible for an owned run directory" >&2
         return 1
     fi
 
-    echo -e "${YELLOW}orphan${NC} ${tag} (server on ${sock})"
+    echo -e "${YELLOW}orphan${NC} ${tag}${aged_note} (server on ${sock})"
     reclaimable=$((reclaimable + 1))
     if [[ $kill_mode == true ]]; then
         if tmux -S "$sock" kill-server 2>/dev/null; then
