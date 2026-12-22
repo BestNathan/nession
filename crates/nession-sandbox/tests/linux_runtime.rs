@@ -4388,7 +4388,9 @@ fn env_optional_path(key: &str) -> Option<PathBuf> {
 
 fn copy_into_image_root(src: &Path, images_dir: &Path, name: &str) -> (PathBuf, String) {
     let dst = images_dir.join(name);
-    std::fs::copy(src, &dst).expect("copy EROFS blob into authorized image root");
+    if let Err(err) = std::fs::copy(src, &dst) {
+        panic!("copy EROFS blob into authorized image root: {err}");
+    }
     let digest = sha256_file(&dst);
     (dst, format!("sha256:{digest}"))
 }
