@@ -1348,3 +1348,100 @@ test('cross-attempt failed-jobs rerun authenticates reused scope and plan artifa
     () => resolveAttemptArtifact(futureArtifact, 'quality-impact-100-', clonedScope, run, report.head),
     /missing\/duplicate artifact quality-impact-100-<attempt>/);
 });
+
+test('Loose-mode squash merge with advanced pr.base.sha recovers sealed eventBase and fails closed on invalid lineage or tree tampering', async () => {
+  const f=fixture();
+  const {roots,read:readObjects}=sourceReads(f);
+  const {repo,base:eventBase,head,policySha}=f.expected;
+  const advancedBase=id('5'), merge=id('6'), tip=id('b');
+  const route='actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository={full_name:repo};
+  roots.set(eventBase,roots.get(policySha));
+  const pr={number:5632,state:'closed',created_at:'2026-12-01T11:00:00Z',merged_at:'2026-12-01T12:03:00Z',
+    merge_commit_sha:merge,head:{sha:head,ref:'feat/preload',repo:repository},
+    base:{sha:advancedBase,ref:'main',repo:repository}};
+  Object.assign(f.run,{status:'completed',conclusion:'success',head_repository:repository,
+    head_branch:pr.head.ref,created_at:'2026-12-01T12:00:00Z',pull_requests:[]});
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+policySha+']'});
+  const artifact={id:48,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:head}};
+  // GitHub squash-merged behind head onto advancedBase, updating pr.base.sha = advancedBase
+  // and producing a legitimately different merge tree (combining advancedBase + PR diff).
+  const committed={sha:merge,tree:{sha:id('7')},parents:[{sha:advancedBase}]};
+  const headCommit={sha:head,tree:{sha:id('c')}};
+  const compare=(left,right)=>'compare/'+left+'...'+right+'?per_page=1&page=2';
+  const reads={
+    [route]:{total_count:f.jobs.length,jobs:f.jobs},
+    ['pulls/'+pr.number]:pr,
+    ['commits/'+head+'/pulls?per_page=100']:[pr],
+    ['git/commits/'+merge]:committed,
+    ['git/commits/'+head]:headCommit,
+    'branches/main':{name:'main',protected:true,commit:{sha:tip}},
+    // head is behind advancedBase (merge-base is eventBase, NOT advancedBase).
+    [compare(advancedBase,head)]:{merge_base_commit:{sha:eventBase}},
+    // Authenticated sealed eventBase is an ancestor of both head and advancedBase.
+    [compare(eventBase,head)]:{merge_base_commit:{sha:eventBase}},
+    [compare(eventBase,advancedBase)]:{merge_base_commit:{sha:eventBase}},
+    [compare(merge,tip)]:{merge_base_commit:{sha:merge}},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+  };
+  const prefix='/repos/'+repo+'/';
+  const request=async url=>{
+    assert.ok(url.startsWith(prefix));
+    const resource=url.slice(prefix.length);
+    return reads[resource]??readObjects(repo,resource);
+  };
+  const loadPlan=(item,filename)=>{
+    assert.equal(item.id,artifact.id);
+    assert.equal(filename,'quality-impact.json');
+    return f.report;
+  };
+  const observe=(loader=loadPlan)=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,loader,[]);
+
+  // Positive: Loose squash onto GitHub-advanced pr.base.sha succeeds with full ancestry proof.
+  const recovered=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,recovered.jobs).gates.map(g=>g.id),['alpha','beta']);
+
+  // Negative 1: Up-to-date exact squash (headIncludesBase === true) still rejects tampered tree.
+  reads[compare(advancedBase,head)]={merge_base_commit:{sha:advancedBase}};
+  await assert.rejects(observe(),/protected merge tree differs from the reviewed head/);
+  reads[compare(advancedBase,head)]={merge_base_commit:{sha:eventBase}};
+
+  // Negative 2: Unadvanced parent (parents[0] === sealed eventBase) cannot skip tree check.
+  committed.parents=[{sha:eventBase}];
+  await assert.rejects(observe(),/merged Quality parents differ/);
+  committed.parents=[{sha:advancedBase}];
+
+  // Negative 3: Sealed eventBase not an ancestor of head fails closed.
+  reads[compare(eventBase,head)]={merge_base_commit:{sha:id('8')}};
+  await assert.rejects(observe(),/merged Quality parents differ/);
+  reads[compare(eventBase,head)]={merge_base_commit:{sha:eventBase}};
+
+  // Negative 4: Sealed eventBase not an ancestor of pr.base.sha fails closed.
+  reads[compare(eventBase,advancedBase)]={merge_base_commit:{sha:id('8')}};
+  await assert.rejects(observe(),/merged Quality parents differ/);
+  reads[compare(eventBase,advancedBase)]={merge_base_commit:{sha:eventBase}};
+
+  // Negative 5: Unrelated merge parent (not descending from pr.base.sha) fails closed.
+  const unrelatedParent=id('9');
+  committed.parents=[{sha:unrelatedParent}];
+  reads[compare(advancedBase,unrelatedParent)]={merge_base_commit:{sha:id('8')}};
+  await assert.rejects(observe(),/merged Quality parents differ/);
+  committed.parents=[{sha:advancedBase}];
+
+  // Negative 6: Corrupt or expired sealed plan artifact fails closed.
+  await assert.rejects(observe(async()=>({...f.report,base:tip})),/corrupt historical Quality plan/);
+  artifact.expired=true;
+  await assert.rejects(observe(),/artifact/);
+  artifact.expired=false;
+
+  // Negative 7: 2-parent merge where head does not include pr.base.sha fails closed.
+  committed.parents=[{sha:advancedBase},{sha:head}];
+  await assert.rejects(observe(),/merged Quality parents differ/);
+  committed.parents=[{sha:advancedBase}];
+
+  // Restored state succeeds cleanly again.
+  const restored=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,restored.jobs).gates.map(g=>g.id),['alpha','beta']);
+});
