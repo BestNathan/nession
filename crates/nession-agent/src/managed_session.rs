@@ -133,6 +133,9 @@ pub async fn prepare(
         let resolved_image = resolve_grant_image(cache, image, &origin, server_auth_token)
             .await
             .with_context(|| format!("cannot prepare the {:?} image", image.role))?;
+        crate::sandbox_images::reject_referenced_composite(&resolved_image)?;
+        crate::sandbox_images::validate_grant_role(image.role, &resolved_image)?;
+        crate::sandbox_images::validate_grant_platform(&resolved_image)?;
         if let Some(manifest_digest) = resolved_image.manifest_digest.clone() {
             manifests.push(ResolvedManifestBinding {
                 role: image.role,
@@ -147,7 +150,7 @@ pub async fn prepare(
             ),
             ManagedImageRole::Base | ManagedImageRole::Workspace => None,
         };
-        let env = crate::sandbox_images::image_env_defaults(&resolved_image);
+        let env = crate::sandbox_images::image_env_defaults(image.role, &resolved_image);
         let path_prepend = if image.role == ManagedImageRole::Toolchain {
             crate::sandbox_images::image_path_prepend(&resolved_image)
         } else {

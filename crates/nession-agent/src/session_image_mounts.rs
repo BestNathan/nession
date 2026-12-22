@@ -3412,6 +3412,8 @@ fn resolve_local_cached_digest(
         manifest_digest: None,
         layer_digest: digest.to_string(),
         layer_path: path,
+        os: None,
+        architecture: None,
         usage: None,
         composite: None,
     })

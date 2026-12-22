@@ -111,6 +111,11 @@ pub struct ResolvedGrantImage {
     pub manifest_digest: Option<String>,
     pub layer_digest: String,
     pub layer_path: PathBuf,
+    /// OCI Config target OS (e.g. `"linux"`), present when Config was verified.
+    pub os: Option<String>,
+    /// OCI Config target architecture (e.g. `"amd64"`, `"arm64"`), present when
+    /// Config was verified.
+    pub architecture: Option<String>,
     /// Typed read-only Config/annotation suggestions. Present only for a
     /// Manifest-aware grant whose Config bytes were verified.
     pub usage: Option<nession_erofs::oci::usage::ImageRuntimeUsage>,
@@ -159,6 +164,8 @@ pub async fn resolve_grant_image(
             manifest_digest: None,
             layer_digest: grant.digest.clone(),
             layer_path: cached.path,
+            os: None,
+            architecture: None,
             usage: None,
             composite: None,
         });
@@ -228,6 +235,8 @@ pub async fn resolve_grant_image(
             manifest_digest: Some(fetched.manifest_digest.clone()),
             layer_digest: fetched.metadata.digest.clone(),
             layer_path: fetched.metadata_path.clone(),
+            os: Some(fetched.config.os.clone()),
+            architecture: Some(fetched.config.architecture.clone()),
             usage: Some(usage),
             composite: Some(ResolvedCompositeGrant {
                 descriptor_digest: fetched.composite_digest,
@@ -260,6 +269,8 @@ pub async fn resolve_grant_image(
         manifest_digest: Some(fetched.manifest_digest.clone()),
         layer_digest: fetched.layer.digest.clone(),
         layer_path: fetched.layer_path,
+        os: Some(fetched.config.os),
+        architecture: Some(fetched.config.architecture),
         usage: Some(usage),
         composite: None,
     })
@@ -351,6 +362,8 @@ async fn resolve_grant_image_v2(
             manifest_digest: Some(fetched.manifest_digest.clone()),
             layer_digest: fetched.metadata.digest.clone(),
             layer_path: fetched.metadata_path.clone(),
+            os: Some(fetched.config.os.clone()),
+            architecture: Some(fetched.config.architecture.clone()),
             usage: Some(usage),
             composite: Some(ResolvedCompositeGrant {
                 descriptor_digest: fetched.composite_digest,
@@ -377,6 +390,8 @@ async fn resolve_grant_image_v2(
         manifest_digest: Some(fetched.manifest_digest.clone()),
         layer_digest: fetched.layer.digest.clone(),
         layer_path: fetched.layer_path,
+        os: Some(fetched.config.os),
+        architecture: Some(fetched.config.architecture),
         usage: Some(usage),
         composite: None,
     })

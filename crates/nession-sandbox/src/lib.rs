@@ -21,6 +21,7 @@ pub mod bridge;
 pub mod capabilities;
 mod cgroup_file;
 pub mod draft;
+pub mod elf;
 pub mod error;
 pub mod exec;
 pub mod facts;

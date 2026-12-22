@@ -85,67 +85,183 @@ pub fn mount_composition(
         }
     }
     let consumer = MountConsumer::new(execution_id)?;
-    let mounted = plan.execute(&consumer, settings, execution_dir)?;
-    let resolved = mounted.resolved();
+    let mut mounted = plan.execute(&consumer, settings, execution_dir)?;
+    let expected_machine = crate::elf::host_elf_machine();
+    let mut need_private_opt_tmpfs = false;
 
-    // An image-root composition mounts only over directories the Base image
-    // already contains. A Host-root composition needs no Base checks: its
-    // toolchain targets live under a private /opt mountpoint (#3792).
-    if let Some(base) = &resolved.base {
-        if !base.join("bin/sh").exists() && !base.join("usr/bin/sh").exists() {
+    // An image-root composition mounts over directories the Base image
+    // provides, or over a private `/opt` tmpfs when the immutable Base ships an
+    // empty `/opt` without pre-baked toolchain mountpoints (#4255). A Host-root
+    // composition needs no Base checks: its toolchain targets live under a
+    // private /opt mountpoint (#3792).
+    if let Some(base) = mounted.resolved().base.clone() {
+        let base_sh = if base.join("bin/sh").symlink_metadata().is_ok() {
+            Path::new("/bin/sh")
+        } else if base.join("usr/bin/sh").symlink_metadata().is_ok() {
+            Path::new("/usr/bin/sh")
+        } else {
             return Err(SandboxError::Prepare(format!(
                 "the Base Runtime image has no /bin/sh at {}",
                 base.display()
             )));
-        }
+        };
+        let resolved_sh = crate::elf::resolve_path_in_root(&base, base_sh)?;
+        let base_machine = crate::elf::validate_executable_in_root(
+            &base,
+            &resolved_sh,
+            &base_sh.display().to_string(),
+            expected_machine,
+        )?;
+        let effective_machine = expected_machine.or(base_machine);
+
         for required in ["dev", "proc", "home", "tmp", "run/nession", "workspace"] {
-            require_dir(base, Path::new(required))?;
+            require_dir(&base, Path::new(required))?;
         }
         for toolchain in &composition.toolchains {
-            require_dir(
-                base,
-                toolchain
-                    .target
-                    .strip_prefix("/")
-                    .unwrap_or(toolchain.target.as_path()),
-            )?;
+            let rel = toolchain
+                .target
+                .strip_prefix("/")
+                .unwrap_or(toolchain.target.as_path());
+            let target_path = base.join(rel);
+            match std::fs::symlink_metadata(&target_path) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(SandboxError::Prepare(format!(
+                            "the Base Runtime mountpoint /{} must be a real directory",
+                            rel.display()
+                        )));
+                    }
+                    if !dir_is_empty(&target_path)? {
+                        return Err(SandboxError::Prepare(format!(
+                            "toolchain target /{} would shadow non-empty files in the Base Runtime image",
+                            rel.display()
+                        )));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    need_private_opt_tmpfs = true;
+                }
+                Err(error) => {
+                    return Err(SandboxError::Prepare(format!(
+                        "cannot inspect Base Runtime mountpoint /{}: {error}",
+                        rel.display()
+                    )));
+                }
+            }
         }
-    }
-    for (toolchain, (target, path)) in composition.toolchains.iter().zip(&resolved.toolchains) {
-        if target != &toolchain.target {
-            return Err(SandboxError::Prepare(format!(
-                "the resolved toolchain target {} does not match the compiled target {}",
-                target.display(),
-                toolchain.target.display()
-            )));
+        if need_private_opt_tmpfs {
+            require_dir(&base, Path::new("opt"))?;
+            if !dir_is_empty(&base.join("opt"))? {
+                return Err(SandboxError::Prepare(
+                    "the Base Runtime image /opt is non-empty and lacks the requested toolchain mountpoint; refusing to shadow Base /opt files"
+                        .to_string(),
+                ));
+            }
         }
-        if let Some(prepend) = &toolchain.path_prepend {
-            let executable_dir = path.join(prepend);
-            let metadata = std::fs::symlink_metadata(&executable_dir).map_err(|error| {
-                SandboxError::Prepare(format!(
-                    "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
-                     {}/{} is not an executable directory: {error}",
-                    toolchain.digest,
-                    toolchain.target.display(),
-                    prepend.display(),
-                    path.display(),
-                    prepend.display()
-                ))
-            })?;
-            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        for (toolchain, (target, path)) in composition
+            .toolchains
+            .iter()
+            .zip(&mounted.resolved().toolchains)
+        {
+            if target != &toolchain.target {
                 return Err(SandboxError::Prepare(format!(
-                    "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
-                     {}/{} must be a real directory",
-                    toolchain.digest,
-                    toolchain.target.display(),
-                    prepend.display(),
-                    path.display(),
-                    prepend.display()
+                    "the resolved toolchain target {} does not match the compiled target {}",
+                    target.display(),
+                    toolchain.target.display()
                 )));
+            }
+            if let Some(prepend) = &toolchain.path_prepend {
+                let executable_dir = path.join(prepend);
+                let metadata = std::fs::symlink_metadata(&executable_dir).map_err(|error| {
+                    SandboxError::Prepare(format!(
+                        "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
+                         {}/{} is not an executable directory: {error}",
+                        toolchain.digest,
+                        toolchain.target.display(),
+                        prepend.display(),
+                        path.display(),
+                        prepend.display()
+                    ))
+                })?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(SandboxError::Prepare(format!(
+                        "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
+                         {}/{} must be a real directory",
+                        toolchain.digest,
+                        toolchain.target.display(),
+                        prepend.display(),
+                        path.display(),
+                        prepend.display()
+                    )));
+                }
+                crate::elf::validate_toolchain_executables(
+                    &base,
+                    &toolchain.target,
+                    &executable_dir,
+                    effective_machine,
+                )?;
+            }
+        }
+    } else {
+        for (toolchain, (target, path)) in composition
+            .toolchains
+            .iter()
+            .zip(&mounted.resolved().toolchains)
+        {
+            if target != &toolchain.target {
+                return Err(SandboxError::Prepare(format!(
+                    "the resolved toolchain target {} does not match the compiled target {}",
+                    target.display(),
+                    toolchain.target.display()
+                )));
+            }
+            if let Some(prepend) = &toolchain.path_prepend {
+                let executable_dir = path.join(prepend);
+                let metadata = std::fs::symlink_metadata(&executable_dir).map_err(|error| {
+                    SandboxError::Prepare(format!(
+                        "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
+                         {}/{} is not an executable directory: {error}",
+                        toolchain.digest,
+                        toolchain.target.display(),
+                        prepend.display(),
+                        path.display(),
+                        prepend.display()
+                    ))
+                })?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(SandboxError::Prepare(format!(
+                        "toolchain image {} at {} declares io.nession.path.prepend `{}`, but \
+                         {}/{} must be a real directory",
+                        toolchain.digest,
+                        toolchain.target.display(),
+                        prepend.display(),
+                        path.display(),
+                        prepend.display()
+                    )));
+                }
+                crate::elf::validate_toolchain_executables(
+                    Path::new("/"),
+                    &toolchain.target,
+                    &executable_dir,
+                    expected_machine,
+                )?;
             }
         }
     }
+    if need_private_opt_tmpfs {
+        mounted.set_private_opt_tmpfs(true);
+    }
     Ok(mounted)
+}
+
+fn dir_is_empty(path: &Path) -> Result<bool> {
+    let mut entries = std::fs::read_dir(path).map_err(|error| {
+        SandboxError::Prepare(format!(
+            "cannot inspect Base Runtime directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(entries.next().is_none())
 }
 
 fn require_dir(base: &Path, relative: &Path) -> Result<()> {

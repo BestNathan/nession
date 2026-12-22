@@ -972,7 +972,9 @@ fn forbidden_image_env_reason(key: &str) -> Option<&'static str> {
         "HTTP_PROXY" | "HTTPS_PROXY" | "ALL_PROXY" | "NO_PROXY" | "http_proxy" | "https_proxy"
         | "all_proxy" | "no_proxy" => Some("network egress policy is owned by the Sandbox"),
         "HOSTALIASES" | "RESOLV_HOST_CONF" => Some("resolver policy is owned by the Sandbox"),
-        _ if key.starts_with("NESSON_") => Some("Nession runtime variables are owned by Nession"),
+        _ if key.starts_with("NESSON_") || key.starts_with("NESSION_") => {
+            Some("Nession runtime variables are owned by Nession")
+        }
         _ if key.starts_with("LD_") => Some("the dynamic loader is owned by the native root"),
         _ if key.ends_with("_PROXY") || key.ends_with("_proxy") => {
             Some("network egress policy is owned by the Sandbox")
@@ -1978,6 +1980,7 @@ mod tests {
             ("BASH_ENV", "/opt/x/env"),
             ("SHELL", "/opt/x/sh"),
             ("NESSON_SANDBOX_POLICY_DIGEST", "forged"),
+            ("NESSION_SESSION_ID", "forged"),
             ("HTTPS_PROXY", "http://127.0.0.1:1"),
             ("SSH_AUTH_SOCK", "/run/agent.sock"),
         ] {
