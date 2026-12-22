@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2208,
-    "references": 1412,
+    "references": 1414,
     "unresolved": 0
   },
   "crates": [
@@ -37,7 +37,7 @@
       "file": "crates/nession-agent/src/agy_session_host.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 925
+      "line": 842
     },
     {
       "file": "crates/nession-agent/src/claude_binding.rs",
@@ -595,7 +595,7 @@
       "file": "crates/nession-agy/src/acp.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 207
+      "line": 208
     },
     {
       "file": "crates/nession-agy/src/artifacts.rs",
@@ -13538,6 +13538,24 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "fs::remove_file(&unified_src).expect(\"remove source unified token\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/provider_contract.rs",
+      "line": 1090,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "let _ = fs::remove_file(&launch_log);",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agy/tests/provider_contract.rs",
+      "line": 1100,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let first = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
