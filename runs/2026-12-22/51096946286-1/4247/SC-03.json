@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8106ce647bd94cd07687e0056c89286ad91b897ed58d3cba1caa6e1cb110ee86",
+  "run_id": 51096946286,
+  "run_attempt": 1,
+  "issue": 4247,
+  "criterion": "SC-03",
+  "criterion_text": "Two simultaneous Sessions on the same immutable Base have independent transient RootFS writes. Installing tree in A does not affect B; A's immutable Base/Toolchain remains unchanged, while an authorized managed `/workspace` file persists after A exits and re-enters.",
+  "stage": "post-merge",
+  "target_sha": "ab30efd41b15198a06cbadfdbf7657972e7cadb8",
+  "contract_sha256": "2a7fdb13c3288a259c860dde003a4096a341c4d8b553e41e88b298bede6ef3e5",
+  "case_revision": "ab30efd41b15198a06cbadfdbf7657972e7cadb8",
+  "case_tree_sha": "f4cbb91f5dd9f3d6b83c09c6d8bd8f2e36e758c6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T15:40:41.372Z",
+  "finished_at": "2026-12-22T15:42:57.745Z",
+  "duration_ms": 136373,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Two simultaneous Sessions isolated transient RootFS package writes while preserving durable /workspace and immutable Base/Toolchain",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA ab30efd41b15198a06cbadfdbf7657972e7cadb8 on linux/amd64: two simultaneous Sessions over sha256:577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1 + RO sha256:7ad4db01530282b6c49e692a221cd6b87ba428448894385f7d2713c3a899c609 isolated transient apt install (tree in A absent in B), persisted /workspace/proof across A exit/re-enter, disposed tree on re-enter, and preserved Base immutability"
+        }
+      ],
+      "duration_ms": 130378,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51096946286,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "ab30efd41b15198a06cbadfdbf7657972e7cadb8",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51096946286",
+    "record_path": "runs/2026-12-22/51096946286-1/4247/SC-03.json",
+    "source_result_sha256": "28e38536e853f3505129043ee0bff54494c87a6584d7d072020653e918f4cb2e"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51096946286-1",
+    "sha256": "28e38536e853f3505129043ee0bff54494c87a6584d7d072020653e918f4cb2e",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51096946286",
+    "durability": "time-limited; object archival not configured"
+  }
+}
