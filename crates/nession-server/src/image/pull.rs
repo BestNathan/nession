@@ -159,7 +159,7 @@ impl RegistryOriginPolicy {
         self.origins.is_empty()
     }
 
-    fn match_origin(
+    pub(super) fn match_origin(
         &self,
         authority: &RegistryAuthority,
         repository: &str,
@@ -243,9 +243,9 @@ fn repository_matches_prefix(repository: &str, prefix: &str) -> bool {
     }
 }
 
-struct PolicyAuthorizer {
-    policy: RegistryOriginPolicy,
-    credential_ref: Option<String>,
+pub(super) struct PolicyAuthorizer {
+    pub(super) policy: RegistryOriginPolicy,
+    pub(super) credential_ref: Option<String>,
 }
 
 impl RegistryImportAuthorizer for PolicyAuthorizer {
