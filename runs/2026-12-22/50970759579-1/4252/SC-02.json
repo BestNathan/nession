@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7c1874c84d0bf5b675bed8963faa9a7823e9fcaddf6a191f926bb3702ea4ce48",
+  "run_id": 50970759579,
+  "run_attempt": 1,
+  "issue": 4252,
+  "criterion": "SC-02",
+  "criterion_text": "Real digest-pinned official Ubuntu 24.04 sources on amd64 and arm64 become valid standalone EROFS images; independent `fsck.erofs` extraction verifies file type/link target/uid/gid/mode and exact package metadata and a native isolated `/bin/sh`/apt/dpkg version probe runs.",
+  "stage": "post-merge",
+  "target_sha": "07b3a8f903f7c6141616197d9dd26a9be85a13be",
+  "contract_sha256": "9e4153da8d44a35abb578310abab21c20feb9df722b486c0cdac33adc38359e8",
+  "case_revision": "07b3a8f903f7c6141616197d9dd26a9be85a13be",
+  "case_tree_sha": "cf1aa61f6ec1d79d488c172d4e6e18572a026416",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T04:21:17.841Z",
+  "finished_at": "2026-12-22T04:22:18.705Z",
+  "duration_ms": 60864,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Pinned official Ubuntu 24.04 amd64 and arm64 OCI sources converted to valid standalone EROFS images, verified by dump.erofs + fsck.erofs extraction, and executed natively via isolated bwrap /bin/sh, dpkg, and apt probes",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 07b3a8f903f7c6141616197d9dd26a9be85a13be: converted pinned Ubuntu 24.04 amd64 (sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a -> EROFS sha256:c0bd0ffbcbcab17aef37a434855ae640c1af9187aa48e137ccc3f3944fae6d3d, 3442 entries, 195 symlinks, 2 hardlinks) and arm64 (sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563 -> EROFS sha256:11edc5e3c08f9e257c22826a412b9f53b42339131fa105048f2d153d2dcd318c, 3439 entries, 192 symlinks, 2 hardlinks); dump.erofs verified /usr/bin/dpkg Uid=0 Gid=0 mode=0755; fsck.erofs --extract + isolated bwrap executed /bin/sh, dpkg, and apt inside Ubuntu 24.04"
+        }
+      ],
+      "duration_ms": 54910,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50970759579,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "07b3a8f903f7c6141616197d9dd26a9be85a13be",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50970759579",
+    "record_path": "runs/2026-12-22/50970759579-1/4252/SC-02.json",
+    "source_result_sha256": "d2f713da4be804bc1bdccd9447ab224e15918c289ffb13f2838d393ded81bafb"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50970759579-1",
+    "sha256": "d2f713da4be804bc1bdccd9447ab224e15918c289ffb13f2838d393ded81bafb",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50970759579",
+    "durability": "time-limited; object archival not configured"
+  }
+}
