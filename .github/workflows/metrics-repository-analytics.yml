@@ -113,6 +113,10 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           node scripts/repository-analytics/stage.mjs \
             "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/metrics-store" semantic-history-preview-v2
+          if [[ -s "$GITHUB_WORKSPACE/metrics-store/metrics.json" ]]; then
+            node scripts/generate-repo-metrics.mjs --refresh-analytics "$GITHUB_WORKSPACE/metrics-store"
+            git -C "$GITHUB_WORKSPACE/metrics-store" add metrics.json repo-metrics-light.svg repo-metrics-dark.svg
+          fi
           node "${GITHUB_WORKSPACE}/scripts/run-store-integrity.mjs" staged metrics "${GITHUB_WORKSPACE}/metrics-store"
           cd metrics-store
           if git diff --cached --quiet; then
@@ -153,7 +157,7 @@ jobs:
           cd metrics-store
           trap 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
           git remote set-url origin "https://x-access-token:${STORE_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store"
+          node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store" --analytics-reconcile
       - name: Verify exact persisted record bytes
         if: steps.stage.outputs.changed == 'true'
         run: |

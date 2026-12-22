@@ -6,7 +6,14 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { ancestor, execution, mergeHealth } from './collect-repo-health.mjs';
 import { aggregateObservedTests } from './repository-health-applicability.mjs';
-import { extname, join, resolve } from 'node:path';
+import { DAILY_PATH } from './repository-analytics/record.mjs';
+import {
+  loadAnalyticsSummaryFromStore,
+  selectPreferredAnalyticsSummary,
+  unavailableAnalyticsSummary,
+  validateAnalyticsSummary,
+} from './repository-analytics/summary.mjs';
+import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -436,7 +443,7 @@ function executionOf(group) {
     pass_rate: group.pass_rate,
   };
 }
-function assembleRepository(source, health, protocols, sha = null) {
+function assembleRepository(source, health, protocols, sha = null, analytics = null) {
   const ru = sampleOf(health, 'rust-test-unit');
   const ri = sampleOf(health, 'rust-test-integration');
   const wu = sampleOf(health, 'web-test-unit');
@@ -487,6 +494,7 @@ function assembleRepository(source, health, protocols, sha = null) {
       web: sampleOf(health, 'web-coverage')?.value ?? missingCoverage,
     },
     protocols,
+    ...(analytics ? { analytics } : {}),
   };
 }
 function slotTag(slot) {
@@ -519,6 +527,265 @@ function formatPercent(value) {
   return value == null || !Number.isFinite(Number(value))
     ? 'N/A'
     : `${Math.round(Number(value) * 100)}%`;
+}
+
+function formatShare(value) {
+  return value == null || !Number.isFinite(Number(value))
+    ? 'N/A'
+    : `${(Number(value) * 100).toFixed(1)}%`;
+}
+
+function formatRatio(value) {
+  return value == null || !Number.isFinite(Number(value))
+    ? 'N/A'
+    : `${Number(value).toFixed(2)}x`;
+}
+
+function formatCompactDelta(value) {
+  if (value == null || !Number.isFinite(Number(value))) return 'N/A';
+  const num = Number(value);
+  const sign = num > 0 ? '+' : num < 0 ? '−' : '±';
+  const abs = Math.abs(num);
+  if (abs >= 10000) {
+    return `${sign}${(abs / 1000).toFixed(1)}k`;
+  }
+  return `${sign}${formatNumber(abs)}`;
+}
+
+function renderAnalyticsSection(analytics, palette, topY) {
+  const safe = analytics ?? unavailableAnalyticsSummary({ now: Date.UTC(2026, 0, 1) });
+  const measured = safe.status !== 'unavailable' && safe.inventory && safe.lines && safe.purpose && safe.origin && safe.language;
+  const headerY = topY + 20;
+  const cardsY = topY + 34;
+  const panelsY = topY + 118;
+
+  let statusBadge = 'unavailable';
+  let statusColor = palette.muted;
+  if (measured) {
+    const qualityPart = safe.quality?.status === 'partial'
+      ? `partial · ${formatNumber(safe.lines.unknown)} unknown`
+      : (safe.quality?.status ?? 'measured');
+    if (safe.status === 'stale' || safe.freshness?.state === 'stale') {
+      statusBadge = `stale (${safe.snapshot_date}) · ${qualityPart}`;
+      statusColor = palette.amber;
+    } else {
+      statusBadge = qualityPart;
+      statusColor = palette.amber;
+    }
+  }
+
+  const rightMeta = measured
+    ? `closed day ${safe.snapshot_date} · ${safe.source_sha.slice(0, 7)} · ${safe.series}` +
+      ` · err ${formatNumber(safe.diagnostics?.parse_error ?? 0)}` +
+      ` · no-parser ${formatNumber(safe.diagnostics?.parser_unavailable ?? 0)}`
+    : 'no valid closed-day V2 snapshot · legacy LOC never substituted';
+
+  const d7 = safe.history?.deltas?.d7;
+  const d30 = safe.history?.deltas?.d30;
+
+  const kpiCards = measured
+    ? [
+        {
+          label: 'Physical Lines',
+          primary: formatNumber(safe.inventory.physical_lines),
+          secondary: `${formatNumber(safe.inventory.regular_files)} regular · ${formatNumber(safe.inventory.tracked_entries)} tracked`,
+        },
+        {
+          label: 'Recognized SLOC',
+          primary: formatNumber(safe.lines.code),
+          secondary: `${safe.quality?.status === 'partial' ? 'partial · ' : ''}${formatShare(safe.ratios?.recognized_share)} · ${formatNumber(safe.lines.unknown)} unk`,
+          kind: 'accent',
+        },
+        {
+          label: 'Product SLOC',
+          primary: formatNumber(safe.purpose.product),
+          secondary: `${formatShare(safe.purpose.buckets[0]?.share)} · 7d ${formatCompactDelta(d7?.comparable ? d7.product_sloc : null)} · 30d ${formatCompactDelta(d30?.comparable ? d30.product_sloc : null)}`,
+          kind: 'accent',
+        },
+        {
+          label: 'Test SLOC',
+          primary: formatNumber(safe.purpose.test),
+          secondary: `${formatShare(safe.purpose.buckets[1]?.share)} · 7d ${formatCompactDelta(d7?.comparable ? d7.test_sloc : null)} · 30d ${formatCompactDelta(d30?.comparable ? d30.test_sloc : null)}`,
+          kind: 'accent',
+        },
+        {
+          label: 'Test / Product',
+          primary: formatRatio(safe.ratios?.test_to_product),
+          secondary: 'SLOC size ratio (not coverage)',
+          kind: 'accent',
+        },
+      ]
+    : [
+        { label: 'Physical Lines', primary: 'N/A', secondary: 'no valid closed-day record' },
+        { label: 'Recognized SLOC', primary: 'N/A', secondary: 'partial V2 analytics unavailable' },
+        { label: 'Product SLOC', primary: 'N/A', secondary: 'stock 7d N/A · 30d N/A' },
+        { label: 'Test SLOC', primary: 'N/A', secondary: 'stock 7d N/A · 30d N/A' },
+        { label: 'Test / Product', primary: 'N/A', secondary: 'SLOC size ratio (not coverage)' },
+      ];
+
+  const kpiSvg = kpiCards
+    .map((card, index) => renderCard(card, index, cardsY, palette, {}))
+    .join('');
+
+  // Panel 1: Purpose stacked bar + orthogonal generated SLOC annotation
+  const purposeColors = {
+    product: palette.accent,
+    test: palette.green,
+    engineering: palette.amber,
+    unclassified: palette.muted,
+    other: palette.purple,
+  };
+  let purposePanelContent = `<text x="206" y="${panelsY + 66}" text-anchor="middle" class="secondary">Purpose breakdown unavailable (N/A)</text>`;
+  if (measured) {
+    const barX = 28;
+    const barY = panelsY + 30;
+    const barW = 356;
+    const barH = 12;
+    const denom = safe.lines.code;
+    let cursorX = barX;
+    const segments = denom > 0
+      ? safe.purpose.buckets.map((bucket) => {
+          const w = (bucket.code / denom) * barW;
+          const seg = `<rect x="${cursorX.toFixed(2)}" y="${barY}" width="${Math.max(0, w).toFixed(2)}" height="${barH}" fill="${purposeColors[bucket.key] ?? palette.purple}"/>`;
+          cursorX += w;
+          return seg;
+        }).join('')
+      : `<rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" fill="${palette.border}"/>`;
+
+    const legendItems = [
+      { key: 'product', label: 'Product', code: safe.purpose.product, share: safe.purpose.buckets[0]?.share },
+      { key: 'test', label: 'Test', code: safe.purpose.test, share: safe.purpose.buckets[1]?.share },
+      { key: 'engineering', label: 'Eng', code: safe.purpose.engineering, share: safe.purpose.buckets[2]?.share },
+      { key: 'unclassified', label: 'Unclass', code: safe.purpose.unclassified, share: safe.purpose.buckets[3]?.share },
+    ];
+    const legendSvg = legendItems.map((item, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const lx = 28 + col * 180;
+      const ly = panelsY + 62 + row * 17;
+      return (
+        `<circle cx="${lx + 4}" cy="${ly - 3}" r="3.5" fill="${purposeColors[item.key]}"/>` +
+        `<text x="${lx + 12}" y="${ly}" class="secondary">${xml(`${item.label} ${formatNumber(item.code)} (${formatShare(item.share)})`)}</text>`
+      );
+    }).join('');
+
+    const otherNote = safe.purpose.other_total > 0
+      ? ` · Other ${formatNumber(safe.purpose.other_total)}`
+      : '';
+    const originFooter = `Authored ${formatNumber(safe.origin.authored)} · Gen ${formatNumber(safe.origin.generated)} (${formatShare(safe.origin.generated_share)}, orthogonal)${otherNote}`;
+    purposePanelContent =
+      `<text x="384" y="${panelsY + 19}" text-anchor="end" class="secondary">${xml(`gen ${formatNumber(safe.origin.generated)} (${formatShare(safe.origin.generated_share)})`)}</text>` +
+      `<clipPath id="purpose-bar-clip"><rect x="${barX}" y="${barY}" width="${barW}" height="${barH}" rx="4"/></clipPath>` +
+      `<g clip-path="url(#purpose-bar-clip)">${segments}</g>` +
+      legendSvg +
+      `<text x="28" y="${panelsY + 104}" class="secondary">${xml(originFooter)}</text>`;
+  }
+
+  // Panel 2: Language distribution (Rust, JS, TS+TSX, Shell, Other if nonzero)
+  let langPanelContent = `<text x="591" y="${panelsY + 66}" text-anchor="middle" class="secondary">Language distribution unavailable (N/A)</text>`;
+  if (measured) {
+    const langColors = {
+      rust: palette.amber,
+      js: palette.green,
+      ts_tsx: palette.accent,
+      shell: palette.purple,
+      other: palette.muted,
+    };
+    const rows = safe.language.display;
+    const rowStep = rows.length > 4 ? 16 : 20;
+    const startY = panelsY + 34;
+    const barX = 472;
+    const barMaxW = 148;
+    const denom = safe.language.denominator;
+    const rowsSvg = rows.map((row, idx) => {
+      const ry = startY + idx * rowStep;
+      const fillW = denom > 0 ? Math.max(row.code > 0 ? 2 : 0, (row.code / denom) * barMaxW) : 0;
+      const valueText = `${formatNumber(row.code)} (${formatShare(row.share)})`;
+      return (
+        `<text x="418" y="${ry + 7}" class="secondary">${xml(row.label)}</text>` +
+        `<rect x="${barX}" y="${ry}" width="${barMaxW}" height="8" rx="3" fill="${palette.border}" opacity="0.45"/>` +
+        (fillW > 0 ? `<rect x="${barX}" y="${ry}" width="${fillW.toFixed(2)}" height="8" rx="3" fill="${langColors[row.key] ?? palette.muted}"/>` : '') +
+        `<text x="764" y="${ry + 7}" text-anchor="end" class="secondary">${xml(valueText)}</text>`
+      );
+    }).join('');
+    langPanelContent =
+      `<text x="764" y="${panelsY + 19}" text-anchor="end" class="secondary">${xml(`inline cmt ${formatNumber(safe.lines.inline_comment)}`)}</text>` +
+      rowsSvg;
+  }
+
+  // Panel 3: 30-day stock trend (recognized, test, product) with broken lines on missing dates
+  const trendRight = measured
+    ? `stock Δ7d ${formatCompactDelta(d7?.comparable ? d7.recognized_sloc : null)} · Δ30d ${formatCompactDelta(d30?.comparable ? d30.recognized_sloc : null)}`
+    : 'stock Δ7d N/A · Δ30d N/A';
+  let trendPanelContent = `<text x="975" y="${panelsY + 66}" text-anchor="middle" class="secondary">Insufficient comparable history (N/A)</text>`;
+  const historyDays = safe.history?.days ?? [];
+  const measuredDays = historyDays.filter((d) => d.status === 'measured');
+  if (measured && measuredDays.length > 0) {
+    const plotX = 798;
+    const plotY = panelsY + 28;
+    const plotW = 354;
+    const plotH = 54;
+    const allVals = measuredDays.flatMap((d) => [d.recognized_sloc, d.product_sloc, d.test_sloc]);
+    const minVal = Math.min(...allVals);
+    const maxVal = Math.max(...allVals);
+    const span = Math.max(1, maxVal - minVal);
+    const denomX = Math.max(1, historyDays.length - 1);
+    const xAt = (i) => plotX + (i / denomX) * plotW;
+    const yAt = (v) => plotY + plotH - ((v - minVal) / span) * (plotH - 6) - 3;
+
+    const buildSeries = (field, color) => {
+      let pathD = '';
+      let inSegment = false;
+      const dots = [];
+      for (let i = 0; i < historyDays.length; i++) {
+        const d = historyDays[i];
+        if (d.status !== 'measured' || d[field] == null) {
+          inSegment = false;
+          continue;
+        }
+        const px = xAt(i).toFixed(1);
+        const py = yAt(d[field]).toFixed(1);
+        const prevMeasured = i > 0 && historyDays[i - 1].status === 'measured';
+        const nextMeasured = i + 1 < historyDays.length && historyDays[i + 1].status === 'measured';
+        if (!prevMeasured && !nextMeasured) {
+          dots.push(`<circle cx="${px}" cy="${py}" r="2.2" fill="${color}"/>`);
+        }
+        pathD += `${inSegment ? ' L' : ' M'}${px},${py}`;
+        inSegment = true;
+      }
+      return (pathD ? `<path d="${pathD.trim()}" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>` : '') + dots.join('');
+    };
+
+    const firstDate = historyDays[0]?.date?.slice(5) ?? '';
+    const lastDate = historyDays.at(-1)?.date?.slice(5) ?? '';
+    const hasGaps = measuredDays.length < historyDays.length;
+    const footerRight = `${firstDate}→${lastDate}${hasGaps ? ' · gaps break line' : ' · 30d closed'}`;
+
+    trendPanelContent =
+      `<line x1="${plotX}" y1="${plotY + plotH}" x2="${plotX + plotW}" y2="${plotY + plotH}" stroke="${palette.border}"/>` +
+      `<line x1="${plotX}" y1="${plotY + Math.round(plotH / 2)}" x2="${plotX + plotW}" y2="${plotY + Math.round(plotH / 2)}" stroke="${palette.border}" stroke-dasharray="3 3" opacity="0.6"/>` +
+      buildSeries('recognized_sloc', palette.accent) +
+      buildSeries('test_sloc', palette.green) +
+      buildSeries('product_sloc', palette.purple) +
+      `<circle cx="802" cy="${panelsY + 101}" r="3" fill="${palette.accent}"/><text x="809" y="${panelsY + 104}" class="secondary">Rec</text>` +
+      `<circle cx="842" cy="${panelsY + 101}" r="3" fill="${palette.green}"/><text x="849" y="${panelsY + 104}" class="secondary">Test</text>` +
+      `<circle cx="886" cy="${panelsY + 101}" r="3" fill="${palette.purple}"/><text x="893" y="${panelsY + 104}" class="secondary">Prod</text>` +
+      `<text x="1152" y="${panelsY + 104}" text-anchor="end" class="secondary">${xml(footerRight)}</text>`;
+  }
+
+  return (
+    `<text x="16" y="${headerY}" class="group">CODEBASE ANALYTICS (V2)</text>` +
+    `<text x="206" y="${headerY}" font-size="11" font-weight="600" fill="${statusColor}">${xml(statusBadge)}</text>` +
+    `<text x="1164" y="${headerY}" text-anchor="end" class="subtitle">${xml(rightMeta)}</text>` +
+    kpiSvg +
+    `<g><rect x="16" y="${panelsY}" width="380" height="114" rx="10" fill="${palette.card}" stroke="${palette.border}"/>` +
+    `<text x="28" y="${panelsY + 19}" class="label">PURPOSE · RECOGNIZED SLOC</text>${purposePanelContent}</g>` +
+    `<g><rect x="406" y="${panelsY}" width="370" height="114" rx="10" fill="${palette.card}" stroke="${palette.border}"/>` +
+    `<text x="418" y="${panelsY + 19}" class="label">LANGUAGES · RECOGNIZED SLOC</text>${langPanelContent}</g>` +
+    `<g><rect x="786" y="${panelsY}" width="378" height="114" rx="10" fill="${palette.card}" stroke="${palette.border}"/>` +
+    `<text x="798" y="${panelsY + 19}" class="label">30D STOCK TREND</text>` +
+    `<text x="1152" y="${panelsY + 19}" text-anchor="end" class="secondary">${xml(trendRight)}</text>${trendPanelContent}</g>`
+  );
 }
 
 function xml(value) {
@@ -557,7 +824,7 @@ function renderCard(card, index, y, palette, metrics) {
   );
 }
 
-function renderSvg(metrics, theme) {
+export function renderSvg(metrics, theme) {
   const dark = theme === 'dark';
   const palette = dark
     ? {
@@ -569,20 +836,28 @@ function renderSvg(metrics, theme) {
         accent: '#58a6ff',
         green: '#3fb950',
         red: '#f85149',
+        amber: '#d29922',
+        purple: '#bc8cff',
       }
     : {
         bg: '#ffffff',
         card: '#f6f8fa',
         border: '#d0d7de',
         text: '#1f2328',
-        muted: '#656d76',
+        muted: '#57606a',
         accent: '#0969da',
         green: '#1a7f37',
         red: '#cf222e',
+        amber: '#9a6700',
+        purple: '#8250df',
       };
 
   const repository = metrics.repository;
   const efficiency = metrics.efficiency;
+  const analyticsTopY = 314;
+  const sourcesDividerY = 556;
+  const sourcesTopY = 574;
+  const svgHeight = 608;
 
   const sourceNames = [
     ['rust-test-unit', 'Rust unit'],
@@ -612,7 +887,7 @@ function renderSvg(metrics, theme) {
   const sourcesSvg = sourceRows
     .map((row, rowIndex) =>
       row.map(([key, label], index) =>
-        sourceLink(key, label, 86 + index * 270, 328 + rowIndex * 18)).join(''))
+        sourceLink(key, label, 86 + index * 270, sourcesTopY + rowIndex * 18)).join(''))
     .join('');
 
   const obs = repository.tests.observed;
@@ -738,11 +1013,12 @@ function renderSvg(metrics, theme) {
   const updated = new Date(metrics.generated_at)
     .toISOString()
     .replace('.000Z', 'Z');
+  const analyticsSvg = renderAnalyticsSection(repository.analytics, palette, analyticsTopY);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="358" viewBox="0 0 1180 358" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="${svgHeight}" viewBox="0 0 1180 ${svgHeight}" role="img" aria-labelledby="title desc">
   <title id="title">Nession Repository Telemetry</title>
-  <desc id="desc">Current repository health and rolling seven-day and thirty-day engineering efficiency for Nession, with source links for each measured metric.</desc>
+  <desc id="desc">Current repository health, rolling seven-day and thirty-day engineering efficiency, and canonical Repository Analytics V2 codebase metrics for Nession.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
     .heading { font-size: 18px; font-weight: 650; fill: ${palette.text}; }
@@ -755,7 +1031,7 @@ function renderSvg(metrics, theme) {
     .source { font-size: 10px; fill: ${palette.accent}; }
     .source-na { fill: ${palette.muted}; }
   </style>
-  <rect width="1180" height="358" rx="14" fill="${palette.bg}" stroke="${palette.border}"/>
+  <rect width="1180" height="${svgHeight}" rx="14" fill="${palette.bg}" stroke="${palette.border}"/>
   <text x="16" y="28" class="heading">Repository Telemetry</text>
   <text x="1164" y="28" text-anchor="end" class="meta">main · ${xml(metrics.commit_sha ?? 'unavailable')} · updated ${xml(updated)}</text>
 
@@ -770,7 +1046,10 @@ function renderSvg(metrics, theme) {
   ${efficiencySvg}
 
   <line x1="16" y1="310" x2="1164" y2="310" stroke="${palette.border}"/>
-  <text x="16" y="328" class="group">SOURCES</text>
+  ${analyticsSvg}
+
+  <line x1="16" y1="${sourcesDividerY}" x2="1164" y2="${sourcesDividerY}" stroke="${palette.border}"/>
+  <text x="16" y="${sourcesTopY}" class="group">SOURCES</text>
   ${sourcesSvg}
 </svg>
 `;
@@ -1444,40 +1723,139 @@ export function buildStagedProjection(candidate, previous, sha, isAncestor = anc
     cadenceHours: options.cadenceHours,
     maxDiffPaths: options.maxDiffPaths,
   });
+  let analytics = options.analyticsSummary ?? candidate.repository?.analytics ?? null;
+  if (!analytics && options.metricsStore) {
+    analytics = loadAnalyticsSummaryFromStore(
+      options.metricsStore,
+      options.metricsStoreRef ?? 'HEAD',
+      { now: candidate.generated_at, publishedAt: candidate.generated_at },
+    );
+  }
+  const mergedAnalytics = selectPreferredAnalyticsSummary(analytics, previous.repository?.analytics ?? null);
   const metrics = {
     ...candidate,
     schema_version: 4,
     health,
     repository: assembleRepository(candidate.repository.source, health,
-      candidate.repository.protocols, sha),
+      candidate.repository.protocols, sha, mergedAnalytics),
+  };
+  return { skipped: false, metrics, files: projectionFiles(metrics) };
+}
+function sameAnalyticsContent(a, b) {
+  if (!a || !b) return false;
+  const { published_at: _pa, ...restA } = a;
+  const { published_at: _pb, ...restB } = b;
+  return JSON.stringify(restA) === JSON.stringify(restB);
+}
+// Independent analytics-only projection refresh: preserves last-good health,
+// efficiency, commit_sha and generated_at verbatim while updating only
+// repository.analytics and re-rendering metrics.json + light/dark SVGs.
+export function refreshAnalyticsProjection({ previous, analyticsSummary }) {
+  assert.ok(previous && typeof previous === 'object' && !Array.isArray(previous),
+    'invalid previous metrics snapshot for analytics-only refresh');
+  assert.ok([3, 4].includes(previous.schema_version),
+    'unsupported previous metrics schema_version for analytics-only refresh');
+  assert.ok(previous.repository && typeof previous.repository === 'object',
+    'previous metrics snapshot missing repository section');
+  const validated = validateAnalyticsSummary(analyticsSummary);
+  const prevAnalytics = previous.repository?.analytics ?? null;
+  const preferred = selectPreferredAnalyticsSummary(validated, prevAnalytics);
+  if (sameAnalyticsContent(preferred, prevAnalytics)) {
+    return { skipped: true, message: 'Repository analytics summary is already up to date', metrics: previous };
+  }
+  const metrics = {
+    ...previous,
+    repository: {
+      ...previous.repository,
+      analytics: preferred,
+    },
   };
   return { skipped: false, metrics, files: projectionFiles(metrics) };
 }
 // A CAS contention retry re-reads the latest remote snapshot and rebuilds the
 // projection from the unchanged candidate. History/ancestry and applicability
 // are checked in the source main checkout, not in the orphan metrics clone.
-export function reconcileRepoMetricsProjection({ candidate, previous, sourceRepo }) {
+export function reconcileRepoMetricsProjection({
+  candidate,
+  previous,
+  sourceRepo,
+  metricsStore = null,
+  metricsStoreRef = 'HEAD',
+}) {
   assert.ok(typeof sourceRepo === 'string' && sourceRepo.length > 0 &&
     !sourceRepo.startsWith('-'), 'invalid source repository');
   assert.ok(previous && typeof previous === 'object' && !Array.isArray(previous),
     'invalid previous metrics snapshot');
   const sha = git(['rev-parse', 'HEAD'], sourceRepo);
+  const analyticsSummary = metricsStore
+    ? loadAnalyticsSummaryFromStore(metricsStore, metricsStoreRef, {
+        now: candidate.generated_at,
+        publishedAt: candidate.generated_at,
+      })
+    : null;
   const staged = buildStagedProjection(candidate, previous, sha,
     (earlier, later) => isAncestorAt(sourceRepo, earlier, later),
-    { sourceRepo });
+    { sourceRepo, analyticsSummary });
   return staged.skipped
     ? { skipped: true, message: staged.message }
     : { skipped: false, files: staged.files };
 }
+function readStagedDailyEntries(storeDir) {
+  const raw = execFileSync('git', ['-C', storeDir, 'diff', '--cached', '--name-only', '-z'], {
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const entries = [];
+  for (const path of raw.split('\0').filter(Boolean)) {
+    if (!DAILY_PATH.test(path)) continue;
+    const bytes = execFileSync('git', ['-C', storeDir, 'show', `:${path}`], {
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    entries.push({ path, bytes });
+  }
+  return entries;
+}
 function stageProjection(candidateFile, previousFile, outputDir) {
   const candidate=readSnapshot(candidateFile),previous=readSnapshot(previousFile);
   const sha=git(['rev-parse','HEAD']);
-  const staged=buildStagedProjection(candidate,previous,sha,ancestor,{sourceRepo:process.cwd()});
+  const metricsStore = process.env.METRICS_STORE_DIR || (existsSync(join(dirname(resolve(previousFile)), '.git')) ? dirname(resolve(previousFile)) : null);
+  const staged=buildStagedProjection(candidate,previous,sha,ancestor,{
+    sourceRepo:process.cwd(),
+    metricsStore,
+    metricsStoreRef:'HEAD',
+  });
   if(staged.skipped){
     console.log(staged.message);
     return;
   }
   writeProjection(staged.metrics,outputDir);
+}
+function runRefreshAnalytics(storeDir, outputDir) {
+  const absStore = resolve(storeDir);
+  const previousFile = join(absStore, 'metrics.json');
+  if (!existsSync(previousFile)) {
+    fail('metrics.json missing in metrics store', 'initialize repository health projection before analytics refresh.');
+  }
+  const previous = readSnapshot(previousFile);
+  const now = process.env.METRICS_NOW ? new Date(process.env.METRICS_NOW) : new Date();
+  if (Number.isNaN(now.getTime())) {
+    fail(`METRICS_NOW is invalid: ${process.env.METRICS_NOW}`, 'provide a valid ISO-8601 timestamp.');
+  }
+  const extraEntries = readStagedDailyEntries(absStore);
+  const analyticsSummary = loadAnalyticsSummaryFromStore(absStore, 'HEAD', {
+    now: now.getTime(),
+    publishedAt: now.toISOString(),
+    extraEntries,
+  });
+  const refreshed = refreshAnalyticsProjection({ previous, analyticsSummary });
+  if (refreshed.skipped) {
+    console.log(refreshed.message);
+    return;
+  }
+  writeProjection(refreshed.metrics, resolve(outputDir || absStore));
+  console.log(`✓ Repository Analytics V2 projection refreshed (${analyticsSummary.snapshot_date ?? 'unavailable'})`);
 }
 
 async function main() {
@@ -1485,6 +1863,12 @@ async function main() {
     const [candidate, previous, out] = process.argv.slice(3);
     assert.ok(candidate && previous && out);
     stageProjection(candidate,previous,out);
+    return;
+  }
+  if (process.argv[2] === '--refresh-analytics') {
+    const [storeDir, outDir] = process.argv.slice(3);
+    assert.ok(storeDir);
+    runRefreshAnalytics(storeDir, outDir);
     return;
   }
   if (process.argv.includes('--self-test')) {
@@ -1542,6 +1926,17 @@ async function main() {
       now.getTime()),
   ]);
 
+  const metricsStoreDir = process.env.METRICS_STORE_DIR ||
+    (previousFile && existsSync(join(dirname(resolve(previousFile)), '.git'))
+      ? dirname(resolve(previousFile))
+      : null);
+  const analytics = metricsStoreDir
+    ? loadAnalyticsSummaryFromStore(metricsStoreDir, 'HEAD', {
+        now: now.getTime(),
+        publishedAt: now.toISOString(),
+      })
+    : unavailableAnalyticsSummary({ now: now.getTime(), publishedAt: now.toISOString() });
+
   const metrics = {
     schema_version: 4,
     health,
@@ -1554,6 +1949,7 @@ async function main() {
       health,
       protocols,
       commitSha,
+      analytics,
     ),
     efficiency: {
       window: '7d',
