@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2202,
-    "references": 1401,
+    "entries": 2203,
+    "references": 1406,
     "unresolved": 0
   },
   "crates": [
@@ -1621,7 +1621,7 @@
       "file": "crates/nession-erofs/src/build.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1139
+      "line": 1141
     },
     {
       "file": "crates/nession-erofs/src/build/archive.rs",
@@ -1640,6 +1640,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 141
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1764
     },
     {
       "file": "crates/nession-erofs/src/build/oci.rs",
@@ -15533,7 +15539,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1307,
+      "line": 1309,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "path-string-fixture",
@@ -15542,7 +15548,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1328,
+      "line": 1330,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15551,7 +15557,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1417,
+      "line": 1419,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -15560,7 +15566,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1475,
+      "line": 1477,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15569,7 +15575,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1482,
+      "line": 1484,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15578,7 +15584,7 @@
     },
     {
       "file": "crates/nession-erofs/src/build.rs",
-      "line": 1496,
+      "line": 1498,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15592,6 +15598,51 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "fs::remove_file(&sources[0].path).unwrap();",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "line": 1778,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "Command::new(\"mkfs.erofs\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "line": 1782,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "&& Command::new(\"fsck.erofs\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "line": 2115,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let out = Command::new(\"fsck.erofs\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "line": 2147,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let dump = Command::new(\"dump.erofs\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-erofs/src/build/oci_rootfs.rs",
+      "line": 2552,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let out = Command::new(\"fsck.erofs\")",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

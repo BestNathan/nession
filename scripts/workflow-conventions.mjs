@@ -71,6 +71,7 @@ export const CATALOG = [
   ['ci-quality', 'quality.yml', 'Quality Gate', 'ci-quality.yml', 'CI / Quality Gate', 'ci'],
   ['ci-quality-policy-preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci'],
   ['ci-toolchain-candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci'],
+  ['ci-base-candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci-base-candidate.yml', 'CI / Base Candidate', 'ci'],
   ['ci-web-dist-reuse-proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci'],
   ['ci-run-store-integrity-audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci'],
   ['ci-run-store-anchor', 'ci-run-store-anchor.yml', 'CI / Run Store Signed Checkpoint', 'ci-run-store-anchor.yml', 'CI / Run Store Signed Checkpoint', 'ci'],
@@ -90,6 +91,8 @@ export const CATALOG = [
   ['release-production', 'release.yml', 'Release', 'release-production.yml', 'Release / Production', 'delivery'],
   ['release-toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'delivery'],
   ['release-toolchain-single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'delivery'],
+  ['release-bases', 'release-bases.yml', 'Release / Bases', 'release-bases.yml', 'Release / Bases', 'delivery'],
+  ['release-base-single', 'release-base-one.yml', 'Release / Base Single', 'release-base-one.yml', 'Release / Base Single', 'delivery'],
   ['deploy-manual', 'deploy.yml', 'Deploy', 'deploy-manual.yml', 'Deploy / Manual', 'delivery'],
   ['deploy-issue-environment', 'deploy-issue-environment.yml', 'Deploy / Issue Environment', 'deploy-issue-environment.yml', 'Deploy / Issue Environment', 'delivery'],
   ['deploy-configure-site', 'deploy-configure-site.yml', 'Deploy / Configure Site', 'deploy-configure-site.yml', 'Deploy / Configure Site', 'delivery'],
@@ -238,6 +241,24 @@ export function approvedExternalWorkflowRunSource(consumerFile, content, display
       "github.event.workflow_run.event == 'push' &&",
       "github.event.workflow_run.head_branch == 'toolchains' &&",
       "github.event.workflow_run.name == 'Toolchains / Catalog Change' &&",
+      "github.event.workflow_run.head_repository.full_name == 'BestNathan/nession'",
+    ];
+    return exactHeader && required.every(item => content.includes(item));
+  }
+  // #4254: independent orphan signal permitted ONLY for Base Runtime Release,
+  // bound to the owned source, successful push and exact bases branch.
+  if (consumerFile === 'release-bases.yml' && displayName === 'Bases / Catalog Change') {
+    const exactHeader = /^  workflow_run:\s*$/m.test(content) &&
+      /^    workflows: \['Bases \/ Catalog Change'\]\s*$/m.test(content) &&
+      /^    types: \[completed\]\s*$/m.test(content) &&
+      /^    branches: \[bases\]\s*$/m.test(content);
+    const required = [
+      "github.repository == 'BestNathan/nession' &&",
+      "github.event_name == 'workflow_run' &&",
+      "github.event.workflow_run.conclusion == 'success' &&",
+      "github.event.workflow_run.event == 'push' &&",
+      "github.event.workflow_run.head_branch == 'bases' &&",
+      "github.event.workflow_run.name == 'Bases / Catalog Change' &&",
       "github.event.workflow_run.head_repository.full_name == 'BestNathan/nession'",
     ];
     return exactHeader && required.every(item => content.includes(item));

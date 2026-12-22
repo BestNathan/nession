@@ -33,6 +33,8 @@ pub mod import;
 #[cfg(feature = "sources")]
 pub mod oci;
 #[cfg(feature = "sources")]
+pub mod oci_rootfs;
+#[cfg(feature = "sources")]
 pub mod publication;
 #[cfg(feature = "sources")]
 pub mod referenced;
