@@ -1,0 +1,20 @@
+name: Bases / Catalog Change
+# #4254: unprivileged branch-local notification only; trusted main owns all release decisions.
+on:
+  push:
+    branches: [bases]
+permissions:
+  contents: read
+jobs:
+  notify:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm catalog change source
+        env:
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          test "$SOURCE_REF" = refs/heads/bases
+          printf 'Base catalog source %s\n' "$SOURCE_SHA"
