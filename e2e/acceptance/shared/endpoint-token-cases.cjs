@@ -10,7 +10,12 @@ const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
+
+function killTmuxServer(socketPath) {
+  if (!socketPath) return;
+  spawnSync('tmux', ['-S', socketPath, 'kill-server'], { stdio: 'ignore', timeout: 5000 });
+}
 
 const ROOT = path.resolve(__dirname, '../../..');
 
@@ -160,6 +165,13 @@ async function startEndpointStack({
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-'));
   const tmuxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-tmux-'));
   const tmuxSocket = providedTmuxSocket || path.join(tmuxDir, 'tmux.sock');
+  let tmuxCleaned = false;
+  const cleanupOwnedTmux = () => {
+    if (tmuxCleaned || providedTmuxSocket) return;
+    tmuxCleaned = true;
+    killTmuxServer(tmuxSocket);
+  };
+  process.once('exit', cleanupOwnedTmux);
   const serverPort = await freePort();
   const env = {
     ...process.env,
@@ -274,6 +286,8 @@ async function startEndpointStack({
       for (const child of processes.reverse()) {
         await stopProcess(child);
       }
+      process.removeListener('exit', cleanupOwnedTmux);
+      cleanupOwnedTmux();
       if (process.env.NESSION_CASE_KEEP_HOME) {
         process.stderr.write('kept case stack at ' + home + '\n');
         return;
