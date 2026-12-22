@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 50982144982,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "50982144982-1-issue-5617-pr"
+  },
+  "task": {
+    "id": "issue-5617-pr",
+    "type": "acceptance",
+    "issue": 5617,
+    "stage": "pr",
+    "target_ref": "54c78ca36cbd7258a666b20b2f4c21fb264e0f3c",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "61a5b6d6-1897-4602-9e04-81988941d53f",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 12,
+    "output": 295,
+    "cache_read": 240983,
+    "cache_write": 10211,
+    "reasoning": null,
+    "total": 251501
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-22T05:40:30.378Z",
+    "finished_at": "2026-12-22T05:43:24.571Z",
+    "agent_duration_ms": 7406,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 2,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "SC-01 Pass requires concrete evidence",
+      "started_at": "2026-12-22T05:36:27.611Z",
+      "finished_at": "2026-12-22T05:40:30.377Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 155,
+        "cache_read": 121165,
+        "cache_write": 3670,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-22T05:40:30.377Z",
+      "finished_at": "2026-12-22T05:43:37.398Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 140,
+        "cache_read": 119818,
+        "cache_write": 6541,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
