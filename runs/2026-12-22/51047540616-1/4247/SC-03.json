@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e74d46f7484a9843d49c81ba081da50478b07339aec068b0f23a04528ab87210",
+  "run_id": 51047540616,
+  "run_attempt": 1,
+  "issue": 4247,
+  "criterion": "SC-03",
+  "criterion_text": "Two simultaneous Sessions on the same immutable Base have independent transient RootFS writes. Installing tree in A does not affect B; A's immutable Base/Toolchain remains unchanged, while an authorized managed `/workspace` file persists after A exits and re-enters.",
+  "stage": "post-merge",
+  "target_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "contract_sha256": "2a7fdb13c3288a259c860dde003a4096a341c4d8b553e41e88b298bede6ef3e5",
+  "case_revision": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "case_tree_sha": "5f0dc776c159ee6ebf44fb3ab355e40920f9c0bc",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T11:43:01.869Z",
+  "finished_at": "2026-12-22T11:43:36.568Z",
+  "duration_ms": 34699,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "cargo test --locked -p nession-sandbox --test linux_runtime two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04 -- --ignored --exact --nocapture failed (exit 101):     Finished `test` profile [unoptimized] target(s) in 0.13s\n     Running tests/linux_runtime.rs (target/debug/deps/linux_runtime-90d33363673e4cf9)\n\nthread 'two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04' (6409) panicked at crates/nession-sandbox/tests/linux_runtime.rs:425:52:\nprepare an execution: Prepare(\"the Base Runtime image has no /bin/sh at /tmp/nession-test-runtime.IaUDJb-nession-acceptance/tmp/.tmpLYt2CX/state/36ba200c-267c-4c8c-9a33-8401dce59f05/rootfs-overlay/merged\")\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   2: core::result::unwrap_failed\n   3: core::result::Result<T,E>::expect\n   4: linux_runtime::helpers::launch_with_overlay\n   5: linux_runtime::helpers::launch\n   6: linux_runtime::two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04\n   7: linux_runtime::two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04::{{closure}}\n   8: core::ops::function::FnOnce::call_once\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\nerror: test failed, to rerun pass `-p nession-sandbox --test linux_runtime`",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the named exact-SHA source tests did not establish the criterion"
+        }
+      ],
+      "duration_ms": 28739,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51047540616,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "record_path": "runs/2026-12-22/51047540616-1/4247/SC-03.json",
+    "source_result_sha256": "92fb8d97f293415fb59a6acd1384605ee4ae51adee806b74e5f3dac5747f611f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51047540616-1",
+    "sha256": "92fb8d97f293415fb59a6acd1384605ee4ae51adee806b74e5f3dac5747f611f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "durability": "time-limited; object archival not configured"
+  }
+}

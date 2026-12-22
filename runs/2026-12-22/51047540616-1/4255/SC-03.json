@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "0c8b379b3e63fbfc10ff8d59d7dcd8846208bfba44204f038d1580161b1c2d45",
+  "run_id": 51047540616,
+  "run_attempt": 1,
+  "issue": 4255,
+  "criterion": "SC-03",
+  "criterion_text": "Two Sessions using the same pinned Base Blob and separate toolchain/workspace selections share immutable cached/mounted EROFS bytes without duplicate downloads, while enforcing separate process/root views; interrupted enter and final teardown preserve other leases and do not fall back to Native.",
+  "stage": "post-merge",
+  "target_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "contract_sha256": "75c175a0ddc92a339b437d79943f62c18e7ff33fba516b71747727fe0025b464",
+  "case_revision": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "case_tree_sha": "1c449b50c76ab5d06a74370b9c3aebdc7344be11",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T11:45:36.393Z",
+  "finished_at": "2026-12-22T11:46:52.187Z",
+  "duration_ms": 75794,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Two Sessions shared pinned Ubuntu Base EROFS bytes with isolated leases, interrupted-enter resilience, and clean last-consumer reclamation",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6 on linux/amd64: two Sessions shared single physical RO EROFS mount /tmp/nession-test-runtime.86JrFA-nession-acceptance/tmp/.tmpWXMCix/erofs-mounts/mounts/577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1 for sha256:577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1, isolated Toolchains/Workspaces, survived aborted third enter and Session A teardown, and reclaimed mount after last consumer"
+        }
+      ],
+      "duration_ms": 69794,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51047540616,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "record_path": "runs/2026-12-22/51047540616-1/4255/SC-03.json",
+    "source_result_sha256": "f2a193c17baf5f65282bb580a976dfcbc62154da60bd69116ea7b215b1b99650"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51047540616-1",
+    "sha256": "f2a193c17baf5f65282bb580a976dfcbc62154da60bd69116ea7b215b1b99650",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "durability": "time-limited; object archival not configured"
+  }
+}

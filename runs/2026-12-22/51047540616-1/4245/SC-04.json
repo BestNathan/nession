@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "dd029e40da52aadb7ffe62dd97371310d39375a98783a906001c807a9289e531",
+  "run_id": 51047540616,
+  "run_attempt": 1,
+  "issue": 4245,
+  "criterion": "SC-04",
+  "criterion_text": "(runtime): A real Debian-based Linux Agent mounts the pinned Ubuntu Base at `/` with independent verified toolchain under `/opt/<name>`; inside the process `/etc/os-release` is Ubuntu, shell/ELF/library commands run, host Debian secrets/libraries are not exposed, and missing image or capabilities refuse Enter without Native fallback.",
+  "stage": "post-merge",
+  "target_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "contract_sha256": "8262fd1120f39b024b3d6cced68bee6588e99c6cc4a299beec416633cccd571e",
+  "case_revision": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+  "case_tree_sha": "da644e19dcc2fd935b92128e7fd8f66826198174",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T11:40:42.962Z",
+  "finished_at": "2026-12-22T11:42:30.980Z",
+  "duration_ms": 108018,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "cargo test --locked -p nession-sandbox --test linux_runtime ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02 -- --ignored --exact --nocapture failed (exit 101):    Compiling serde_core v1.0.229\n   Compiling libc v0.2.189\n   Compiling syn v2.0.119\n   Compiling getrandom v0.4.3\n   Compiling syn v3.0.3\n   Compiling serde v1.0.229\n   Compiling rustix v1.1.4\n   Compiling linux-raw-sys v0.12.1\n   Compiling serde_json v1.0.151\n   Compiling serde_derive v1.0.229\n   Compiling uuid v1.25.0\n   Compiling tracing-core v0.1.36\n   Compiling tempfile v3.27.0\n   Compiling thiserror-impl v1.0.69\n   Compiling tracing-attributes v0.1.31\n   Compiling nession-erofs v1.5.1 (/home/runner/work/nession/nession/workspace/crates/nession-erofs)\n   Compiling thiserror v1.0.69\n   Compiling tracing v0.1.44\n   Compiling nession-protocol v1.5.1 (/home/runner/work/nession/nession/workspace/crates/nession-protocol)\n   Compiling nession-sandbox v1.5.1 (/home/runner/work/nession/nession/workspace/crates/nession-sandbox)\n    Finished `test` profile [unoptimized] target(s) in 13.70s\n     Running tests/linux_runtime.rs (target/debug/deps/linux_runtime-90d33363673e4cf9)\n\nthread 'ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02' (6002) panicked at crates/nession-sandbox/tests/linux_runtime.rs:4502:5:\nUbuntu Base + Toolchain execution failed: stdout=OS_ID=ubuntu OS_VERSION=24.04\nDebian 'dpkg' package management program version 1.22.6 (amd64).\ngh version 2.105.0 (2026-11-17)\nAGY_PRESENT=1\n1.5.22\nCODEX_PRESENT=1\nWARNING: proceeding, even though we could not create PATH aliases: CODEX_HOME points to \"/tmp/nession-test-runtime.ytwJ02-nession-acceptance/config/codex\", but that path does not exist\nBASE_RO=1\nTOOL_RO=1\nws-ok\nSHADOW_LEAK\n stderr=\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   2: linux_runtime::ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02\n   3: linux_runtime::ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02::{{closure}}\n   4: core::ops::function::FnOnce::call_once\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\nerror: test failed, to rerun pass `-p nession-sandbox --test linux_runtime`",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the named exact-SHA source tests did not establish the criterion"
+        }
+      ],
+      "duration_ms": 101931,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51047540616,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e0f84fb396f4222a4a4abc369fb5f89fdbd94eb6",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "record_path": "runs/2026-12-22/51047540616-1/4245/SC-04.json",
+    "source_result_sha256": "bd95b8767d41daa2f9ea4b07c2ddcc93f201f34113d1ee27ce28f39814e98591"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51047540616-1",
+    "sha256": "bd95b8767d41daa2f9ea4b07c2ddcc93f201f34113d1ee27ce28f39814e98591",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51047540616",
+    "durability": "time-limited; object archival not configured"
+  }
+}
