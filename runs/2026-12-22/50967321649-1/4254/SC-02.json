@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8d0bdc6304ac4d8120ca39418e67a1f5ceeb8549b6d37a879d7eba6704c646b9",
+  "run_id": 50967321649,
+  "run_attempt": 1,
+  "issue": 4254,
+  "criterion": "SC-02",
+  "criterion_text": "An isolated, no-publisher-credentials build for Ubuntu 24.04 dev executes any necessary package installation safely, produces runnable amd64 and arm64 Base rootfs with pinned apt package provenance, reproducible receipt and no embedded caches/credentials.",
+  "stage": "post-merge",
+  "target_sha": "de580d8dbe2500b6939b112f9d86d7b581bc6d82",
+  "contract_sha256": "cb8d95ac3654605ee1d7500dbb53f101621b5699ad73c81ab7264a4b1b746b70",
+  "case_revision": "de580d8dbe2500b6939b112f9d86d7b581bc6d82",
+  "case_tree_sha": "9e95fbdd636fdbcfbbb6beb75409430c9aaae12a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T03:58:44.673Z",
+  "finished_at": "2026-12-22T04:01:57.810Z",
+  "duration_ms": 193137,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Isolated, uncredentialed Ubuntu 24.04 dev prepare executed snapshot-locked apt installation, produced pinned package provenance and reproducible receipt with zero credential/cache leakage, and assembled standalone EROFS/OCI Index",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA de580d8dbe2500b6939b112f9d86d7b581bc6d82: verified bases@2e42745fbf989c8b190d7674baf219be88566597 (CLAUDE.md->AGENTS.md, targets=linux/amd64,linux/arm64, fingerprint=sha256:8750a6b5f7d10861dd3bad05b0276fa8f7ac1aa0a3e8ea30287d7ec1105ab015); uncredentialed catalog-run.sh prepare built Ubuntu 24.04 dev from pinned snapshot 20261221T000000Z (192 packages including build-essential/gcc/g++/git/curl/python3/openssh-client/ca-certificates, zero credential leakage); cargo-v1.sh local assembled standalone EROFS + Base OCI Index cleanly"
+        }
+      ],
+      "duration_ms": 187271,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50967321649,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "de580d8dbe2500b6939b112f9d86d7b581bc6d82",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50967321649",
+    "record_path": "runs/2026-12-22/50967321649-1/4254/SC-02.json",
+    "source_result_sha256": "a44cdf098132cc6474378d152295078c54caaf367763ea5f239a6d32074e5b22"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50967321649-1",
+    "sha256": "a44cdf098132cc6474378d152295078c54caaf367763ea5f239a6d32074e5b22",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50967321649",
+    "durability": "time-limited; object archival not configured"
+  }
+}
