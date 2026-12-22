@@ -99,18 +99,39 @@ done
 
 command -v bwrap >/dev/null 2>&1 || { echo "bwrap is required for native isolated verify" >&2; exit 1; }
 
-bwrap \
-  --ro-bind "$rootfs" / \
-  --proc /proc \
-  --dev /dev \
-  --tmpfs /tmp \
-  --tmpfs /run \
-  --clearenv \
-  --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  --unshare-user \
-  --unshare-pid \
-  --unshare-ipc \
-  --unshare-uts \
+run_isolated() {
+  if bwrap \
+    --ro-bind "$rootfs" / \
+    --proc /proc \
+    --dev /dev \
+    --tmpfs /tmp \
+    --tmpfs /run \
+    --clearenv \
+    --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --unshare-user \
+    --unshare-pid \
+    --unshare-ipc \
+    --unshare-uts \
+    "$@" 2>/dev/null; then
+    return 0
+  fi
+  sudo -n bwrap \
+    --ro-bind "$rootfs" / \
+    --proc /proc \
+    --dev /dev \
+    --tmpfs /tmp \
+    --tmpfs /run \
+    --clearenv \
+    --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    --unshare-pid \
+    --unshare-ipc \
+    --unshare-uts \
+    --unshare-net \
+    --cap-drop ALL \
+    "$@"
+}
+
+run_isolated \
   /bin/sh -eu -c '
     uname -m
     grep -E "^(NAME|VERSION_ID)=" /etc/os-release
