@@ -30,7 +30,7 @@ owning Agent          the Nession Agent node that executes every call
 - **Session execution context**: probes and read-only queries run in the
   Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context —
   never falling back to the Agent daemon's `PATH` or `HOME`.
-- **Discovery-first local OAuth accounts (#5239, #5624)**: native OAuth and
+- **Discovery-first local OAuth accounts**: native OAuth and
   token refresh remain exclusively AGY-owned. Nession discovers only explicitly
   user-authorized native roots for the effective OS user, keeps unknown
   identities provisional without silent merges, requires explicit opt-in
