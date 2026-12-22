@@ -747,7 +747,10 @@ impl SessionManager {
             }
         };
         let policy = match prepared_images.as_ref() {
-            Some(prepared) => materialize_with_composition(draft, prepared.composition.clone()),
+            Some(prepared) => {
+                let effective_draft = reconcile_draft_for_prepared_base(draft, prepared);
+                materialize_with_composition(&effective_draft, prepared.composition.clone())
+            }
             None => materialize(draft),
         };
         let policy = match policy {
@@ -777,12 +780,20 @@ impl SessionManager {
                 )
             }
         };
-        let Some(shell) = self.resolve_enter_shell().await else {
-            return refusal(
-                SandboxActionErrorKind::Unavailable,
-                "no interactive shell could be resolved for the Sandbox Pane".to_string(),
-                None,
-            );
+        let shell = if prepared_images
+            .as_ref()
+            .is_some_and(|prepared| prepared.composition.base.is_some())
+        {
+            "/bin/sh".to_string()
+        } else {
+            let Some(shell) = self.resolve_enter_shell().await else {
+                return refusal(
+                    SandboxActionErrorKind::Unavailable,
+                    "no interactive shell could be resolved for the Sandbox Pane".to_string(),
+                    None,
+                );
+            };
+            shell
         };
 
         let request = LaunchRequest {
@@ -1175,6 +1186,39 @@ impl SessionManager {
         }
         drop(prepared);
     }
+}
+
+/// Align a Manifest/Index-addressed `filesystem.rootfs` declaration with the
+/// Agent-verified physical Base Runtime EROFS layer digest (#4255).
+///
+/// The Server authorized the client's Manifest/Index digest and the Agent
+/// verified the Manifest->Config->Layer closure into `prepared.manifests`.
+/// Updating only `rootfs.digest` when a verified `Base` manifest binding matches
+/// `composition.base.digest` keeps `policy::compile` strict (including
+/// `rootfs.writable` parity) while letting OCI Manifest/Index Base roots compile.
+fn reconcile_draft_for_prepared_base(
+    draft: &SandboxPolicyDraft,
+    prepared: &crate::sandbox_images::PreparedSandboxImages,
+) -> SandboxPolicyDraft {
+    let mut adjusted = draft.clone();
+    let Some(base) = prepared.composition.base.as_ref() else {
+        return adjusted;
+    };
+    let has_verified_base_manifest = prepared.manifests.iter().any(|binding| {
+        binding.role == nession_protocol::contracts::session::v1::ManagedImageRole::Base
+            && binding.layer_digest == base.digest
+    });
+    if !has_verified_base_manifest {
+        return adjusted;
+    }
+    if let Some(SandboxFilesystemRoot::Image { digest, .. }) = adjusted
+        .filesystem
+        .as_mut()
+        .and_then(|filesystem| filesystem.rootfs.as_mut())
+    {
+        *digest = base.digest.clone();
+    }
+    adjusted
 }
 
 /// Whether the draft explicitly asks for a transient writable RootFS.
@@ -1775,5 +1819,74 @@ mod tests {
             }
             _ => panic!("an explicit id must resolve to the managed Workspace"),
         }
+    }
+
+    #[test]
+    fn reconcile_draft_aligns_manifest_rootfs_digest_to_verified_layer_4255() {
+        use nession_protocol::contracts::sandbox::v1::{
+            SandboxFilesystemComposition, SandboxFilesystemPolicy, SandboxImageRef,
+            SandboxWorkspace, SandboxWorkspaceOwnership,
+        };
+        use nession_protocol::contracts::session::v1::ManagedImageRole;
+
+        let manifest_digest = format!("sha256:{}", "1".repeat(64));
+        let layer_digest = format!("sha256:{}", "2".repeat(64));
+        let draft = SandboxPolicyDraft {
+            version: 1,
+            enabled: true,
+            filesystem: Some(SandboxFilesystemPolicy {
+                access: Default::default(),
+                rootfs: Some(SandboxFilesystemRoot::Image {
+                    digest: manifest_digest.clone(),
+                    writable: Some(true),
+                }),
+                mounts: Vec::new(),
+                workspace: None,
+                composition: None,
+            }),
+            network: None,
+            process: None,
+            resource: Vec::new(),
+            syscall: Vec::new(),
+            enforcement: Default::default(),
+        };
+        let prepared = crate::sandbox_images::PreparedSandboxImages {
+            composition: SandboxFilesystemComposition {
+                base: Some(SandboxImageRef {
+                    digest: layer_digest.clone(),
+                    source: "/cache/layer.erofs".to_string(),
+                }),
+                base_writable: true,
+                workspace: Some(SandboxWorkspace {
+                    image: None,
+                    lowers: Vec::new(),
+                    write: "/tmp/ws".to_string(),
+                    ownership: SandboxWorkspaceOwnership::Agent,
+                }),
+                toolchains: Vec::new(),
+                base_env: Vec::new(),
+            },
+            workspace_guard: crate::sandbox_images::WorkspaceGuard::none(),
+            images: Vec::new(),
+            manifests: vec![crate::erofs_cache::ResolvedManifestBinding {
+                role: ManagedImageRole::Base,
+                manifest_digest,
+                layer_digest: layer_digest.clone(),
+            }],
+            workspace_lease: None,
+        };
+
+        let reconciled = reconcile_draft_for_prepared_base(&draft, &prepared);
+        let policy = materialize_with_composition(&reconciled, prepared.composition)
+            .expect("reconciled manifest draft must materialize");
+        let compiled = nession_sandbox::compile(&policy)
+            .expect("reconciled OCI Manifest Base RootFS must compile");
+        let comp = compiled
+            .filesystem
+            .expect("filesystem")
+            .composition
+            .expect("composition");
+        assert!(comp.base_writable);
+        assert_eq!(comp.base.expect("base").digest, layer_digest);
     }
 }

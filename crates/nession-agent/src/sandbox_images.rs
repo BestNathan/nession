@@ -30,12 +30,81 @@ use crate::erofs_cache::{
 /// Sandbox runtime composition input. #3697 explicitly does not make them a
 /// prerequisite for Sandbox multi-lower/root composition, so selecting one
 /// here fails closed instead of mounting the metadata image as a plain root.
-fn reject_referenced_composite(resolved: &ResolvedGrantImage) -> Result<()> {
+pub(crate) fn reject_referenced_composite(resolved: &ResolvedGrantImage) -> Result<()> {
     if resolved.composite.is_some() {
         anyhow::bail!(
             "referenced Composite image {} is not yet selectable by the Sandbox composition; the EROFS mount manager owns its verified composite lease (#3697)",
             resolved.layer_digest
         );
+    }
+    Ok(())
+}
+
+/// Fail closed when a verified Manifest explicitly declares an `io.nession.kind`
+/// incompatible with the requested Sandbox composition slot (#4255).
+///
+/// Images without `io.nession.kind` remain permitted for legacy compatibility.
+pub(crate) fn validate_grant_role(
+    role: ManagedImageRole,
+    resolved: &ResolvedGrantImage,
+) -> Result<()> {
+    let Some(kind) = resolved.usage.as_ref().and_then(|usage| usage.kind) else {
+        return Ok(());
+    };
+    let expected = match role {
+        ManagedImageRole::Base => nession_erofs::oci::annotation::ImageKind::BaseRuntime,
+        ManagedImageRole::Toolchain => nession_erofs::oci::annotation::ImageKind::Tool,
+        ManagedImageRole::Workspace => nession_erofs::oci::annotation::ImageKind::Directory,
+    };
+    if kind != expected {
+        anyhow::bail!(
+            "image {} declares io.nession.kind={kind}, which is incompatible with the {:?} slot (expected {expected})",
+            resolved.layer_digest,
+            role
+        );
+    }
+    Ok(())
+}
+
+/// Re-verify a Manifest-aware image's OCI `os`/`architecture` against the
+/// Agent's host platform before any mount or workspace allocation (#4255).
+pub(crate) fn validate_grant_platform(resolved: &ResolvedGrantImage) -> Result<()> {
+    let host_arch = match std::env::consts::ARCH {
+        "x86_64" => Some("amd64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    };
+    validate_platform_for_host(
+        &resolved.layer_digest,
+        resolved.os.as_deref(),
+        resolved.architecture.as_deref(),
+        std::env::consts::OS,
+        host_arch,
+    )
+}
+
+pub(crate) fn validate_platform_for_host(
+    digest: &str,
+    image_os: Option<&str>,
+    image_arch: Option<&str>,
+    host_os: &str,
+    host_arch: Option<&str>,
+) -> Result<()> {
+    if let Some(os) = image_os {
+        if os != "linux" {
+            anyhow::bail!(
+                "image {digest} targets unsupported OS {os:?}; EROFS Sandbox composition requires \"linux\""
+            );
+        }
+    }
+    if host_os == "linux" {
+        if let (Some(arch), Some(expected)) = (image_arch, host_arch) {
+            if arch != expected {
+                anyhow::bail!(
+                    "image {digest} targets linux/{arch}, which does not match this Agent's linux/{expected} architecture"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -71,7 +140,14 @@ pub(crate) fn toolchain_target(
 
 /// Map the bounded standard Config Env suggestions into the prepared
 /// composition. A legacy digest-addressed image has no Config to read.
+///
+/// Standard OCI Base Runtime images (e.g. `ubuntu:24.04`) routinely ship
+/// `PATH=/usr/local/sbin:...` in Config `Env`, whereas the Sandbox policy
+/// reserves `PATH` for mounted executable directory composition (#3500, #4255).
+/// Drop `PATH` only for Base Runtime images; a Toolchain Config attempting to
+/// set `PATH` is forwarded so `policy::compile` still fails closed.
 pub(crate) fn image_env_defaults(
+    role: ManagedImageRole,
     resolved: &ResolvedGrantImage,
 ) -> Vec<nession_protocol::contracts::sandbox::v1::SandboxImageEnvDefault> {
     resolved
@@ -81,6 +157,7 @@ pub(crate) fn image_env_defaults(
             usage
                 .environment
                 .iter()
+                .filter(|entry| !(role == ManagedImageRole::Base && entry.name == "PATH"))
                 .map(
                     |entry| nession_protocol::contracts::sandbox::v1::SandboxImageEnvDefault {
                         name: entry.name.clone(),
@@ -243,6 +320,8 @@ pub async fn prepare(
             )
             .await?;
             reject_referenced_composite(&resolved)?;
+            validate_grant_role(ManagedImageRole::Base, &resolved)?;
+            validate_grant_platform(&resolved)?;
             Some(resolved)
         }
         None => None,
@@ -257,6 +336,8 @@ pub async fn prepare(
         )
         .await?;
         reject_referenced_composite(&resolved)?;
+        validate_grant_role(ManagedImageRole::Workspace, &resolved)?;
+        validate_grant_platform(&resolved)?;
         workspace_resolved.push(resolved);
     }
     let mut toolchain_resolved = Vec::with_capacity(toolchains.len());
@@ -269,6 +350,8 @@ pub async fn prepare(
         )
         .await?;
         reject_referenced_composite(&resolved)?;
+        validate_grant_role(ManagedImageRole::Toolchain, &resolved)?;
+        validate_grant_platform(&resolved)?;
         let target = toolchain_target(grant.target.as_deref(), &resolved)?;
         toolchain_resolved.push((resolved, target));
     }
@@ -329,7 +412,7 @@ pub async fn prepare(
     };
     let (base_ref, base_env) = match base_resolved {
         Some(resolved) => {
-            let base_env = image_env_defaults(&resolved);
+            let base_env = image_env_defaults(ManagedImageRole::Base, &resolved);
             let ((role, digest, path), binding) = record(ManagedImageRole::Base, resolved);
             manifests.extend(binding);
             images.push((role, digest.clone(), path.clone()));
@@ -355,7 +438,7 @@ pub async fn prepare(
     }
     let mut toolchain_refs = Vec::with_capacity(toolchain_resolved.len());
     for (resolved, target) in toolchain_resolved {
-        let env = image_env_defaults(&resolved);
+        let env = image_env_defaults(ManagedImageRole::Toolchain, &resolved);
         let path_prepend = image_path_prepend(&resolved);
         let ((role, digest, path), binding) = record(ManagedImageRole::Toolchain, resolved);
         manifests.extend(binding);
@@ -984,6 +1067,8 @@ mod workspace_override_tests {
             manifest_digest: Some("sha256:manifest".to_string()),
             layer_digest: "sha256:metadata".to_string(),
             layer_path: PathBuf::from("/cache/metadata"),
+            os: Some("linux".to_string()),
+            architecture: Some("amd64".to_string()),
             usage: None,
             composite: Some(ResolvedCompositeGrant {
                 descriptor_digest: "sha256:descriptor".to_string(),
@@ -1016,10 +1101,120 @@ mod workspace_override_tests {
             manifest_digest: Some("sha256:manifest".to_string()),
             layer_digest: "sha256:layer".to_string(),
             layer_path: PathBuf::from("/cache/layer"),
+            os: Some("linux".to_string()),
+            architecture: Some("amd64".to_string()),
             usage: None,
             composite: None,
         };
         reject_referenced_composite(&resolved).expect("plain image should be accepted");
+    }
+
+    #[test]
+    fn role_platform_and_base_path_contracts_enforce_4255_sc01() {
+        use nession_erofs::oci::annotation::ImageKind;
+        use nession_erofs::oci::usage::{ImageEnvDefault, ImageRuntimeUsage};
+
+        let make = |kind: Option<ImageKind>, env: Vec<(&str, &str)>| ResolvedGrantImage {
+            manifest_digest: Some("sha256:manifest".to_string()),
+            layer_digest: "sha256:layer".to_string(),
+            layer_path: PathBuf::from("/cache/layer"),
+            os: Some("linux".to_string()),
+            architecture: Some("amd64".to_string()),
+            usage: Some(ImageRuntimeUsage {
+                kind,
+                environment: env
+                    .into_iter()
+                    .map(|(k, v)| ImageEnvDefault {
+                        name: k.to_string(),
+                        value: v.to_string(),
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            composite: None,
+        };
+
+        // Matching roles and unannotated legacy images pass.
+        validate_grant_role(
+            ManagedImageRole::Base,
+            &make(Some(ImageKind::BaseRuntime), vec![]),
+        )
+        .expect("base_runtime matches Base");
+        validate_grant_role(
+            ManagedImageRole::Toolchain,
+            &make(Some(ImageKind::Tool), vec![]),
+        )
+        .expect("tool matches Toolchain");
+        validate_grant_role(
+            ManagedImageRole::Workspace,
+            &make(Some(ImageKind::Directory), vec![]),
+        )
+        .expect("directory matches Workspace");
+        validate_grant_role(ManagedImageRole::Base, &make(None, vec![]))
+            .expect("unannotated image allowed");
+
+        // Role mismatches fail closed.
+        let err = validate_grant_role(ManagedImageRole::Base, &make(Some(ImageKind::Tool), vec![]))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("io.nession.kind=tool"));
+        let err = validate_grant_role(
+            ManagedImageRole::Toolchain,
+            &make(Some(ImageKind::BaseRuntime), vec![]),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("io.nession.kind=base_runtime"));
+        let err = validate_grant_role(
+            ManagedImageRole::Workspace,
+            &make(Some(ImageKind::BaseRuntime), vec![]),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("io.nession.kind=base_runtime"));
+
+        // Platform mismatches fail closed.
+        validate_platform_for_host(
+            "sha256:x",
+            Some("linux"),
+            Some("amd64"),
+            "linux",
+            Some("amd64"),
+        )
+        .expect("matching linux/amd64 passes");
+        let err = validate_platform_for_host(
+            "sha256:x",
+            Some("linux"),
+            Some("arm64"),
+            "linux",
+            Some("amd64"),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("linux/arm64"));
+        let err = validate_platform_for_host(
+            "sha256:x",
+            Some("darwin"),
+            Some("arm64"),
+            "linux",
+            Some("arm64"),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("darwin"));
+
+        // Base Config Env drops standard PATH while keeping safe defaults; Toolchain forwards PATH
+        // so Sandbox policy::compile still fails closed on Toolchain PATH overrides.
+        let base_img = make(
+            Some(ImageKind::BaseRuntime),
+            vec![
+                ("PATH", "/usr/bin:/bin"),
+                ("DEBIAN_FRONTEND", "noninteractive"),
+            ],
+        );
+        let base_env = image_env_defaults(ManagedImageRole::Base, &base_img);
+        assert_eq!(base_env.len(), 1);
+        assert_eq!(base_env[0].name, "DEBIAN_FRONTEND");
+
+        let tool_img = make(Some(ImageKind::Tool), vec![("PATH", "/evil/bin")]);
+        let tool_env = image_env_defaults(ManagedImageRole::Toolchain, &tool_img);
+        assert_eq!(tool_env.len(), 1);
+        assert_eq!(tool_env[0].name, "PATH");
     }
 
     fn ws_url(server: &Server) -> String {
