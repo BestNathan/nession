@@ -73,6 +73,43 @@ through its existing CAS/receipt path. Pages reads only the versioned public
 projection and its pinned digest. Repository analytics never publishes raw
 prompts, paths from an untrusted source or fabricated missing days.
 
+### Shared V2 summary projection and README SVG (#5613)
+
+`scripts/repository-analytics/summary.mjs` is the single canonical owner of the
+versioned V2 summary projection (`schema_version: 1`, `series:
+semantic-history-preview-v2`) consumed by both README telemetry
+(`scripts/generate-repo-metrics.mjs` → `metrics.json`,
+`repo-metrics-light.svg`, `repo-metrics-dark.svg`) and Pages
+(`pages/scripts/repository-analytics.mjs`).
+
+- **Sole LOC source**: Canonical daily records on the `metrics` branch
+  (`repository/daily/YYYY/MM/DD/semantic-history-preview-v2.json`). Legacy
+  `repository.source` fields in `metrics.json` remain intact for backwards
+  compatibility and are never substituted for V2 analytics.
+- **Closed-day selection and freshness**: Only closed `Asia/Shanghai` (UTC+8)
+  days (`dayWindow(date).end <= now`) are eligible; current `HEAD` is never
+  inferred. Freshness is `fresh` when `lag_days === 0` or (`lag_days === 1` and
+  `age_hours <= 36`, covering the 24h closed-day cadence plus 12h scheduled
+  publication grace window), `stale` otherwise, and `unavailable` when no valid
+  closed-day record exists.
+- **Invariants**: `physical = code + comment_only + blank + unknown`;
+  `inline_comment <= code` (overlaps code, not additive); purpose buckets
+  (`product`, `test`, `engineering` =
+  `automation/gate/deployment/pages/tooling/ci_cd`, `unclassified`, plus any
+  other nonzero canonical purpose preserved explicitly) sum to `code`; origin
+  (`authored`, `generated`, `vendor`, `unknown`) is orthogonal and sums to
+  `code`; language shares use recognized SLOC (`code`) as denominator (`N/A`
+  when zero); `test/product` ratio is a SLOC size ratio, not test coverage.
+- **History and concurrent writers**: 30 calendar day stock trend breaks lines
+  on missing/incompatible dates without interpolation or zero fill; 7d/30d stock
+  deltas require comparable endpoints with matching `series` and
+  `semantic_identity`. Both `Metrics / Repository Health`
+  (`metrics-repository.yml`, via `--metrics-candidate`) and
+  `Metrics / Repository Analytics` (`metrics-repository-analytics.yml`, via
+  `--refresh-analytics` + `--analytics-reconcile`) publish atomically through
+  `run-store-cas-push.mjs` without losing concurrent health or analytics
+  updates and without requiring fresh test/coverage runs for analytics refresh.
+
 ## Resource contract
 
 `benchmark.mjs` runs each scenario in a fresh process with an explicit Fact
