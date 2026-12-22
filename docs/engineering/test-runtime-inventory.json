@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2214,
+    "entries": 2216,
     "references": 1417,
     "unresolved": 0
   },
@@ -655,7 +655,7 @@
       "file": "crates/nession-agy/src/skill_assets.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 56
+      "line": 52
     },
     {
       "file": "crates/nession-agy/src/tools/mod.rs",
@@ -728,6 +728,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 78
+    },
+    {
+      "file": "crates/nession-chrome/src/skill_assets.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 46
     },
     {
       "file": "crates/nession-chrome/src/storage.rs",
@@ -991,7 +997,7 @@
       "file": "crates/nession-claude-code/src/skill_assets.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 98
+      "line": 74
     },
     {
       "file": "crates/nession-claude-code/src/tools/mod.rs",
@@ -1538,6 +1544,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
+    },
+    {
+      "file": "crates/nession-coding-agent/src/skill_assets.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 40
     },
     {
       "file": "crates/nession-coding-agent/tests/contract.rs",

@@ -116,6 +116,15 @@ impl McpToolProvider for ChromeTools {
         OWNER
     }
 
+    fn skill(
+        &self,
+    ) -> Result<
+        Option<nession_mcp::skills::McpSkillContribution>,
+        nession_mcp::skills::SkillPackageError,
+    > {
+        Ok(Some(crate::skill_assets::chrome_contribution()))
+    }
+
     fn tools(&self) -> Result<Vec<Arc<dyn ToolHandler>>, ToolProviderError> {
         let m = &self.0;
         Ok(vec![

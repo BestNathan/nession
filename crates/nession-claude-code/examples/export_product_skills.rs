@@ -7,8 +7,10 @@ use nession_mcp::{skills::compose, McpSkillPackage};
 fn main() -> Result<()> {
     let contributions = [
         nession_mcp::skill_assets::core_contribution(),
+        nession_coding_agent::skill_assets::coding_agent_contribution(),
         nession_claude_code::skill_assets::claude_contribution(),
         nession_agy::skill_assets::agy_contribution(),
+        nession_chrome::skill_assets::chrome_contribution(),
     ];
     let catalog = compose(&contributions)?;
     ensure!(

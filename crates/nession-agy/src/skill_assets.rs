@@ -18,10 +18,6 @@ pub const AGY_SKILL_OWNER: &str = "agy";
 pub const AGY_SKILL_FILES: &[(&str, &[u8])] = &[
     ("SKILL.md", include_bytes!("../skills/nession-agy/SKILL.md")),
     (
-        "references/architecture.md",
-        include_bytes!("../skills/nession-agy/references/architecture.md"),
-    ),
-    (
         "references/capability-boundaries.md",
         include_bytes!("../skills/nession-agy/references/capability-boundaries.md"),
     ),

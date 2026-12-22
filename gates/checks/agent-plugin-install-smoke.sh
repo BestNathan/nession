@@ -14,6 +14,8 @@ GATE_OWNER='scripts/agent-plugins/native_smoke.py'
 GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'crates/nession-agy/skills/**' 'crates/nession-agy/src/skill_assets.rs'
+  'crates/nession-chrome/skills/**' 'crates/nession-chrome/src/skill_assets.rs'
+  'crates/nession-coding-agent/skills/**' 'crates/nession-coding-agent/src/skill_assets.rs'
   'scripts/agent-plugins/**' 'plugins/product/nession/**' 'skills/nession/**'
   'crates/nession-claude-code/skills/**' 'crates/nession-claude-code/src/skill_assets.rs'
   'crates/nession-mcp/src/skill_assets.rs' 'crates/nession-mcp/src/skills.rs'
