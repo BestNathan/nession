@@ -190,10 +190,87 @@ function runIgnoredLinuxRuntimeTest(testName, extraEnv, timeoutMs = 420_000) {
   );
 }
 
+function buildLinuxRuntimeTestBinary(timeoutMs = 300_000) {
+  const output = checked(
+    'cargo',
+    [
+      'test',
+      '--locked',
+      '-p',
+      'nession-sandbox',
+      '--test',
+      'linux_runtime',
+      '--no-run',
+      '--message-format=json',
+    ],
+    timeoutMs,
+  );
+  let executable = null;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim().startsWith('{')) continue;
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      msg.reason === 'compiler-artifact' &&
+      msg.target &&
+      msg.target.name === 'linux_runtime' &&
+      msg.executable
+    ) {
+      executable = msg.executable;
+    }
+  }
+  assert.ok(executable && fs.existsSync(executable), 'compiled linux_runtime test binary must exist');
+  return executable;
+}
+
+// Run a `#4247` transient writable RootFS + `dpkg` test under the approved
+// Agent-in-container model (`euid == 0` for the Agent process, matching
+// `Dockerfile.agent`), because upstream `fuse-overlayfs` 1.13–1.16 returns
+// `-EACCES` on `dpkg`'s `mkdir(..., 0000)` when the FUSE helper itself lacks
+// `CAP_DAC_OVERRIDE`. The sandboxed process inside `bwrap` STILL runs with full
+// `--unshare-user --uid 0 --gid 0 --cap-drop ALL` + narrow userns fs caps,
+// PID/IPC/mount namespaces, `nession-interactive-v1` seccomp, and NoNewPrivs.
+function runIgnoredLinuxRuntimeTestAsContainerRoot(testName, extraEnv, timeoutMs = 420_000) {
+  const binary = buildLinuxRuntimeTestBinary(timeoutMs);
+  const envPairs = [];
+  for (const key of ['SANDBOX_CGROUP_ROOT', 'NESSON_SANDBOX_CGROUP_ROOT']) {
+    if (process.env[key]) {
+      envPairs.push(`${key}=${process.env[key]}`);
+    }
+  }
+  for (const [key, value] of Object.entries(extraEnv || {})) {
+    envPairs.push(`${key}=${value}`);
+  }
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4247-root-'));
+  envPairs.push(`TMPDIR=${tmpRoot}`);
+  try {
+    return checked(
+      'sudo',
+      [
+        'env',
+        ...envPairs,
+        binary,
+        testName,
+        '--ignored',
+        '--exact',
+        '--nocapture',
+      ],
+      timeoutMs,
+    );
+  } finally {
+    spawnSync('sudo', ['rm', '-rf', tmpRoot], { stdio: 'ignore' });
+  }
+}
+
 module.exports = {
   ARTIFACTS,
   hostArch,
   ensureNativeRuntimeTools,
   fetchErofsLayer,
   runIgnoredLinuxRuntimeTest,
+  runIgnoredLinuxRuntimeTestAsContainerRoot,
 };

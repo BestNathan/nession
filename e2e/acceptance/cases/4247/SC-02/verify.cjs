@@ -11,7 +11,7 @@ const {
   hostArch,
   ensureNativeRuntimeTools,
   fetchErofsLayer,
-  runIgnoredLinuxRuntimeTest,
+  runIgnoredLinuxRuntimeTestAsContainerRoot,
 } = require('../../../shared/base-runtime-cases.cjs');
 
 const TEST = 'disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02';
@@ -22,7 +22,7 @@ run(({ evidence }) => {
   ensureNativeRuntimeTools();
 
   const devHost = fetchErofsLayer(ARTIFACTS.ubuntuDev, arch);
-  const output = runIgnoredLinuxRuntimeTest(TEST, {
+  const output = runIgnoredLinuxRuntimeTestAsContainerRoot(TEST, {
     NESSION_UBUNTU_DEV_EROFS: devHost.blobPath,
   });
   assertRan(output, [TEST]);

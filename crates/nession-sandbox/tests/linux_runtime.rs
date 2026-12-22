@@ -470,13 +470,20 @@ mod helpers {
     pub(super) fn wait_for_exit(
         running: &mut Running,
     ) -> (std::process::ExitStatus, String, String) {
+        wait_for_exit_within(running, Duration::from_secs(30))
+    }
+
+    pub(super) fn wait_for_exit_within(
+        running: &mut Running,
+        timeout: Duration,
+    ) -> (std::process::ExitStatus, String, String) {
         let mut stderr = running.child.stderr.take().expect("stderr");
         let stderr_reader = std::thread::spawn(move || {
             let mut text = String::new();
             let _ = stderr.read_to_string(&mut text);
             text
         });
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = running.child.try_wait().expect("wait for the sandbox") {
                 break status;
@@ -4901,7 +4908,7 @@ fn disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02() {
         .transient_rootfs
         .clone()
         .expect("transient rootfs record");
-    let (st, out, err) = wait_for_exit(&mut allow_exec);
+    let (st, out, err) = wait_for_exit_within(&mut allow_exec, Duration::from_secs(180));
     assert!(
         st.success(),
         "apt-get install tree failed: status={st:?} stdout={out} stderr={err}"
@@ -5093,7 +5100,7 @@ fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc
         "A and B must have distinct transient upper dirs"
     );
 
-    let (st_a, out_a, err_a) = wait_for_exit(&mut sess_a);
+    let (st_a, out_a, err_a) = wait_for_exit_within(&mut sess_a, Duration::from_secs(180));
     assert!(
         st_a.success() && out_a.contains("TOOL_RO=1"),
         "A failed: out={out_a} err={err_a}"

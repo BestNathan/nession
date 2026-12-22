@@ -9,7 +9,7 @@ const {
   hostArch,
   ensureNativeRuntimeTools,
   fetchErofsLayer,
-  runIgnoredLinuxRuntimeTest,
+  runIgnoredLinuxRuntimeTestAsContainerRoot,
 } = require('../../../shared/base-runtime-cases.cjs');
 
 const REAL_TEST = 'two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04';
@@ -23,7 +23,7 @@ run(({ evidence }) => {
 
   const devHost = fetchErofsLayer(ARTIFACTS.ubuntuDev, arch);
   const ghHost = fetchErofsLayer(ARTIFACTS.gh, arch);
-  const realOut = runIgnoredLinuxRuntimeTest(REAL_TEST, {
+  const realOut = runIgnoredLinuxRuntimeTestAsContainerRoot(REAL_TEST, {
     NESSION_UBUNTU_DEV_EROFS: devHost.blobPath,
     NESSION_TOOLCHAIN_GH_EROFS: ghHost.blobPath,
   });
