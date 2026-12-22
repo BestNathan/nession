@@ -245,13 +245,19 @@ function runIgnoredLinuxRuntimeTestAsContainerRoot(testName, extraEnv, timeoutMs
   for (const [key, value] of Object.entries(extraEnv || {})) {
     envPairs.push(`${key}=${value}`);
   }
-  // Place the Agent-in-container test root directly under the system temp root
-  // (owned by 0:0) rather than inside `runner`'s 0700 `TMPDIR`, because
-  // `bwrap --unshare-user --uid 0 --gid 0` drops host `CAP_DAC_READ_SEARCH`
-  // before binding source paths and cannot traverse a 0700 `runner`-owned parent.
+  // Place the Agent-in-container test root and bridge binary directly under the
+  // system temp root (owned by 0:0) rather than inside `runner`'s 0700/0750
+  // directories, because `bwrap --unshare-user --uid 0 --gid 0` drops host
+  // `CAP_DAC_READ_SEARCH` before binding source paths.
   const tmpRoot = fs.mkdtempSync(path.join(path.sep, 'tmp', 'nession-4247-root-'));
-  checked('sudo', ['chown', '0:0', tmpRoot], 30_000);
+  const bridgeSrc = path.resolve(path.dirname(binary), '..', 'nession-sandbox-bridge');
+  assert.ok(fs.existsSync(bridgeSrc), `compiled nession-sandbox-bridge must exist at ${bridgeSrc}`);
+  const bridgeCopy = path.join(tmpRoot, 'nession-sandbox-bridge');
+  fs.copyFileSync(bridgeSrc, bridgeCopy);
+  fs.chmodSync(bridgeCopy, 0o755);
+  checked('sudo', ['chown', '-R', '0:0', tmpRoot], 30_000);
   envPairs.push(`TMPDIR=${tmpRoot}`);
+  envPairs.push(`NESSION_SANDBOX_BRIDGE_BIN=${bridgeCopy}`);
   try {
     return checked(
       'sudo',

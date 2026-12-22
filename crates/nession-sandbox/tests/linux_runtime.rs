@@ -24,9 +24,13 @@ mod helpers {
     use super::*;
 
     pub(super) fn settings(dir: &Path) -> SandboxSettings {
+        let bridge_bin = std::env::var_os("NESSION_SANDBOX_BRIDGE_BIN")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_nession-sandbox-bridge")));
         let mut settings = SandboxSettings::new(
             dir.join("state"),
-            PathBuf::from(env!("CARGO_BIN_EXE_nession-sandbox-bridge")),
+            bridge_bin,
             PathBuf::from("bwrap"),
             PathBuf::from("/usr/bin/sandbox-exec"),
         );
