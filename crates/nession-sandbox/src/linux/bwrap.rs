@@ -211,7 +211,7 @@ pub fn build_with_runtime(
                                 base.display()
                             ))
                         })?;
-                    entries.sort_by_key(|entry| entry.file_name());
+                    entries.sort_by_key(std::fs::DirEntry::file_name);
                     for entry in entries {
                         let name = entry.file_name();
                         let Some(name_str) = name.to_str() else {
