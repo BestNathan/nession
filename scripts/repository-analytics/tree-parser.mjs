@@ -120,7 +120,7 @@ function javascriptTestRanges(root, text) {
 // matching is restricted to verified gossip-free spans.
 export function syntaxRanges(root, text, language) {
   if (root.hasError) return { error: true };
-  const comments = [], tests = [];
+  const comments = [], tests = [], heredocs = [];
   let purposeSupported = language === 'Rust';
   if (['TypeScript', 'TSX', 'JavaScript', 'JSX'].includes(language)) {
     const js = javascriptTestRanges(root, text);
@@ -130,6 +130,7 @@ export function syntaxRanges(root, text, language) {
   while (stack.length) {
     const node = stack.pop();
     if (COMMENT_TYPES.has(node.type)) { comments.push(spanOf(node, text)); continue; }
+    if (language === 'Shell' && node.type === 'heredoc_body') heredocs.push(spanOf(node, text));
     const children = directChildren(node);
     // Gaps between direct children are trivia by construction: recover
     // comments the pinned grammar failed to expose (interface JSDoc).
@@ -161,7 +162,7 @@ export function syntaxRanges(root, text, language) {
       if (native(child) ? child.isNamed : true) stack.push(child);
     }
   }
-  return { comments: mergeRanges(comments), tests: mergeRanges(tests), purposeSupported };
+  return { comments: mergeRanges(comments), tests: mergeRanges(tests), heredocs: mergeRanges(heredocs), purposeSupported };
 }
 
 export function loadParsers(directory) {
