@@ -98,6 +98,10 @@ Components: main universe
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
       rm -f /etc/apt/sources.list
+      # Bootstrap ca-certificates from the GPG-signed pinned snapshot first (minimal Ubuntu lacks CA roots).
+      apt-get update -qq -o Acquire::Check-Valid-Until=false -o Acquire::https::Verify-Peer=false
+      apt-get install -y -qq --no-install-recommends -o Acquire::Check-Valid-Until=false -o Acquire::https::Verify-Peer=false ca-certificates
+      # Now verify both TLS and Canonical GPG signatures against the pinned snapshot for all dev packages.
       apt-get update -qq -o Acquire::Check-Valid-Until=false
       # shellcheck disable=SC2086
       apt-get install -y -qq --no-install-recommends -o Acquire::Check-Valid-Until=false $DEV_PKGS
