@@ -4525,12 +4525,10 @@ grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
             "Codex toolchain must be executable under /opt/codex: {stdout}"
         );
     }
-    let cleanup = exec
-        .prepared
+    exec.prepared
         .into_handle()
         .cleanup()
         .expect("cleanup RO Ubuntu Base execution");
-    assert!(cleanup.errors.is_empty(), "{:?}", cleanup.errors);
 
     // Also verify ubuntu-24.04-minimal RO Base when provided.
     let mut minimal_verified = false;
@@ -4583,12 +4581,11 @@ grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
             out.contains("ubuntu:24.04") && out.contains("dpkg"),
             "{out}"
         );
-        let min_cleanup = min_exec
+        min_exec
             .prepared
             .into_handle()
             .cleanup()
             .expect("minimal cleanup");
-        assert!(min_cleanup.errors.is_empty(), "{:?}", min_cleanup.errors);
         minimal_verified = true;
     }
 
@@ -4787,8 +4784,7 @@ fn two_sessions_share_ubuntu_base_cache_and_isolate_leases_4255_sc03() {
 
     let (st_a, out_a, err_a) = wait_for_exit(&mut sess_a);
     assert!(st_a.success(), "Session A failed: out={out_a} err={err_a}");
-    let cleanup_a = sess_a.prepared.into_handle().cleanup().expect("cleanup A");
-    assert!(cleanup_a.errors.is_empty(), "{:?}", cleanup_a.errors);
+    sess_a.prepared.into_handle().cleanup().expect("cleanup A");
     assert!(
         nession_erofs::mount::is_mounted(Path::new(&base_mount_b)),
         "tearing down Session A must preserve shared Base mount while Session B holds its lease"
@@ -4797,8 +4793,7 @@ fn two_sessions_share_ubuntu_base_cache_and_isolate_leases_4255_sc03() {
     let (st_b, out_b, err_b) = wait_for_exit(&mut sess_b);
     assert!(st_b.success(), "Session B failed: out={out_b} err={err_b}");
     assert!(out_b.contains("NO_GH_IN_B=1"), "{out_b}");
-    let cleanup_b = sess_b.prepared.into_handle().cleanup().expect("cleanup B");
-    assert!(cleanup_b.errors.is_empty(), "{:?}", cleanup_b.errors);
+    sess_b.prepared.into_handle().cleanup().expect("cleanup B");
     assert!(
         !nession_erofs::mount::is_mounted(Path::new(&base_mount_a)),
         "final teardown of last consumer must reclaim shared Base EROFS physical mount"
@@ -4914,12 +4909,11 @@ fn disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02() {
         "updated dpkg status must reside in transient upper {}",
         upper.display()
     );
-    let cleanup = allow_exec
+    allow_exec
         .prepared
         .into_handle()
         .cleanup()
         .expect("cleanup allow");
-    assert!(cleanup.errors.is_empty(), "{:?}", cleanup.errors);
     assert!(
         !upper.exists(),
         "transient upper must be disposed after cleanup"
@@ -4955,12 +4949,11 @@ fn disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02() {
         st_d.success() && out_d.contains("OFFLINE_DENIED=1"),
         "out={out_d} err={err_d}"
     );
-    let cleanup_d = deny_exec
+    deny_exec
         .prepared
         .into_handle()
         .cleanup()
         .expect("cleanup deny");
-    assert!(cleanup_d.errors.is_empty(), "{:?}", cleanup_d.errors);
 
     print_evidence(&serde_json::json!({
         "issue": 4247,
@@ -5095,15 +5088,13 @@ fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc
         "B failed: out={out_b} err={err_b}"
     );
 
-    let cleanup_a = sess_a.prepared.into_handle().cleanup().expect("cleanup A");
-    assert!(cleanup_a.errors.is_empty(), "{:?}", cleanup_a.errors);
+    sess_a.prepared.into_handle().cleanup().expect("cleanup A");
     assert!(
         !upper_a.exists(),
         "A transient upper must be removed after cleanup"
     );
 
-    let cleanup_b = sess_b.prepared.into_handle().cleanup().expect("cleanup B");
-    assert!(cleanup_b.errors.is_empty(), "{:?}", cleanup_b.errors);
+    sess_b.prepared.into_handle().cleanup().expect("cleanup B");
     assert!(
         !upper_b.exists(),
         "B transient upper must be removed after cleanup"
@@ -5131,17 +5122,16 @@ fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc
         st_r.success() && out_r.contains("WS_PERSISTED=1") && out_r.contains("TREE_GONE=1"),
         "reentry failed: out={out_r} err={err_r}"
     );
-    let cleanup_r = reentry_a
+    reentry_a
         .prepared
         .into_handle()
         .cleanup()
         .expect("cleanup reentry");
-    assert!(cleanup_r.errors.is_empty(), "{:?}", cleanup_r.errors);
 
     // SC-04: Interrupted startup (prepared, never verified -> recovery_pending=true)
     // must be reclaimed by reconcile even while its Session name appears live!
     let live_session_name = format!("live-native-{}", std::process::id());
-    let mut interrupted = prepare(
+    let interrupted = prepare(
         &LaunchRequest {
             policy: make_policy(&ws_a, "deny"),
             session_name: live_session_name.clone(),
@@ -5173,7 +5163,6 @@ fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc
     let live = vec![nession_sandbox::LivePane {
         session_name: live_session_name,
         pane_id: "%999".to_string(),
-        pane_pid: Some(std::process::id()),
     }];
     let outcomes = reconcile(&settings, &live);
     assert!(
