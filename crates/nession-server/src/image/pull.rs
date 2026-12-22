@@ -57,6 +57,10 @@ pub struct ApprovedRegistryOrigin {
 #[derive(Debug, Clone, Default)]
 pub struct RegistryOriginPolicy {
     origins: Vec<ApprovedRegistryOrigin>,
+    /// Extra `host` or `host:port` redirect targets for cross-authority
+    /// `GET`/`HEAD` blob CDN redirects (e.g. `pkg-containers.githubusercontent.com`
+    /// for GHCR). Empty by default (fail-closed).
+    redirect_hosts: Vec<String>,
 }
 
 impl RegistryOriginPolicy {
@@ -65,25 +69,49 @@ impl RegistryOriginPolicy {
     pub fn empty() -> Self {
         Self {
             origins: Vec::new(),
+            redirect_hosts: Vec::new(),
         }
     }
 
     pub fn with_origins(origins: Vec<ApprovedRegistryOrigin>) -> Self {
-        Self { origins }
+        Self {
+            origins,
+            redirect_hosts: Vec::new(),
+        }
+    }
+
+    /// Attach explicit cross-authority `GET`/`HEAD` blob redirect hosts
+    /// (`host` or `host:port`). Empty remains fail-closed.
+    pub fn with_redirect_hosts(mut self, redirect_hosts: Vec<String>) -> Self {
+        self.redirect_hosts = redirect_hosts;
+        self
     }
 
     /// Parse approved origins from `NESSION_IMAGE_PULL_ORIGINS` (comma-separated
-    /// entries like `ghcr.io/bestnathan/` or `http://127.0.0.1:5000/`).
+    /// entries like `ghcr.io/bestnathan/` or `http://127.0.0.1:5000/`) and
+    /// optional cross-authority blob CDN redirect hosts from
+    /// `NESSION_IMAGE_PULL_REDIRECT_HOSTS` (comma-separated `host` or
+    /// `host:port` entries; empty by default = fail-closed).
     pub fn from_env() -> Self {
-        let Ok(raw) = std::env::var("NESSION_IMAGE_PULL_ORIGINS") else {
-            return Self::empty();
-        };
-        Self::parse_env_value(&raw)
+        let origins_raw = std::env::var("NESSION_IMAGE_PULL_ORIGINS").ok();
+        let redirect_raw = std::env::var("NESSION_IMAGE_PULL_REDIRECT_HOSTS").ok();
+        match origins_raw {
+            Some(raw) => Self::parse_env_values(&raw, redirect_raw.as_deref()),
+            None => Self::empty(),
+        }
     }
 
     pub fn parse_env_value(raw: &str) -> Self {
+        Self::parse_env_values(raw, None)
+    }
+
+    pub fn parse_env_values(origins_raw: &str, redirect_hosts_raw: Option<&str>) -> Self {
         let mut origins = Vec::new();
-        for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        for item in origins_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let (allow_http, rest) = if let Some(stripped) = item.strip_prefix("http://") {
                 (true, stripped)
             } else if let Some(stripped) = item.strip_prefix("https://") {
@@ -106,7 +134,25 @@ impl RegistryOriginPolicy {
                 });
             }
         }
-        Self { origins }
+        let redirect_hosts = redirect_hosts_raw
+            .map(Self::parse_redirect_hosts_env_value)
+            .unwrap_or_default();
+        Self {
+            origins,
+            redirect_hosts,
+        }
+    }
+
+    pub fn parse_redirect_hosts_env_value(raw: &str) -> Vec<String> {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn redirect_hosts(&self) -> &[String] {
+        &self.redirect_hosts
     }
 
     pub fn is_empty(&self) -> bool {
@@ -339,7 +385,7 @@ impl ImagePullManager {
             );
         }
 
-        let client_config = match RegistryConfig::new(&parsed.registry) {
+        let mut client_config = match RegistryConfig::new(&parsed.registry) {
             Ok(c) => c,
             Err(error) => {
                 let (kind, msg) = classify_registry_error(&error);
@@ -371,6 +417,7 @@ impl ImagePullManager {
                 format!("plaintext HTTP is not permitted for registry origin '{authority}'"),
             );
         }
+        client_config.allowed_redirect_hosts = policy.redirect_hosts().to_vec();
 
         let suggested_repository = payload
             .local_repository
@@ -1058,5 +1105,233 @@ mod tests {
         assert!(policy
             .match_origin(&local_http, "other/tool", None)
             .is_err());
+    }
+
+    #[test]
+    fn env_redirect_hosts_parse_trims_and_defaults_empty() {
+        let empty = RegistryOriginPolicy::parse_env_value("ghcr.io/bestnathan/nession-toolchain");
+        assert!(empty.redirect_hosts().is_empty());
+
+        let with_cdn = RegistryOriginPolicy::parse_env_values(
+            "ghcr.io/bestnathan/nession-toolchain",
+            Some(" pkg-containers.githubusercontent.com , , cdn.example.com:443 "),
+        );
+        assert_eq!(
+            with_cdn.redirect_hosts(),
+            &[
+                "pkg-containers.githubusercontent.com".to_string(),
+                "cdn.example.com:443".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_cross_host_blob_redirect_honors_allowlist_and_strips_authorization() {
+        use axum::http::{header, HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+        use axum::Router;
+        use nession_erofs::digest::digest_of_bytes;
+        use nession_erofs::oci::{MEDIA_TYPE_CONFIG, MEDIA_TYPE_EROFS, MEDIA_TYPE_MANIFEST};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let layer_digest =
+            "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();
+        let config_json = serde_json::json!({
+            "architecture": "amd64",
+            "os": "linux",
+            "os.features": ["erofs"],
+            "rootfs": {
+                "type": "layers",
+                "diff_ids": [layer_digest]
+            },
+            "config": {}
+        })
+        .to_string()
+        .into_bytes();
+        let config_digest = digest_of_bytes(&config_json);
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MEDIA_TYPE_MANIFEST,
+            "config": {
+                "mediaType": MEDIA_TYPE_CONFIG,
+                "digest": config_digest,
+                "size": config_json.len()
+            },
+            "layers": [{
+                "mediaType": MEDIA_TYPE_EROFS,
+                "digest": layer_digest,
+                "size": 4096
+            }]
+        })
+        .to_string()
+        .into_bytes();
+        let manifest_digest = digest_of_bytes(&manifest_json);
+
+        // 1. Start mock cross-host blob CDN server on its own loopback port.
+        let cdn_saw_auth = Arc::new(AtomicBool::new(false));
+        let cdn_saw_auth_clone = cdn_saw_auth.clone();
+        let cdn_config_bytes = config_json.clone();
+        let cdn_app = Router::new().route(
+            "/cdn/config",
+            get(move |headers: HeaderMap| {
+                let saw_auth = cdn_saw_auth_clone.clone();
+                let body = cdn_config_bytes.clone();
+                async move {
+                    if headers.contains_key(header::AUTHORIZATION) {
+                        saw_auth.store(true, Ordering::SeqCst);
+                    }
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, MEDIA_TYPE_CONFIG)],
+                        body,
+                    )
+                }
+            }),
+        );
+        let cdn_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cdn_addr = cdn_listener.local_addr().unwrap();
+        let cdn_handle = tokio::spawn(async move {
+            let _ = axum::serve(cdn_listener, cdn_app).await;
+        });
+
+        // 2. Start mock origin registry that redirects config blob GET to the CDN.
+        let origin_saw_auth = Arc::new(AtomicBool::new(false));
+        let origin_saw_auth_clone = origin_saw_auth.clone();
+        let redirect_url = format!("http://{cdn_addr}/cdn/config");
+        let manifest_bytes = manifest_json.clone();
+        let manifest_digest_hdr = manifest_digest.clone();
+        let blob_path = format!("/v2/team/tool/blobs/{config_digest}");
+        let reg_app = Router::new()
+            .route(
+                "/v2/team/tool/manifests/v1",
+                get(move |headers: HeaderMap| {
+                    let saw_auth = origin_saw_auth_clone.clone();
+                    let body = manifest_bytes.clone();
+                    let digest = manifest_digest_hdr.clone();
+                    async move {
+                        if !headers.contains_key(header::AUTHORIZATION) {
+                            return (
+                                StatusCode::UNAUTHORIZED,
+                                [(header::WWW_AUTHENTICATE, "Basic realm=\"test\"".to_string())],
+                                Vec::new(),
+                            )
+                                .into_response();
+                        }
+                        saw_auth.store(true, Ordering::SeqCst);
+                        (
+                            StatusCode::OK,
+                            [
+                                (header::CONTENT_TYPE, MEDIA_TYPE_MANIFEST.to_string()),
+                                (
+                                    header::HeaderName::from_static("docker-content-digest"),
+                                    digest,
+                                ),
+                            ],
+                            body,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                &blob_path,
+                get(move || {
+                    let loc = redirect_url.clone();
+                    async move {
+                        (StatusCode::TEMPORARY_REDIRECT, [(header::LOCATION, loc)]).into_response()
+                    }
+                }),
+            );
+        let reg_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reg_addr = reg_listener.local_addr().unwrap();
+        let reg_handle = tokio::spawn(async move {
+            let _ = axum::serve(reg_listener, reg_app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            crate::db::Database::new(dir.path().join("server.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = ImageManager::unavailable(db, dir.path().join("blobs")).unwrap();
+        let base_origin = || ApprovedRegistryOrigin {
+            authority: reg_addr.to_string(),
+            repository_prefix: Some("team/".to_string()),
+            allow_http: true,
+            credential_ref: None,
+            credential: Some(RegistryCredential::new("registry-user", "registry-secret").unwrap()),
+        };
+        let payload = ImagePullResolvePayload {
+            reference: format!("{reg_addr}/team/tool:v1"),
+            platform: "linux/amd64".to_string(),
+            credential_ref: None,
+            local_repository: None,
+            local_tag: None,
+        };
+
+        // Case A: fail-closed when redirect_hosts is empty.
+        let pull_empty =
+            ImagePullManager::new(RegistryOriginPolicy::with_origins(vec![base_origin()]));
+        let denied_empty = pull_empty.resolve(&manager, &payload).await;
+        assert!(!denied_empty.success);
+        assert!(
+            denied_empty
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("was refused"),
+            "expected redirect refusal, got: {:?}",
+            denied_empty.error
+        );
+
+        // Case B: fail-closed when redirect_hosts lists a different host.
+        let pull_other = ImagePullManager::new(
+            RegistryOriginPolicy::with_origins(vec![base_origin()])
+                .with_redirect_hosts(vec!["127.0.0.1:1".to_string()]),
+        );
+        let denied_other = pull_other.resolve(&manager, &payload).await;
+        assert!(!denied_other.success);
+        assert!(
+            denied_other
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("was refused"),
+            "expected unlisted redirect refusal, got: {:?}",
+            denied_other.error
+        );
+
+        // Case C: fail-closed when redirect_hosts contains an invalid entry (scheme/wildcard).
+        let pull_invalid = ImagePullManager::new(
+            RegistryOriginPolicy::with_origins(vec![base_origin()]).with_redirect_hosts(vec![
+                "https://pkg-containers.githubusercontent.com".to_string(),
+            ]),
+        );
+        let denied_invalid = pull_invalid.resolve(&manager, &payload).await;
+        assert!(!denied_invalid.success);
+
+        // Case D: succeeds when exact CDN host:port is allowlisted, without leaking Authorization.
+        let pull_allowed = ImagePullManager::new(
+            RegistryOriginPolicy::with_origins(vec![base_origin()])
+                .with_redirect_hosts(vec![cdn_addr.to_string()]),
+        );
+        let ok = pull_allowed.resolve(&manager, &payload).await;
+        assert!(ok.success, "expected resolve success, got: {:?}", ok.error);
+        let resolution = ok.resolution.expect("resolution");
+        assert_eq!(resolution.config_digest, config_digest);
+        assert_eq!(resolution.layer_digest, layer_digest);
+        assert!(
+            origin_saw_auth.load(Ordering::SeqCst),
+            "origin registry should have received Authorization"
+        );
+        assert!(
+            !cdn_saw_auth.load(Ordering::SeqCst),
+            "Authorization header must NEVER be forwarded to cross-host blob CDN"
+        );
+
+        cdn_handle.abort();
+        reg_handle.abort();
     }
 }
