@@ -82,14 +82,20 @@ pub fn mount_overlay(spec: &OverlayMountSpec, settings: &OverlaySettings) -> Res
     mount_overlay_with_options(spec, settings, false)
 }
 
-/// Mount one OverlayFS view, optionally enabling `squash_to_root` for
-/// execution-owned transient writable Base RootFS mounts (#4247) so Base `0:0`
-/// files appear owned by UID/GID 0 inside `--unshare-user --uid 0 --gid 0`
-/// while remaining unprivileged on the host.
+/// Mount one OverlayFS view, optionally squashing ownership to the calling
+/// Agent user's effective UID/GID (`squash_to_uid`/`squash_to_gid`) for
+/// execution-owned transient writable Base RootFS mounts (#4247).
+///
+/// Because `bwrap --unshare-user --uid 0 --gid 0` maps userns UID/GID `0:0` to
+/// the calling host user's effective UID/GID, squashing the FUSE overlay to the
+/// host caller's UID/GID keeps every file owned by `0:0` (`root:root`) inside
+/// the sandbox while remaining owned by the unprivileged Agent user in the host
+/// user namespace (so host preflight verification and in-sandbox `apt-get`/
+/// `dpkg` writes both succeed without host root privileges).
 pub fn mount_overlay_with_options(
     spec: &OverlayMountSpec,
     settings: &OverlaySettings,
-    squash_to_root: bool,
+    squash_to_caller: bool,
 ) -> Result<()> {
     if spec.lowers.is_empty() {
         anyhow::bail!("an Overlay mount needs at least one read-only lower");
@@ -109,20 +115,7 @@ pub fn mount_overlay_with_options(
     }
     create_mountpoint(&spec.merged)?;
     let mut command = Command::new(&settings.fuse_overlayfs); // not-tmux: unprivileged OverlayFS FUSE helper
-    let lowerdir = spec
-        .lowers
-        .iter()
-        .map(|lower| lower.display().to_string())
-        .collect::<Vec<_>>()
-        .join(":");
-    let mut options = format!(
-        "lowerdir={lowerdir},upperdir={},workdir={}",
-        spec.upper.display(),
-        spec.work.display()
-    );
-    if squash_to_root {
-        options.push_str(",squash_to_root");
-    }
+    let options = overlay_mount_options(spec, squash_to_caller);
     command.arg("-o").arg(options);
     command.arg(&spec.merged);
     let label = format!(
@@ -158,6 +151,34 @@ pub fn mount_overlay_with_options(
             mount::MOUNT_READY_TIMEOUT
         ),
     )
+}
+
+fn overlay_mount_options(spec: &OverlayMountSpec, squash_to_caller: bool) -> String {
+    let lowerdir = spec
+        .lowers
+        .iter()
+        .map(|lower| lower.display().to_string())
+        .collect::<Vec<_>>()
+        .join(":");
+    let mut options = format!(
+        "lowerdir={lowerdir},upperdir={},workdir={}",
+        spec.upper.display(),
+        spec.work.display()
+    );
+    if squash_to_caller {
+        #[cfg(unix)]
+        {
+            use std::fmt::Write as _;
+            let uid = unsafe { libc::geteuid() };
+            let gid = unsafe { libc::getegid() };
+            let _ = write!(options, ",squash_to_uid={uid},squash_to_gid={gid}");
+        }
+        #[cfg(not(unix))]
+        {
+            options.push_str(",squash_to_root");
+        }
+    }
+    options
 }
 
 fn create_mountpoint(mountpoint: &Path) -> Result<()> {
@@ -255,5 +276,30 @@ mod tests {
             format!("{error:#}").contains("must not contain"),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn transient_rootfs_squashes_to_caller_uid_and_gid() {
+        let spec = OverlayMountSpec {
+            lowers: vec![PathBuf::from("/lower")],
+            upper: PathBuf::from("/upper"),
+            work: PathBuf::from("/work"),
+            merged: PathBuf::from("/merged"),
+        };
+        let plain = overlay_mount_options(&spec, false);
+        assert!(!plain.contains("squash_to_uid="), "{plain}");
+        assert!(!plain.contains("squash_to_root"), "{plain}");
+
+        let squashed = overlay_mount_options(&spec, true);
+        #[cfg(unix)]
+        {
+            let uid = unsafe { libc::geteuid() };
+            let gid = unsafe { libc::getegid() };
+            assert!(
+                squashed.contains(&format!(",squash_to_uid={uid},squash_to_gid={gid}")),
+                "{squashed}"
+            );
+            assert!(!squashed.contains("squash_to_root"), "{squashed}");
+        }
     }
 }

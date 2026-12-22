@@ -28,7 +28,7 @@ class ProductPackages(unittest.TestCase):
             self.assertEqual(receipt["source_sha"], source)
             self.assertEqual(
                 {skill["root_name"] for skill in receipt["skills"]},
-                {"nession", "nession-claude", "nession-agy"},
+                {"nession", "nession-coding-agent", "nession-claude", "nession-agy", "nession-chrome"},
             )
             self.assertEqual(set(receipt["targets"]), {"standard", "claude", "agy"})
             expected_skills = None
@@ -46,7 +46,10 @@ class ProductPackages(unittest.TestCase):
                     skills = {name: archive.read(name) for name in archive.namelist()
                               if name.startswith("skills/")}
                     self.assertIn("skills/nession/SKILL.md", skills)
+                    self.assertIn("skills/nession-coding-agent/SKILL.md", skills)
                     self.assertIn("skills/nession-claude/SKILL.md", skills)
+                    self.assertIn("skills/nession-agy/SKILL.md", skills)
+                    self.assertIn("skills/nession-chrome/SKILL.md", skills)
                     if expected_skills is None:
                         expected_skills = skills
                     self.assertEqual(skills, expected_skills)
@@ -157,6 +160,47 @@ class ProductPackages(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     unpack(zip_bytes(paths))
         check_content({"skills/nession/SKILL.md": b"approved"})
+
+    def test_product_skill_content_boundaries_accept_sop_and_reject_source_leakage(self):
+        from packages import check_content
+
+        # Positive fixture: legitimate config paths, CLI commands, ports, public
+        # release installer URL, and resolvable intra/cross-skill links.
+        valid_tree = {
+            "skills/nession/SKILL.md": (
+                b"# Nession\n"
+                b"Config: `~/.nession/agent-config.toml`, `/etc/nession/mcp.toml`, `mcp.toml`.\n"
+                b"Listen: `127.0.0.1:8080`, `0.0.0.0:9090`.\n"
+                b"Install: `curl -fsSL https://github.com/BestNathan/nession/releases/latest/download/install.sh | sh`\n"
+                b"See [session](references/session.md).\n"
+            ),
+            "skills/nession/references/session.md": b"# Session\nClean SOP.\n",
+            "skills/nession-coding-agent/SKILL.md": (
+                b"# Coding Agents\n"
+                b"See `nession` (`skill://nession/references/session.md`).\n"
+            ),
+        }
+        check_content(valid_tree)
+
+        # Negative fixtures: internal source paths, line refs, issue/PR refs,
+        # manual provenance prose, dev skill leakage, and broken links.
+        invalid_payloads = [
+            ("internal crate path", b"See crates/nession-mcp/src/tools/mod.rs for details."),
+            ("rust source file", b"Implemented in skill_assets.rs."),
+            ("line reference", b"Verified at Cargo.toml:23."),
+            ("issue number", b"Added in #4825."),
+            ("pr number", b"See PR #5627."),
+            ("provenance section", b"## Provenance and version scope\nVerified against workspace version 1.2.0."),
+            ("worktree mention", b"Verified in worktree feat-4579."),
+            ("dev skill path", b"Do not read .claude/skills or .agents/skills."),
+            ("unresolved relative link", b"See [missing](references/missing.md)."),
+            ("escaped relative link", b"See [escape](../../README.md)."),
+            ("unresolved skill uri", b"See `skill://nession/references/nonexistent.md`."),
+        ]
+        for label, payload in invalid_payloads:
+            with self.subTest(label=label):
+                with self.assertRaises(ValueError):
+                    check_content({"skills/nession/SKILL.md": payload})
 
     def test_distribution_routes_only_qualified_pushes_and_exact_release_retries(self):
         workflow = (ROOT / ".github/workflows/release-production.yml").read_text()

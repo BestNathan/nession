@@ -1,18 +1,39 @@
-# History, Transcripts & Observed Compatibility (`agy 1.5.21`)
+---
+name: nession-agy
+description: Observable contract for AGY conversation history, Standard vs Full transcripts, completeness limits, opaque cursors, and malformed or truncated records.
+---
 
-## Observed pinned binary (`agy 1.5.21`, darwin/arm64, 2026-12-02)
+# AGY History and Transcripts
 
-- `agy --version`: `1.5.21`
-- `agy conversations list --limit <N>`: emits `No saved conversations found.` when empty, or `Saved conversations: <N> (total <size>)` followed by `ID  SIZE  MODIFIED  STATUS  TITLE` with full 36-character UUIDs.
-- `agy conversations list --help`: confirms `--limit` supports `0` for all.
-- `agy acp --stdio`: `initialize` returns `protocolVersion: 1`, `agentInfo: { name: "Antigravity ACP Server", version: "1.5.21" }`, `loadSession: true`, `sessionCapabilities: { list, load, resume, close, additionalDirectories }`. Not launched for history reads.
-- Native transcript layout: `~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/{transcript.jsonl,transcript_full.jsonl}`.
-- Native hooks: `unobservable` until verified from a captured live `SessionStart` event.
+## Observable storage and listing contract
 
-## Transcript provenance & completeness limits
+- Native transcript files live under the Session user's AGY brain logs
+  (`~/.gemini/antigravity-cli/brain/<conversationId>/.system_generated/logs/`):
+  `transcript.jsonl` (Standard) and `transcript_full.jsonl` (Full).
+- Listing uses native `agy conversations list` (or auxiliary `history.jsonl`
+  fallback when applicable) without launching `agy acp --stdio`.
+- Native hook correlation remains `unobservable` until a live Session hook
+  event is captured for the current Session incarnation.
 
-- **Standard vs Full**: `transcript.jsonl` (`Standard`, may contain `truncated_fields`) and `transcript_full.jsonl` (`Full`) are exposed as separate resources and never auto-concatenated. Semantic reads (`nession_agy_get_conversation`) select `Full` when present, else `Standard`, and report `source_transcript`.
-- **Completeness**: Neither the filename `transcript_full.jsonl` nor a well-formed EOF proves `complete`. Records with `truncated_fields`, compaction markers, or an incomplete trailing JSONL line (`partial_tail: true`) report `partial`; otherwise `unknown`.
-- **Opaque cursors & rewrites**: Cursors bind `(resource_id, generation, offset, prefix_sha256)`. Truncation, same-size in-place rewrite, compaction, or file replacement returns `stale_cursor` with `reload_required: true`. Restart pagination from `cursor: null`.
-- **Oversized & malformed records**: Records exceeding inline byte limits appear as placeholders (`oversized: true`) with an opaque `record_ref`. Malformed JSONL lines are preserved with `parse_diagnostic` rather than silently dropped.
-- **Truncated IDs**: If an upstream version emits truncated/display-only conversation IDs, `id_complete` is `false` and resource access refuses those IDs rather than guessing.
+## Transcript provenance and completeness
+
+- **Standard vs Full**: `transcript.jsonl` (`Standard`, which may contain
+  `truncated_fields`) and `transcript_full.jsonl` (`Full`) are distinct
+  sources and are never auto-concatenated. `nession_agy_get_conversation`
+  prefers `Full` when present, falls back to `Standard`, and reports
+  `source_transcript`.
+- **Completeness**: neither the presence of `transcript_full.jsonl` nor clean
+  EOF proves `complete`. Records with `truncated_fields`, compaction markers,
+  or an incomplete trailing JSONL line (`partial_tail: true`) report `partial`;
+  otherwise `unknown`.
+- **Opaque cursors and rewrites**: cursors bind the resource generation,
+  offset, and prefix digest. Truncation, in-place rewrite, compaction, or file
+  replacement returns `stale_cursor` with `reload_required: true`. Restart
+  pagination from `cursor: null`.
+- **Oversized and malformed records**: records exceeding inline byte limits
+  appear as placeholders (`oversized: true`) with an opaque `record_ref`.
+  Malformed JSONL lines are preserved with `parse_diagnostic` rather than
+  silently dropped.
+- **Truncated IDs**: if an upstream CLI outputs display-truncated conversation
+  IDs, `id_complete` is `false` and resource reads refuse those IDs rather than
+  guessing.

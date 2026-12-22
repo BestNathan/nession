@@ -367,6 +367,21 @@ impl MountBackend for TransientRootfsBackend {
             let upper = transient_root.join("upper");
             let work = transient_root.join("work");
             create_owned_directory(&upper)?;
+            // `transient_root` stays 0o700 for host-side tenant isolation; set
+            // `upper` to 0o755 so the merged RootFS `/` inherits standard Linux
+            // rootfs directory permissions (`drwxr-xr-x`) inside the sandbox.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o755)).map_err(
+                    |error| {
+                        SandboxError::Prepare(format!(
+                            "could not set transient RootFS upper permissions on {}: {error}",
+                            upper.display()
+                        ))
+                    },
+                )?;
+            }
             create_owned_directory(&work)?;
             let facts = overlay::probe::probe_storage(&upper, &work)
                 .map_err(|error| SandboxError::Prepare(format!("{error:#}")))?;

@@ -11,7 +11,7 @@ import threading
 from pathlib import Path
 
 from distribution import MARKETPLACE, project
-from packages import require, verify
+from packages import EXPECTED_SKILL_ROOTS, check_content, require, verify
 
 
 def run(command, root, env):
@@ -104,6 +104,13 @@ def main():
     args = parser.parse_args()
     receipt, trees = verify(args.directory, args.source, args.version)
     expected = {skill["root_name"] for skill in receipt["skills"]}
+    require(
+        expected == set(EXPECTED_SKILL_ROOTS),
+        f"smoke expected all product skills {sorted(EXPECTED_SKILL_ROOTS)}, got {sorted(expected)}",
+    )
+    for target, tree in trees.items():
+        check_content(tree)
+        print(f"verified packaged tree ({target}): {len(tree)} files, cross-skill links resolved", flush=True)
     with tempfile.TemporaryDirectory(prefix="nession-plugin-native-") as temporary:
         root = Path(temporary).resolve()
         marketplace = root / "marketplace"

@@ -29,6 +29,7 @@ mod probe;
 #[cfg(unix)]
 mod process;
 pub mod protocol;
+pub mod skill_assets;
 #[cfg(unix)]
 mod storage;
 #[cfg(unix)]

@@ -8,6 +8,7 @@ pub mod protocol;
 mod provider;
 mod replay;
 mod service;
+pub mod skill_assets;
 pub mod tools;
 
 pub use endpoint::{dispatch_websocket, Endpoint};

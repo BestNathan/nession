@@ -42,6 +42,12 @@ pub struct PreloadOptions {
     pub agent_id: String,
     pub platform: Platform,
     pub policy: RegistryOriginPolicy,
+    /// Optional read-only Server CAS blob directory (e.g. `/data/server/images/blobs`).
+    /// When present and containing the verified layer blob, `--preload-erofs`
+    /// seeds Agent `ErofsCache` directly from the shared PVC after re-verifying
+    /// the exact `sha256` digest, avoiding duplicate upstream downloads and
+    /// SQLite writer contention (#5621).
+    pub server_blob_dir: Option<PathBuf>,
     pub references: Vec<String>,
 }
 
@@ -50,6 +56,7 @@ pub struct PreloadOptions {
 pub struct PreloadEntryResult {
     pub reference: String,
     pub platform: String,
+    pub source: String,
     pub source_digest: String,
     pub manifest_digest: String,
     pub config_digest: String,
@@ -92,6 +99,11 @@ pub fn parse_args(args: &[String]) -> Result<PreloadOptions> {
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
     let mut platform_raw: Option<String> = None;
+    let mut server_blob_dir: Option<PathBuf> = std::env::var("NESSION_SERVER_BLOB_DIR")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
     let mut allow_origins: Vec<String> = Vec::new();
     let mut allow_redirect_hosts: Vec<String> = Vec::new();
     let mut references: Vec<String> = Vec::new();
@@ -113,6 +125,11 @@ pub fn parse_args(args: &[String]) -> Result<PreloadOptions> {
                 i += 1;
                 let val = args.get(i).context("--platform requires linux/<arch>")?;
                 platform_raw = Some(val.clone());
+            }
+            "--server-blob-dir" => {
+                i += 1;
+                let val = args.get(i).context("--server-blob-dir requires a path")?;
+                server_blob_dir = Some(PathBuf::from(val));
             }
             "--allow-origin" => {
                 i += 1;
@@ -167,6 +184,7 @@ pub fn parse_args(args: &[String]) -> Result<PreloadOptions> {
         agent_id,
         platform,
         policy,
+        server_blob_dir,
         references,
     })
 }
@@ -267,15 +285,26 @@ pub async fn preload_erofs_images(options: &PreloadOptions) -> Result<Vec<Preloa
             && store.contains(&config_digest).unwrap_or(false)
             && store.contains(&layer_digest).unwrap_or(false);
 
-        if !already_cached {
+        let source = if already_cached {
+            "agent_cache".to_string()
+        } else if try_seed_from_server_cas(
+            options.server_blob_dir.as_deref(),
+            &store,
+            &resolved,
+            &layer_digest,
+        )? {
+            "server_cas".to_string()
+        } else {
             ingest_resolved(&client, &store, &parsed.repository, &resolved)
                 .await
                 .map_err(|err| anyhow::anyhow!("failed to ingest '{trimmed}': {err}"))?;
-        }
+            "upstream_oci".to_string()
+        };
 
         results.push(PreloadEntryResult {
             reference: trimmed.to_string(),
             platform: platform_label.clone(),
+            source,
             source_digest: resolved.source_digest,
             manifest_digest,
             config_digest,
@@ -286,6 +315,53 @@ pub async fn preload_erofs_images(options: &PreloadOptions) -> Result<Vec<Preloa
     }
 
     Ok(results)
+}
+
+/// If a read-only Server CAS directory is configured and holds the exact
+/// `sha256` layer file, re-verify its digest (fail-closed on corruption) and
+/// atomically publish layer, config, and manifest into Agent `ErofsCache`.
+fn try_seed_from_server_cas(
+    server_blob_dir: Option<&std::path::Path>,
+    store: &CacheBlobStore,
+    resolved: &nession_erofs::registry::ResolvedRegistryImage,
+    layer_digest: &str,
+) -> Result<bool> {
+    let Some(blob_dir) = server_blob_dir else {
+        return Ok(false);
+    };
+    let Some(hex) = layer_digest.strip_prefix("sha256:") else {
+        bail!("unsupported non-sha256 layer digest '{layer_digest}'");
+    };
+    if hex.len() != 64 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        bail!("invalid sha256 layer digest '{layer_digest}'");
+    }
+    let candidate = blob_dir.join("sha256").join(hex);
+    if !candidate.exists() {
+        return Ok(false);
+    }
+    let actual = nession_erofs::digest::regular_file_digest(&candidate).with_context(|| {
+        format!(
+            "failed to read Server CAS blob for {layer_digest} at {}",
+            candidate.display()
+        )
+    })?;
+    if actual.as_deref() != Some(layer_digest) {
+        bail!(
+            "Server CAS blob for {layer_digest} failed digest verification (refusing to publish)"
+        );
+    }
+    let published = store.put_file(&candidate).with_context(|| {
+        format!("failed to publish verified Server CAS layer {layer_digest} into Agent ErofsCache")
+    })?;
+    if published.digest.as_str() != layer_digest {
+        bail!(
+            "published layer digest mismatch: expected {layer_digest}, got {}",
+            published.digest.as_str()
+        );
+    }
+    store.put_bytes(resolved.config.bytes())?;
+    store.put_bytes(resolved.manifest.bytes())?;
+    Ok(true)
 }
 
 fn default_host_platform() -> Result<Platform> {
@@ -360,6 +436,7 @@ mod tests {
             agent_id: "k8s-agent".to_string(),
             platform: linux_amd64(),
             policy: RegistryOriginPolicy::empty(),
+            server_blob_dir: None,
             references: vec!["ghcr.io/bestnathan/nession-toolchain:jq-1.8.1".to_string()],
         })
         .await
@@ -384,6 +461,7 @@ mod tests {
                 agent_id: "k8s-agent".to_string(),
                 platform: linux_amd64(),
                 policy: policy.clone(),
+                server_blob_dir: None,
                 references: vec![bad_ref.to_string()],
             })
             .await
@@ -625,6 +703,7 @@ mod tests {
             agent_id: "k8s-agent".to_string(),
             platform: linux_amd64(),
             policy: RegistryOriginPolicy::with_origins(vec![base_origin()]),
+            server_blob_dir: None,
             references: vec![reference.clone()],
         })
         .await
@@ -641,11 +720,13 @@ mod tests {
             platform: linux_amd64(),
             policy: RegistryOriginPolicy::with_origins(vec![base_origin()])
                 .with_redirect_hosts(vec![cdn_addr.to_string()]),
+            server_blob_dir: None,
             references: vec![reference.clone()],
         };
         let first = preload_erofs_images(&allowed_opts).await.unwrap();
         assert_eq!(first.len(), 1);
         assert!(!first[0].already_cached);
+        assert_eq!(first[0].source, "upstream_oci");
         assert_eq!(first[0].manifest_digest, amd64_manifest_digest);
         assert_eq!(first[0].layer_digest, amd64_layer_digest);
         assert!(origin_saw_auth.load(Ordering::SeqCst));
@@ -672,7 +753,81 @@ mod tests {
         let second = preload_erofs_images(&allowed_opts).await.unwrap();
         assert_eq!(second.len(), 1);
         assert!(second[0].already_cached);
+        assert_eq!(second[0].source, "agent_cache");
         assert_eq!(cdn_layer_fetches.load(Ordering::SeqCst), 1);
+
+        // D. Read-only Server CAS seeding (#5621): fresh Agent cache seeded from
+        // Server CAS performs ZERO additional upstream CDN layer fetches.
+        let cas_dir = tempfile::tempdir().unwrap();
+        let cas_sha_dir = cas_dir.path().join("sha256");
+        std::fs::create_dir_all(&cas_sha_dir).unwrap();
+        let layer_hex = amd64_layer_digest.strip_prefix("sha256:").unwrap();
+        std::fs::write(cas_sha_dir.join(layer_hex), &amd64_layer).unwrap();
+
+        let fresh_agent_dir = tempfile::tempdir().unwrap();
+        let seeded_opts = PreloadOptions {
+            erofs_dir: fresh_agent_dir.path().to_path_buf(),
+            agent_id: "k8s-agent".to_string(),
+            platform: linux_amd64(),
+            policy: RegistryOriginPolicy::with_origins(vec![base_origin()])
+                .with_redirect_hosts(vec![cdn_addr.to_string()]),
+            server_blob_dir: Some(cas_dir.path().to_path_buf()),
+            references: vec![reference.clone()],
+        };
+        let seeded = preload_erofs_images(&seeded_opts).await.unwrap();
+        assert_eq!(seeded.len(), 1);
+        assert!(!seeded[0].already_cached);
+        assert_eq!(seeded[0].source, "server_cas");
+        assert_eq!(
+            cdn_layer_fetches.load(Ordering::SeqCst),
+            1,
+            "Server CAS seed must NOT re-download the layer from upstream CDN"
+        );
+        let seeded_cache = ErofsCache::open_with_probe(
+            fresh_agent_dir.path(),
+            "k8s-agent",
+            true,
+            &ProcMountsProbe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seeded_cache.observe(&amd64_layer_digest).await,
+            CacheObservation::Verified
+        );
+
+        // E. Corrupt Server CAS blob fails closed and never publishes into Agent cache.
+        std::fs::write(cas_sha_dir.join(layer_hex), b"corrupted-bytes").unwrap();
+        let corrupt_agent_dir = tempfile::tempdir().unwrap();
+        let corrupt_err = preload_erofs_images(&PreloadOptions {
+            erofs_dir: corrupt_agent_dir.path().to_path_buf(),
+            agent_id: "k8s-agent".to_string(),
+            platform: linux_amd64(),
+            policy: RegistryOriginPolicy::with_origins(vec![base_origin()])
+                .with_redirect_hosts(vec![cdn_addr.to_string()]),
+            server_blob_dir: Some(cas_dir.path().to_path_buf()),
+            references: vec![reference],
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            corrupt_err
+                .to_string()
+                .contains("failed digest verification"),
+            "expected fail-closed digest verification error, got: {corrupt_err:#}"
+        );
+        let corrupt_cache = ErofsCache::open_with_probe(
+            corrupt_agent_dir.path(),
+            "k8s-agent",
+            true,
+            &ProcMountsProbe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            corrupt_cache.observe(&amd64_layer_digest).await,
+            CacheObservation::Absent
+        );
 
         cdn_handle.abort();
         reg_handle.abort();

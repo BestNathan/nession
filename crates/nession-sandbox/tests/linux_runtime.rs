@@ -4370,3 +4370,836 @@ fn a_host_root_composition_mounts_a_verified_toolchain_and_keeps_workspace_write
         "unauthorized_source_refused_before_mount": true,
     }));
 }
+
+fn env_required_path(key: &str) -> PathBuf {
+    let raw = std::env::var(key).unwrap_or_else(|_| panic!("required env {key} must be set"));
+    let path = PathBuf::from(&raw);
+    assert!(path.is_file(), "env {key} path does not exist: {raw}");
+    path
+}
+
+fn env_optional_path(key: &str) -> Option<PathBuf> {
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+}
+
+fn copy_into_image_root(src: &Path, images_dir: &Path, name: &str) -> (PathBuf, String) {
+    let dst = images_dir.join(name);
+    if let Err(err) = std::fs::copy(src, &dst) {
+        panic!("copy EROFS blob into authorized image root: {err}");
+    }
+    let digest = sha256_file(&dst);
+    (dst, format!("sha256:{digest}"))
+}
+
+#[test]
+#[ignore = "requires real published GHCR Ubuntu Base + Toolchain EROFS blobs via env vars"]
+fn ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02() {
+    require_composition_tools();
+    let base_src = env_required_path("NESSION_UBUNTU_DEV_EROFS");
+    let minimal_src = env_optional_path("NESSION_UBUNTU_MINIMAL_EROFS");
+    let gh_src = env_required_path("NESSION_TOOLCHAIN_GH_EROFS");
+    let agy_src = env_optional_path("NESSION_TOOLCHAIN_AGY_EROFS");
+    let codex_src = env_optional_path("NESSION_TOOLCHAIN_CODEX_EROFS");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let images = dir.path().join("images");
+    std::fs::create_dir_all(&images).expect("images dir");
+    let (base_img, base_digest) = copy_into_image_root(&base_src, &images, "ubuntu-dev.erofs");
+    let (gh_img, gh_digest) = copy_into_image_root(&gh_src, &images, "gh.erofs");
+    let agy_entry = agy_src
+        .as_deref()
+        .map(|p| copy_into_image_root(p, &images, "agy.erofs"));
+    let codex_entry = codex_src
+        .as_deref()
+        .map(|p| copy_into_image_root(p, &images, "codex.erofs"));
+
+    let mut settings = settings(dir.path());
+    settings.erofs_image_root = Some(images.clone());
+    attach_mount_manager(&mut settings, dir.path());
+    std::fs::create_dir_all(&settings.state_dir).expect("state dir");
+    let workspace_write = settings.state_dir.join("workspaces").join("ws-4255-sc02");
+    std::fs::create_dir_all(&workspace_write).expect("workspace dir");
+    let host_secret = dir.path().join("host-agent-secret.token");
+    std::fs::write(&host_secret, "NESSON-HOST-SECRET-4255\n").expect("host secret");
+    let host_user = std::env::var("USER").unwrap_or_default();
+
+    let mut toolchains = vec![serde_json::json!({
+        "digest": gh_digest,
+        "source": gh_img.to_string_lossy(),
+        "target": "/opt/gh",
+        "path_prepend": "bin"
+    })];
+    if let Some((path, digest)) = &agy_entry {
+        toolchains.push(serde_json::json!({
+            "digest": digest,
+            "source": path.to_string_lossy(),
+            "target": "/opt/agy",
+            "path_prepend": "bin"
+        }));
+    }
+    if let Some((path, digest)) = &codex_entry {
+        toolchains.push(serde_json::json!({
+            "digest": digest,
+            "source": path.to_string_lossy(),
+            "target": "/opt/codex",
+            "path_prepend": "bin"
+        }));
+    }
+
+    let policy: SandboxPolicy = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "enabled": true,
+        "filesystem": {
+            "access": { "read": [], "write": [] },
+            "rootfs": { "kind": "image", "digest": base_digest, "writable": false },
+            "composition": {
+                "base": { "digest": base_digest, "source": base_img.to_string_lossy() },
+                "base_writable": false,
+                "workspace": { "write": workspace_write.to_string_lossy() },
+                "toolchains": toolchains
+            }
+        },
+        "network": { "mode": "deny" },
+        "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+        "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+        "enforcement": "required"
+    }))
+    .expect("RO Ubuntu Base + Toolchain policy");
+
+    let host_secret_str = host_secret.to_string_lossy();
+    let host_user_check = if !host_user.is_empty() && host_user != "root" {
+        format!(
+            "if [ -r /etc/shadow ] && grep -q '^{host_user}:' /etc/shadow 2>/dev/null; then echo HOST_SHADOW_LEAK; exit 1; else echo HOST_SHADOW_ISOLATED=1; fi\n"
+        )
+    } else {
+        "echo HOST_SHADOW_ISOLATED=1\n".to_string()
+    };
+    let script = format!(
+        "\
+set -eu
+. /etc/os-release
+echo \"OS_ID=${{ID}} OS_VERSION=${{VERSION_ID}}\"
+dpkg --version | head -n 1
+/opt/gh/bin/gh --version | head -n 1
+if [ -x /opt/agy/bin/agy ]; then echo AGY_PRESENT=1; /opt/agy/bin/agy --version 2>&1 | head -n 1 || true; fi
+if [ -x /opt/codex/bin/codex ]; then echo CODEX_PRESENT=1; /opt/codex/bin/codex --version 2>&1 | head -n 1 || true; fi
+if touch /ro-base-probe 2>/dev/null; then echo BASE_WRITABLE_ERR; exit 1; else echo BASE_RO=1; fi
+if touch /opt/gh/ro-tool-probe 2>/dev/null; then echo TOOL_WRITABLE_ERR; exit 1; else echo TOOL_RO=1; fi
+echo ws-ok > /workspace/proof.txt
+cat /workspace/proof.txt
+if [ -e '{host_secret_str}' ]; then echo HOST_SECRET_LEAK; exit 1; else echo HOST_SECRET_BLOCKED=1; fi
+{host_user_check}grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
+"
+    );
+    let mut exec = launch(
+        &settings,
+        LaunchRequest {
+            policy,
+            session_name: format!("ubuntu-4255-sc02-{}", std::process::id()),
+            instance_id: "instance-4255-sc02".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), script],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(
+        &mut exec,
+        "Ubuntu Base + Toolchain launch barrier must verify",
+    );
+    let execution_id = exec.prepared.record().execution_id.clone();
+    let (status, stdout, stderr) = wait_for_exit(&mut exec);
+    assert!(
+        status.success(),
+        "Ubuntu Base + Toolchain execution failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("OS_ID=ubuntu OS_VERSION=24.04"), "{stdout}");
+    assert!(stdout.contains("dpkg"), "{stdout}");
+    assert!(stdout.contains("gh version 2.105.0"), "{stdout}");
+    assert!(stdout.contains("BASE_RO=1"), "{stdout}");
+    assert!(stdout.contains("TOOL_RO=1"), "{stdout}");
+    assert!(stdout.contains("HOST_SECRET_BLOCKED=1"), "{stdout}");
+    assert!(stdout.contains("HOST_SHADOW_ISOLATED=1"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(workspace_write.join("proof.txt")).expect("ws proof"),
+        "ws-ok\n"
+    );
+    let agy_available = agy_entry.is_some() && stdout.contains("AGY_PRESENT=1");
+    let codex_available = codex_entry.is_some() && stdout.contains("CODEX_PRESENT=1");
+    if agy_entry.is_some() {
+        assert!(
+            agy_available,
+            "AGY toolchain must be executable under /opt/agy: {stdout}"
+        );
+    }
+    if codex_entry.is_some() {
+        assert!(
+            codex_available,
+            "Codex toolchain must be executable under /opt/codex: {stdout}"
+        );
+    }
+    exec.prepared
+        .into_handle()
+        .cleanup()
+        .expect("cleanup RO Ubuntu Base execution");
+
+    // Also verify ubuntu-24.04-minimal RO Base when provided.
+    let mut minimal_verified = false;
+    if let Some(min_src) = minimal_src {
+        let (min_img, min_digest) = copy_into_image_root(&min_src, &images, "ubuntu-minimal.erofs");
+        let min_ws = settings
+            .state_dir
+            .join("workspaces")
+            .join("ws-4255-minimal");
+        std::fs::create_dir_all(&min_ws).expect("minimal ws");
+        let min_policy: SandboxPolicy = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "filesystem": {
+                "access": { "read": [], "write": [] },
+                "rootfs": { "kind": "image", "digest": min_digest, "writable": false },
+                "composition": {
+                    "base": { "digest": min_digest, "source": min_img.to_string_lossy() },
+                    "base_writable": false,
+                    "workspace": { "write": min_ws.to_string_lossy() },
+                    "toolchains": []
+                }
+            },
+            "network": { "mode": "deny" },
+            "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+            "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+            "enforcement": "required"
+        }))
+        .expect("minimal policy");
+        let mut min_exec = launch(
+            &settings,
+            LaunchRequest {
+                policy: min_policy,
+                session_name: format!("ubuntu-4255-minimal-{}", std::process::id()),
+                instance_id: "instance-4255-minimal".to_string(),
+                working_dir: "/workspace".to_string(),
+                inner_command: vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    ". /etc/os-release && echo \"$ID:$VERSION_ID\" && dpkg --version | head -n 1"
+                        .to_string(),
+                ],
+                tmux_socket: None,
+            },
+        );
+        verify_or_report(&mut min_exec, "minimal Base barrier must verify");
+        let (st, out, err) = wait_for_exit(&mut min_exec);
+        assert!(st.success(), "minimal failed: out={out} err={err}");
+        assert!(
+            out.contains("ubuntu:24.04") && out.contains("dpkg"),
+            "{out}"
+        );
+        min_exec
+            .prepared
+            .into_handle()
+            .cleanup()
+            .expect("minimal cleanup");
+        minimal_verified = true;
+    }
+
+    // Fail-closed negative check: forged digest refuses before any mount or Native fallback.
+    let bad_digest = format!("sha256:{}", "0".repeat(64));
+    let bad_policy: SandboxPolicy = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "enabled": true,
+        "filesystem": {
+            "access": { "read": [], "write": [] },
+            "rootfs": { "kind": "image", "digest": bad_digest, "writable": false },
+            "composition": {
+                "base": { "digest": bad_digest, "source": base_img.to_string_lossy() },
+                "base_writable": false,
+                "workspace": { "write": workspace_write.to_string_lossy() },
+                "toolchains": []
+            }
+        },
+        "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+        "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+        "enforcement": "required"
+    }))
+    .expect("bad digest policy");
+    let refused = prepare(
+        &LaunchRequest {
+            policy: bad_policy,
+            session_name: "bad-digest".to_string(),
+            instance_id: "inst-bad".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+            tmux_socket: None,
+        },
+        &settings,
+    );
+    assert!(
+        refused.is_err(),
+        "forged digest must fail closed without Native fallback"
+    );
+
+    print_evidence(&serde_json::json!({
+        "issue": 4255,
+        "criterion": "SC-02",
+        "execution_id": execution_id,
+        "base_digest": base_digest,
+        "gh_digest": gh_digest,
+        "agy_available": agy_available,
+        "codex_available": codex_available,
+        "minimal_verified": minimal_verified,
+        "ro_base": true,
+        "ro_toolchain": true,
+        "shadow_blocked": true,
+        "fail_closed_no_fallback": true,
+    }));
+}
+
+#[test]
+#[ignore = "requires real published GHCR Ubuntu Base + Toolchain EROFS blobs via env vars"]
+fn two_sessions_share_ubuntu_base_cache_and_isolate_leases_4255_sc03() {
+    require_composition_tools();
+    let base_src = env_required_path("NESSION_UBUNTU_DEV_EROFS");
+    let gh_src = env_required_path("NESSION_TOOLCHAIN_GH_EROFS");
+    let agy_src = env_optional_path("NESSION_TOOLCHAIN_AGY_EROFS");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let images = dir.path().join("images");
+    std::fs::create_dir_all(&images).expect("images dir");
+    let (base_img, base_digest) = copy_into_image_root(&base_src, &images, "ubuntu-dev.erofs");
+    let (gh_img, gh_digest) = copy_into_image_root(&gh_src, &images, "gh.erofs");
+    let agy_entry = agy_src
+        .as_deref()
+        .map(|p| copy_into_image_root(p, &images, "agy.erofs"));
+
+    let mut settings = settings(dir.path());
+    settings.erofs_image_root = Some(images);
+    attach_mount_manager(&mut settings, dir.path());
+    std::fs::create_dir_all(&settings.state_dir).expect("state dir");
+    let ws_a = settings.state_dir.join("workspaces").join("ws-a");
+    let ws_b = settings.state_dir.join("workspaces").join("ws-b");
+    std::fs::create_dir_all(&ws_a).expect("ws a");
+    std::fs::create_dir_all(&ws_b).expect("ws b");
+
+    let make_policy = |ws: &Path, tool: Option<(&str, &Path, &str)>| -> SandboxPolicy {
+        let toolchains = match tool {
+            Some((digest, path, target)) => vec![serde_json::json!({
+                "digest": digest,
+                "source": path.to_string_lossy(),
+                "target": target,
+                "path_prepend": "bin"
+            })],
+            None => vec![],
+        };
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "filesystem": {
+                "access": { "read": [], "write": [] },
+                "rootfs": { "kind": "image", "digest": base_digest, "writable": false },
+                "composition": {
+                    "base": { "digest": base_digest, "source": base_img.to_string_lossy() },
+                    "base_writable": false,
+                    "workspace": { "write": ws.to_string_lossy() },
+                    "toolchains": toolchains
+                }
+            },
+            "network": { "mode": "deny" },
+            "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+            "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+            "enforcement": "required"
+        }))
+        .expect("policy")
+    };
+
+    let mut sess_a = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy(&ws_a, Some((&gh_digest, &gh_img, "/opt/gh"))),
+            session_name: format!("sess-a-{}", std::process::id()),
+            instance_id: "inst-a".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "echo from-a > /workspace/id.txt && /opt/gh/bin/gh --version | head -n 1 && sleep 2"
+                    .to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(&mut sess_a, "Session A barrier must verify");
+
+    let tool_b = agy_entry
+        .as_ref()
+        .map(|(p, d)| (d.as_str(), p.as_path(), "/opt/agy"));
+    let mut sess_b = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy(&ws_b, tool_b),
+            session_name: format!("sess-b-{}", std::process::id()),
+            instance_id: "inst-b".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "echo from-b > /workspace/id.txt && [ ! -e /opt/gh ] && echo NO_GH_IN_B=1 && sleep 2"
+                    .to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(&mut sess_b, "Session B barrier must verify");
+
+    // Both Sessions must share the exact same physical EROFS mountpoint for Base.
+    let base_mount_a = sess_a
+        .prepared
+        .record()
+        .shared_mounts
+        .iter()
+        .find(|m| m.digest == base_digest)
+        .expect("Session A base mount")
+        .mountpoint
+        .clone();
+    let base_mount_b = sess_b
+        .prepared
+        .record()
+        .shared_mounts
+        .iter()
+        .find(|m| m.digest == base_digest)
+        .expect("Session B base mount")
+        .mountpoint
+        .clone();
+    assert_eq!(
+        base_mount_a, base_mount_b,
+        "two Sessions must share one physical RO EROFS mount for the same Base digest"
+    );
+
+    // Interrupted third enter (prepared then aborted before verify) preserves A & B.
+    let ws_c = settings.state_dir.join("workspaces").join("ws-c");
+    std::fs::create_dir_all(&ws_c).expect("ws c");
+    let aborted = prepare(
+        &LaunchRequest {
+            policy: make_policy(&ws_c, None),
+            session_name: format!("sess-c-abort-{}", std::process::id()),
+            instance_id: "inst-c".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+            tmux_socket: None,
+        },
+        &settings,
+    )
+    .expect("prepare third session for abort");
+    aborted.abort().expect("abort interrupted third enter");
+    assert!(
+        nession_erofs::mount::is_mounted(Path::new(&base_mount_a)),
+        "aborted third enter must preserve shared Base mount for live Sessions A & B"
+    );
+
+    let (st_a, out_a, err_a) = wait_for_exit(&mut sess_a);
+    assert!(st_a.success(), "Session A failed: out={out_a} err={err_a}");
+    sess_a.prepared.into_handle().cleanup().expect("cleanup A");
+    assert!(
+        nession_erofs::mount::is_mounted(Path::new(&base_mount_b)),
+        "tearing down Session A must preserve shared Base mount while Session B holds its lease"
+    );
+
+    let (st_b, out_b, err_b) = wait_for_exit(&mut sess_b);
+    assert!(st_b.success(), "Session B failed: out={out_b} err={err_b}");
+    assert!(out_b.contains("NO_GH_IN_B=1"), "{out_b}");
+    sess_b.prepared.into_handle().cleanup().expect("cleanup B");
+    assert!(
+        !nession_erofs::mount::is_mounted(Path::new(&base_mount_a)),
+        "final teardown of last consumer must reclaim shared Base EROFS physical mount"
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(ws_a.join("id.txt")).unwrap(),
+        "from-a\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(ws_b.join("id.txt")).unwrap(),
+        "from-b\n"
+    );
+
+    print_evidence(&serde_json::json!({
+        "issue": 4255,
+        "criterion": "SC-03",
+        "base_digest": base_digest,
+        "shared_mountpoint": base_mount_a,
+        "interrupted_enter_preserved_leases": true,
+        "session_a_teardown_preserved_b": true,
+        "final_teardown_reclaimed_mount": true,
+    }));
+}
+
+#[test]
+#[ignore = "requires real published GHCR Ubuntu dev Base EROFS blob and apt egress"]
+fn disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02() {
+    require_composition_tools();
+    let base_src = env_required_path("NESSION_UBUNTU_DEV_EROFS");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let images = dir.path().join("images");
+    std::fs::create_dir_all(&images).expect("images dir");
+    let (base_img, base_digest) = copy_into_image_root(&base_src, &images, "ubuntu-dev.erofs");
+
+    let mut settings = settings(dir.path());
+    settings.erofs_image_root = Some(images);
+    attach_mount_manager(&mut settings, dir.path());
+    std::fs::create_dir_all(&settings.state_dir).expect("state dir");
+    let ws = settings.state_dir.join("workspaces").join("ws-4247-sc02");
+    std::fs::create_dir_all(&ws).expect("ws");
+
+    let make_policy = |network_mode: &str| -> SandboxPolicy {
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "filesystem": {
+                "access": { "read": [], "write": [] },
+                "rootfs": { "kind": "image", "digest": base_digest, "writable": true },
+                "composition": {
+                    "base": { "digest": base_digest, "source": base_img.to_string_lossy() },
+                    "base_writable": true,
+                    "workspace": { "write": ws.to_string_lossy() },
+                    "toolchains": []
+                }
+            },
+            "network": { "mode": network_mode },
+            "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+            "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+            "enforcement": "required"
+        }))
+        .expect("writable policy")
+    };
+
+    // 1. Positive: network=allow runs apt-get update && apt-get install -y tree.
+    let mut allow_exec = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy("allow"),
+            session_name: format!("apt-allow-{}", std::process::id()),
+            instance_id: "inst-apt-allow".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq tree; tree --version; dpkg -s tree | grep -E '^Status:'".to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(
+        &mut allow_exec,
+        "writable Ubuntu Base allow-network barrier must verify",
+    );
+    let transient = allow_exec
+        .prepared
+        .record()
+        .transient_rootfs
+        .clone()
+        .expect("transient rootfs record");
+    let (st, out, err) = wait_for_exit(&mut allow_exec);
+    assert!(
+        st.success(),
+        "apt-get install tree failed: status={st:?} stdout={out} stderr={err}"
+    );
+    assert!(
+        out.contains("tree v"),
+        "expected tree --version output: {out}"
+    );
+    assert!(
+        out.contains("install ok installed"),
+        "expected dpkg status: {out}"
+    );
+    let upper = PathBuf::from(&transient.upper);
+    assert!(
+        upper.join("usr/bin/tree").exists(),
+        "installed tree binary must reside in transient upper {}",
+        upper.display()
+    );
+    assert!(
+        upper.join("var/lib/dpkg/status").exists(),
+        "updated dpkg status must reside in transient upper {}",
+        upper.display()
+    );
+    allow_exec
+        .prepared
+        .into_handle()
+        .cleanup()
+        .expect("cleanup allow");
+    assert!(
+        !upper.exists(),
+        "transient upper must be disposed after cleanup"
+    );
+    assert_eq!(
+        format!("sha256:{}", sha256_file(&base_img)),
+        base_digest,
+        "immutable Base EROFS digest must remain untouched after apt install"
+    );
+
+    // 2. Negative: network=deny refuses apt-get update (no implicit egress bypass).
+    let mut deny_exec = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy("deny"),
+            session_name: format!("apt-deny-{}", std::process::id()),
+            instance_id: "inst-apt-deny".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "if apt-get update -o Acquire::Retries=0 -o Acquire::http::Timeout=5 2>&1; then echo BYPASS_ERR; exit 1; else echo OFFLINE_DENIED=1; fi".to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(
+        &mut deny_exec,
+        "writable Ubuntu Base deny-network barrier must verify",
+    );
+    let (st_d, out_d, err_d) = wait_for_exit(&mut deny_exec);
+    assert!(
+        st_d.success() && out_d.contains("OFFLINE_DENIED=1"),
+        "out={out_d} err={err_d}"
+    );
+    deny_exec
+        .prepared
+        .into_handle()
+        .cleanup()
+        .expect("cleanup deny");
+
+    print_evidence(&serde_json::json!({
+        "issue": 4247,
+        "criterion": "SC-02",
+        "base_digest": base_digest,
+        "apt_install_tree_passed": true,
+        "upper_copyup_verified": true,
+        "upper_disposed_after_cleanup": true,
+        "base_immutable_verified": true,
+        "network_deny_enforced": true,
+    }));
+}
+
+#[test]
+#[ignore = "requires real published GHCR Ubuntu dev Base + Toolchain EROFS blobs and apt egress"]
+fn two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04() {
+    require_composition_tools();
+    let base_src = env_required_path("NESSION_UBUNTU_DEV_EROFS");
+    let gh_src = env_required_path("NESSION_TOOLCHAIN_GH_EROFS");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let images = dir.path().join("images");
+    std::fs::create_dir_all(&images).expect("images dir");
+    let (base_img, base_digest) = copy_into_image_root(&base_src, &images, "ubuntu-dev.erofs");
+    let (gh_img, gh_digest) = copy_into_image_root(&gh_src, &images, "gh.erofs");
+
+    let mut settings = settings(dir.path());
+    settings.erofs_image_root = Some(images);
+    attach_mount_manager(&mut settings, dir.path());
+    std::fs::create_dir_all(&settings.state_dir).expect("state dir");
+    let ws_a = settings.state_dir.join("workspaces").join("ws-a-durable");
+    let ws_b = settings.state_dir.join("workspaces").join("ws-b-isolated");
+    std::fs::create_dir_all(&ws_a).expect("ws a");
+    std::fs::create_dir_all(&ws_b).expect("ws b");
+
+    let make_policy = |ws: &Path, net: &str| -> SandboxPolicy {
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "filesystem": {
+                "access": { "read": [], "write": [] },
+                "rootfs": { "kind": "image", "digest": base_digest, "writable": true },
+                "composition": {
+                    "base": { "digest": base_digest, "source": base_img.to_string_lossy() },
+                    "base_writable": true,
+                    "workspace": { "write": ws.to_string_lossy() },
+                    "toolchains": [{
+                        "digest": gh_digest,
+                        "source": gh_img.to_string_lossy(),
+                        "target": "/opt/gh",
+                        "path_prepend": "bin"
+                    }]
+                }
+            },
+            "network": { "mode": net },
+            "process": { "linux_namespaces": { "pid": true, "ipc": true, "user": true } },
+            "syscall": { "seccomp": { "profile": "nession-interactive-v1" } },
+            "enforcement": "required"
+        }))
+        .expect("policy")
+    };
+
+    // Session A installs tree, writes /workspace/proof, and verifies /opt/gh stays RO.
+    let mut sess_a = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy(&ws_a, "allow"),
+            session_name: format!("iso-a-{}", std::process::id()),
+            instance_id: "inst-iso-a".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y -qq tree; tree --version; echo durable-proof > /workspace/proof; if touch /opt/gh/ro 2>/dev/null; then exit 1; fi; echo TOOL_RO=1; sleep 3".to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(&mut sess_a, "Session A barrier must verify");
+
+    // Simultaneous Session B on the same immutable Base must NOT see A's tree.
+    let mut sess_b = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy(&ws_b, "deny"),
+            session_name: format!("iso-b-{}", std::process::id()),
+            instance_id: "inst-iso-b".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "set -eu; sleep 2; if command -v tree >/dev/null 2>&1; then echo TREE_LEAK; exit 1; else echo B_NO_TREE=1; fi".to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(&mut sess_b, "Session B barrier must verify");
+
+    let upper_a = PathBuf::from(
+        sess_a
+            .prepared
+            .record()
+            .transient_rootfs
+            .as_ref()
+            .expect("transient A")
+            .upper
+            .clone(),
+    );
+    let upper_b = PathBuf::from(
+        sess_b
+            .prepared
+            .record()
+            .transient_rootfs
+            .as_ref()
+            .expect("transient B")
+            .upper
+            .clone(),
+    );
+    assert_ne!(
+        upper_a, upper_b,
+        "A and B must have distinct transient upper dirs"
+    );
+
+    let (st_a, out_a, err_a) = wait_for_exit(&mut sess_a);
+    assert!(
+        st_a.success() && out_a.contains("TOOL_RO=1"),
+        "A failed: out={out_a} err={err_a}"
+    );
+    let (st_b, out_b, err_b) = wait_for_exit(&mut sess_b);
+    assert!(
+        st_b.success() && out_b.contains("B_NO_TREE=1"),
+        "B failed: out={out_b} err={err_b}"
+    );
+
+    sess_a.prepared.into_handle().cleanup().expect("cleanup A");
+    assert!(
+        !upper_a.exists(),
+        "A transient upper must be removed after cleanup"
+    );
+
+    sess_b.prepared.into_handle().cleanup().expect("cleanup B");
+    assert!(
+        !upper_b.exists(),
+        "B transient upper must be removed after cleanup"
+    );
+
+    // Re-enter Session A with durable Workspace A: /workspace/proof persists, tree is gone!
+    let mut reentry_a = launch(
+        &settings,
+        LaunchRequest {
+            policy: make_policy(&ws_a, "deny"),
+            session_name: format!("iso-a-reentry-{}", std::process::id()),
+            instance_id: "inst-iso-a-2".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "set -eu; [ \"$(cat /workspace/proof)\" = durable-proof ] && echo WS_PERSISTED=1; if command -v tree >/dev/null 2>&1; then echo TREE_STUCK; exit 1; else echo TREE_GONE=1; fi".to_string(),
+            ],
+            tmux_socket: None,
+        },
+    );
+    verify_or_report(&mut reentry_a, "reentry barrier must verify");
+    let (st_r, out_r, err_r) = wait_for_exit(&mut reentry_a);
+    assert!(
+        st_r.success() && out_r.contains("WS_PERSISTED=1") && out_r.contains("TREE_GONE=1"),
+        "reentry failed: out={out_r} err={err_r}"
+    );
+    reentry_a
+        .prepared
+        .into_handle()
+        .cleanup()
+        .expect("cleanup reentry");
+
+    // SC-04: Interrupted startup (prepared, never verified -> recovery_pending=true)
+    // must be reclaimed by reconcile even while its Session name appears live!
+    let live_session_name = format!("live-native-{}", std::process::id());
+    let interrupted = prepare(
+        &LaunchRequest {
+            policy: make_policy(&ws_a, "deny"),
+            session_name: live_session_name.clone(),
+            instance_id: "inst-interrupted".to_string(),
+            working_dir: "/workspace".to_string(),
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+            tmux_socket: None,
+        },
+        &settings,
+    )
+    .expect("prepare interrupted execution");
+    assert!(
+        interrupted.record().recovery_pending,
+        "unverified execution must stay recovery_pending=true until verify"
+    );
+    let interrupted_upper = PathBuf::from(
+        interrupted
+            .record()
+            .transient_rootfs
+            .as_ref()
+            .expect("interrupted transient")
+            .upper
+            .clone(),
+    );
+    // Simulate Agent crash before verify by disarming Drop without aborting.
+    let _leaked_handle = interrupted.into_handle();
+    std::mem::forget(_leaked_handle);
+
+    let live = vec![nession_sandbox::LivePane {
+        session_name: live_session_name,
+        pane_id: "%999".to_string(),
+    }];
+    let outcomes = nession_sandbox::reconcile(&settings, &live).expect("reconcile");
+    assert!(
+        !interrupted_upper.exists(),
+        "reconcile must dispose recovery_pending transient upper even while Native Session lives: {outcomes:?}"
+    );
+    // Durable Workspace A and immutable Base EROFS remain completely intact!
+    assert_eq!(
+        std::fs::read_to_string(ws_a.join("proof")).unwrap(),
+        "durable-proof\n"
+    );
+    assert_eq!(format!("sha256:{}", sha256_file(&base_img)), base_digest);
+
+    print_evidence(&serde_json::json!({
+        "issue": 4247,
+        "criterion": "SC-03+SC-04",
+        "base_digest": base_digest,
+        "two_sessions_isolated": true,
+        "workspace_persisted_across_reentry": true,
+        "transient_package_disappeared_on_reentry": true,
+        "interrupted_startup_reconciled": true,
+        "base_immutable_verified": true,
+    }));
+}
