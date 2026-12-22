@@ -467,8 +467,8 @@ function requireLegacyPolicy(request,run) {
 }
 
 // GitHub may clear a merged PR's Actions mapping. Recover only from its
-// exact head association and a protected two-parent merge of that same head.
-async function readCurrentMergedPr(run,read) {
+// exact head association and a protected merge/squash of that same head.
+async function readCurrentMergedPr(run,read,{identity,readArtifact}={}) {
   assert.equal(run.event,'pull_request');
   assert.equal(run.status,'completed');
   assert.equal(run.conclusion,'success');
@@ -505,29 +505,57 @@ async function readCurrentMergedPr(run,read) {
   assert.equal(source.sha,head);
   assert.match(source.tree.sha,sha);
   const parents=merge.parents.map(parent=>parent.sha);
-  const merged=parents.length===2 && parents[0]===base && parents[1]===head;
+  const merged=headIncludesBase && parents.length===2 && parents[0]===base && parents[1]===head;
   // Post-cutover ordinary PRs squash into one commit on the protected base.
-  // When merged directly onto base, require exact tree identity with head.
-  // Under Loose branch protection (#5573, #5599), unrelated commits may advance
-  // the protected base before squash merge: allow a single-parent squash only
-  // when base is a verified Git ancestor of parents[0] (forming
-  // base <= parents[0] < merge.sha <= protected target) while preserving exact
-  // PR HEAD, GitHub PR association, and protected-target lineage proofs.
-  const exactSquashed=parents.length===1 && parents[0]===base;
-  const looseSquashed=parents.length===1 && parents[0]!==base && sha.test(parents[0]) &&
-    parents[0]!==merge.sha && await hasExactMergeBase(read,base,parents[0]).catch(()=>false);
-  assert.ok(merged||exactSquashed||looseSquashed,'merged Quality parents differ');
+  // When merged directly onto base (and head already includes base), require
+  // exact tree identity with head. Under Loose branch protection (#5573, #5599),
+  // unrelated commits may advance the protected base before squash merge:
+  // either (a) pr.base.sha stayed at the original event base and parents[0]
+  // advanced beyond it (looseSquashed), or (b) GitHub updated pr.base.sha to
+  // the advanced protected base while head remained behind it (looseAdvancedBase).
+  // In case (b), recover the authenticated eventBase from this run's sealed
+  // quality-impact.json artifact and prove the full ancestry chain:
+  //   eventBase <= head
+  //   eventBase <= pr.base.sha <= parents[0] < merge.sha <= protected target
+  // while requiring parents[0] !== eventBase so an unadvanced squash still
+  // enforces exact merge.tree.sha === source.tree.sha.
+  const safeMergeBase=(left,right)=>{
+    try { return Promise.resolve(hasExactMergeBase(read,left,right)).catch(()=>false); }
+    catch { return Promise.resolve(false); }
+  };
+  const exactSquashed=headIncludesBase && parents.length===1 && parents[0]===base;
+  const looseSquashed=headIncludesBase && parents.length===1 && parents[0]!==base && sha.test(parents[0]) &&
+    parents[0]!==merge.sha && await safeMergeBase(base,parents[0]);
+  let eventBase=base;
+  let looseAdvancedBase=false;
+  if (!merged && !exactSquashed && !looseSquashed &&
+      !headIncludesBase && parents.length===1 && sha.test(parents[0]) && parents[0]!==merge.sha &&
+      identity && readArtifact) {
+    const sealedBase=await readSealedPlanBase(run,identity,read,readArtifact);
+    if (sealedBase!==parents[0]) {
+      const [headIncludesEventBase,baseIncludesEventBase,parentIncludesBase]=await Promise.all([
+        safeMergeBase(sealedBase,head),
+        sealedBase===base ? true : safeMergeBase(sealedBase,base),
+        parents[0]===base ? true : safeMergeBase(base,parents[0]),
+      ]);
+      if (headIncludesEventBase && baseIncludesEventBase && parentIncludesBase) {
+        eventBase=sealedBase;
+        looseAdvancedBase=true;
+      }
+    }
+  }
+  assert.ok(merged||exactSquashed||looseSquashed||looseAdvancedBase,'merged Quality parents differ');
   if (merged||exactSquashed) {
     assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
   }
   assert.equal(branch.name,pr.base.ref);
   assert.equal(branch.protected,true,'unprotected merged Quality target');
-  assert.ok(headIncludesBase && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
+  assert.ok((headIncludesBase||looseAdvancedBase) && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
     'Quality source is outside protected exact merge lineage');
   const created=Date.parse(run.created_at);
   assert.ok(Date.parse(pr.created_at)<=created && created<=Date.parse(pr.merged_at),
     'Quality run is outside the merged PR lifetime');
-  return pr;
+  return eventBase===base ? pr : {...pr,base:{...pr.base,sha:eventBase}};
 }
 
 async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact) {
@@ -604,7 +632,7 @@ export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifac
   reviewed=HISTORICAL_QUALITY_PR_SOURCES) {
   const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
   let mergedPr, historicalPreflight;
-  const readMergedPr=()=>mergedPr??=readCurrentMergedPr(run,read);
+  const readMergedPr=(identity)=>mergedPr??=readCurrentMergedPr(run,read,{identity,readArtifact});
   const recoverHistorical=async (jobs,identity,pr,source)=>{
     // Reconstruct the reviewed old event only after checking the actual merged PR lineage.
     const snapshot={...pr,head:{...pr.head,sha:source.head},base:{...pr.base,sha:source.base}};
@@ -623,7 +651,7 @@ export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifac
       let exact;
       try { exact=await associatedMergedPulls(run,read,true); }
       catch { exact=[]; }
-      if (exact.length) return verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(),read,readArtifact);
+      if (exact.length) return verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(identity),read,readArtifact);
       return readDerivedHistoricalPrSources(run,identity,read,readArtifact,
         (pr,source)=>recoverHistorical(jobs,identity,pr,source));
     },
