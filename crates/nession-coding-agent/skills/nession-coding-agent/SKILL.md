@@ -67,18 +67,18 @@ Read provider-specific Skills only when operating genuine provider differences:
   prompt.
 - **Refusal, conflict, or unbound runtime**: a refusal changes nothing. Re-read
   status and conversation state rather than retrying with stale identities.
-- **Authorized terminal fallback**: prefer native submit and conversation
-  read-back whenever supported. When native control is unsupported and manual
-  terminal interaction is explicitly authorized, follow
-  **Capture → Input → Capture** in the core Session SOP
-  (`skill://nession/references/session.md`): capture before input and after
-  every state-changing batch. PTY delivery does not prove submission.
+- **Authorized terminal fallback**: prefer native submit and conversation read-back
+  whenever supported. When native control is unsupported and manual terminal
+  interaction is explicitly authorized, follow **Capture → Input → Capture** in
+  the core Session SOP (`skill://nession/references/session.md`): capture
+  before input and after every state-changing batch. PTY delivery does not
+  prove submission.
   - Never use raw terminal input to bypass a native refusal, permission wait,
     or held ControlLease.
   - Verify a newly submitted message or explicit queue entry against the
     baseline; `running` alone is insufficient.
-  - If the exact prompt remains unsubmitted in a verified ready composer, use
-    at most one explicit submit-key recovery and capture again.
+  - If the exact prompt remains unsubmitted in a verified ready composer,
+    follow the core Skill's one-submit-key recovery and capture again.
   - When busy, waiting, or ambiguous, observe and stop without replay.
 
 ## Codex provider notes

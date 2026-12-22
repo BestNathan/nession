@@ -90,7 +90,21 @@ for role in "${roles[@]}"; do
   done
   if [[ ! -f "$tmp/$role-index" ]]; then
     docker buildx imagetools create --tag "$image:$tag" "${children[@]}"
-    skopeo inspect --raw "docker://$image:$tag" > "$tmp/$role-index"
+    for attempt in 1 2 3 4 5; do
+      if skopeo inspect --raw "docker://$image:$tag" > "$tmp/$role-index" 2>"$tmp/inspect-error"; then
+        break
+      fi
+      cat "$tmp/inspect-error" >&2
+      if ! grep -Eiq 'manifest unknown|50[0234]|timeout|timed out|connection reset|EOF|temporary failure|too many requests|429' "$tmp/inspect-error"; then
+        echo "non-retryable error reading back published snapshot index for $role" >&2
+        exit 1
+      fi
+      if [[ "$attempt" -eq 5 ]]; then
+        echo "failed to read back published snapshot index for $role after $attempt attempts" >&2
+        exit 1
+      fi
+      sleep "$((attempt * 2))"
+    done
   fi
   index="sha256:$(sha256sum "$tmp/$role-index" | cut -d' ' -f1)"
   platforms="$(jq -ce --arg amd64 "${children[0]#*@}" --arg arm64 "${children[1]#*@}" '
