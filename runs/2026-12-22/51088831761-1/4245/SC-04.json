@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "67ff7417d0f0357b6b5ece05398ac932557405d0b46bbd03c2b4f8595134689e",
+  "run_id": 51088831761,
+  "run_attempt": 1,
+  "issue": 4245,
+  "criterion": "SC-04",
+  "criterion_text": "(runtime): A real Debian-based Linux Agent mounts the pinned Ubuntu Base at `/` with independent verified toolchain under `/opt/<name>`; inside the process `/etc/os-release` is Ubuntu, shell/ELF/library commands run, host Debian secrets/libraries are not exposed, and missing image or capabilities refuse Enter without Native fallback.",
+  "stage": "post-merge",
+  "target_sha": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+  "contract_sha256": "8262fd1120f39b024b3d6cced68bee6588e99c6cc4a299beec416633cccd571e",
+  "case_revision": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+  "case_tree_sha": "da644e19dcc2fd935b92128e7fd8f66826198174",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T15:00:57.621Z",
+  "finished_at": "2026-12-22T15:03:04.196Z",
+  "duration_ms": 126575,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Parent #4245 SC-04 native Linux runtime integration verified with pinned Ubuntu 24.04 Base and independent Toolchains",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 7dada09ed64a5c95cb00ab896b65f487704258f5 on linux/amd64: pinned Ubuntu 24.04 dev (sha256:60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c) & minimal (sha256:257fbf137bf75429db37a6bc2e45a7d1c74286133885d5c6e07798465f869b80) mounted RO at / with independent verified /opt/{gh,agy,codex}, executed Ubuntu /bin/sh + dpkg + Toolchains, blocked host /etc/shadow, and failed closed without Native fallback"
+        }
+      ],
+      "duration_ms": 120590,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51088831761,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51088831761",
+    "record_path": "runs/2026-12-22/51088831761-1/4245/SC-04.json",
+    "source_result_sha256": "1fb97280b63777a29aae1f51ddbeba284df216546d6a59bf66471be5f4fa4662"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51088831761-1",
+    "sha256": "1fb97280b63777a29aae1f51ddbeba284df216546d6a59bf66471be5f4fa4662",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51088831761",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "507af5be05fc27d636dd1189488d16a1f9f3126e829668ea2ec0a1b4d38a570d",
+  "run_id": 51088831761,
+  "run_attempt": 1,
+  "issue": 4247,
+  "criterion": "SC-04",
+  "criterion_text": "Normal exit, interrupted startup, process termination, Agent restart and failed unmount are handled with measured mount/lease/cleanup evidence: transient `upper/work` are disposed only after verified final unmount; failed/foreign mounts remain recoverable and never delete user Workspace, image blobs or another Session's data.",
+  "stage": "post-merge",
+  "target_sha": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+  "contract_sha256": "2a7fdb13c3288a259c860dde003a4096a341c4d8b553e41e88b298bede6ef3e5",
+  "case_revision": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+  "case_tree_sha": "4fcf0450205fd013ab353b89f18af7a7c9b1fc57",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T15:05:21.458Z",
+  "finished_at": "2026-12-22T15:06:53.438Z",
+  "duration_ms": 91980,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Normal exit, interrupted startup, Agent restart reconciliation, and failed/foreign unmount recovery all verified safely",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 7dada09ed64a5c95cb00ab896b65f487704258f5 on linux/amd64: normal exit + interrupted startup (recovery_pending=true) reconciled transient upper over sha256:577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1 while preserving durable /workspace and immutable Base"
+        },
+        {
+          "type": "runtime",
+          "value": "native linux_runtime proofs passed for a_failed_transient_rootfs_preparation_keeps_a_durable_recovery_record and a_legacy_record_with_a_failed_unmount_is_retained_for_retry, confirming failed/foreign mounts remain recoverable without blind deletion"
+        }
+      ],
+      "duration_ms": 86074,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51088831761,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "7dada09ed64a5c95cb00ab896b65f487704258f5",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51088831761",
+    "record_path": "runs/2026-12-22/51088831761-1/4247/SC-04.json",
+    "source_result_sha256": "72acff9c1c52e663063bc2909d8ad5876703072065bd80bd31d1f737755349ad"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51088831761-1",
+    "sha256": "72acff9c1c52e663063bc2909d8ad5876703072065bd80bd31d1f737755349ad",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51088831761",
+    "durability": "time-limited; object archival not configured"
+  }
+}
