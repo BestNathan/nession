@@ -46,13 +46,13 @@ run(({ evidence }) => {
     const arm64Layout = path.join(tmp, 'ubuntu-arm64');
 
     checked('skopeo', [
-      'copy', '--override-os', 'linux', '--override-arch', 'amd64',
+      'copy', '--src-no-creds', '--override-os', 'linux', '--override-arch', 'amd64',
       `docker://${SOURCE_REPO}@${AMD64_DIGEST}`, `oci:${amd64Layout}`,
-    ], 300_000);
+    ], 300_000, { XDG_RUNTIME_DIR: tmp, REGISTRY_AUTH_FILE: path.join(tmp, 'empty-auth.json') });
     checked('skopeo', [
-      'copy', '--override-os', 'linux', '--override-arch', 'arm64',
+      'copy', '--src-no-creds', '--override-os', 'linux', '--override-arch', 'arm64',
       `docker://${SOURCE_REPO}@${ARM64_DIGEST}`, `oci:${arm64Layout}`,
-    ], 300_000);
+    ], 300_000, { XDG_RUNTIME_DIR: tmp, REGISTRY_AUTH_FILE: path.join(tmp, 'empty-auth.json') });
 
     // 1. Run exact-SHA Rust converter + fsck.erofs extraction verification for BOTH amd64 and arm64.
     const amd64Out = checked(
