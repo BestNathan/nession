@@ -107,7 +107,10 @@ bwrap \
   --tmpfs /run \
   --clearenv \
   --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  --unshare-all \
+  --unshare-user \
+  --unshare-pid \
+  --unshare-ipc \
+  --unshare-uts \
   /bin/sh -eu -c '
     uname -m
     grep -E "^(NAME|VERSION_ID)=" /etc/os-release
