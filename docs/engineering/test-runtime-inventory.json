@@ -2779,7 +2779,7 @@
       "file": "crates/nession-sandbox/src/mount/backends.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 651
+      "line": 666
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/manager.rs",
@@ -2791,7 +2791,7 @@
       "file": "crates/nession-sandbox/src/mount/overlay/mount.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 226
+      "line": 247
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/probe.rs",
