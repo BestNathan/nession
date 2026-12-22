@@ -1,0 +1,76 @@
+# K8s EROFS Image Cache Persistence & Independent Pre-Download (`#5617`)
+
+## 1. Audited Storage & Lifecycle Architecture (No Duplicate PVCs)
+
+Both `nession-server` and `nession-agent` already mount the same persistent RWX NFS PVC at `/data` (`nession-server-data-staging` in `staging`; `prod-data` in `production` via `base/nession/deployment-{server,agent}.yaml`):
+
+| Surface | Path on PVC (`/data`) | Owner | Survives Pod Rebuild? |
+|---|---|---|---|
+| Server OCI/EROFS CAS | `/data/server/images/blobs/sha256/<hex>` | `nession-server` | Yes (durable PVC) |
+| Agent EROFS Cache | `/data/erofs/agents/<agent_id>/sha256/<hex>` (`AGENT_EROFS_STORAGE_DIR=/data/erofs`) | `nession-erofs::cache::ErofsCache` | Yes (durable PVC) |
+| Agent Runtime FUSE Mounts | `/data/agent/mounts/physical/<layer_digest>` | `nession-erofs::mount_manager::MountManager` (`#4930`) | **No** (Pod mount-namespace runtime state; fenced by `namespace_id` + `exclusive_writer_lock`, unmounted on Session kill, re-mounted on demand after Pod rebuild) |
+
+### Hard Separation of Concerns
+- **Pre-download is strictly an independent CLI / K8s Job (`nession-server --preload-erofs`)**, never Agent startup pre-mounting and never a `toolchains.preload` business config.
+- **Unified cache format**: `--preload-erofs` writes through `ErofsCache` + `CacheBlobStore` (`tmp/local-<uuid>.part` → `sha256` verification → atomic `rename` to `sha256/<hex>`), identical to `nession-agent`.
+- **Uniform across Toolchains and Base Runtimes**: works identically for `io.nession.kind=tool` (e.g., `jq`, `agy`, `codex`) and `io.nession.kind=base_runtime` (`#4252`/`#4254`/`#4255`).
+- **Architecture isolation**: explicit `--platform linux/<arch>` selects only the target node's child manifest/layer from an OCI Index; distinct architectures have distinct content-addressed `sha256` digests.
+- **Concurrency, GC, and Lease safety**:
+  - Safe to run concurrently with a live `nession-agent` Pod sharing `/data/erofs`: unique `.part` filenames + atomic `rename` avoid write races; already-verified digests are skipped with zero re-download.
+  - Never touches `MountManager` or FUSE mounts; never evicts or unpins blobs (`CachePinner` protects all active mount leases).
+- **Security**: fail-closed `NESSION_IMAGE_PULL_ORIGINS` and `NESSION_IMAGE_PULL_REDIRECT_HOSTS`; honors trusted `HTTPS_PROXY` / `NO_PROXY` without disabling TLS verification or forwarding `Authorization` headers across redirect targets.
+
+## 2. Staging K8s Pre-Download Job Template (Staging Only)
+
+Run as a one-shot K8s `Job` in namespace `nession` reusing the existing `nession-server-staging` image and existing persistent PVC `nession-server-data-staging` (never create a second PVC, never apply to production without separate approval):
+
+```yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nession-erofs-preload-staging
+  namespace: nession
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: preload
+          image: ghcr.io/bestnathan/nession-server:<attested-staging-sha>
+          args:
+            - --preload-erofs
+            - --erofs-dir
+            - /data/erofs
+            - --agent-id
+            - k8s-agent
+            - --platform
+            - linux/amd64
+            - ghcr.io/bestnathan/nession-toolchain:jq-1.8.1
+            - ghcr.io/bestnathan/nession-toolchain:agy-1.5.22
+            - ghcr.io/bestnathan/nession-toolchain:codex-0.171.0
+          env:
+            - name: NESSION_IMAGE_PULL_ORIGINS
+              value: "ghcr.io/bestnathan/nession-toolchain"
+            - name: NESSION_IMAGE_PULL_REDIRECT_HOSTS
+              value: "pkg-containers.githubusercontent.com"
+            - name: HTTPS_PROXY
+              value: "http://192.168.2.98:7895"
+            - name: NO_PROXY
+              value: "localhost,127.0.0.1,.svc,.cluster.local,.nhome.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: staging
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: nession-server-data-staging
+```
+
+## 3. Verification Procedure
+
+1. Run the Job against a clean or partial `/data/erofs/agents/k8s-agent/sha256` and confirm JSON output reports `already_cached: false` on first run and `already_cached: true` on second run.
+2. Enter a Host-Root Sandbox Session on `k8s-agent` mounting those digests and verify zero blob re-download from Server (mtime/inode of `sha256/<hex>` unchanged, fast mount).
+3. Delete/recreate the `nession-agent-staging` Pod, confirm `/data/erofs/agents/k8s-agent/sha256/<hex>` survives with identical inodes/mtimes, enter a new Sandbox Session, and confirm zero duplicate blob download and clean FUSE mount + lease release on Session kill.
