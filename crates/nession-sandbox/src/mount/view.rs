@@ -184,6 +184,10 @@ pub struct ResolvedComposition {
     /// Whether the launcher binds the Base host view writable. A transient
     /// RootFS is merged with an execution-owned upper/work.
     pub base_writable: bool,
+    /// Whether an image-root composition needs a private `/opt` tmpfs because
+    /// the immutable Base image ships an empty `/opt` without pre-baked
+    /// `/opt/<name>` toolchain directories (#4255).
+    pub private_opt_tmpfs: bool,
     pub workspace: Option<WorkspaceMount>,
     /// `(sandbox target, host view)`, sorted by target.
     pub toolchains: Vec<(PathBuf, PathBuf)>,
@@ -229,10 +233,15 @@ impl MountedComposition {
             resolved: ResolvedComposition {
                 base,
                 base_writable,
+                private_opt_tmpfs: false,
                 workspace,
                 toolchains,
             },
         })
+    }
+
+    pub fn set_private_opt_tmpfs(&mut self, enabled: bool) {
+        self.resolved.private_opt_tmpfs = enabled;
     }
 
     pub fn resolved(&self) -> &ResolvedComposition {
