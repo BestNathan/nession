@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2205,
-    "references": 1406,
+    "entries": 2207,
+    "references": 1410,
     "unresolved": 0
   },
   "crates": [
@@ -7628,6 +7628,16 @@
     },
     {
       "file": "e2e/acceptance/cases/4250/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4252/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4254/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -20227,6 +20237,42 @@
       "effect": "resolve/read",
       "disposition": "case-owned-root",
       "reference": "path.join(os.tmpdir(), 'nession-4249-sc03-'),",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4252/SC-02/verify.cjs",
+      "line": 43,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4252-sc02-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4252/SC-02/verify.cjs",
+      "line": 140,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4254/SC-02/verify.cjs",
+      "line": 37,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4254-sc02-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4254/SC-02/verify.cjs",
+      "line": 119,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
