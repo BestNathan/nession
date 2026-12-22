@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "1233acdbd397c2d7a82e576705a65a493dcabe3f1dfaf21b19050eb2c0737e11",
+  "run_id": 51079900753,
+  "run_attempt": 1,
+  "issue": 4247,
+  "criterion": "SC-03",
+  "criterion_text": "Two simultaneous Sessions on the same immutable Base have independent transient RootFS writes. Installing tree in A does not affect B; A's immutable Base/Toolchain remains unchanged, while an authorized managed `/workspace` file persists after A exits and re-enters.",
+  "stage": "post-merge",
+  "target_sha": "58a648fbd932cb44a73d5668c10fcf2457341034",
+  "contract_sha256": "2a7fdb13c3288a259c860dde003a4096a341c4d8b553e41e88b298bede6ef3e5",
+  "case_revision": "58a648fbd932cb44a73d5668c10fcf2457341034",
+  "case_tree_sha": "f4cbb91f5dd9f3d6b83c09c6d8bd8f2e36e758c6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T14:26:01.198Z",
+  "finished_at": "2026-12-22T14:26:54.554Z",
+  "duration_ms": 53356,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "sudo env NESSION_UBUNTU_DEV_EROFS=/tmp/nession-test-runtime.ry1Dn8-nession-acceptance/tmp/nession-base-runtime-case-cache/ghcr_io_bestnathan_nession-base-60250206511b-amd64/blobs/sha256/577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1 NESSION_TOOLCHAIN_GH_EROFS=/tmp/nession-test-runtime.ry1Dn8-nession-acceptance/tmp/nession-base-runtime-case-cache/ghcr_io_bestnathan_nession-toolchain-2bd0fe388655-amd64/blobs/sha256/7ad4db01530282b6c49e692a221cd6b87ba428448894385f7d2713c3a899c609 TMPDIR=/tmp/nession-4247-root-EUUbRI /home/runner/work/nession/nession/workspace/target/debug/deps/linux_runtime-90d33363673e4cf9 two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04 --ignored --exact --nocapture failed (exit 101): \nthread 'two_sessions_isolated_transient_rootfs_durable_workspace_and_recovery_4247_sc03_sc04' (6338) panicked at crates/nession-sandbox/tests/linux_runtime.rs:522:13:\nSession A barrier must verify: sandbox launch verification failed: the Pane process 6408 exited before the sandbox init connected: sandbox launch verification failed: the sandbox init did not connect within 250ms; stdout: ; stderr: bwrap: Can't find source path /home/runner/work/nession/nession/workspace/target/debug/nession-sandbox-bridge: Permission denied\n\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the named exact-SHA source tests did not establish the criterion"
+        }
+      ],
+      "duration_ms": 47358,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51079900753,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "58a648fbd932cb44a73d5668c10fcf2457341034",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51079900753",
+    "record_path": "runs/2026-12-22/51079900753-1/4247/SC-03.json",
+    "source_result_sha256": "27587bced9471a3c4f582ddd4dec2de60a7662e99d8c4f0076c8e995261ad0f9"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51079900753-1",
+    "sha256": "27587bced9471a3c4f582ddd4dec2de60a7662e99d8c4f0076c8e995261ad0f9",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51079900753",
+    "durability": "time-limited; object archival not configured"
+  }
+}
