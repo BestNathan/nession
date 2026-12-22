@@ -22,7 +22,7 @@ Both `nession-server` and `nession-agent` already mount the same persistent RWX 
 
 ## 2. Staging K8s Pre-Download Job Template (Staging Only)
 
-Run as a one-shot K8s `Job` in namespace `nession` reusing the existing `nession-server-staging` image and existing persistent PVC `nession-server-data-staging` (never create a second PVC, never apply to production without separate approval):
+Run as a one-shot K8s `Job` in namespace `nession` reusing the existing `nession-server-staging` image and existing persistent PVC `nession-server-data-staging` (never create a second PVC, never apply to production without separate approval). Set `command: ["nession-server"]` explicitly so the container invokes the binary directly without triggering the daemon entrypoint wrapper's `SERVER_AUTH_TOKEN` / MCP check:
 
 ```yaml
 apiVersion: batch/v1
@@ -38,7 +38,8 @@ spec:
       restartPolicy: Never
       containers:
         - name: preload
-          image: ghcr.io/bestnathan/nession-server:<attested-staging-sha>
+          image: ghcr.io/bestnathan/nession:server-snapshot-<attested-staging-sha>
+          command: ["nession-server"]
           args:
             - --preload-erofs
             - --erofs-dir
