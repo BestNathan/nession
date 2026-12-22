@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · AGY Account Manager · #5624</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>·</span><span>AGY Account Manager</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #5624 · AGY WORKSPACE · ACCOUNTS TAB · IMPORT CONSENT &amp; IDENTITY · WEB / APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Discovery-first AGY Accounts with explicit import consent and honest identity states.</h1>
+        <p class="np-subtitle">
+          Inside the existing contextual AGY Workspace <strong>Accounts</strong> tab, Nession discovers accounts in
+          user-authorized native roots without requiring a Session, separates <strong>Discovered</strong>,
+          <strong>Verified</strong>, and <strong>Usable (ACP)</strong> counts, requires explicit opt-in consent before
+          importing default-root credentials, keeps unknown identities provisional without silent merges, and fences
+          inventory strictly per Agent.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5624" target="_blank" rel="noopener noreferrer">Issue #5624</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/agy-account-manager-5624" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface <strong>AGY Workspace → Accounts tab</strong></span>
+      <span>Baseline <strong>#5393 AgyAccountsTab (main 25a1038700)</strong></span>
+      <span>Data <strong>synthetic fixtures only · zero OAuth / zero raw paths</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive AGY Account Manager preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>
+            Test explicit <strong>Import</strong> consent for discovered default-root credentials, inspect
+            <strong>Verified</strong> vs <strong>Identity unknown (provisional)</strong> records, associate an alias,
+            trigger <strong>Refresh</strong> / watcher events, attempt <strong>Remove</strong> on an in-use account,
+            and switch Agents to verify scope fencing while existing Conversations stay intact.
+          </p>
+        </div>
+      </div>
+
+      <div class="acct-scenarios" role="group" aria-label="Jump to an Account Manager scenario">
+        <button type="button" data-scenario="discovery-ready" aria-pressed="true"><strong>Discovery Ready</strong><span>mixed states + consent</span></button>
+        <button type="button" data-scenario="import-consent" aria-pressed="false"><strong>Import Consent</strong><span>default native root</span></button>
+        <button type="button" data-scenario="unknown-identity" aria-pressed="false"><strong>Unknown Identity</strong><span>provisional separation</span></button>
+        <button type="button" data-scenario="stale-and-error" aria-pressed="false"><strong>Stale &amp; Error</strong><span>last-known + retry</span></button>
+        <button type="button" data-scenario="in-use-removal" aria-pressed="false"><strong>In-Use Refusal</strong><span>fail-closed remove</span></button>
+        <button type="button" data-scenario="empty-unauthorized" aria-pressed="false"><strong>Empty (0)</strong><span>no unauthorized scan</span></button>
+      </div>
+      <p class="acct-scenario-note">Scenario buttons and inspector stay outside the product canvas. Inside <code>#product</code>, only genuine end-user UI renders — no secrets, no raw credential paths, and no global account hub.</p>
+
+      <div class="np-preview-toolbar" aria-label="Review viewport tools">
+        <strong>Viewport</strong>
+        <button data-np-size="1180" aria-pressed="true">Web 1180</button>
+        <button data-np-size="1024">Web 1024</button>
+        <button data-np-size="390">App 390</button>
+        <button data-np-size="375">App 375</button>
+        <span data-np-current-size></span>
+        <button type="button" id="sim-watcher-btn">Simulate Watcher Event</button>
+        <button type="button" data-np-reset>Reset</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:780px">
+          <div id="product" data-mode="web" aria-label="Nession AGY Account Manager simulated UI"></div>
+        </div>
+      </div>
+      <p class="np-stage-label">True CSS pixel viewport · no zoom or scaling · Web ↔ App layout switches dynamically from device width</p>
+    </section>
+
+    <section class="np-details" aria-label="Design decisions and verification">
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Explicit opt-in import consent</h3>
+          <p>Enabling native file token storage is not consent to copy credentials. Discovered default-root entries remain read-only until the user confirms an explicit local import into the Agent-local store; default native files are never modified or deleted.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Separated state &amp; identity confidence</h3>
+          <p>Token presence never implies live OAuth validity. Inventory (<code>discovered/enrolled/provisional/removed</code>), credential observation (<code>present/missing/stale/error</code>), verified auth (<code>verified/unknown/logged_out</code>), and ACP usability are displayed distinctly.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Agent-local scope &amp; tombstone safety</h3>
+          <p>Inventory is scoped strictly per Agent without cross-Agent sync. Removing an account refuses active/ambiguous bindings without optimistic success, and tombstones prevent watcher events from resurrecting removed accounts.</p>
+        </article>
+      </div>
+      <details class="np-inspector">
+        <summary>Interaction state inspector (external to product UI)</summary>
+        <pre id="inspector">Initializing…</pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="np-footer">Nession interactive design exploration · Issue #5624 · synthetic data only · not Acceptance evidence</footer>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

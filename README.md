@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| AGY Account Manager · discovery-first Accounts tab, explicit import consent, Verified vs Provisional identity, separated counts, tombstone non-resurrection, Agent scope fencing · Web / App | [#5624](https://github.com/BestNathan/nession/issues/5624) | [Interactive HTML](agy-account-manager-5624/index.html) · [Scenario & fidelity](agy-account-manager-5624/README.md) |
+
 | Web Sidebar · compact icon actions, Session / Project / Agent views and independent resource panels · Web / Compact Web | [#5379](https://github.com/BestNathan/nession/issues/5379) | [Interactive HTML](web-sidebar-5379/index.html) · [Scenario & fidelity](web-sidebar-5379/README.md) |
 
 | Chrome Workspace & Local Extension Pairing · page-first remote canvas, managed headful/headless creation, #5308 local pairing/grants/revoke popup, AI observe/takeover/release, App push stack · Web crop / App | [#5310](https://github.com/BestNathan/nession/issues/5310) · [#5308](https://github.com/BestNathan/nession/issues/5308) | [Interactive HTML](chrome-workspace-5310/index.html) · [Scenario & fidelity](chrome-workspace-5310/README.md) |
