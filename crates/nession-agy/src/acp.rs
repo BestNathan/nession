@@ -2,7 +2,8 @@
 //!
 //! ## Safety & ownership invariants
 //!
-//! - Managed ACP (`agy acp --stdio`) is strictly opt-in on explicit user action.
+//! - Managed ACP (`agy acp --stdio`) is used for programmatic Coding Agent
+//!   `enter` and is never launched for read-only history or status queries.
 //!   History browsing (P1) NEVER launches ACP or calls `session/load`.
 //! - No upstream proof currently establishes that a native `agy` TUI attaches to
 //!   the same ACP process (unlike Codex co-presence). Therefore:

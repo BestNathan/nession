@@ -14,8 +14,8 @@ use nession_agy::binding::{parse_hook_payload, AgyHookEvidence};
 use nession_agy::conversations::ParsedConversationList;
 use nession_agy::process::ObservedAgyProcess;
 use nession_agy::provider::{
-    agy_runtime_reference, AgyControlMode, AgyHost, AgyLaunchContext, AgyObservedProcess,
-    AgyObservedSession, AgyProvider, AgyWindow, AGY_PROVIDER_DISPLAY_NAME, AGY_PROVIDER_ID,
+    agy_runtime_reference, AgyHost, AgyLaunchContext, AgyObservedProcess, AgyObservedSession,
+    AgyProvider, AGY_PROVIDER_DISPLAY_NAME, AGY_PROVIDER_ID,
 };
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, CodingAgentService, Completeness, ConversationRef,
@@ -37,10 +37,9 @@ struct FakeHostState {
     instance_ids: HashMap<String, String>,
     roots: HashMap<String, PathBuf>,
     revoked_scopes: Vec<String>,
-    control_mode: Option<AgyControlMode>,
     binary: Option<PathBuf>,
     competing_tui: bool,
-    launched_windows: HashMap<String, AgyWindow>,
+    extra_env: Vec<(String, String)>,
 }
 
 struct FakeAgyHost {
@@ -167,6 +166,11 @@ impl AgyHost for FakeAgyHost {
             .get(&scope_id)
             .cloned()
             .unwrap_or_else(|| self.default_root.clone());
+        let mut env = vec![(
+            "PATH".to_string(),
+            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+        )];
+        env.extend(state.extra_env.clone());
         Ok(AgyLaunchContext {
             session: target.session.clone(),
             instance_id: inst,
@@ -179,11 +183,7 @@ impl AgyHost for FakeAgyHost {
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 storage_scope_id: scope_id,
             },
-            control_mode: state.control_mode.unwrap_or(AgyControlMode::Tui),
-            env: vec![(
-                "PATH".to_string(),
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
-            )],
+            env,
             acp_extra_args: Vec::new(),
         })
     }
@@ -202,55 +202,6 @@ impl AgyHost for FakeAgyHost {
             .get(&scope.storage_scope_id)
             .cloned()
             .ok_or(Refusal::Forbidden)
-    }
-
-    async fn launch_tui_window(
-        &self,
-        context: &AgyLaunchContext,
-        _args: Vec<String>,
-    ) -> Result<AgyWindow, Refusal> {
-        let win = AgyWindow {
-            id: "@9".to_string(),
-            pane: "%9".to_string(),
-            pid: 9001,
-            start: (100, 1),
-        };
-        self.state
-            .lock()
-            .await
-            .launched_windows
-            .insert(context.session.session.clone(), win.clone());
-        Ok(win)
-    }
-
-    async fn window_exists(
-        &self,
-        context: &AgyLaunchContext,
-        window: &AgyWindow,
-    ) -> Result<bool, Refusal> {
-        let state = self.state.lock().await;
-        Ok(state.launched_windows.get(&context.session.session) == Some(window))
-    }
-
-    async fn focus_window(
-        &self,
-        _context: &AgyLaunchContext,
-        _window: &AgyWindow,
-    ) -> Result<(), Refusal> {
-        Ok(())
-    }
-
-    async fn close_window(
-        &self,
-        context: &AgyLaunchContext,
-        _window: &AgyWindow,
-    ) -> Result<(), Refusal> {
-        self.state
-            .lock()
-            .await
-            .launched_windows
-            .remove(&context.session.session);
-        Ok(())
     }
 
     async fn has_competing_tui_in_scope(&self, _scope: &HistoryScope) -> Result<bool, Refusal> {
@@ -706,11 +657,10 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
     );
     let mock_bin = write_mock_acp_script(dir.path());
 
-    let host = Arc::new(FakeAgyHost::new(root, dir.path().to_path_buf()));
+    let host = Arc::new(FakeAgyHost::new(root.clone(), dir.path().to_path_buf()));
     {
         let mut st = host.state.lock().await;
         st.binary = Some(mock_bin);
-        st.control_mode = Some(AgyControlMode::ManagedAcp);
     }
     let provider = Arc::new(AgyProvider::new(host.clone()));
     let service =
@@ -846,6 +796,15 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
         }
         other => panic!("expected Present Waiting, got {other:?}"),
     }
+    // Submit while Waiting refuses with exact Conflict.
+    assert_eq!(
+        service
+            .submit(&auth, &guarded, "req-sub-while-waiting", "blocked")
+            .await
+            .unwrap_err(),
+        Refusal::Conflict
+    );
+
     // Exit while Waiting refuses with Conflict.
     assert_eq!(
         service
@@ -855,64 +814,43 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
         Refusal::Conflict
     );
 
-    // 6. Manual TUI submit refuses with Unsupported (no PTY fallback).
-    let manual_guarded = GuardedRuntime {
-        runtime_ref: agy_runtime_reference(&session, "inst-1", "%99", 9999, (1, 1)),
-        expected_conversation_ref: None,
-    };
-    let manual_sub = service
-        .submit(&auth, &manual_guarded, "req-manual-sub", "nope")
-        .await;
-    assert!(matches!(
-        manual_sub,
-        Err(Refusal::Conflict)
-            | Ok(SubmitOutcome::RefusedBeforeSend {
-                reason: Refusal::Unsupported
-            })
-    ));
+    // Mismatched runtime_instance_id and expected_conversation_ref refuse Conflict.
+    let mut wrong_rt = guarded.clone();
+    wrong_rt.runtime_ref.runtime_instance_id = "mismatched-rt".to_string();
+    assert_eq!(
+        service
+            .submit(&auth, &wrong_rt, "req-mismatch-rt", "nope")
+            .await
+            .unwrap_err(),
+        Refusal::Conflict
+    );
+    let mut wrong_conv = guarded.clone();
+    wrong_conv.expected_conversation_ref = Some(ConversationRef {
+        scope: conv_ref.scope.clone(),
+        provider_conversation_id: CONV_B.to_string(),
+    });
+    assert_eq!(
+        service
+            .submit(&auth, &wrong_conv, "req-mismatch-conv", "nope")
+            .await
+            .unwrap_err(),
+        Refusal::Conflict
+    );
 
-    // 7. Cancel the waiting permission turn and exit cleanly when Idle.
-    let _ = service
-        .cancel(
-            &auth,
-            &CancelTarget {
-                target: guarded.clone(),
-                expected_native_turn_ref: None,
-            },
-            "req-cancel-perm",
-        )
-        .await;
-    // Also test direct TUI enter + exit lifecycle in a second session.
-    host.state.lock().await.control_mode = Some(AgyControlMode::Tui);
-    let tui_session = SessionRef {
+    // 6. Real observed manual TUI in a dedicated Session refuses native submit,
+    //    cancel, and exit with exact Unsupported (never Conflict, never PTY fallback).
+    let manual_session = SessionRef {
         agent_id: "agent-1".to_string(),
-        session: "tui-dev".to_string(),
+        session: "manual-tui".to_string(),
     };
-    let tui_auth = MutationAuthority {
+    let manual_auth = MutationAuthority {
         caller: "agent-1",
-        session: &tui_session,
+        session: &manual_session,
         instance: "inst-1",
     };
-    let tui_entered = service
-        .enter(
-            &tui_auth,
-            &EnterTarget {
-                session: tui_session.clone(),
-                expected_session_instance_id: "inst-1".to_string(),
-                provider_id: AGY_PROVIDER_ID.to_string(),
-                mode: EnterMode::New,
-            },
-            "req-enter-tui",
-        )
-        .await
-        .unwrap();
-    let tui_rt = match tui_entered {
-        EnterOutcome::Entered { runtime_ref, .. } => *runtime_ref,
-        other => panic!("expected Entered for TUI, got {other:?}"),
-    };
-    // Put observed TUI process in host state so CodingAgentService::exit sees it as present & idle.
+    let manual_rt = agy_runtime_reference(&manual_session, "inst-1", "%9", 9001, (100, 1));
     host.state.lock().await.processes.insert(
-        "tui-dev".to_string(),
+        "manual-tui".to_string(),
         vec![AgyObservedProcess {
             process: ObservedAgyProcess {
                 pid: 9001,
@@ -926,19 +864,292 @@ async fn sc07_managed_acp_submit_cancel_permission_replay_and_writer_fence() {
             pane_id: "%9".to_string(),
             window_id: "@9".to_string(),
             start: (100, 1),
-            runtime_ref: tui_rt.clone(),
+            runtime_ref: manual_rt.clone(),
         }],
     );
-    let tui_exit = service
-        .exit(
-            &tui_auth,
-            &GuardedRuntime {
-                runtime_ref: tui_rt,
-                expected_conversation_ref: None,
+    let manual_guarded = GuardedRuntime {
+        runtime_ref: manual_rt.clone(),
+        expected_conversation_ref: None,
+    };
+    assert_eq!(
+        service
+            .submit(&manual_auth, &manual_guarded, "req-manual-sub", "nope")
+            .await
+            .unwrap_err(),
+        Refusal::Unsupported
+    );
+    assert_eq!(
+        service
+            .cancel(
+                &manual_auth,
+                &CancelTarget {
+                    target: manual_guarded.clone(),
+                    expected_native_turn_ref: None,
+                },
+                "req-manual-cancel",
+            )
+            .await
+            .unwrap_err(),
+        Refusal::Unsupported
+    );
+    assert_eq!(
+        service
+            .exit(&manual_auth, &manual_guarded, "req-manual-exit")
+            .await
+            .unwrap_err(),
+        Refusal::Unsupported
+    );
+
+    // 7. Cancel the waiting permission turn, exit cleanly when Idle, then Resume CONV_B
+    //    and verify transcript readback through CodingAgentService.
+    let _ = service
+        .cancel(
+            &auth,
+            &CancelTarget {
+                target: guarded.clone(),
+                expected_native_turn_ref: None,
             },
-            "req-exit-tui",
+            "req-cancel-perm",
+        )
+        .await;
+    // Also verify Resume of existing CONV_B in a fresh Session + transcript readback.
+    let resume_session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "acp-resume".to_string(),
+    };
+    let resume_auth = MutationAuthority {
+        caller: "agent-1",
+        session: &resume_session,
+        instance: "inst-1",
+    };
+    let resume_conv = ConversationRef {
+        scope: conv_ref.scope.clone(),
+        provider_conversation_id: CONV_B.to_string(),
+    };
+    let resumed = service
+        .enter(
+            &resume_auth,
+            &EnterTarget {
+                session: resume_session.clone(),
+                expected_session_instance_id: "inst-1".to_string(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::Resume {
+                    conversation_ref: resume_conv.clone(),
+                },
+            },
+            "req-enter-resume-b",
         )
         .await
         .unwrap();
-    assert_eq!(tui_exit, ExitOutcome::Exited);
+    let resumed_rt = match resumed {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(c),
+        } => {
+            assert_eq!(c, resume_conv);
+            *runtime_ref
+        }
+        other => panic!("expected Entered with resumed conv, got {other:?}"),
+    };
+    let resumed_guarded = GuardedRuntime {
+        runtime_ref: resumed_rt,
+        expected_conversation_ref: Some(resume_conv.clone()),
+    };
+    assert_eq!(
+        service
+            .exit(&resume_auth, &resumed_guarded, "req-exit-resumed")
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+    let readback = service
+        .messages(&MessageQuery {
+            conversation_ref: resume_conv,
+            cursor: None,
+            limit: Some(10),
+        })
+        .await
+        .unwrap();
+    assert_eq!(readback.items.len(), 1);
+    assert!(matches!(
+        &readback.items[0].blocks[0],
+        MessageBlock::Text { text } if text == "existing"
+    ));
+    let _ = root;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sc02_acp_enter_pending_auth_failure_and_idempotent_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    fs::create_dir_all(&root).unwrap();
+
+    // Script that supports MOCK_INIT_DELAY_MS and MOCK_AUTH_FAIL=1 and counts launches.
+    let launch_log = dir.path().join("launches.log");
+    let script_path = dir.path().join("mock-agy-sc02");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+with open({log:?}, "a") as f:
+    f.write("launch\n")
+delay_ms = int(os.environ.get("MOCK_INIT_DELAY_MS", "0"))
+if delay_ms > 0:
+    time.sleep(delay_ms / 1000.0)
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        if os.environ.get("MOCK_AUTH_FAIL") == "1":
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {{"code": -32001, "message": "Authentication required"}}
+            }}), flush=True)
+            sys.exit(0)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentInfo": {{"name": "Mock AGY ACP", "version": "0.0.0-test"}},
+                "agentCapabilities": {{
+                    "loadSession": True,
+                    "sessionCapabilities": {{"resume": {{}}, "close": {{}}, "load": {{}}, "list": {{}}}},
+                    "promptCapabilities": {{"image": False, "audio": False, "embeddedContext": False}}
+                }}
+            }}
+        }}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"sessionId": "11111111-2222-3333-4444-555555555555"}}
+        }}), flush=True)
+    elif method == "session/close":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+"#,
+        log = launch_log.to_string_lossy().to_string()
+    );
+    fs::write(&script_path, script).unwrap();
+    let mut perms = fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).unwrap();
+
+    let host = Arc::new(FakeAgyHost::new(root, dir.path().to_path_buf()));
+    host.state.lock().await.binary = Some(script_path);
+    let provider = Arc::new(AgyProvider::new(host.clone()));
+    let service = Arc::new(
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap(),
+    );
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "sc02-sess".to_string(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // 1. Auth failure during ACP initialize refuses Forbidden (no false success).
+    host.state.lock().await.extra_env = vec![("MOCK_AUTH_FAIL".to_string(), "1".to_string())];
+    let auth_err = service
+        .enter(
+            &auth,
+            &EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".to_string(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::New,
+            },
+            "req-auth-fail",
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(auth_err, Refusal::Forbidden);
+    assert_eq!(
+        service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap()[0]
+            .1,
+        Discovery::Absent
+    );
+
+    // 2. Concurrent enter during startup returns Pending without duplicate launch.
+    host.state.lock().await.extra_env = vec![("MOCK_INIT_DELAY_MS".to_string(), "350".to_string())];
+    let _ = fs::remove_file(&launch_log);
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+    let svc1 = Arc::clone(&service);
+    let t1 = target.clone();
+    let s1 = session.clone();
+    let first = tokio::spawn(async move {
+        let a1 = MutationAuthority {
+            caller: "agent-1",
+            session: &s1,
+            instance: "inst-1",
+        };
+        svc1.enter(&a1, &t1, "req-enter-1").await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let during = service
+        .enter(&auth, &target, "req-enter-concurrent")
+        .await
+        .unwrap();
+    assert_eq!(during, EnterOutcome::Pending);
+
+    let entered = first.await.unwrap().unwrap();
+    let (rt, conv) = match entered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(conv),
+        } => (*runtime_ref, conv),
+        other => panic!("expected Entered, got {other:?}"),
+    };
+
+    // 3. Idempotent retry with same request_id replays Entered without launching again.
+    let replayed = service.enter(&auth, &target, "req-enter-1").await.unwrap();
+    assert_eq!(
+        replayed,
+        EnterOutcome::Entered {
+            runtime_ref: Box::new(rt.clone()),
+            conversation_ref: Some(conv.clone()),
+        }
+    );
+    let launches = fs::read_to_string(&launch_log).unwrap();
+    assert_eq!(
+        launches.lines().count(),
+        1,
+        "must launch ACP child exactly once across concurrent Pending and idempotent retry"
+    );
+
+    // Clean exit.
+    assert_eq!(
+        service
+            .exit(
+                &auth,
+                &GuardedRuntime {
+                    runtime_ref: rt,
+                    expected_conversation_ref: Some(conv),
+                },
+                "req-exit-sc02",
+            )
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
 }

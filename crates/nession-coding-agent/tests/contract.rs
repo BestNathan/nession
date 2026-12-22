@@ -1083,3 +1083,225 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
     );
     assert_eq!(fixture.submits.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous_mismatch_refuse_conflict(
+) {
+    use nession_coding_agent::{
+        Binding, CancelTarget, Discovery, Freshness, GuardedRuntime, MutationAuthority,
+        ObservationSource, ProcessPresence, RuntimeActivity, RuntimeControlOperation,
+        RuntimeObservation, RuntimeRef,
+    };
+
+    struct CapabilityProvider {
+        discovery: std::sync::Mutex<Discovery>,
+        controllable: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait]
+    impl Provider for CapabilityProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "cap".into(),
+                display_name: "Capability Fixture".into(),
+            }
+        }
+
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(self.discovery.lock().unwrap().clone())
+        }
+
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn control_capability(
+            &self,
+            _: &RuntimeObservation,
+            _: RuntimeControlOperation,
+        ) -> Result<(), Refusal> {
+            if self.controllable.load(std::sync::atomic::Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(Refusal::Unsupported)
+            }
+        }
+
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::InputDispatched
+        }
+
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Ok(CancelOutcome::Requested)
+        }
+
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Ok(ExitOutcome::Exited)
+        }
+
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_instance_id: "rt-1".into(),
+        provider_id: "cap".into(),
+    };
+    let authority = MutationAuthority {
+        caller: "principal",
+        session: &session,
+        instance: "inst-1",
+    };
+    let make_obs = |activity, binding, freshness| RuntimeObservation {
+        runtime_ref: runtime_ref.clone(),
+        process: ProcessPresence::Running,
+        activity,
+        waiting_reason: None,
+        native_turn_ref: None,
+        binding,
+        observed_at: Utc::now(),
+        source: ObservationSource::ProcessProbe,
+        freshness,
+    };
+
+    let fixture = Arc::new(CapabilityProvider {
+        discovery: std::sync::Mutex::new(Discovery::Present {
+            observation: Box::new(make_obs(
+                RuntimeActivity::Unknown,
+                Binding::Unbound,
+                Freshness::Current,
+            )),
+        }),
+        controllable: false.into(),
+    });
+    let service = CodingAgentService::new(
+        "owner",
+        [fixture.clone() as Arc<dyn Provider>],
+        Arc::new(FixtureScopes),
+    )
+    .unwrap();
+    let target = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: None,
+    };
+
+    // 1. Observation-only runtime with valid identity/authority -> exact Unsupported
+    //    (even when activity is Unknown, before idle check).
+    assert_eq!(
+        service.submit(&authority, &target, "obs-sub", "hi").await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(
+        service
+            .cancel(
+                &authority,
+                &CancelTarget {
+                    target: target.clone(),
+                    expected_native_turn_ref: Some("turn-1".into()),
+                },
+                "obs-cancel",
+            )
+            .await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(
+        service.exit(&authority, &target, "obs-exit").await,
+        Err(Refusal::Unsupported)
+    );
+
+    // 2. Identity / freshness / binding mismatches still refuse Conflict before Unsupported.
+    let mut wrong_rt = target.clone();
+    wrong_rt.runtime_ref.runtime_instance_id = "wrong-rt".into();
+    assert_eq!(
+        service
+            .submit(&authority, &wrong_rt, "mismatch-rt", "hi")
+            .await,
+        Err(Refusal::Conflict)
+    );
+    let mut wrong_inst = target.clone();
+    wrong_inst.runtime_ref.session_instance_id = "wrong-inst".into();
+    assert_eq!(
+        service
+            .submit(&authority, &wrong_inst, "mismatch-inst", "hi")
+            .await,
+        Err(Refusal::Conflict)
+    );
+
+    // Stale freshness -> Conflict.
+    *fixture.discovery.lock().unwrap() = Discovery::Present {
+        observation: Box::new(make_obs(
+            RuntimeActivity::Unknown,
+            Binding::Unbound,
+            Freshness::Stale,
+        )),
+    };
+    assert_eq!(
+        service
+            .submit(&authority, &target, "stale-fresh", "hi")
+            .await,
+        Err(Refusal::Conflict)
+    );
+
+    // Stale binding -> Conflict.
+    *fixture.discovery.lock().unwrap() = Discovery::Present {
+        observation: Box::new(make_obs(
+            RuntimeActivity::Unknown,
+            Binding::Stale,
+            Freshness::Current,
+        )),
+    };
+    assert_eq!(
+        service
+            .submit(&authority, &target, "stale-bind", "hi")
+            .await,
+        Err(Refusal::Conflict)
+    );
+
+    // Ambiguous discovery -> Conflict.
+    *fixture.discovery.lock().unwrap() = Discovery::Ambiguous {
+        observations: vec![
+            make_obs(
+                RuntimeActivity::Unknown,
+                Binding::Unbound,
+                Freshness::Current,
+            ),
+            make_obs(
+                RuntimeActivity::Unknown,
+                Binding::Unbound,
+                Freshness::Current,
+            ),
+        ],
+    };
+    assert_eq!(
+        service.submit(&authority, &target, "ambig", "hi").await,
+        Err(Refusal::Conflict)
+    );
+
+    // 3. Controllable runtime while Busy or Waiting -> exact Conflict.
+    fixture
+        .controllable
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for (req_id, activity) in [
+        ("ctrl-busy", RuntimeActivity::Busy),
+        ("ctrl-waiting", RuntimeActivity::Waiting),
+    ] {
+        *fixture.discovery.lock().unwrap() = Discovery::Present {
+            observation: Box::new(make_obs(activity, Binding::Unbound, Freshness::Current)),
+        };
+        assert_eq!(
+            service.submit(&authority, &target, req_id, "hi").await,
+            Err(Refusal::Conflict)
+        );
+    }
+}
