@@ -15,7 +15,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 1.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -24,31 +24,31 @@
         "repository": "BestNathan/nession",
         "gate_id": "rust-test-unit",
         "scope": "full",
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
         "workflow_id": 382079980,
-        "run_id": 50964941414,
+        "run_id": 50990083691,
         "run_attempt": 1,
-        "job_id": 157336324331,
-        "artifact_id": 17507114713,
-        "measured_at": "2026-12-22T03:44:13.643Z",
+        "job_id": 157418479759,
+        "artifact_id": 17518017776,
+        "measured_at": "2026-12-22T06:31:01.689Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "1d1d124b1a9cde9be3281332d09d5e2af05dc45fba83114b8294f6fc03bbc243",
+        "report_digest": "1e5a29732be90a55f4bcc41f6fff17daa31d79cefc70d8b26fd04f54592e7678",
         "value": {
-          "total": 4336,
-          "passed": 4327,
+          "total": 4342,
+          "passed": 4333,
           "failed": 0,
           "skipped": 9,
           "pass_rate": 1
         }
       },
       "latest_attempt": {
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-        "run_id": 50964941414,
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+        "run_id": 50990083691,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 157336324331,
-        "measured_at": "2026-12-22T03:44:17Z",
+        "job_id": 157418479759,
+        "measured_at": "2026-12-22T06:31:07Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -63,11 +63,11 @@
         "relation": "ancestor"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 0.6,
+        "hours": 1.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -76,13 +76,13 @@
         "repository": "BestNathan/nession",
         "gate_id": "rust-test-integration",
         "scope": "full",
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
         "workflow_id": 382079980,
-        "run_id": 50964941414,
+        "run_id": 50990083691,
         "run_attempt": 1,
-        "job_id": 157336324308,
-        "artifact_id": 17508122407,
-        "measured_at": "2026-12-22T03:45:32.025Z",
+        "job_id": 157418479821,
+        "artifact_id": 17518212747,
+        "measured_at": "2026-12-22T06:32:05.908Z",
         "outcome": "success",
         "completeness": "complete",
         "report_digest": "28d88b75f800577000d57d58c5ee8a24329e92cf44272e4f3aa98f414d361319",
@@ -95,12 +95,12 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-        "run_id": 50964941414,
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+        "run_id": 50990083691,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 157336324308,
-        "measured_at": "2026-12-22T03:45:35Z",
+        "job_id": 157418479821,
+        "measured_at": "2026-12-22T06:32:10Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -115,11 +115,11 @@
         "relation": "ancestor"
       },
       "applicability": {
-        "state": "unchanged",
-        "reason": "inputs_unchanged"
+        "state": "changed",
+        "reason": "inputs_changed"
       },
       "age": {
-        "hours": 0.5,
+        "hours": 1.5,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -128,21 +128,21 @@
         "repository": "BestNathan/nession",
         "gate_id": "rust-coverage",
         "scope": "full",
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
         "workflow_id": 382079980,
-        "run_id": 50964941414,
+        "run_id": 50990083691,
         "run_attempt": 1,
-        "job_id": 157336324363,
-        "artifact_id": 17507883303,
-        "measured_at": "2026-12-22T03:46:59.389Z",
+        "job_id": 157418479819,
+        "artifact_id": 17517853911,
+        "measured_at": "2026-12-22T06:33:45.804Z",
         "outcome": "success",
         "completeness": "complete",
-        "report_digest": "507a2d12adad1c85b8ec4d6e531cf3cdbddb40e931ea59d3acbd9e6ba5f5f748",
+        "report_digest": "f43e224c6948f94871b3ebcd483f3d915638760ecea07aaa30777832472a39ac",
         "value": {
           "lines": {
-            "covered": 124973,
-            "total": 153138,
-            "rate": 0.8160809204769555
+            "covered": 125368,
+            "total": 153667,
+            "rate": 0.8158420480649716
           },
           "definition": "bbd27d9241626ff13fdf02cd532952ed936fd95653710267883948710fb635a6",
           "crates": {
@@ -156,25 +156,25 @@
             },
             "nession-agent": {
               "lines": {
-                "covered": 42834,
+                "covered": 42835,
                 "total": 53368,
-                "rate": 0.8026157997301754
+                "rate": 0.8026345375505921
               },
               "threshold": 0.79
             },
             "nession-server": {
               "lines": {
-                "covered": 26692,
-                "total": 32697,
-                "rate": 0.8163440070954522
+                "covered": 27085,
+                "total": 33226,
+                "rate": 0.8151748630590502
               },
               "threshold": 0.8
             },
             "nession-cli": {
               "lines": {
-                "covered": 18408,
+                "covered": 18409,
                 "total": 26064,
-                "rate": 0.7062615101289135
+                "rate": 0.7062998772252916
               },
               "threshold": 0.4
             },
@@ -222,12 +222,12 @@
         }
       },
       "latest_attempt": {
-        "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-        "run_id": 50964941414,
+        "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+        "run_id": 50990083691,
         "run_attempt": 1,
         "workflow_id": 382079980,
-        "job_id": 157336324363,
-        "measured_at": "2026-12-22T03:47:05Z",
+        "job_id": 157418479819,
+        "measured_at": "2026-12-22T06:33:51Z",
         "outcome": "success"
       },
       "discovery": "complete"
@@ -246,7 +246,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 14.5,
+        "hours": 18.2,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -298,7 +298,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 14.4,
+        "hours": 18.2,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -350,7 +350,7 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 14.4,
+        "hours": 18.2,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 154.9,
+        "hours": 158.6,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -443,18 +443,18 @@
   },
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "de580d8dbe2500b6939b112f9d86d7b581bc6d82",
-  "generated_at": "2026-12-22T04:19:30.806Z",
+  "commit_sha": "88876252ece3c11fa6dc1af4fed29d414c14e2aa",
+  "generated_at": "2026-12-22T08:05:22.714Z",
   "repository": {
     "source": {
-      "loc": 1116231,
-      "files": 4777
+      "loc": 1119362,
+      "files": 4781
     },
     "tests": {
       "unit": {
-        "total": 6474,
-        "known_subtotal": 6474,
-        "rust": 4336,
+        "total": 6480,
+        "known_subtotal": 6480,
+        "rust": 4342,
         "web": 2138,
         "status": "complete",
         "mixed_revision": true
@@ -472,7 +472,7 @@
         "playwright": 560,
         "status": "complete"
       },
-      "total": 9997,
+      "total": 10003,
       "observed": {
         "unit": {
           "label": "latest_observed",
@@ -482,20 +482,20 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "ca49f36a53d54a6a306a6d807b214db146323482",
+            "25a1038700aa6261fe879530217c3b465eaa8302",
             "c4c736d10f981967360e83cb3167def43a7a7634"
           ],
           "oldest_measured_at": "2026-12-21T13:51:24.870Z",
-          "newest_measured_at": "2026-12-22T03:44:13.643Z",
+          "newest_measured_at": "2026-12-22T06:31:01.689Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
-              "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-              "measured_at": "2026-12-22T03:44:13.643Z",
-              "run_id": 50964941414,
+              "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+              "measured_at": "2026-12-22T06:31:01.689Z",
+              "run_id": 50990083691,
               "outcome": "success",
-              "total": 4336,
-              "passed": 4327,
+              "total": 4342,
+              "passed": 4333,
               "failed": 0,
               "skipped": 9
             },
@@ -511,9 +511,9 @@
               "skipped": 0
             }
           ],
-          "total": 6474,
-          "known_subtotal": 6474,
-          "passed": 6465,
+          "total": 6480,
+          "known_subtotal": 6480,
+          "passed": 6471,
           "failed": 0,
           "skipped": 9,
           "pass_rate": 1
@@ -526,17 +526,17 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "ca49f36a53d54a6a306a6d807b214db146323482",
+            "25a1038700aa6261fe879530217c3b465eaa8302",
             "c4c736d10f981967360e83cb3167def43a7a7634"
           ],
           "oldest_measured_at": "2026-12-21T13:55:38.103Z",
-          "newest_measured_at": "2026-12-22T03:45:32.025Z",
+          "newest_measured_at": "2026-12-22T06:32:05.908Z",
           "constituents": [
             {
               "gate_id": "rust-test-integration",
-              "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-              "measured_at": "2026-12-22T03:45:32.025Z",
-              "run_id": 50964941414,
+              "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+              "measured_at": "2026-12-22T06:32:05.908Z",
+              "run_id": 50990083691,
               "outcome": "success",
               "total": 818,
               "passed": 809,
@@ -602,21 +602,21 @@
           "missing_domains": [],
           "mixed_revision": true,
           "source_shas": [
-            "ca49f36a53d54a6a306a6d807b214db146323482",
+            "25a1038700aa6261fe879530217c3b465eaa8302",
             "c4c736d10f981967360e83cb3167def43a7a7634",
             "9a6d58806274ec68987645f19d0699c4c2f8d307"
           ],
           "oldest_measured_at": "2026-12-15T17:28:28.000Z",
-          "newest_measured_at": "2026-12-22T03:45:32.025Z",
+          "newest_measured_at": "2026-12-22T06:32:05.908Z",
           "constituents": [
             {
               "gate_id": "rust-test-unit",
-              "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-              "measured_at": "2026-12-22T03:44:13.643Z",
-              "run_id": 50964941414,
+              "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+              "measured_at": "2026-12-22T06:31:01.689Z",
+              "run_id": 50990083691,
               "outcome": "success",
-              "total": 4336,
-              "passed": 4327,
+              "total": 4342,
+              "passed": 4333,
               "failed": 0,
               "skipped": 9
             },
@@ -633,9 +633,9 @@
             },
             {
               "gate_id": "rust-test-integration",
-              "source_sha": "ca49f36a53d54a6a306a6d807b214db146323482",
-              "measured_at": "2026-12-22T03:45:32.025Z",
-              "run_id": 50964941414,
+              "source_sha": "25a1038700aa6261fe879530217c3b465eaa8302",
+              "measured_at": "2026-12-22T06:32:05.908Z",
+              "run_id": 50990083691,
               "outcome": "success",
               "total": 818,
               "passed": 809,
@@ -665,9 +665,9 @@
               "skipped": 0
             }
           ],
-          "total": 9997,
-          "known_subtotal": 9997,
-          "passed": 9979,
+          "total": 10003,
+          "known_subtotal": 10003,
+          "passed": 9985,
           "failed": 0,
           "skipped": 18,
           "pass_rate": 1
@@ -676,12 +676,12 @@
       "inventory": {
         "status": "unavailable",
         "reason": "no_static_case_inventory",
-        "source_sha": "de580d8dbe2500b6939b112f9d86d7b581bc6d82"
+        "source_sha": "88876252ece3c11fa6dc1af4fed29d414c14e2aa"
       }
     },
     "execution": {
       "unit": {
-        "passed": 6465,
+        "passed": 6471,
         "failed": 0,
         "skipped": 9,
         "pass_rate": 1
@@ -702,9 +702,9 @@
     "coverage": {
       "rust": {
         "lines": {
-          "covered": 124973,
-          "total": 153138,
-          "rate": 0.8160809204769555
+          "covered": 125368,
+          "total": 153667,
+          "rate": 0.8158420480649716
         },
         "definition": "bbd27d9241626ff13fdf02cd532952ed936fd95653710267883948710fb635a6",
         "crates": {
@@ -718,25 +718,25 @@
           },
           "nession-agent": {
             "lines": {
-              "covered": 42834,
+              "covered": 42835,
               "total": 53368,
-              "rate": 0.8026157997301754
+              "rate": 0.8026345375505921
             },
             "threshold": 0.79
           },
           "nession-server": {
             "lines": {
-              "covered": 26692,
-              "total": 32697,
-              "rate": 0.8163440070954522
+              "covered": 27085,
+              "total": 33226,
+              "rate": 0.8151748630590502
             },
             "threshold": 0.8
           },
           "nession-cli": {
             "lines": {
-              "covered": 18408,
+              "covered": 18409,
               "total": 26064,
-              "rate": 0.7062615101289135
+              "rate": 0.7062998772252916
             },
             "threshold": 0.4
           },
@@ -812,47 +812,518 @@
       },
       "notifications": 12,
       "controls": 3
+    },
+    "analytics": {
+      "schema_version": 1,
+      "status": "available",
+      "series": "semantic-history-preview-v2",
+      "snapshot_date": "2026-12-21",
+      "cutoff": "2026-12-21T16:00:00.000Z",
+      "timezone": "Asia/Shanghai",
+      "provenance": "reconstructed",
+      "source_sha": "fa97dcc4815d749113fe141e51188a4853f4ae53",
+      "source_digest": "1e02213cb0c018b92fad0d44583c6ed80b6f5345a86f337767af552422982c5a",
+      "published_at": "2026-12-22T08:05:22.714Z",
+      "freshness": {
+        "state": "fresh",
+        "expected_latest_date": "2026-12-21",
+        "lag_days": 0,
+        "stale_after_hours": 36,
+        "age_hours": 16.1
+      },
+      "quality": {
+        "status": "partial",
+        "inventory": "measured",
+        "language": "partial",
+        "purpose": "partial",
+        "reason": "semantic_coverage_and_flow_incomplete"
+      },
+      "inventory": {
+        "physical_lines": 1378731,
+        "tracked_entries": 6687,
+        "regular_files": 6675,
+        "directories": 2229
+      },
+      "lines": {
+        "physical": 1378731,
+        "code": 899212,
+        "comment_only": 135552,
+        "blank": 104542,
+        "unknown": 239425,
+        "inline_comment": 831
+      },
+      "purpose": {
+        "product": 313638,
+        "test": 408813,
+        "engineering": 89181,
+        "unclassified": 87580,
+        "other_total": 0,
+        "other": [],
+        "buckets": [
+          {
+            "key": "product",
+            "label": "Product",
+            "code": 313638,
+            "share": 0.3488
+          },
+          {
+            "key": "test",
+            "label": "Test",
+            "code": 408813,
+            "share": 0.4546
+          },
+          {
+            "key": "engineering",
+            "label": "Engineering",
+            "code": 89181,
+            "share": 0.0992
+          },
+          {
+            "key": "unclassified",
+            "label": "Unclassified",
+            "code": 87580,
+            "share": 0.0974
+          }
+        ]
+      },
+      "origin": {
+        "authored": 893183,
+        "generated": 6029,
+        "vendor": 0,
+        "unknown": 0,
+        "generated_share": 0.0067
+      },
+      "language": {
+        "denominator": 899212,
+        "display": [
+          {
+            "key": "rust",
+            "label": "Rust",
+            "code": 388397,
+            "share": 0.4319
+          },
+          {
+            "key": "js",
+            "label": "JS",
+            "code": 278408,
+            "share": 0.3096
+          },
+          {
+            "key": "ts_tsx",
+            "label": "TS+TSX",
+            "code": 219648,
+            "share": 0.2443
+          },
+          {
+            "key": "shell",
+            "label": "Shell",
+            "code": 12759,
+            "share": 0.0142
+          }
+        ],
+        "by_language": [
+          {
+            "name": "Rust",
+            "code": 388397,
+            "share": 0.4319
+          },
+          {
+            "name": "JavaScript",
+            "code": 278408,
+            "share": 0.3096
+          },
+          {
+            "name": "TypeScript",
+            "code": 135245,
+            "share": 0.1504
+          },
+          {
+            "name": "TSX",
+            "code": 84403,
+            "share": 0.0939
+          },
+          {
+            "name": "Shell",
+            "code": 12759,
+            "share": 0.0142
+          }
+        ]
+      },
+      "ratios": {
+        "test_to_product": 1.3035,
+        "recognized_share": 0.6522
+      },
+      "diagnostics": {
+        "parse_error": 18,
+        "parser_unavailable": 1671,
+        "unclassified_lines": 117692
+      },
+      "history": {
+        "window_days": 30,
+        "days": [
+          {
+            "date": "2026-11-22",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "ff00fbd6b504ca2953293dce9ea4097fce9a3452",
+            "recognized_sloc": 601446,
+            "product_sloc": 209198,
+            "test_sloc": 291547,
+            "physical_lines": 952689
+          },
+          {
+            "date": "2026-11-23",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "d48c8caf13266269f1dbf4d741289f23fda4d5f3",
+            "recognized_sloc": 607183,
+            "product_sloc": 209501,
+            "test_sloc": 294253,
+            "physical_lines": 960007
+          },
+          {
+            "date": "2026-11-24",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "539802db98f7de7484aca765d34132addab0627e",
+            "recognized_sloc": 618104,
+            "product_sloc": 209604,
+            "test_sloc": 298589,
+            "physical_lines": 975732
+          },
+          {
+            "date": "2026-11-25",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "6c14e329a5284eebbef944bb45a2cea10edfdcc7",
+            "recognized_sloc": 632529,
+            "product_sloc": 213196,
+            "test_sloc": 304742,
+            "physical_lines": 993401
+          },
+          {
+            "date": "2026-11-26",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "4076952c83adcb5398c1b02645043843b59ad75e",
+            "recognized_sloc": 643592,
+            "product_sloc": 216544,
+            "test_sloc": 309836,
+            "physical_lines": 1007025
+          },
+          {
+            "date": "2026-11-27",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "5dd28761ed197862161a791c3477fc41f97a43ed",
+            "recognized_sloc": 662746,
+            "product_sloc": 222073,
+            "test_sloc": 319340,
+            "physical_lines": 1051351
+          },
+          {
+            "date": "2026-11-28",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "32a9860ad091d3c9e5e77d39d727bac8d21a1dae",
+            "recognized_sloc": 671284,
+            "product_sloc": 224808,
+            "test_sloc": 324264,
+            "physical_lines": 1063714
+          },
+          {
+            "date": "2026-11-29",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "20fd595f694ff5c60a3a1a086663aa106407e7cf",
+            "recognized_sloc": 687901,
+            "product_sloc": 231048,
+            "test_sloc": 333594,
+            "physical_lines": 1089445
+          },
+          {
+            "date": "2026-11-30",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "a6a75031b2a41b611cb3f1f426190b68ac010b6f",
+            "recognized_sloc": 687897,
+            "product_sloc": 231048,
+            "test_sloc": 333590,
+            "physical_lines": 1089435
+          },
+          {
+            "date": "2026-12-01",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "cb7ded96b339553173928c2b3a1f40d51f709770",
+            "recognized_sloc": 702920,
+            "product_sloc": 235561,
+            "test_sloc": 340720,
+            "physical_lines": 1118279
+          },
+          {
+            "date": "2026-12-02",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "f5660b0bfd4288ccf92ab0d7ce45f66580efe43d",
+            "recognized_sloc": 734703,
+            "product_sloc": 246806,
+            "test_sloc": 355482,
+            "physical_lines": 1163567
+          },
+          {
+            "date": "2026-12-03",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "66cf985c311c0ae2d8e5406e703fc748bef52ae9",
+            "recognized_sloc": 747760,
+            "product_sloc": 246850,
+            "test_sloc": 359260,
+            "physical_lines": 1182873
+          },
+          {
+            "date": "2026-12-04",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "6542c7ba7aa154d8eabf5ccc04c397e6e2c595c8",
+            "recognized_sloc": 752151,
+            "product_sloc": 246850,
+            "test_sloc": 360223,
+            "physical_lines": 1188525
+          },
+          {
+            "date": "2026-12-05",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2",
+            "recognized_sloc": 779524,
+            "product_sloc": 265463,
+            "test_sloc": 367115,
+            "physical_lines": 1225357
+          },
+          {
+            "date": "2026-12-06",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "812202b7dfb901ea6c7f755b6cd8e5f04261e8ae",
+            "recognized_sloc": 779569,
+            "product_sloc": 265463,
+            "test_sloc": 367115,
+            "physical_lines": 1225413
+          },
+          {
+            "date": "2026-12-07",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "4cd8a504eef1fbe3ee9b8813ccca17056c112a73",
+            "recognized_sloc": 788962,
+            "product_sloc": 272841,
+            "test_sloc": 368825,
+            "physical_lines": 1237206
+          },
+          {
+            "date": "2026-12-08",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "12a09763af606d640eb58606e492b7eb80013766",
+            "recognized_sloc": 796246,
+            "product_sloc": 276157,
+            "test_sloc": 371041,
+            "physical_lines": 1246831
+          },
+          {
+            "date": "2026-12-09",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "2536f9f69026c3246835ea829ee51cc1c0b115b1",
+            "recognized_sloc": 803840,
+            "product_sloc": 276225,
+            "test_sloc": 374150,
+            "physical_lines": 1255649
+          },
+          {
+            "date": "2026-12-10",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "df6a8d4b96c6fd37177dd7eba4e4b87a40f2bce7",
+            "recognized_sloc": 806165,
+            "product_sloc": 276267,
+            "test_sloc": 374775,
+            "physical_lines": 1258891
+          },
+          {
+            "date": "2026-12-11",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "3d55ab9038971bf3a0b44748e12e3a100b495dc4",
+            "recognized_sloc": 828124,
+            "product_sloc": 284080,
+            "test_sloc": 383598,
+            "physical_lines": 1286683
+          },
+          {
+            "date": "2026-12-12",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "3d55ab9038971bf3a0b44748e12e3a100b495dc4",
+            "recognized_sloc": 828124,
+            "product_sloc": 284080,
+            "test_sloc": 383598,
+            "physical_lines": 1286683
+          },
+          {
+            "date": "2026-12-13",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "3d55ab9038971bf3a0b44748e12e3a100b495dc4",
+            "recognized_sloc": 828124,
+            "product_sloc": 284080,
+            "test_sloc": 383598,
+            "physical_lines": 1286683
+          },
+          {
+            "date": "2026-12-14",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "eb692f1c926655487c9a380245024756da471c06",
+            "recognized_sloc": 828600,
+            "product_sloc": 284080,
+            "test_sloc": 383986,
+            "physical_lines": 1286340
+          },
+          {
+            "date": "2026-12-15",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "d50653c1ef4e416c3d05c5302a3b658f6381ab35",
+            "recognized_sloc": 843191,
+            "product_sloc": 287944,
+            "test_sloc": 391524,
+            "physical_lines": 1303353
+          },
+          {
+            "date": "2026-12-16",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "961fce0bec39cbfbdcd66f759aefdabb1c6f7026",
+            "recognized_sloc": 857183,
+            "product_sloc": 293879,
+            "test_sloc": 396810,
+            "physical_lines": 1319799
+          },
+          {
+            "date": "2026-12-17",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "3dfcd21c993cb2eee72542d529c7f5b6594b19cc",
+            "recognized_sloc": 867878,
+            "product_sloc": 297026,
+            "test_sloc": 399727,
+            "physical_lines": 1332169
+          },
+          {
+            "date": "2026-12-18",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "72656acb9ec1c9f5abec95583309468cbe084511",
+            "recognized_sloc": 886634,
+            "product_sloc": 308380,
+            "test_sloc": 403769,
+            "physical_lines": 1360702
+          },
+          {
+            "date": "2026-12-19",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "46b86a67770e2204e9e540775fd14fef0e8eb3a9",
+            "recognized_sloc": 893807,
+            "product_sloc": 312716,
+            "test_sloc": 406095,
+            "physical_lines": 1368741
+          },
+          {
+            "date": "2026-12-20",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "9d599697eb7a60fbe7a1a6deb3249a393835494f",
+            "recognized_sloc": 894210,
+            "product_sloc": 312777,
+            "test_sloc": 406366,
+            "physical_lines": 1369249
+          },
+          {
+            "date": "2026-12-21",
+            "status": "measured",
+            "series": "semantic-history-preview-v2",
+            "source_sha": "fa97dcc4815d749113fe141e51188a4853f4ae53",
+            "recognized_sloc": 899212,
+            "product_sloc": 313638,
+            "test_sloc": 408813,
+            "physical_lines": 1378731
+          }
+        ],
+        "deltas": {
+          "d7": {
+            "kind": "stock_delta",
+            "baseline_date": "2026-12-14",
+            "comparable": true,
+            "recognized_sloc": 70612,
+            "product_sloc": 29558,
+            "test_sloc": 24827,
+            "physical_lines": 92391
+          },
+          "d30": {
+            "kind": "stock_delta",
+            "baseline_date": "2026-11-21",
+            "comparable": true,
+            "recognized_sloc": 359127,
+            "product_sloc": 131367,
+            "test_sloc": 150117,
+            "physical_lines": 505284
+          }
+        }
+      }
     }
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-15T04:19:30.806Z",
-    "window_30d_start": "2026-11-22T04:19:30.806Z",
+    "window_start": "2026-12-15T08:05:22.714Z",
+    "window_30d_start": "2026-11-22T08:05:22.714Z",
     "source_churn": {
-      "additions": 95910,
-      "deletions": 8567,
-      "baseline": "9726e28103d87579d40542f43a52c53788097902"
+      "additions": 97642,
+      "deletions": 8589,
+      "baseline": "792d2cfae55d540f840325cf94e90123ffb678bf"
     },
     "source_churn_30d": {
-      "additions": 392658,
-      "deletions": 24488,
-      "baseline": "8bd422f5d25be0508df469bb02013d9e9a83ecd9"
+      "additions": 394627,
+      "deletions": 24500,
+      "baseline": "43591fddd8371adca442c603aeca29be99287fd9"
     },
     "commits": {
-      "total": 14940,
-      "last_7d": 271,
-      "last_30d": 2730
+      "total": 14945,
+      "last_7d": 258,
+      "last_30d": 2696
     },
     "issues": {
-      "total": 1351,
-      "open": 32,
-      "created_7d": 70,
+      "total": 1359,
+      "open": 37,
+      "created_7d": 78,
       "closed_7d": 112,
-      "created_30d": 285,
-      "closed_30d": 323
+      "created_30d": 290,
+      "closed_30d": 320
     },
     "pull_requests": {
-      "total": 4263,
+      "total": 4268,
       "open": 1,
-      "created_7d": 198,
-      "merged_7d": 194,
-      "created_30d": 1059,
-      "merged_30d": 993
+      "created_7d": 197,
+      "merged_7d": 191,
+      "created_30d": 1049,
+      "merged_30d": 974
     },
     "workflow_runs": {
-      "total": 259886,
-      "last_7d": 27619,
-      "last_30d": 103394
+      "total": 260500,
+      "last_7d": 26698,
+      "last_30d": 102870
     }
   }
 }
