@@ -4502,7 +4502,7 @@ if [ -e '{host_secret_str}' ]; then echo HOST_SECRET_LEAK; exit 1; else echo HOS
             session_name: format!("ubuntu-4255-sc02-{}", std::process::id()),
             instance_id: "instance-4255-sc02".to_string(),
             working_dir: "/workspace".to_string(),
-            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), script],
             tmux_socket: None,
         },
     );
