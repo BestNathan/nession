@@ -521,4 +521,120 @@ describe('AgyWorkspace Accounts tab (#5393)', () => {
     expect(screen.getByTestId('agy-accounts-add-toggle')).toBeVisible();
     expect(screen.getByTestId('agy-accounts-reconcile')).toBeVisible();
   });
+
+  it('displays separate discovered/verified/usable counts, requires explicit opt-in consent for import, and keeps unknown identities provisional (#5624 SC-05)', async () => {
+    const discoveredDefault: AgyAccountSummary = {
+      alias: 'acct_01j9default001',
+      account_id: 'acct_01j9default001',
+      aliases: [],
+      auth_kind: 'native_o_auth_file',
+      state: 'unknown',
+      display_identity: 'alex.dev@example.test',
+      observed_cli_version: '1.6.1',
+      credential_generation: 2,
+      in_use: false,
+      updated_at: '2026-12-22T14:38:12Z',
+      inventory_state: 'discovered',
+      credential_observation: 'present',
+      verified_auth: 'verified',
+      provenance: 'default_native_root',
+      acp_selection_support: 'requires_import',
+      identity_verified: true,
+    };
+    const provisionalUnknown: AgyAccountSummary = {
+      alias: 'sandbox-exp',
+      account_id: 'acct_01j9prov003',
+      aliases: ['sandbox-exp'],
+      auth_kind: 'native_o_auth_file',
+      state: 'unknown',
+      display_identity: null,
+      observed_cli_version: '1.5.28',
+      credential_generation: 1,
+      in_use: false,
+      updated_at: '2026-12-22T13:12:40Z',
+      inventory_state: 'provisional',
+      credential_observation: 'stale',
+      verified_auth: 'unknown',
+      provenance: 'managed_root',
+      acp_selection_support: 'isolation_unsupported',
+      identity_verified: false,
+    };
+
+    let currentAccounts: AgyAccountSummary[] = [discoveredDefault, provisionalUnknown];
+    const accountsSpy = vi.spyOn(agyApi, 'accounts').mockImplementation((req) => {
+      if (req.action === 'list') {
+        const verified = currentAccounts.filter((a) => a.identity_verified === true).length;
+        const usable = currentAccounts.filter(
+          (a) => a.inventory_state === 'enrolled' && a.acp_selection_support === 'acp_ready',
+        ).length;
+        return Promise.resolve({
+          state: 'ready',
+          accounts: currentAccounts,
+          account: null,
+          error: null,
+          total: currentAccounts.length,
+          truncated: false,
+          discovered_count: currentAccounts.length,
+          verified_count: verified,
+          usable_count: usable,
+          last_reconciled_at: '2026-12-22T14:40:00Z',
+        });
+      }
+      if (req.action === 'import') {
+        expect(req.explicit_import_consent).toBe(true);
+        const imported: AgyAccountSummary = {
+          ...discoveredDefault,
+          alias: req.alias ?? 'default-imported',
+          aliases: [req.alias ?? 'default-imported'],
+          provenance: 'managed_root',
+          inventory_state: 'enrolled',
+          acp_selection_support: 'acp_ready',
+          state: 'authenticated',
+          credential_generation: 3,
+        };
+        currentAccounts = [imported, provisionalUnknown];
+        return Promise.resolve({
+          state: 'ready',
+          accounts: [],
+          account: imported,
+          error: null,
+        });
+      }
+      return Promise.resolve({ state: 'ready', accounts: currentAccounts, account: null, error: null });
+    });
+
+    const agent = makeAgent('agent-discovery');
+    render(<AgyWorkspace ctx={makeCtx(agent, null)} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-accounts-count-discovered')).toHaveTextContent('2 discovered');
+    });
+    expect(screen.getByTestId('agy-accounts-count-verified')).toHaveTextContent('1 verified');
+    expect(screen.getByTestId('agy-accounts-count-usable')).toHaveTextContent('0 usable (ACP)');
+    expect(screen.getByTestId('agy-accounts-last-sync')).toBeInTheDocument();
+    expect(screen.getByTestId('agy-account-identity-unknown-acct_01j9prov003')).toBeInTheDocument();
+
+    // Open explicit import consent dialog; confirm button stays disabled until checkbox is checked
+    fireEvent.click(screen.getByTestId('agy-account-import-acct_01j9default001'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-account-import-dialog')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('agy-account-import-confirm')).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('agy-account-import-consent-checkbox'));
+    expect(screen.getByTestId('agy-account-import-confirm')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('agy-account-import-confirm'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('agy-accounts-count-usable')).toHaveTextContent('1 usable (ACP)');
+    });
+    expect(accountsSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agent_id: 'agent-discovery',
+        action: 'import',
+        account_id: 'acct_01j9default001',
+        explicit_import_consent: true,
+      }),
+    );
+  });
 });

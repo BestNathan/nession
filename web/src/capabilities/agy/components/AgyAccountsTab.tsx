@@ -1,6 +1,13 @@
 import { useState, type FormEvent } from 'react';
-import { Check, Copy, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
-import type { AccountState, AgyAccountSummary } from '@/generated/protocol/agy/accounts/v1';
+import { Check, Copy, Download, Plus, RefreshCw, ShieldAlert, Tag, Trash2 } from 'lucide-react';
+import type {
+  AccountProvenanceCategory,
+  AccountState,
+  AcpSelectionSupport,
+  AgyAccountSummary,
+  CredentialObservation,
+  VerifiedAuthState,
+} from '@/generated/protocol/agy/accounts/v1';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,6 +29,42 @@ import {
   type AgyAccountsLoadStatus,
   type AgyAccountsState,
 } from '../hooks/useAgyAccounts';
+import { AgyAccountAliasDialog, AgyAccountImportDialog } from './AgyAccountDialogs';
+
+const PROVENANCE_LABELS: Record<AccountProvenanceCategory, string> = {
+  default_native_root: 'Default native root (authorized)',
+  managed_root: 'Managed store root',
+};
+
+const OBSERVATION_LABELS: Record<
+  CredentialObservation,
+  { label: string; variant: 'secondary' | 'outline' | 'destructive' }
+> = {
+  present: { label: 'credential: present', variant: 'secondary' },
+  missing: { label: 'credential: missing', variant: 'outline' },
+  stale: { label: 'credential: stale', variant: 'outline' },
+  error: { label: 'credential: error', variant: 'destructive' },
+};
+
+const VERIFIED_AUTH_LABELS: Record<
+  VerifiedAuthState,
+  { label: string; variant: 'secondary' | 'outline' | 'destructive' }
+> = {
+  verified: { label: 'auth: verified (observed)', variant: 'secondary' },
+  unknown: { label: 'auth: unknown', variant: 'outline' },
+  logged_out: { label: 'auth: logged out', variant: 'outline' },
+  revoked: { label: 'auth: revoked', variant: 'destructive' },
+};
+
+const ACP_SUPPORT_LABELS: Record<
+  AcpSelectionSupport,
+  { label: string; variant: 'secondary' | 'outline' }
+> = {
+  acp_ready: { label: 'Managed ACP selectable', variant: 'secondary' },
+  requires_import: { label: 'Import required for selection', variant: 'outline' },
+  isolation_unsupported: { label: 'Isolation unsupported (fail-closed)', variant: 'outline' },
+  unavailable: { label: 'Selection unavailable', variant: 'outline' },
+};
 
 const ACCOUNT_STATE_LABELS: Record<
   AccountState,
@@ -60,6 +103,32 @@ async function copyText(text: string): Promise<boolean> {
   return false;
 }
 
+function AgyAccountsCountBadges({ accountsState }: { accountsState: AgyAccountsState }) {
+  const { status, discoveredCount, verifiedCount, usableCount } = accountsState;
+  if (status !== 'ready') {
+    return null;
+  }
+  return (
+    <>
+      {discoveredCount !== null && (
+        <Badge variant="outline" data-testid="agy-accounts-count-discovered">
+          {discoveredCount} discovered
+        </Badge>
+      )}
+      {verifiedCount !== null && (
+        <Badge variant="secondary" data-testid="agy-accounts-count-verified">
+          {verifiedCount} verified
+        </Badge>
+      )}
+      {usableCount !== null && (
+        <Badge variant="outline" data-testid="agy-accounts-count-usable">
+          {usableCount} usable (ACP)
+        </Badge>
+      )}
+    </>
+  );
+}
+
 function AgyAccountsHeader({
   agentLabel,
   hasSession,
@@ -75,7 +144,15 @@ function AgyAccountsHeader({
   canMutate: boolean;
   onToggleAdd: () => void;
 }) {
-  const { status, authoritativeCount, stale, refreshing, mutating, reconcile } = accountsState;
+  const {
+    status,
+    authoritativeCount,
+    lastReconciledAt,
+    stale,
+    refreshing,
+    mutating,
+    reconcile,
+  } = accountsState;
   const summaryLabel =
     status === 'ready' && authoritativeCount !== null
       ? `${authoritativeCount} managed`
@@ -102,6 +179,7 @@ function AgyAccountsHeader({
           <Badge variant={badgeVariant} data-testid="agy-accounts-summary-badge">
             {summaryLabel}
           </Badge>
+          <AgyAccountsCountBadges accountsState={accountsState} />
           {refreshing && (
             <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>
               Refreshing…
@@ -137,19 +215,29 @@ function AgyAccountsHeader({
 
       <div
         data-testid="agy-accounts-session-selected"
-        className={cn('text-muted-foreground', chromeSansRole('caption'))}
+        className={cn(
+          'text-muted-foreground flex flex-wrap items-center gap-x-[var(--nession-shell-space-3)] gap-y-[var(--nession-shell-space-1)]',
+          chromeSansRole('caption'),
+        )}
       >
-        {hasSession ? (
-          <>
-            Current Session account: <strong className="text-foreground">Unknown</strong> (not
-            reported by Session status; Agent-wide <code>in_use</code> does not identify this
-            Session).
-          </>
-        ) : (
-          <>
-            Agent-scoped account inventory (no active Session required). Select a Session to
-            inspect conversations.
-          </>
+        <span>
+          {hasSession ? (
+            <>
+              Current Session account: <strong className="text-foreground">Unknown</strong> (not
+              reported by Session status; Agent-wide <code>in_use</code> does not identify this
+              Session).
+            </>
+          ) : (
+            <>
+              Agent-scoped account inventory (no active Session required). Select a Session to
+              inspect conversations.
+            </>
+          )}
+        </span>
+        {lastReconciledAt && (
+          <span data-testid="agy-accounts-last-sync">
+            Last sync: {formatUpdatedAt(lastReconciledAt)}
+          </span>
         )}
       </div>
     </div>
@@ -345,21 +433,72 @@ function AgyAccountsBanners({ accountsState }: { accountsState: AgyAccountsState
   );
 }
 
+function AgyAccountRowStateBadges({ account }: { account: AgyAccountSummary }) {
+  const obsMeta = account.credential_observation
+    ? OBSERVATION_LABELS[account.credential_observation]
+    : null;
+  const authMeta = account.verified_auth ? VERIFIED_AUTH_LABELS[account.verified_auth] : null;
+  const acpMeta = account.acp_selection_support
+    ? ACP_SUPPORT_LABELS[account.acp_selection_support]
+    : null;
+  if (!obsMeta && !authMeta && !acpMeta) {
+    return null;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
+      {obsMeta && <Badge variant={obsMeta.variant}>{obsMeta.label}</Badge>}
+      {authMeta && <Badge variant={authMeta.variant}>{authMeta.label}</Badge>}
+      {acpMeta && <Badge variant={acpMeta.variant}>{acpMeta.label}</Badge>}
+    </div>
+  );
+}
+
+function AgyAccountRowMeta({ account }: { account: AgyAccountSummary }) {
+  return (
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-x-[var(--nession-shell-space-3)] gap-y-[var(--nession-shell-space-1)] text-muted-foreground',
+        chromeSansRole('caption'),
+      )}
+    >
+      <span className={chromeMonoRole('code')}>NESSION_AGY_ACCOUNT={account.alias}</span>
+      {account.account_id && (
+        <span className={chromeMonoRole('code')}>ID: {account.account_id}</span>
+      )}
+      {account.provenance && <span>Source: {PROVENANCE_LABELS[account.provenance]}</span>}
+      {account.aliases && account.aliases.length > 0 && (
+        <span>Aliases: {account.aliases.join(', ')}</span>
+      )}
+      <span>Updated: {formatUpdatedAt(account.updated_at)}</span>
+      {account.observed_cli_version && <span>CLI: {account.observed_cli_version}</span>}
+      <span>gen {account.credential_generation}</span>
+    </div>
+  );
+}
+
 function AgyAccountRow({
   account,
   copied,
   canMutate,
   onCopyEnv,
+  onRequestImport,
+  onRequestAlias,
   onRequestRemove,
 }: {
   account: AgyAccountSummary;
   copied: boolean;
   canMutate: boolean;
   onCopyEnv: (alias: string) => void;
+  onRequestImport: (account: AgyAccountSummary) => void;
+  onRequestAlias: (account: AgyAccountSummary) => void;
   onRequestRemove: (account: AgyAccountSummary) => void;
 }) {
   const stateMeta = ACCOUNT_STATE_LABELS[account.state];
-  const envSnippet = `NESSION_AGY_ACCOUNT=${account.alias}`;
+  const needsImport =
+    account.provenance === 'default_native_root' && account.inventory_state !== 'enrolled';
+  const isProvisional =
+    account.identity_verified === false || account.inventory_state === 'provisional';
+  const rowKey = account.account_id ?? account.alias;
 
   return (
     <div
@@ -372,6 +511,17 @@ function AgyAccountRow({
             {account.alias}
           </span>
           <Badge variant={stateMeta.variant}>{stateMeta.label}</Badge>
+          {account.identity_verified === true && (
+            <Badge variant="secondary" data-testid={`agy-account-identity-verified-${rowKey}`}>
+              Identity verified
+            </Badge>
+          )}
+          {isProvisional && (
+            <Badge variant="outline" data-testid={`agy-account-identity-unknown-${rowKey}`}>
+              Identity unknown (provisional)
+            </Badge>
+          )}
+          {account.inventory_state && <Badge variant="outline">{account.inventory_state}</Badge>}
           {account.in_use && (
             <Badge variant="default" data-testid={`agy-account-in-use-${account.alias}`}>
               in use on Agent
@@ -380,6 +530,32 @@ function AgyAccountRow({
         </div>
 
         <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-2)]">
+          {needsImport && (
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              data-testid={`agy-account-import-${rowKey}`}
+              disabled={!canMutate}
+              onClick={() => onRequestImport(account)}
+            >
+              <Download size={14} />
+              Import to managed store
+            </Button>
+          )}
+          {account.account_id && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid={`agy-account-alias-${rowKey}`}
+              disabled={!canMutate}
+              onClick={() => onRequestAlias(account)}
+            >
+              <Tag size={14} />
+              Associate alias
+            </Button>
+          )}
           <Button
             type="button"
             size="sm"
@@ -406,21 +582,21 @@ function AgyAccountRow({
 
       {account.display_identity && (
         <div className={cn('text-foreground break-all', chromeSansRole('caption'))}>
-          Verified identity: <strong>{account.display_identity}</strong>
+          {account.identity_verified === true ? 'Verified identity: ' : 'Label: '}
+          <strong>{account.display_identity}</strong>
         </div>
       )}
 
-      <div
-        className={cn(
-          'flex flex-wrap items-center gap-x-[var(--nession-shell-space-3)] gap-y-[var(--nession-shell-space-1)] text-muted-foreground',
-          chromeSansRole('caption'),
-        )}
-      >
-        <span className={chromeMonoRole('code')}>{envSnippet}</span>
-        <span>Updated: {formatUpdatedAt(account.updated_at)}</span>
-        {account.observed_cli_version && <span>CLI: {account.observed_cli_version}</span>}
-        <span>gen {account.credential_generation}</span>
-      </div>
+      <AgyAccountRowStateBadges account={account} />
+
+      {isProvisional && (
+        <p className={cn('text-muted-foreground', chromeSansRole('caption'))}>
+          Native status surface did not confirm a verified issuer/subject. Kept separate as a
+          provisional record — never silently merged or treated as verified OAuth.
+        </p>
+      )}
+
+      <AgyAccountRowMeta account={account} />
     </div>
   );
 }
@@ -479,6 +655,52 @@ function AgyAccountRemoveDialog({
   );
 }
 
+function AgyAccountsGuidance() {
+  return (
+    <div
+      data-testid="agy-accounts-guidance"
+      className={cn(
+        'rounded-[var(--nession-radius-surface)] border border-border bg-muted/20 p-[var(--nession-shell-space-3)] flex flex-col gap-[var(--nession-shell-space-1)] text-muted-foreground',
+        chromeSansRole('caption'),
+      )}
+    >
+      <p className={cn('text-foreground', chromeSansRole('metadata'))}>
+        Selection &amp; native authentication
+      </p>
+      <p>
+        Configure <code>NESSION_AGY_ACCOUNT=&lt;alias&gt;</code> in Session ENV before starting a
+        new Session (or restart the Session after changing it). Native login and token refresh
+        remain AGY-owned in your Session terminal; a persisted token state does not prove live
+        OAuth validity.
+      </p>
+      <p>
+        <strong>Fail-closed isolation:</strong> AGY versions that do not empirically prove native
+        directory ENV isolation (including observed <code>1.5.21</code> / <code>1.5.28</code>) fail
+        closed with <code>agy_account_isolation_unsupported</code> rather than overwriting{' '}
+        <code>$HOME/.gemini/antigravity-cli/</code> or rewriting <code>HOME</code>.
+      </p>
+    </div>
+  );
+}
+
+function AgyAccountsEmptyState() {
+  return (
+    <div
+      data-testid="agy-accounts-empty"
+      className={cn(
+        'rounded-[var(--nession-radius-surface)] border border-border p-[var(--nession-shell-space-4)] text-muted-foreground flex flex-col gap-[var(--nession-shell-space-2)]',
+        chromeSansRole('secondary'),
+      )}
+    >
+      <p className="text-foreground">No managed AGY accounts enrolled on this Agent (0).</p>
+      <p className={chromeSansRole('caption')}>
+        Use <strong>Add account</strong> to enroll an alias, then complete native sign-in in your
+        Session terminal with <code>agy login</code>.
+      </p>
+    </div>
+  );
+}
+
 export interface AgyAccountsTabProps {
   agentLabel: string;
   hasSession: boolean;
@@ -493,8 +715,20 @@ export function AgyAccountsTab({
   const [addOpen, setAddOpen] = useState(false);
   const [copiedAlias, setCopiedAlias] = useState<string | null>(null);
   const [pendingRemove, setPendingRemove] = useState<AgyAccountSummary | null>(null);
+  const [pendingImport, setPendingImport] = useState<AgyAccountSummary | null>(null);
+  const [pendingAlias, setPendingAlias] = useState<AgyAccountSummary | null>(null);
 
-  const { status, accounts, stale, mutating, enroll, remove, clearMutationFeedback } = accountsState;
+  const {
+    status,
+    accounts,
+    stale,
+    mutating,
+    enroll,
+    importAccount,
+    associateAlias,
+    remove,
+    clearMutationFeedback,
+  } = accountsState;
   const canMutate =
     status !== 'offline' && status !== 'unsupported' && status !== 'idle' && mutating === null;
 
@@ -510,7 +744,7 @@ export function AgyAccountsTab({
     if (!pendingRemove) {
       return;
     }
-    await remove(pendingRemove.alias);
+    await remove(pendingRemove.alias, pendingRemove.account_id ?? undefined);
     setPendingRemove(null);
   };
 
@@ -543,21 +777,7 @@ export function AgyAccountsTab({
 
       <AgyAccountsBanners accountsState={accountsState} />
 
-      {status === 'ready' && accounts.length === 0 && (
-        <div
-          data-testid="agy-accounts-empty"
-          className={cn(
-            'rounded-[var(--nession-radius-surface)] border border-border p-[var(--nession-shell-space-4)] text-muted-foreground flex flex-col gap-[var(--nession-shell-space-2)]',
-            chromeSansRole('secondary'),
-          )}
-        >
-          <p className="text-foreground">No managed AGY accounts enrolled on this Agent (0).</p>
-          <p className={chromeSansRole('caption')}>
-            Use <strong>Add account</strong> to enroll an alias, then complete native sign-in in
-            your Session terminal with <code>agy login</code>.
-          </p>
-        </div>
-      )}
+      {status === 'ready' && accounts.length === 0 && <AgyAccountsEmptyState />}
 
       {accounts.length > 0 && (
         <div
@@ -566,11 +786,19 @@ export function AgyAccountsTab({
         >
           {accounts.map((account) => (
             <AgyAccountRow
-              key={account.alias}
+              key={account.account_id ?? account.alias}
               account={account}
               copied={copiedAlias === account.alias}
               canMutate={canMutate}
               onCopyEnv={(alias) => void handleCopyEnv(alias)}
+              onRequestImport={(target) => {
+                clearMutationFeedback();
+                setPendingImport(target);
+              }}
+              onRequestAlias={(target) => {
+                clearMutationFeedback();
+                setPendingAlias(target);
+              }}
               onRequestRemove={(target) => {
                 clearMutationFeedback();
                 setPendingRemove(target);
@@ -580,29 +808,22 @@ export function AgyAccountsTab({
         </div>
       )}
 
-      <div
-        data-testid="agy-accounts-guidance"
-        className={cn(
-          'rounded-[var(--nession-radius-surface)] border border-border bg-muted/20 p-[var(--nession-shell-space-3)] flex flex-col gap-[var(--nession-shell-space-1)] text-muted-foreground',
-          chromeSansRole('caption'),
-        )}
-      >
-        <p className={cn('text-foreground', chromeSansRole('metadata'))}>
-          Selection &amp; native authentication
-        </p>
-        <p>
-          Configure <code>NESSION_AGY_ACCOUNT=&lt;alias&gt;</code> in Session ENV before starting a
-          new Session (or restart the Session after changing it). Native login and token refresh
-          remain AGY-owned in your Session terminal; a persisted token state does not prove live
-          OAuth validity.
-        </p>
-        <p>
-          <strong>Fail-closed isolation:</strong> AGY versions that do not empirically prove native
-          directory ENV isolation (including observed <code>1.5.21</code> / <code>1.5.28</code>)
-          fail closed with <code>agy_account_isolation_unsupported</code> rather than overwriting{' '}
-          <code>$HOME/.gemini/antigravity-cli/</code> or rewriting <code>HOME</code>.
-        </p>
-      </div>
+      <AgyAccountsGuidance />
+
+      <AgyAccountImportDialog
+        agentLabel={agentLabel}
+        pendingImport={pendingImport}
+        importing={mutating === 'import'}
+        onClose={() => setPendingImport(null)}
+        onConfirm={importAccount}
+      />
+
+      <AgyAccountAliasDialog
+        pendingAlias={pendingAlias}
+        associating={mutating === 'associate_alias'}
+        onClose={() => setPendingAlias(null)}
+        onConfirm={associateAlias}
+      />
 
       <AgyAccountRemoveDialog
         agentLabel={agentLabel}

@@ -26,6 +26,7 @@ import { AGY_ACCOUNT_ALIAS_PATTERN } from '@/capabilities/agy';
 
 export type FixtureAgyScenario =
   | 'ready'
+  | 'discovery'
   | 'zero'
   | 'loading'
   | 'offline'
@@ -62,6 +63,7 @@ const AGY_PROTOCOLS_WITHOUT_ACCOUNTS: ProtocolManifest['protocols'] = {
 export function fixtureAgyScenario(search: string): FixtureAgyScenario {
   const value = new URLSearchParams(search).get('agy');
   switch (value) {
+    case 'discovery':
     case 'zero':
     case 'loading':
     case 'offline':
@@ -103,6 +105,66 @@ export function useFixtureAgySessionControl(enabled: boolean, initialId: string)
   return sessionId;
 }
 
+const DISCOVERY_DEVBOX_ACCOUNTS: AgyAccountSummary[] = [
+  {
+    alias: 'acct_01j9default001',
+    account_id: 'acct_01j9default001',
+    aliases: [],
+    auth_kind: 'native_o_auth_file',
+    state: 'unknown',
+    display_identity: 'alex.dev@example.test',
+    observed_cli_version: '1.6.1',
+    credential_generation: 3,
+    in_use: false,
+    updated_at: '2026-12-22T14:38:12Z',
+    inventory_state: 'discovered',
+    credential_observation: 'present',
+    verified_auth: 'verified',
+    provenance: 'default_native_root',
+    acp_selection_support: 'requires_import',
+    identity_verified: true,
+    last_observed_at: '2026-12-22T14:38:12Z',
+  },
+  {
+    alias: 'work',
+    account_id: 'acct_01j9managed002',
+    aliases: ['work'],
+    auth_kind: 'native_o_auth_file',
+    state: 'authenticated',
+    display_identity: 'alex.work@example.test',
+    observed_cli_version: '1.6.1',
+    credential_generation: 5,
+    in_use: true,
+    updated_at: '2026-12-22T14:35:00Z',
+    inventory_state: 'enrolled',
+    credential_observation: 'present',
+    verified_auth: 'verified',
+    provenance: 'managed_root',
+    acp_selection_support: 'acp_ready',
+    identity_verified: true,
+    last_observed_at: '2026-12-22T14:35:00Z',
+  },
+  {
+    alias: 'sandbox-exp',
+    account_id: 'acct_01j9prov003',
+    aliases: ['sandbox-exp'],
+    auth_kind: 'native_o_auth_file',
+    state: 'unknown',
+    display_identity: null,
+    observed_cli_version: '1.5.28',
+    credential_generation: 1,
+    in_use: false,
+    updated_at: '2026-12-22T13:12:40Z',
+    inventory_state: 'provisional',
+    credential_observation: 'stale',
+    verified_auth: 'unknown',
+    provenance: 'managed_root',
+    acp_selection_support: 'isolation_unsupported',
+    identity_verified: false,
+    last_observed_at: '2026-12-22T13:12:40Z',
+  },
+];
+
 function initialAccountsFor(scenario: FixtureAgyScenario): Record<string, AgyAccountSummary[]> {
   if (scenario === 'zero') {
     return { 'devbox-01': [], macbook: [] };
@@ -117,6 +179,24 @@ function initialAccountsFor(scenario: FixtureAgyScenario): Record<string, AgyAcc
     in_use: false,
     updated_at: '2026-12-15T19:00:00Z',
   };
+  if (scenario === 'discovery') {
+    return {
+      'devbox-01': DISCOVERY_DEVBOX_ACCOUNTS.map((item) => ({ ...item })),
+      macbook: [
+        {
+          ...macbookAccount,
+          account_id: 'acct_01j9mac001',
+          aliases: ['mac-local'],
+          inventory_state: 'enrolled',
+          credential_observation: 'missing',
+          verified_auth: 'logged_out',
+          provenance: 'managed_root',
+          acp_selection_support: 'unavailable',
+          identity_verified: true,
+        },
+      ],
+    };
+  }
   if (scenario === 'many') {
     const many: AgyAccountSummary[] = Array.from({ length: 12 }, (_, idx) => ({
       alias: `account-${String(idx + 1).padStart(2, '0')}`,
@@ -157,6 +237,105 @@ function initialAccountsFor(scenario: FixtureAgyScenario): Record<string, AgyAcc
   };
 }
 
+function summarizeFixtureInventory(list: AgyAccountSummary[]): Pick<
+  AgyAccountsResponse,
+  'total' | 'truncated' | 'discovered_count' | 'verified_count' | 'usable_count' | 'last_reconciled_at'
+> {
+  return {
+    total: list.length,
+    truncated: false,
+    discovered_count: list.length,
+    verified_count: list.filter((item) => item.identity_verified === true).length,
+    usable_count: list.filter(
+      (item) =>
+        item.inventory_state === 'enrolled' &&
+        item.credential_observation === 'present' &&
+        item.verified_auth === 'verified' &&
+        item.acp_selection_support === 'acp_ready',
+    ).length,
+    last_reconciled_at: '2026-12-22T14:40:00Z',
+  };
+}
+
+function handleFixtureImport(
+  store: Record<string, AgyAccountSummary[]>,
+  agentId: string,
+  list: AgyAccountSummary[],
+  req: AgyAccountsRequest,
+): AgyAccountsResponse {
+  if (!req.explicit_import_consent) {
+    return {
+      state: 'denied',
+      accounts: [],
+      account: null,
+      error:
+        'agy_import_consent_required: explicit opt-in consent is required before importing native credentials',
+    };
+  }
+  const alias = req.alias?.trim() ?? '';
+  if (!AGY_ACCOUNT_ALIAS_PATTERN.test(alias)) {
+    return {
+      state: 'error',
+      accounts: [],
+      account: null,
+      error: 'invalid_agy_account_alias: alias must match ^[a-z0-9][a-z0-9_-]{0,63}$',
+    };
+  }
+  const idx = list.findIndex(
+    (item) => item.account_id === req.account_id || item.alias === req.account_id,
+  );
+  if (idx < 0) {
+    return { state: 'not_found', accounts: [], account: null, error: 'unknown_agy_account' };
+  }
+  const existing = list[idx];
+  const updated: AgyAccountSummary = {
+    ...existing,
+    alias,
+    aliases: Array.from(new Set([...(existing.aliases ?? []), alias])),
+    provenance: 'managed_root',
+    inventory_state: 'enrolled',
+    acp_selection_support: 'acp_ready',
+    state: 'authenticated',
+    credential_generation: existing.credential_generation + 1,
+    updated_at: '2026-12-22T14:43:00Z',
+  };
+  const next = [...list];
+  next[idx] = updated;
+  store[agentId] = next;
+  return { state: 'ready', accounts: [], account: updated, error: null };
+}
+
+function handleFixtureAssociateAlias(
+  store: Record<string, AgyAccountSummary[]>,
+  agentId: string,
+  list: AgyAccountSummary[],
+  req: AgyAccountsRequest,
+): AgyAccountsResponse {
+  const alias = req.alias?.trim() ?? '';
+  if (!AGY_ACCOUNT_ALIAS_PATTERN.test(alias)) {
+    return {
+      state: 'error',
+      accounts: [],
+      account: null,
+      error: 'invalid_agy_account_alias: alias must match ^[a-z0-9][a-z0-9_-]{0,63}$',
+    };
+  }
+  const idx = list.findIndex((item) => item.account_id === req.account_id);
+  if (idx < 0) {
+    return { state: 'not_found', accounts: [], account: null, error: 'unknown_agy_account' };
+  }
+  const existing = list[idx];
+  const updated: AgyAccountSummary = {
+    ...existing,
+    aliases: Array.from(new Set([...(existing.aliases ?? []), alias])),
+    updated_at: '2026-12-22T14:44:00Z',
+  };
+  const next = [...list];
+  next[idx] = updated;
+  store[agentId] = next;
+  return { state: 'ready', accounts: [], account: updated, error: null };
+}
+
 function mutateFixtureAccounts(
   store: Record<string, AgyAccountSummary[]>,
   agentId: string,
@@ -164,16 +343,36 @@ function mutateFixtureAccounts(
 ): AgyAccountsResponse {
   const list = store[agentId] ?? [];
   if (req.action === 'list') {
-    return { state: 'ready', accounts: [...list], account: null, error: null };
+    return {
+      state: 'ready',
+      accounts: [...list],
+      account: null,
+      error: null,
+      ...summarizeFixtureInventory(list),
+    };
   }
   if (req.action === 'reconcile') {
     const reconciled = list.map((item) => ({
       ...item,
+      credential_observation:
+        item.credential_observation === 'stale' ? ('present' as const) : item.credential_observation,
       credential_generation: item.credential_generation + 1,
-      updated_at: '2026-12-16T09:00:00Z',
+      updated_at: '2026-12-22T14:42:00Z',
     }));
     store[agentId] = reconciled;
-    return { state: 'ready', accounts: [...reconciled], account: null, error: null };
+    return {
+      state: 'ready',
+      accounts: [...reconciled],
+      account: null,
+      error: null,
+      ...summarizeFixtureInventory(reconciled),
+    };
+  }
+  if (req.action === 'import') {
+    return handleFixtureImport(store, agentId, list, req);
+  }
+  if (req.action === 'associate_alias') {
+    return handleFixtureAssociateAlias(store, agentId, list, req);
   }
   if (req.action === 'enroll') {
     const alias = req.alias?.trim() ?? '';
@@ -190,6 +389,8 @@ function mutateFixtureAccounts(
     }
     const created: AgyAccountSummary = {
       alias,
+      account_id: `acct_01j9_${alias}`,
+      aliases: [alias],
       auth_kind: 'native_o_auth_file',
       state: 'pending_login',
       display_identity: null,
@@ -197,12 +398,20 @@ function mutateFixtureAccounts(
       credential_generation: 0,
       in_use: false,
       updated_at: '2026-12-16T09:05:00Z',
+      inventory_state: 'enrolled',
+      credential_observation: 'missing',
+      verified_auth: 'unknown',
+      provenance: 'managed_root',
+      acp_selection_support: 'unavailable',
+      identity_verified: false,
     };
     store[agentId] = [...list, created];
     return { state: 'ready', accounts: [], account: created, error: null };
   }
-  const alias = req.alias?.trim() ?? '';
-  const target = list.find((item) => item.alias === alias);
+  const targetKey = req.account_id?.trim() || req.alias?.trim() || '';
+  const target = list.find(
+    (item) => item.account_id === targetKey || item.alias === targetKey,
+  );
   if (!target) {
     return { state: 'not_found', accounts: [], account: null, error: 'unknown_agy_account' };
   }
@@ -214,7 +423,7 @@ function mutateFixtureAccounts(
       error: 'agy_account_in_use: cannot remove an account currently selected by an active Session',
     };
   }
-  store[agentId] = list.filter((item) => item.alias !== alias);
+  store[agentId] = list.filter((item) => item !== target);
   return { state: 'ready', accounts: [], account: null, error: null };
 }
 
