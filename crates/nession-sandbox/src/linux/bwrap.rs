@@ -214,6 +214,10 @@ pub fn build_with_runtime(
                         }
                     }
                 }
+                if resolved.private_opt_tmpfs && !resolved.toolchains.is_empty() {
+                    args.push("--tmpfs".to_string());
+                    args.push("/opt".to_string());
+                }
                 for (target, mountpoint) in &resolved.toolchains {
                     push_bind(&mut args, "--ro-bind", mountpoint, target);
                 }
@@ -240,11 +244,15 @@ pub fn build_with_runtime(
                         Path::new("/etc/apt/apt.conf.d/99nession-sandbox"),
                     );
                 }
-                warnings.push(
+                warnings.push(if resolved.base_writable {
+                    "filesystem composition: empty tmpfs root with transient writable Base Runtime, \
+                     writable /workspace bind, read-only toolchain mounts"
+                        .to_string()
+                } else {
                     "filesystem composition: empty tmpfs root with read-only Base Runtime, \
                      writable /workspace bind, read-only toolchain mounts"
-                        .to_string(),
-                );
+                        .to_string()
+                });
             } else {
                 // Host-root composition (#3792): the ordinary host root stays
                 // the read-only root. A selected Workspace and every
@@ -701,6 +709,7 @@ mod tests {
         let resolved = crate::linux::erofs::ResolvedComposition {
             base: None,
             base_writable: false,
+            private_opt_tmpfs: false,
             workspace: Some(crate::linux::erofs::WorkspaceMount::Bind(PathBuf::from(
                 "/tmp/ws",
             ))),
