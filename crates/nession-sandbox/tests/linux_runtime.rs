@@ -4962,7 +4962,7 @@ fn disposable_writable_ubuntu_base_apt_install_and_network_policy_4247_sc02() {
             inner_command: vec![
                 "/bin/sh".to_string(),
                 "-c".to_string(),
-                "if apt-get update -o Acquire::Retries=0 -o Acquire::http::Timeout=5 2>&1; then echo BYPASS_ERR; exit 1; else echo OFFLINE_DENIED=1; fi".to_string(),
+                "if apt-get update -o APT::Update::Error-Mode=any -o Acquire::Retries=0 -o Acquire::http::Timeout=5 2>&1; then echo BYPASS_ERR; exit 1; else echo OFFLINE_DENIED=1; fi".to_string(),
             ],
             tmux_socket: None,
         },
