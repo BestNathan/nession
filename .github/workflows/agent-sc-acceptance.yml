@@ -233,11 +233,24 @@ jobs:
             *) echo "Unsupported Acceptance provider: ${ACCEPTANCE_PROVIDER}" >&2; exit 1 ;;
           esac
 
+      - name: Collect trusted deployment records
+        if: inputs.deployment != ''
+        working-directory: trusted
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin acceptance-results
+          store="${RUNNER_TEMP}/agent-deploy-store-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -m 700 "${store}"
+          git archive FETCH_HEAD | tar -x -C "${store}"
+          node scripts/deployment-binding-lookup.mjs collect "${store}" "${RUNNER_TEMP}/deployment-records.json"
+          rm -rf -- "${store}"
+
       - name: Prepare stage-specific immutable acceptance context
         id: prepare
         working-directory: trusted
         env:
           ACCEPTANCE_RUN_ID: ${{ github.run_id }}
+          DEPLOYMENT_RECORDS_JSON: ${{ inputs.deployment != '' && format('{0}/deployment-records.json', runner.temp) || '' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -478,9 +491,21 @@ jobs:
           name: acceptance-result-${{ inputs.issue_number }}-${{ inputs.stage }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/acceptance-result
 
+      - name: Collect trusted deployment records for projection
+        if: inputs.deployment != ''
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin acceptance-results
+          store="${RUNNER_TEMP}/agent-deploy-store-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -m 700 "${store}"
+          git archive FETCH_HEAD | tar -x -C "${store}"
+          node scripts/deployment-binding-lookup.mjs collect "${store}" "${RUNNER_TEMP}/deployment-records.json"
+          rm -rf -- "${store}"
+
       - name: Apply Acceptance Report and checkbox projection
         env:
           CRITERIA_COUNT: ${{ needs.execute.outputs.criteria_count }}
+          DEPLOYMENT_RECORDS_JSON: ${{ inputs.deployment != '' && format('{0}/deployment-records.json', runner.temp) || '' }}
         run: |
           set -euo pipefail
           result_file="${RUNNER_TEMP}/acceptance-result/acceptance-result.json"

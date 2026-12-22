@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { validateAcceptancePlan, isProofEligible, deploymentProofEligible, canonicalAcceptanceStage } from './acceptance-plan.mjs';
 import { parseAcceptanceSources } from './acceptance-sources.mjs';
 import { deploymentRecord } from '../e2e/acceptance/evaluator/run-case.mjs';
+import { selectFreshDeploymentBinding } from './deployment-binding-lookup.mjs';
+import { enrichReceipt } from './deployment-attestation-ingest.mjs';
 import { normalizeAcceptanceResult, normalizeCriterion } from './acceptance-result-contract.mjs';
 import {enforceLiveFullFailure,requiresLiveFullFailureProof} from './acceptance-main-full-failure-bug-evidence.mjs';
 import { explicitlyImplementsIssue, isMainMergeAncestorOfStaging,
@@ -186,6 +188,37 @@ export function buildAcceptanceContext(issue, stage, options = {}) {
 // A deployed execution must present the trusted identity of the environment it
 // observed: the environment id plus an `attested` flag supplied by the trusted
 // workflow after verifying the deployment attestation record.
+export function resolveDeployedAgentBinding(stage, deployment, targetRef, {
+  recordsFile = process.env.DEPLOYMENT_RECORDS_JSON,
+  records = null,
+} = {}) {
+  const envId = String(deployment ?? '').trim();
+  if (!envId || stageOf(stage) !== 'post-merge' || !FULL_SHA_PATTERN.test(String(targetRef ?? ''))) {
+    return null;
+  }
+  let loaded = records;
+  if (!loaded) {
+    if (!recordsFile || !fs.existsSync(recordsFile)) return null;
+    try {
+      loaded = JSON.parse(fs.readFileSync(recordsFile, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(loaded) || loaded.length === 0) return null;
+  try {
+    const binding = selectFreshDeploymentBinding({
+      environmentId: envId,
+      sourceSha: targetRef,
+      records: loaded,
+    });
+    if (binding?.attested !== true || binding.environment_id !== envId) return null;
+    return deploymentBindingOf(binding);
+  } catch {
+    return null;
+  }
+}
+
 function deploymentBindingOf(value) {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) {
@@ -1195,9 +1228,11 @@ async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment
     ? liveIndependentReplacement(issue,targetRef,replacementCommentId) : null;
   if (replacementCommentId && !replacement)
     throw new Error('independent PR replacement lacks current Owner/PR/merge proof');
+  const deploymentBinding = resolveDeployedAgentBinding(stage, deployment, targetRef);
   let context = buildAcceptanceContext(issue, stage, {
     targetRef,
     deployment,
+    deploymentBinding,
     ciEvidence,
     method: 'agent',
     // Only a LIVE PR Agent evaluation skips previously source-accepted SCs.
@@ -1529,9 +1564,12 @@ async function applyCommand(issueNumber, resultFile) {
     const proof = !replacementReadback && conflicts.length === 1
       ? livePrSourceSupersession(issueNumber, conflicts[0], normalized.target_ref)
       : null;
+    const deploymentBinding = resolveDeployedAgentBinding(
+      normalized.stage, normalized.deployment, normalized.target_ref);
     updated = applyAcceptanceResultToBody(issue.body, normalized,
       { prSourceSupersession: proof,
-        prSourceReplacement: replacementReadback, intakeReadbacks, agentProofEvidence });
+        prSourceReplacement: replacementReadback, intakeReadbacks, agentProofEvidence,
+        deploymentBinding });
   } catch (error) {
     if (isSupersededRunError(error)) {
       console.log('superseded acceptance run ' + normalized.run_id + ' for requirement #' + issueNumber + '; newer Issue evidence preserved');
@@ -2746,6 +2784,107 @@ async function selfTest() {
     targetRef: 'b'.repeat(40), runId: 406, method: 'case',
     deploymentBinding: { environment_id: 'Bad Lane', attested: true },
   }), /deployment binding environment is invalid/);
+
+  // #5586: resolveDeployedAgentBinding resolves attested staging/deployed records
+  // for when: deployed + method: agent and fails closed when absent/unattested/mismatched.
+  const deployedAgentSha = 'd'.repeat(40);
+  const deployedAgentIssue = {
+    number: 5586,
+    body: [
+      '## Success Criteria',
+      '- [ ] SC-01 Staging deployed agent proof.',
+      '- [ ] SC-02 Main merged agent proof.',
+      '## Acceptance Plan',
+      '```yaml',
+      'acceptance:',
+      '  SC-01:',
+      '    when: deployed',
+      '    environment: staging',
+      '    method: agent',
+      '  SC-02:',
+      '    when: merged',
+      '    branch: main',
+      '    method: agent',
+      '```',
+      '## Acceptance Report',
+      '| Criterion | Result | Evidence |',
+      '|---|---|---|',
+      '| SC-01 | Pending | - |',
+      '| SC-02 | Pending | - |',
+    ].join('\n'),
+  };
+  const stagingReceiptItem = {
+    schema_version: 1,
+    kind: 'nession_deployment_attestation',
+    status: 'Attested',
+    environment_id: 'staging',
+    namespace: 'nession',
+    cluster_context: 'home-k8s',
+    gitops_revision: 'f'.repeat(40),
+    observed_at: '2026-12-22T00:00:00Z',
+    source_sha: deployedAgentSha,
+    images: ['agent', 'server', 'ui'].map((role, idx) => ({
+      role,
+      declared_repository: 'ghcr.io/bestnathan/nession',
+      repository: 'ghcr.io/bestnathan/nession',
+      tag: role + '-ddddddd',
+      digest: 'sha256:' + String(idx + 1).repeat(64),
+    })),
+    workloads: ['agent', 'server', 'ui'].map((role, idx) => ({
+      role,
+      name: 'nession-' + role,
+      namespace: 'nession',
+      uid: 'uid-' + role,
+      generation: 3,
+      observed_generation: 3,
+      ready: true,
+      image: 'ghcr.io/bestnathan/nession:' + role + '-ddddddd',
+      image_id: 'ghcr.io/bestnathan/nession@sha256:' + String(idx + 1).repeat(64),
+      declared_repository: 'ghcr.io/bestnathan/nession',
+      repository: 'ghcr.io/bestnathan/nession',
+      digest: 'sha256:' + String(idx + 1).repeat(64),
+    })),
+  };
+  const validStagingRecord = {
+    path: 'runs/2026-12-22/10-1/deployment/staging.json',
+    record: enrichReceipt(stagingReceiptItem, {
+      source: {
+        repository: 'BestNathan/nession',
+        run_id: 10,
+        run_attempt: 1,
+        workflow_id: 42,
+        event: 'workflow_dispatch',
+        head_sha: 'c'.repeat(40),
+        head_branch: 'main',
+      },
+      workflowUrl: 'https://github.com/BestNathan/nession/actions/runs/10',
+      recordPath: 'runs/2026-12-22/10-1/deployment/staging.json',
+    }),
+  };
+  const resolvedBinding = resolveDeployedAgentBinding('post-merge', 'staging', deployedAgentSha, {
+    records: [validStagingRecord],
+  });
+  assert.equal(resolvedBinding?.environment_id, 'staging');
+  assert.equal(resolvedBinding?.attested, true);
+  const deployedAgentCtx = buildAcceptanceContext(deployedAgentIssue, 'post-merge', {
+    targetRef: deployedAgentSha, runId: 407, method: 'agent', deployment: 'staging',
+    deploymentBinding: resolvedBinding,
+  });
+  assert.deepEqual(deployedAgentCtx.criteria.map(c => c.criterion), ['SC-01']);
+  const deployedAgentNorm = normalizeAcceptanceResult(deployedAgentCtx, {
+    criteria: [{ criterion: 'SC-01', result: 'Pass', evidence: [{ type: 'workflow', value: 'staging-attested' }], summary: 'Verified on attested staging' }],
+  }, 'agent-qwen');
+  const deployedAgentApplied = applyAcceptanceResultToBody(deployedAgentIssue.body, deployedAgentNorm, {
+    deploymentBinding: resolvedBinding,
+  });
+  assert.match(deployedAgentApplied, /\| SC-01 \| Pass \|/);
+  assert.throws(() => applyAcceptanceResultToBody(deployedAgentIssue.body, deployedAgentNorm, {
+    deploymentBinding: null,
+  }), /does not match authenticated Acceptance Plan proof source/);
+  assert.equal(resolveDeployedAgentBinding('post-merge', 'staging', deployedAgentSha, { records: [] }), null);
+  assert.equal(resolveDeployedAgentBinding('post-merge', 'production', deployedAgentSha, { records: [validStagingRecord] }), null);
+  assert.equal(resolveDeployedAgentBinding('post-merge', 'staging', 'c'.repeat(40), { records: [validStagingRecord] }), null);
+  assert.equal(resolveDeployedAgentBinding('pr', 'staging', deployedAgentSha, { records: [validStagingRecord] }), null);
 
   // The Case runner emits the same deployment block the ingester validates.
   const deploymentFixture = {
