@@ -43,14 +43,45 @@ export function compareCounts(canonical,external){
  if(canonical.unknown)return {status:'unresolved',reason:'canonical_parser_coverage_incomplete',difference};
  return {status:Object.values(difference).every(v=>v===0)?'match':'unresolved',reason:Object.values(difference).every(v=>v===0)?null:'line_kind_count_difference_requires_review',difference};
 }
+// Count `#`-prefixed lines strictly inside tree-sitter-bash `heredoc_body`
+// spans. Line-based external counters (`scc`, `cloc`) do not parse Shell
+// heredocs as string literals and miscount these lines as comments.
+export function countHeredocHashLines(text, heredocs = []) {
+ if (!Array.isArray(heredocs) || !heredocs.length || typeof text !== 'string' || !text.length) return 0;
+ let count = 0, start = 0;
+ while (start < text.length) {
+  const nl = text.indexOf('\n', start);
+  const end = nl === -1 ? text.length : nl;
+  let pos = start;
+  while (pos < end && (text[pos] === ' ' || text[pos] === '\t' || text[pos] === '\r')) pos++;
+  if (pos < end && text[pos] === '#') {
+   if (heredocs.some(h => h && pos >= h.start && pos < h.end)) count++;
+  }
+  if (nl === -1) break;
+  start = nl + 1;
+ }
+ return count;
+}
 // A difference is only explained by a documented tool convention, never by
-// tolerating an arbitrary one-line drift. cloc 2.02 counts the Shell shebang
-// as code while canonical (tree-sitter) and scc treat it as a comment.
-export function explainComparison(comparison,{language,shebang},tool){
+// tolerating an arbitrary one-line drift.
+// 1. cloc 2.02+ counts the Shell shebang as code while canonical (tree-sitter)
+//    and scc treat it as a comment (+1 code, -1 comment_only).
+// 2. Both scc and cloc are line-based scanners that classify `#`-prefixed lines
+//    inside Shell `heredoc_body` AST nodes as comments (-H code, +H comment_only),
+//    while canonical tree-sitter-bash accurately classifies them as code.
+export function explainComparison(comparison,{language,shebang,heredocHashLines=0},tool){
  if(comparison.status==='match')return {status:'match',reason:null};
- if(language==='Shell'&&shebang&&tool==='cloc'){
+ if(language==='Shell'){
   const d=comparison.difference;
-  if(d&&d.code===1&&d.comment_only===-1&&d.blank===0)return {status:'explained',reason:'cloc_counts_shell_shebang_as_code',difference:d};
+  const h=Number.isSafeInteger(heredocHashLines)&&heredocHashLines>0?heredocHashLines:0;
+  const s=shebang?1:0;
+  if(tool==='scc'&&h>0&&d&&d.code===-h&&d.comment_only===h&&d.blank===0){
+   return {status:'explained',reason:'scc_counts_shell_heredoc_hash_as_comment',difference:d};
+  }
+  if(tool==='cloc'&&(s>0||h>0)&&d&&d.code===s-h&&d.comment_only===h-s&&d.blank===0){
+   const reason=h===0?'cloc_counts_shell_shebang_as_code':s===0?'cloc_counts_shell_heredoc_hash_as_comment':'cloc_shell_shebang_and_heredoc_hash_convention';
+   return {status:'explained',reason,difference:d};
+  }
  }
  return {status:'unresolved',reason:comparison.reason,difference:comparison.difference};
 }
@@ -71,7 +102,8 @@ export function verifyReal({cwd,head,parserDir,from,to,scc,cloc}){
     const path=join(scratch,name);
     writeFileSync(path,text,{encoding:'utf8',flag:'wx'});
     // Only isolated, synthetic names and raw blob bytes enter external tools.
-    const canonical=summarizeLines(partitionLines(text,classifyPath(file.path,text),parse(language,text)));
+    const parsed=parse(language,text);
+    const canonical=summarizeLines(partitionLines(text,classifyPath(file.path,text),parsed));
     const c=JSON.parse(invoke(cloc,['--json','--by-file','--skip-uniqueness',path],scratch));
     const cr=Object.entries(c).find(([key])=>key===path||key===name)?.[1];
     const cv=cr?{code:cr.code,comment_only:cr.comment,blank:cr.blank}:null;
@@ -79,7 +111,7 @@ export function verifyReal({cwd,head,parserDir,from,to,scc,cloc}){
     const sr=Array.isArray(s)?s.flatMap(v=>v.Files??[])[0]:null;
     const sv=sr?{code:sr.Code,comment_only:sr.Comment,blank:sr.Blank}:null;
     for(const v of [cv,sv])if(v&&Object.values(v).some(n=>!Number.isSafeInteger(n)||n<0))throw Error('invalid independent tool counters');
-    const context={language,shebang:text.startsWith('#!')};
+    const context={language,shebang:text.startsWith('#!'),heredocHashLines:language==='Shell'?countHeredocHashLines(text,parsed?.heredocs):0};
     const clocComparison=explainComparison(compareCounts(canonical,cv),context,'cloc');
     const sccComparison=explainComparison(compareCounts(canonical,sv),context,'scc');
     const row={path:file.path,oid:file.oid,language,canonical,cloc:cv,scc:sv,cloc_comparison:clocComparison,scc_comparison:sccComparison};
