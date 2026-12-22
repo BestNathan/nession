@@ -30,12 +30,16 @@ owning Agent          the Nession Agent node that executes every call
 - **Session execution context**: probes and read-only queries run in the
   Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context —
   never falling back to the Agent daemon's `PATH` or `HOME`.
-- **User-owned local accounts**: native OAuth and token refresh remain
-  exclusively AGY-owned. Nession injects `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
-  for new Sessions, manages explicit Agent-local account roots under
-  `$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`, and resolves
-  `NESSION_AGY_ACCOUNT` fail-closed only when directory ENV isolation is
-  verified. No OAuth, login, token-export, HOME rewrite, or cross-Agent
+- **Discovery-first local OAuth accounts**: native OAuth and
+  token refresh remain exclusively AGY-owned. Nession discovers only explicitly
+  user-authorized native roots for the effective OS user, keeps unknown
+  identities provisional without silent merges, requires explicit opt-in
+  consent before importing default-root credentials into
+  `$NESSION_HOME/agent/plugins/agy/accounts/<alias>/`, separates
+  inventory/credential/auth/usage states (token presence never proves live
+  OAuth validity), suppresses watcher resurrection via scoped tombstones, and
+  binds Managed ACP accounts fail-closed without shared-home fallback or live
+  credential swaps. No OAuth, login, token-export, HOME rewrite, or cross-Agent
   credential sync exists.
 - **Live binding**: a `cwd`, newest transcript, or display status never proves
   live binding. Live binding requires authoritative Hook evidence correlated

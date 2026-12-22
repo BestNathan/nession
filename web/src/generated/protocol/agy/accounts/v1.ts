@@ -21,19 +21,24 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type AgyAccountsRequestV1 = { action: AgyAccountsActionV1, alias?: string | null, display_identity?: string | null, observed_cli_version?: string | null, };
-export type AgyAccountsResponseV1 = { state: AgyAccountsStateV1, accounts?: Array<AgyAccountSummary>, account?: AgyAccountSummary | null, error?: string | null, };
+export type AgyAccountsRequestV1 = { action: AgyAccountsActionV1, alias?: string | null, display_identity?: string | null, observed_cli_version?: string | null, account_id?: string | null, explicit_import_consent?: boolean | null, limit?: number | null, cursor?: string | null, };
+export type AgyAccountsResponseV1 = { state: AgyAccountsStateV1, accounts?: Array<AgyAccountSummary>, account?: AgyAccountSummary | null, error?: string | null, total?: number | null, truncated?: boolean | null, next_cursor?: string | null, discovered_count?: number | null, verified_count?: number | null, usable_count?: number | null, last_reconciled_at?: string | null, };
 export type AgyAccountsStateV1 = "ready" | "unavailable" | "denied" | "not_found" | "error";
-export type AgyAccountsActionV1 = "list" | "enroll" | "reconcile" | "remove";
-export type AgyAccountSummary = { alias: string, auth_kind: AccountAuthKind, state: AccountState, display_identity?: string | null, observed_cli_version?: string | null, credential_generation: number, in_use: boolean, updated_at: string, };
+export type AgyAccountsActionV1 = "list" | "enroll" | "reconcile" | "remove" | "import" | "associate_alias";
+export type AgyAccountSummary = { alias: string, auth_kind: AccountAuthKind, state: AccountState, display_identity?: string | null, observed_cli_version?: string | null, credential_generation: number, in_use: boolean, updated_at: string, account_id?: string | null, aliases?: Array<string>, inventory_state?: AccountInventoryState | null, credential_observation?: CredentialObservation | null, verified_auth?: VerifiedAuthState | null, provenance?: AccountProvenanceCategory | null, acp_selection_support?: AcpSelectionSupport | null, identity_verified?: boolean | null, last_observed_at?: string | null, };
 export type AccountAuthKind = "native_o_auth_file";
 export type AccountState = "pending_login" | "authenticated" | "logged_out" | "revoked" | "unknown";
+export type AccountInventoryState = "discovered" | "enrolled" | "provisional" | "removed";
+export type CredentialObservation = "missing" | "present" | "stale" | "error";
+export type VerifiedAuthState = "unknown" | "verified" | "logged_out" | "revoked";
+export type AccountProvenanceCategory = "default_native_root" | "managed_root";
+export type AcpSelectionSupport = "acp_ready" | "requires_import" | "isolation_unsupported" | "unavailable";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type AgyAccountsRequest = { action: AgyAccountsActionV1, alias?: string | null, display_identity?: string | null, observed_cli_version?: string | null, };
+export type AgyAccountsRequest = { action: AgyAccountsActionV1, alias?: string | null, display_identity?: string | null, observed_cli_version?: string | null, account_id?: string | null, explicit_import_consent?: boolean | null, limit?: number | null, cursor?: string | null, };
 
 /** The payload the provider answers with. */
-export type AgyAccountsResponse = { state: AgyAccountsStateV1, accounts?: Array<AgyAccountSummary>, account?: AgyAccountSummary | null, error?: string | null, };
+export type AgyAccountsResponse = { state: AgyAccountsStateV1, accounts?: Array<AgyAccountSummary>, account?: AgyAccountSummary | null, error?: string | null, total?: number | null, truncated?: boolean | null, next_cursor?: string | null, discovered_count?: number | null, verified_count?: number | null, usable_count?: number | null, last_reconciled_at?: string | null, };
 

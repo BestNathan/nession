@@ -103,6 +103,8 @@ pub enum AccountStoreError {
     ConflictingVendorAuthConfig(String),
     IsolationUnsupported(String),
     SandboxUnavailable,
+    ImportConsentRequired,
+    LiveSwitchDenied,
     StorageError(String),
 }
 
@@ -125,6 +127,8 @@ impl AccountStoreError {
             Self::ConflictingVendorAuthConfig(_) => "conflicting_vendor_auth_config",
             Self::IsolationUnsupported(_) => "agy_account_isolation_unsupported",
             Self::SandboxUnavailable => "sandbox_account_root_unavailable",
+            Self::ImportConsentRequired => "agy_import_consent_required",
+            Self::LiveSwitchDenied => "agy_live_account_switch_denied",
             Self::StorageError(_) => "agy_account_storage_error",
         }
     }
@@ -176,6 +180,14 @@ impl std::fmt::Display for AccountStoreError {
             Self::SandboxUnavailable => write!(
                 f,
                 "sandbox_account_root_unavailable: plugin account root is not mapped into sandbox"
+            ),
+            Self::ImportConsentRequired => write!(
+                f,
+                "agy_import_consent_required: explicit opt-in consent is required before importing native credentials"
+            ),
+            Self::LiveSwitchDenied => write!(
+                f,
+                "agy_live_account_switch_denied: live credential swap is forbidden; restart or re-enter explicitly"
             ),
             Self::StorageError(detail) => write!(f, "agy_account_storage_error: {detail}"),
         }
@@ -240,12 +252,21 @@ impl AccountMetadata {
             credential_generation: self.credential_generation,
             in_use,
             updated_at: self.updated_at.clone(),
+            account_id: None,
+            aliases: vec![self.alias.clone()],
+            inventory_state: None,
+            credential_observation: None,
+            verified_auth: None,
+            provenance: None,
+            acp_selection_support: None,
+            identity_verified: None,
+            last_observed_at: None,
         }
     }
 }
 
 /// Bounded, non-secret account metadata exposed over authorized AGY capability
-/// surfaces (#5239 SC-04).
+/// surfaces (#5239 SC-04, extended compatibly in #5624).
 ///
 /// Deliberately excludes raw token bytes, token hashes, and raw filesystem paths.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -261,6 +282,24 @@ pub struct AgyAccountSummary {
     pub credential_generation: u64,
     pub in_use: bool,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_state: Option<crate::account_manager::AccountInventoryState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_observation: Option<crate::account_manager::CredentialObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_auth: Option<crate::account_manager::VerifiedAuthState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provenance: Option<crate::account_manager::AccountProvenanceCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_selection_support: Option<crate::account_manager::AcpSelectionSupport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_verified: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_observed_at: Option<String>,
 }
 
 /// Validate a non-secret opaque AGY account alias.
@@ -296,7 +335,7 @@ fn validate_display_identity(identity: &str) -> Result<String, AccountStoreError
     Ok(trimmed.to_string())
 }
 
-fn current_euid() -> u32 {
+pub(crate) fn current_euid() -> u32 {
     #[cfg(unix)]
     {
         // SAFETY: geteuid has no preconditions and never fails.
@@ -308,7 +347,10 @@ fn current_euid() -> u32 {
     }
 }
 
-fn ensure_private_owned_dir(path: &Path, expected_uid: u32) -> Result<(), AccountStoreError> {
+pub(crate) fn ensure_private_owned_dir(
+    path: &Path,
+    expected_uid: u32,
+) -> Result<(), AccountStoreError> {
     if !path.is_absolute() {
         return Err(AccountStoreError::InvalidPath);
     }
@@ -379,7 +421,7 @@ fn ensure_private_owned_dir(path: &Path, expected_uid: u32) -> Result<(), Accoun
     Ok(())
 }
 
-fn verify_existing_dir_no_follow(
+pub(crate) fn verify_existing_dir_no_follow(
     path: &Path,
     expected_uid: u32,
 ) -> Result<PathBuf, AccountStoreError> {
@@ -412,7 +454,7 @@ fn verify_existing_dir_no_follow(
 
 /// Open a regular file without following symlinks, verifying owner UID and
 /// bounding the number of bytes read.
-fn read_regular_file_no_follow(
+pub(crate) fn read_regular_file_no_follow(
     path: &Path,
     expected_uid: u32,
     max_bytes: usize,
@@ -493,7 +535,7 @@ fn read_regular_file_no_follow(
     Ok((buf, mtime_ms))
 }
 
-fn atomic_write_private_file(
+pub(crate) fn atomic_write_private_file(
     dir: &Path,
     filename: &str,
     bytes: &[u8],
@@ -541,9 +583,10 @@ fn atomic_write_private_file(
     Ok(())
 }
 
-fn resolve_source_token_file(
+pub(crate) fn resolve_source_token_files(
     authorized_source_root: &Path,
-) -> Result<Option<(&'static str, PathBuf)>, AccountStoreError> {
+) -> Result<Vec<(&'static str, PathBuf)>, AccountStoreError> {
+    let mut found = Vec::new();
     for &filename in NATIVE_OAUTH_TOKEN_FILENAMES {
         let candidate = authorized_source_root.join(filename);
         match fs::symlink_metadata(&candidate) {
@@ -558,14 +601,22 @@ fn resolve_source_token_file(
                 if smeta.file_type().is_symlink() {
                     return Err(AccountStoreError::SymlinkDenied);
                 }
-                return Ok(Some((filename, candidate)));
+                found.push((filename, candidate));
             }
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+fn resolve_source_token_file(
+    authorized_source_root: &Path,
+) -> Result<Option<(&'static str, PathBuf)>, AccountStoreError> {
+    Ok(resolve_source_token_files(authorized_source_root)?
+        .into_iter()
+        .next())
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {

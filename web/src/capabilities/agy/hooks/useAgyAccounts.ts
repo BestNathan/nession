@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgyAccountSummary, AgyAccountsResponse } from '@/generated/protocol/agy/accounts/v1';
+import type {
+  AgyAccountSummary,
+  AgyAccountsRequest,
+  AgyAccountsResponse,
+} from '@/generated/protocol/agy/accounts/v1';
 import type { Agent } from '@/types';
 import { agyApi } from '../AgyPlugin';
 
@@ -16,13 +20,29 @@ export type AgyAccountsLoadStatus =
   | 'denied'
   | 'error';
 
-export type AgyAccountsMutationKind = 'enroll' | 'reconcile' | 'remove';
+export type AgyAccountsMutationKind =
+  | 'enroll'
+  | 'reconcile'
+  | 'remove'
+  | 'import'
+  | 'associate_alias';
+
+export interface AgyAccountsInventoryMeta {
+  discoveredCount: number | null;
+  verifiedCount: number | null;
+  usableCount: number | null;
+  lastReconciledAt: string | null;
+}
 
 export interface AgyAccountsState {
   status: AgyAccountsLoadStatus;
   accounts: AgyAccountSummary[];
   /** Non-null ONLY when `status === 'ready'` (confirmed authoritative list for current Agent). */
   authoritativeCount: number | null;
+  discoveredCount: number | null;
+  verifiedCount: number | null;
+  usableCount: number | null;
+  lastReconciledAt: string | null;
   stale: boolean;
   refreshing: boolean;
   error: string | null;
@@ -32,7 +52,13 @@ export interface AgyAccountsState {
   refresh: () => Promise<void>;
   reconcile: () => Promise<void>;
   enroll: (rawAlias: string) => Promise<boolean>;
-  remove: (alias: string) => Promise<boolean>;
+  importAccount: (
+    accountId: string,
+    rawAlias: string,
+    explicitConsent: boolean,
+  ) => Promise<boolean>;
+  associateAlias: (accountId: string, rawAlias: string) => Promise<boolean>;
+  remove: (alias: string, accountId?: string) => Promise<boolean>;
   clearMutationFeedback: () => void;
 }
 
@@ -45,6 +71,30 @@ export function validateAgyAccountAlias(raw: string): string | null {
     return 'Alias must start with a lowercase letter or digit and use only a-z, 0-9, _ or - (max 64 chars).';
   }
   return null;
+}
+
+function deriveInventoryMeta(
+  reply: AgyAccountsResponse,
+  items: AgyAccountSummary[],
+): AgyAccountsInventoryMeta {
+  const discoveredCount = reply.discovered_count ?? items.length;
+  const verifiedCount =
+    reply.verified_count ?? items.filter((item) => item.identity_verified === true).length;
+  const usableCount =
+    reply.usable_count ??
+    items.filter(
+      (item) =>
+        item.inventory_state === 'enrolled' &&
+        item.credential_observation === 'present' &&
+        item.verified_auth === 'verified' &&
+        item.acp_selection_support === 'acp_ready',
+    ).length;
+  return {
+    discoveredCount,
+    verifiedCount,
+    usableCount,
+    lastReconciledAt: reply.last_reconciled_at ?? null,
+  };
 }
 
 function classifyTransportError(err: unknown): {
@@ -96,12 +146,12 @@ interface MutationDeps {
   agentStatus: Agent['status'] | undefined;
   scopeGenRef: React.MutableRefObject<number>;
   activeAgentIdRef: React.MutableRefObject<string | undefined>;
-  applyReadyList: (items: AgyAccountSummary[]) => void;
+  applyReadyResponse: (reply: AgyAccountsResponse) => void;
   fetchList: () => Promise<void>;
 }
 
-function useAgyAccountMutations(deps: MutationDeps) {
-  const { agentStatus, scopeGenRef, activeAgentIdRef, applyReadyList, fetchList } = deps;
+function useAgyMutationRunner(deps: Pick<MutationDeps, 'agentStatus' | 'scopeGenRef' | 'activeAgentIdRef'>) {
+  const { agentStatus, scopeGenRef, activeAgentIdRef } = deps;
   const [mutating, setMutating] = useState<AgyAccountsMutationKind | null>(null);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [mutationNotice, setMutationNotice] = useState<string | null>(null);
@@ -120,7 +170,7 @@ function useAgyAccountMutations(deps: MutationDeps) {
   const runMutation = useCallback(
     async (
       kind: AgyAccountsMutationKind,
-      req: { action: 'reconcile' | 'enroll' | 'remove'; alias?: string },
+      req: AgyAccountsRequest,
       onReady: (reply: AgyAccountsResponse) => Promise<void> | void,
     ): Promise<boolean> => {
       const targetAgentId = activeAgentIdRef.current;
@@ -160,18 +210,43 @@ function useAgyAccountMutations(deps: MutationDeps) {
     [activeAgentIdRef, agentStatus, scopeGenRef],
   );
 
+  return {
+    mutating,
+    mutationError,
+    mutationNotice,
+    setMutationError,
+    setMutationNotice,
+    resetMutations,
+    clearMutationFeedback,
+    runMutation,
+  };
+}
+
+function useAgyAccountMutations(deps: MutationDeps) {
+  const { applyReadyResponse, fetchList } = deps;
+  const {
+    mutating,
+    mutationError,
+    mutationNotice,
+    setMutationError,
+    setMutationNotice,
+    resetMutations,
+    clearMutationFeedback,
+    runMutation,
+  } = useAgyMutationRunner(deps);
+
   const reconcile = useCallback(async (): Promise<void> => {
     await runMutation('reconcile', { action: 'reconcile' }, (reply) => {
-      applyReadyList(reply.accounts ?? []);
-      setMutationNotice('Reconciled persisted AGY accounts on this Agent.');
+      applyReadyResponse(reply);
+      setMutationNotice('Reconciled authorized AGY roots on this Agent.');
     });
-  }, [applyReadyList, runMutation]);
+  }, [applyReadyResponse, runMutation, setMutationNotice]);
 
   const enroll = useCallback(
     async (rawAlias: string): Promise<boolean> => {
-      const validationError = validateAgyAccountAlias(rawAlias);
-      if (validationError) {
-        setMutationError(validationError);
+      const err = validateAgyAccountAlias(rawAlias);
+      if (err) {
+        setMutationError(err);
         return false;
       }
       const alias = rawAlias.trim();
@@ -182,16 +257,64 @@ function useAgyAccountMutations(deps: MutationDeps) {
         await fetchList();
       });
     },
-    [fetchList, runMutation],
+    [fetchList, runMutation, setMutationError, setMutationNotice],
+  );
+
+  const importAccount = useCallback(
+    async (accountId: string, rawAlias: string, explicitConsent: boolean): Promise<boolean> => {
+      const err = !explicitConsent
+        ? 'agy_import_consent_required: explicit opt-in consent is required before importing native credentials.'
+        : validateAgyAccountAlias(rawAlias);
+      if (err) {
+        setMutationError(err);
+        return false;
+      }
+      const alias = rawAlias.trim();
+      return runMutation(
+        'import',
+        { action: 'import', account_id: accountId, alias, explicit_import_consent: true },
+        async () => {
+          setMutationNotice(
+            `Imported discovered account into Agent-local managed store as "${alias}". Default native files were not modified.`,
+          );
+          await fetchList();
+        },
+      );
+    },
+    [fetchList, runMutation, setMutationError, setMutationNotice],
+  );
+
+  const associateAlias = useCallback(
+    async (accountId: string, rawAlias: string): Promise<boolean> => {
+      const err = validateAgyAccountAlias(rawAlias);
+      if (err) {
+        setMutationError(err);
+        return false;
+      }
+      const alias = rawAlias.trim();
+      return runMutation(
+        'associate_alias',
+        { action: 'associate_alias', account_id: accountId, alias },
+        async () => {
+          setMutationNotice(`Associated alias "${alias}" with account ${accountId}.`);
+          await fetchList();
+        },
+      );
+    },
+    [fetchList, runMutation, setMutationError, setMutationNotice],
   );
 
   const remove = useCallback(
-    async (alias: string): Promise<boolean> =>
-      runMutation('remove', { action: 'remove', alias }, async () => {
+    async (alias: string, accountId?: string): Promise<boolean> => {
+      const req: AgyAccountsRequest = accountId
+        ? { action: 'remove', alias, account_id: accountId }
+        : { action: 'remove', alias };
+      return runMutation('remove', req, async () => {
         setMutationNotice(`Removed managed account "${alias}".`);
         await fetchList();
-      }),
-    [fetchList, runMutation],
+      });
+    },
+    [fetchList, runMutation, setMutationNotice],
   );
 
   return {
@@ -200,11 +323,20 @@ function useAgyAccountMutations(deps: MutationDeps) {
     mutationNotice,
     reconcile,
     enroll,
+    importAccount,
+    associateAlias,
     remove,
     resetMutations,
     clearMutationFeedback,
   };
 }
+
+const EMPTY_META: AgyAccountsInventoryMeta = {
+  discoveredCount: null,
+  verifiedCount: null,
+  usableCount: null,
+  lastReconciledAt: null,
+};
 
 function useAgyAccountsList(
   agentStatus: Agent['status'] | undefined,
@@ -213,14 +345,17 @@ function useAgyAccountsList(
 ) {
   const [status, setStatus] = useState<AgyAccountsLoadStatus>('idle');
   const [accounts, setAccounts] = useState<AgyAccountSummary[]>([]);
+  const [meta, setMeta] = useState<AgyAccountsInventoryMeta>(EMPTY_META);
   const [stale, setStale] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const hasAuthoritativeRef = useRef(false);
 
-  const applyReadyList = useCallback((items: AgyAccountSummary[]) => {
+  const applyReadyResponse = useCallback((reply: AgyAccountsResponse) => {
+    const items = reply.accounts ?? [];
     hasAuthoritativeRef.current = true;
     setAccounts(items);
+    setMeta(deriveInventoryMeta(reply, items));
     setStatus('ready');
     setStale(false);
     setError(null);
@@ -236,6 +371,7 @@ function useAgyAccountsList(
         setStale(true);
       } else {
         setAccounts([]);
+        setMeta(EMPTY_META);
         setStale(false);
       }
     },
@@ -245,6 +381,7 @@ function useAgyAccountsList(
   const resetScope = useCallback(() => {
     hasAuthoritativeRef.current = false;
     setAccounts([]);
+    setMeta(EMPTY_META);
     setStale(false);
     setRefreshing(false);
     setError(null);
@@ -266,6 +403,7 @@ function useAgyAccountsList(
       if (opts?.clearBeforeFetch || !hasAuthoritativeRef.current) {
         hasAuthoritativeRef.current = false;
         setAccounts([]);
+        setMeta(EMPTY_META);
         setStale(false);
         setStatus('loading');
         setRefreshing(false);
@@ -280,7 +418,7 @@ function useAgyAccountsList(
           return;
         }
         if (reply.state === 'ready') {
-          applyReadyList(reply.accounts ?? []);
+          applyReadyResponse(reply);
           return;
         }
         const mapped = mapNonReadyResponse(reply);
@@ -293,17 +431,18 @@ function useAgyAccountsList(
         applyListFailure(classified.status, classified.message);
       }
     },
-    [activeAgentIdRef, agentStatus, applyListFailure, applyReadyList, resetScope, scopeGenRef],
+    [activeAgentIdRef, agentStatus, applyListFailure, applyReadyResponse, resetScope, scopeGenRef],
   );
 
   return {
     status,
     setStatus,
     accounts,
+    meta,
     stale,
     refreshing,
     error,
-    applyReadyList,
+    applyReadyResponse,
     applyListFailure,
     resetScope,
     fetchList,
@@ -311,7 +450,7 @@ function useAgyAccountsList(
 }
 
 /**
- * Agent-scoped AGY account inventory and lifecycle state (#5393).
+ * Agent-scoped AGY account inventory and lifecycle state (#5393, #5624).
  *
  * Strictly fenced by owning `agentId`, request generation, and connection
  * transitions so stale replies or another Agent's inventory can never
@@ -327,13 +466,13 @@ export function useAgyAccounts(
   const prevAgentIdRef = useRef<string | undefined>(agentId);
 
   const list = useAgyAccountsList(agentStatus, scopeGenRef, activeAgentIdRef);
-  const { setStatus, applyReadyList, applyListFailure, resetScope, fetchList } = list;
+  const { setStatus, applyReadyResponse, applyListFailure, resetScope, fetchList } = list;
 
   const mutations = useAgyAccountMutations({
     agentStatus,
     scopeGenRef,
     activeAgentIdRef,
-    applyReadyList,
+    applyReadyResponse,
     fetchList,
   });
   const { resetMutations } = mutations;
@@ -388,6 +527,10 @@ export function useAgyAccounts(
     status: list.status,
     accounts: list.accounts,
     authoritativeCount: list.status === 'ready' ? list.accounts.length : null,
+    discoveredCount: list.status === 'ready' ? list.meta.discoveredCount : null,
+    verifiedCount: list.status === 'ready' ? list.meta.verifiedCount : null,
+    usableCount: list.status === 'ready' ? list.meta.usableCount : null,
+    lastReconciledAt: list.meta.lastReconciledAt,
     stale: list.stale,
     refreshing: list.refreshing,
     error: list.error,
@@ -397,6 +540,8 @@ export function useAgyAccounts(
     refresh,
     reconcile: mutations.reconcile,
     enroll: mutations.enroll,
+    importAccount: mutations.importAccount,
+    associateAlias: mutations.associateAlias,
     remove: mutations.remove,
     clearMutationFeedback: mutations.clearMutationFeedback,
   };
