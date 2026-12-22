@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 51023980512,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "51023980512-1-issue-5620-post-merge"
+  },
+  "task": {
+    "id": "issue-5620-post-merge",
+    "type": "acceptance",
+    "issue": 5620,
+    "stage": "post-merge",
+    "target_ref": "506c9e364a0392e2ebf231c7d013231e2415eb3f",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "edc610af-b957-4078-a4f0-83172983a08e",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 12,
+    "output": 2442,
+    "cache_read": 132016,
+    "cache_write": 12514,
+    "reasoning": null,
+    "total": 146984
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-22T09:40:14.754Z",
+    "finished_at": "2026-12-22T09:41:59.374Z",
+    "agent_duration_ms": 25087,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 7,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "acceptance result is missing criteria: SC-02, SC-03, SC-04, SC-05, SC-06, SC-07",
+      "started_at": "2026-12-22T09:37:30.992Z",
+      "finished_at": "2026-12-22T09:40:14.754Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 367,
+        "cache_read": 65806,
+        "cache_write": 7284,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-22T09:40:14.754Z",
+      "finished_at": "2026-12-22T09:41:59.374Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 2075,
+        "cache_read": 66210,
+        "cache_write": 5230,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
