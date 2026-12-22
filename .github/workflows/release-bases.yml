@@ -1,0 +1,104 @@
+name: Release / Bases
+# #4254: trusted default-branch dispatch. Never execute orphan base recipes with Registry credentials.
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: 'Distro directory in bases orphan branch (e.g. ubuntu)'
+        type: string
+        required: true
+      version:
+        description: 'Exact version directory (e.g. 24.04)'
+        type: string
+        required: true
+      profile:
+        description: 'Profile directory (e.g. minimal, dev)'
+        type: string
+        required: true
+      platform:
+        description: 'Platform filter or all'
+        type: choice
+        options: [all, linux]
+        default: all
+      arch:
+        description: 'Architecture filter or all'
+        type: choice
+        options: [all, amd64, arm64]
+        default: all
+  workflow_run:
+    workflows: ['Bases / Catalog Change']
+    types: [completed]
+    branches: [bases]
+permissions:
+  contents: read
+jobs:
+  plan:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'bases' &&
+        github.event.workflow_run.name == 'Bases / Catalog Change' &&
+        github.event.workflow_run.head_repository.full_name == 'BestNathan/nession'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.catalog.outputs.matrix }}
+      count: ${{ steps.catalog.outputs.count }}
+      source_sha: ${{ steps.catalog.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'bases' }}
+          path: base-catalog
+          fetch-depth: 2
+          persist-credentials: false
+      - id: catalog
+        name: Resolve pinned bases orphan source and candidates
+        env:
+          EVENT: ${{ github.event_name }}
+          DISTRO: ${{ inputs.distro }}
+          VERSION: ${{ inputs.version }}
+          PROFILE: ${{ inputs.profile }}
+          EXPECTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          source_sha="$(git -C base-catalog rev-parse HEAD)"
+          if [ "$EVENT" = workflow_run ]; then
+            test "$source_sha" = "$EXPECTED_SHA"
+            matrix="$(node scripts/bases/catalog-plan.mjs discover "$PWD/base-catalog" changed "$source_sha")"
+          else
+            matrix="$(node scripts/bases/catalog-plan.mjs discover "$PWD/base-catalog" one "$DISTRO" "$VERSION" "$PROFILE")"
+          fi
+          count="$(node -e 'console.log(JSON.parse(process.argv[1]).include.length)' "$matrix")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "source_sha=$source_sha" >> "$GITHUB_OUTPUT"
+          echo "Selected $count base catalog profiles at $source_sha"
+  release:
+    needs: plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/release-base-one.yml
+    with:
+      distro: ${{ matrix.distro }}
+      version: ${{ matrix.version }}
+      profile: ${{ matrix.profile }}
+      source_sha: ${{ needs.plan.outputs.source_sha }}
+      platform: ${{ github.event_name == 'workflow_dispatch' && inputs.platform || 'all' }}
+      arch: ${{ github.event_name == 'workflow_dispatch' && inputs.arch || 'all' }}
+    permissions:
+      contents: read
+      actions: read
+      packages: write

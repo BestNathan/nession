@@ -1,0 +1,130 @@
+name: CI / Base Candidate
+# #4254: uncredentialed native proof of orphan bases PR recipes.
+on:
+  pull_request:
+    branches: [bases]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: base-candidate-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  plan:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.base.ref == 'bases' &&
+      github.event.pull_request.head.repo.full_name == 'BestNathan/nession'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      count: ${{ steps.select.outputs.count }}
+    steps:
+      - name: Checkout trusted main candidate policy
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - name: Checkout exact orphan base SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-catalog
+          persist-credentials: false
+      - name: Checkout exact proposed orphan head SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate-catalog
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate trusted selector and plan exact script-byte changes
+        id: select
+        shell: bash
+        run: |
+          set -euo pipefail
+          node trusted/scripts/bases/catalog-candidate.mjs self-test
+          matrix="$(node trusted/scripts/bases/catalog-candidate.mjs plan "$PWD/base-catalog" "$PWD/candidate-catalog")"
+          count="$(node -e 'console.log(JSON.parse(process.argv[1]).include.length)' "$matrix")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "Candidate base recipes and native targets: $count"
+  native:
+    needs: plan
+    if: needs.plan.result == 'success' && needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted unprivileged recipe runner
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - name: Checkout exact candidate SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate-catalog
+          persist-credentials: false
+      - name: Install uncredentialed prepare prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends skopeo
+          fi
+      - name: Prepare candidate Base OCI layout on native Linux runner
+        shell: bash
+        env:
+          DISTRO: ${{ matrix.distro }}
+          VERSION: ${{ matrix.version }}
+          PROFILE: ${{ matrix.profile }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate-catalog rev-parse HEAD)" = "$EXPECTED_SHA"
+          root="$RUNNER_TEMP/nession-base-candidate-${DISTRO}-${VERSION}-${PROFILE}-${ARCH}"
+          test ! -e "$root"
+          mkdir -p "$root"
+          bash trusted/scripts/bases/catalog-run.sh prepare "$PWD/candidate-catalog" "$DISTRO" "$VERSION" "$PROFILE" "$PLATFORM" "$ARCH" "$root/out"
+          echo "PASS: $DISTRO/$VERSION/$PROFILE $PLATFORM/$ARCH native prepare"
+  result:
+    if: ${{ always() }}
+    needs: [plan, native]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Fail closed on absent or failed native proofs
+        shell: bash
+        env:
+          PLAN: ${{ needs.plan.result }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          NATIVE: ${{ needs.native.result }}
+        run: |
+          set -euo pipefail
+          test "$PLAN" = success
+          if test "$COUNT" = 0; then
+            test "$NATIVE" = skipped
+            echo 'No base recipe fingerprints changed; native proof not required'
+          else
+            test "$NATIVE" = success
+            echo "All $COUNT native base candidate probes passed"
+          fi
