@@ -137,5 +137,5 @@ run_isolated \
     grep -E "^(NAME|VERSION_ID)=" /etc/os-release
     /usr/bin/dpkg --version | head -n 1
     /usr/bin/apt --version | head -n 1
-    /usr/bin/dpkg-query -W -f="${Package}=${Version}\n" base-files bash dash dpkg apt libc6
+    /usr/bin/dpkg-query -W -f="\${Package}=\${Version}\n" base-files bash dash dpkg apt libc6
   '
