@@ -105,7 +105,7 @@ SOURCES
       apt-get update -qq -o Acquire::Check-Valid-Until=false
       # shellcheck disable=SC2086
       apt-get install -y -qq --no-install-recommends -o Acquire::Check-Valid-Until=false $DEV_PKGS
-      dpkg-query -W -f="${Package}\t${Version}\t${Architecture}\n" | LC_ALL=C sort > /etc/nession-base-packages.tsv
+      dpkg-query -W -f="\${Package}\t\${Version}\t\${Architecture}\n" | LC_ALL=C sort > /etc/nession-base-packages.tsv
       apt-get clean
       rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* /tmp/* /var/tmp/* /root/.cache /root/.bash_history
     '
