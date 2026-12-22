@@ -12,6 +12,35 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '../../..');
+// Tracks private tmux sockets created or passed by a Case so their tmux server
+// is killed (and helper-created temp directories removed) on Case completion.
+const ownedTmuxSockets = new Map();
+
+function killTmuxServer(socketPath) {
+  if (!socketPath) return;
+  spawnSync('tmux', ['-S', socketPath, 'kill-server'], { stdio: 'ignore', timeout: 5000 });
+}
+
+function isPrivateTempTmuxSocket(socketPath) {
+  if (!socketPath || typeof socketPath !== 'string') return false;
+  const resolved = path.resolve(socketPath);
+  if (path.basename(resolved) !== 'tmux.sock') return false;
+  if (/\/nession-\d+\/tmux\.sock$/.test(resolved)) return false;
+  const tmpRoots = [path.resolve(os.tmpdir()), '/tmp', '/private/tmp'];
+  return tmpRoots.some((base) => resolved.startsWith(base + path.sep));
+}
+
+function cleanupOwnedTmux() {
+  for (const [socketPath, ownedDir] of ownedTmuxSockets.entries()) {
+    ownedTmuxSockets.delete(socketPath);
+    killTmuxServer(socketPath);
+    if (ownedDir) {
+      fs.rmSync(ownedDir, { recursive: true, force: true });
+    }
+  }
+}
+
+process.once('exit', cleanupOwnedTmux);
 
 /**
  * Isolate a Case verifier that runs a test which starts a tmux-backed Agent.
@@ -23,9 +52,11 @@ const root = path.resolve(__dirname, '../../..');
 function isolatedTmuxEnv(prefix = 'nession-control-mode-case') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix + '-'));
   const home = path.join(dir, 'home');
+  const socket = path.join(dir, 'tmux.sock');
   fs.mkdirSync(home, { recursive: true });
+  ownedTmuxSockets.set(socket, dir);
   return {
-    NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock'),
+    NESSION_TMUX_SOCKET: socket,
     NESSION_HOME: home,
   };
 }
@@ -43,6 +74,10 @@ function targetSha() {
 }
 
 function checked(command, args, timeout, extraEnv = {}) {
+  const socket = extraEnv && extraEnv.NESSION_TMUX_SOCKET;
+  if (socket && !ownedTmuxSockets.has(socket) && isPrivateTempTmuxSocket(socket)) {
+    ownedTmuxSockets.set(socket, null);
+  }
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: 'utf8',
@@ -111,6 +146,8 @@ function run(fn) {
       evidence: [{ type: 'runtime', value: 'the named exact-SHA source tests did not establish the criterion' }],
     }) + '\n');
     process.exitCode = 1;
+  } finally {
+    cleanupOwnedTmux();
   }
 }
 

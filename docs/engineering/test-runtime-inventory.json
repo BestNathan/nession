@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2208,
-    "references": 1412,
+    "references": 1415,
     "unresolved": 0
   },
   "crates": [
@@ -21665,6 +21665,33 @@
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
       "reference": "-u NESION_HOME -u NESION_RUNTIME_DIR -u NESION_TMUX_SOCKET \\",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-test-isolation-selftest.sh",
+      "line": 262,
+      "kind": "fixed-tmp-path",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "SWEEP_AGED=$(mktemp -d /tmp/nession-test-runtime.selftest-aged.XXXXXX)",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-test-isolation-selftest.sh",
+      "line": 263,
+      "kind": "fixed-tmp-path",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "SWEEP_FORGED=$(mktemp -d /tmp/nession-test-runtime.selftest-forged.XXXXXX)",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/check-test-isolation-selftest.sh",
+      "line": 264,
+      "kind": "fixed-tmp-path",
+      "effect": "resolve/read",
+      "disposition": "tooling-owned-root",
+      "reference": "SWEEP_FOREIGN=$(mktemp -d /tmp/nession-test-runtime.selftest-foreign.XXXXXX)",
       "replacement": "private mktemp/tooling root"
     },
     {
