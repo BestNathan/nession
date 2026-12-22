@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "cc1e2f5cb5edd58086cdbc996f2739e8ee241f22f8300e81588809e20def02bb",
+  "run_id": 51073860834,
+  "run_attempt": 1,
+  "issue": 4255,
+  "criterion": "SC-02",
+  "criterion_text": "An approved native Linux Debian Agent runs Ubuntu `/bin/sh` from a pinned Base, reports Ubuntu `/etc/os-release`, runs `dpkg --version` and a native Toolchain executable under `/opt/<name>`; mountinfo shows actual RO EROFS Base/toolchain and authorized Workspace, and host Debian `/etc/shadow`/Agent secrets are unavailable.",
+  "stage": "post-merge",
+  "target_sha": "de2cc5c4f618e1cbdb1645a8293410579a29024a",
+  "contract_sha256": "75c175a0ddc92a339b437d79943f62c18e7ff33fba516b71747727fe0025b464",
+  "case_revision": "de2cc5c4f618e1cbdb1645a8293410579a29024a",
+  "case_tree_sha": "1675ea83a6199710265635459f21bcba5563489a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T13:57:52.491Z",
+  "finished_at": "2026-12-22T14:00:12.335Z",
+  "duration_ms": 139844,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real pinned Ubuntu 24.04 Base (dev+minimal) and independent gh/agy/codex Toolchains executed natively without host leakage or Native fallback",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA de2cc5c4f618e1cbdb1645a8293410579a29024a on linux/amd64: verified immutable ubuntu-24.04-dev (sha256:60250206511b105bf2601ef5d1f0fe163f17d59f177d788edac8aced339b434c, amd64=sha256:577bf87097c73d227f6e52f33774ff4f8b61499574c70a088542baf3425ca7e1, arm64=sha256:0b7689dadcfe398759203d6aac62a0148df211baa32efbfa8080fc4ad956a160) and ubuntu-24.04-minimal (sha256:257fbf137bf75429db37a6bc2e45a7d1c74286133885d5c6e07798465f869b80, amd64=sha256:c0bd0ffbcbcab17aef37a434855ae640c1af9187aa48e137ccc3f3944fae6d3d, arm64=sha256:11edc5e3c08f9e257c22826a412b9f53b42339131fa105048f2d153d2dcd318c)"
+        },
+        {
+          "type": "runtime",
+          "value": "native linux-bwrap execution a2f6f818-ded2-4458-a54e-586cef6ba20c booted Ubuntu 24.04 /bin/sh + dpkg with RO Base, independent RO /opt/{gh,agy,codex} (sha256:7ad4db01530282b6c49e692a221cd6b87ba428448894385f7d2713c3a899c609, sha256:dfe1470a47732bc0a2d3c760be99de4683bd2ad7ccaf4e003b7a33b6c32d6bdf, sha256:4797217f5e7aad2f7ccc96b37dd6f18ee8831d2406ecc6536e4691b34afee34a), writable /workspace, /etc/shadow blocked, and fail-closed forged-digest refusal"
+        }
+      ],
+      "duration_ms": 133735,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51073860834,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "de2cc5c4f618e1cbdb1645a8293410579a29024a",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51073860834",
+    "record_path": "runs/2026-12-22/51073860834-1/4255/SC-02.json",
+    "source_result_sha256": "d633d66a702193faa19e8dba18472098122dfc76600f1d37554bb56854ffd20a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51073860834-1",
+    "sha256": "d633d66a702193faa19e8dba18472098122dfc76600f1d37554bb56854ffd20a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51073860834",
+    "durability": "time-limited; object archival not configured"
+  }
+}
