@@ -1,6 +1,11 @@
 import {execFileSync} from 'node:child_process';
 import {SHA,SERIES,DAILY_PATH,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord,validatePublicDetails} from '../../scripts/repository-analytics/record.mjs';
-export {projectDailyRecord};
+import {loadAnalyticsSummaryFromStore,validateAnalyticsSummary} from '../../scripts/repository-analytics/summary.mjs';
+export {projectDailyRecord,validateAnalyticsSummary};
+
+export function loadRepositoryAnalyticsSummary(root, sha, options = {}) {
+  return loadAnalyticsSummaryFromStore(root, sha, options);
+}
 
 export function validateAnalyticsProjection(value, expectedSha) {
   require(value?.schema_version===1 && ['partial','unavailable'].includes(value.status),'invalid public status');

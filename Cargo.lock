@@ -2768,6 +2768,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "nession-agent",
+ "nession-agy",
  "nession-client",
  "nession-coding-agent",
  "nession-common",

@@ -14,7 +14,8 @@ use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
     MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor, Refusal,
-    RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    RuntimeActivity, RuntimeControlOperation, RuntimeObservation, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -683,6 +684,31 @@ impl Provider for CodexProvider {
             Ok(Err(_)) => Ok(EnterOutcome::Indeterminate),
             Err(_) => Ok(EnterOutcome::Pending),
         }
+    }
+
+    async fn control_capability(
+        &self,
+        observation: &RuntimeObservation,
+        _operation: RuntimeControlOperation,
+    ) -> Result<(), Refusal> {
+        let session = &observation.runtime_ref.target;
+        let Some(runtime) = self.current_runtime(session).await else {
+            return Err(Refusal::Unsupported);
+        };
+        let Some(window) = self.tui_window(&runtime).await? else {
+            return Err(Refusal::Unsupported);
+        };
+        if runtime_reference(
+            session,
+            &runtime.context.instance,
+            &window.pane,
+            window.pid,
+            window.start,
+        ) != observation.runtime_ref
+        {
+            return Err(Refusal::Unsupported);
+        }
+        Ok(())
     }
 
     async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {

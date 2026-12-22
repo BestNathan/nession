@@ -8,9 +8,9 @@ description: AGY-specific SOP for observing native Antigravity CLI (agy) Session
 ## Purpose and when to use
 
 Use this Skill for Antigravity CLI (`agy`)-specific capabilities, account
-boundaries, and ACP-vs-TUI control semantics inside Nession Sessions. General
-Session lifecycle and provider-neutral coding-agent dispatch are owned by
-companion Skills:
+boundaries, and ACP-only native control vs manual TUI semantics inside Nession
+Sessions. General Session lifecycle and provider-neutral coding-agent dispatch
+are owned by companion Skills:
 
 - Provider-neutral coding agent SOP (`provider_id = "agy"`): `nession-coding-agent` (`skill://nession-coding-agent/SKILL.md`)
 - Core Session & terminal fallback SOP: `nession` (`skill://nession/references/session.md`)
@@ -58,17 +58,20 @@ Structured dispatch (`enter`, `submit`, `cancel`, `exit`) and authorized
 persistent history run through the shared `nession-coding-agent` Tools with
 `provider_id = "agy"`:
 
-- **Default manual TUI (`NESSION_AGY_CONTROL_MODE` unset or `tui`)**: launches
-  ordinary `agy` (or `agy --conversation <exact-id>` on verified resume) in a
-  dedicated Session tmux window. Because interactive `agy` TUI exposes no
-  shared local RPC endpoint, manual TUI runtimes are observation-only for
-  unsupported structured mutations and **never** silently fall back to PTY
-  keystrokes.
-- **Explicit Nession-managed ACP (`NESSION_AGY_CONTROL_MODE=acp`)**: runs one
-  owned `agy acp --stdio` child process with stdout/stderr separation,
-  single-writer fencing across live TUI and ACP candidates sharing the
-  authorized storage scope, non-auto-approved permission prompts (`waiting` /
-  `permission_required`), native cancel, and safe idle exit.
+- **Managed ACP native `enter` (always)**: programmatic
+  `nession_coding_agent_enter` (`new` / `resume`) exclusively launches one
+  owned `agy acp --stdio` child process over bounded stdio JSON-RPC with
+  stdout/stderr separation, single-writer fencing across live TUI and ACP
+  candidates sharing the authorized storage scope, non-auto-approved permission
+  prompts (`waiting` / `permission_required`), native `session/cancel`, and
+  safe idle `exit`. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored
+  (it never selects a native TUI launch branch).
+- **Manual `agy` TUI (observation-only)**: manually launched `agy` CLI/TUI
+  processes remain observable via `status` (`unknown` / `unbound` unless
+  corroborated by Hook evidence) and persistent history (`conversations`,
+  `messages`), and refuse native `submit`, `cancel`, and `exit` with
+  `unsupported` (never PTY `send-keys` fallback and never terminating unowned
+  TUI processes).
 
 For separately authorized manual terminal interaction on a manual TUI, follow
 **Capture → Input → Capture** in the core Nession Skill

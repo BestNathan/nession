@@ -31,10 +31,14 @@ For general MCP connection, auth, and error-kind diagnostics, see the core
 
 ## Control mode refusals (manual TUI vs managed ACP)
 
-- Structured mutation refused on a manual TUI: `NESSION_AGY_CONTROL_MODE` is
-  unset or `tui`. Do not expect silent PTY fallback; either start a managed ACP
-  runtime (`NESSION_AGY_CONTROL_MODE=acp`) or obtain explicit operator
-  authorization for core Capture → Input → Capture manual interaction.
+- Native `submit`, `cancel`, or `exit` refused with `unsupported` on a manual
+  TUI: manually started `agy` TUI processes are observation-only and never fall
+  back to PTY keystrokes or terminate unowned TUI processes. Use programmatic
+  `nession_coding_agent_enter` (which always launches managed ACP) or obtain
+  explicit operator authorization for core Capture → Input → Capture manual
+  interaction. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored.
+- Genuine `busy`, `waiting`, stale, ambiguous, or mismatched-ID target: returns
+  `conflict`; re-read `nession_agy_status` before acting.
 - Single-writer conflict between TUI and ACP: another live `agy` candidate
   already owns the conversation or storage scope. Observe via
   `nession_agy_status` and stop rather than forcing takeover.

@@ -9,7 +9,8 @@ use crate::{
     Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
     ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
     HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
-    ProviderDescriptor, Refusal, RuntimeActivity, RuntimeObservation, SessionRef, SubmitOutcome,
+    ProviderDescriptor, Refusal, RuntimeActivity, RuntimeControlOperation, RuntimeObservation,
+    SessionRef, SubmitOutcome,
 };
 
 /// Issued by the owning Agent after authentication and acquiring Session
@@ -279,6 +280,9 @@ impl CodingAgentService {
             async {
                 let provider = self.provider(&runtime.provider_id)?;
                 let observation = verified_observation(provider, target).await?;
+                provider
+                    .control_capability(&observation, RuntimeControlOperation::Cancel)
+                    .await?;
                 match (
                     &observation.native_turn_ref,
                     &cancellation.expected_native_turn_ref,
@@ -309,7 +313,10 @@ impl CodingAgentService {
             ExitOutcome::Indeterminate,
             async {
                 let provider = self.provider(&runtime.provider_id)?;
-                verified_observation(provider, target).await?;
+                let observation = verified_observation(provider, target).await?;
+                provider
+                    .control_capability(&observation, RuntimeControlOperation::Exit)
+                    .await?;
                 provider.exit(target).await
             },
         )
@@ -337,6 +344,9 @@ impl CodingAgentService {
             async {
                 let provider = self.provider(&runtime.provider_id)?;
                 let observation = verified_observation(provider, target).await?;
+                provider
+                    .control_capability(&observation, RuntimeControlOperation::Submit)
+                    .await?;
                 if observation.activity != RuntimeActivity::Idle {
                     return Err(Refusal::Conflict);
                 }

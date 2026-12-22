@@ -13,12 +13,12 @@ The existing **0.x** product centers on remote terminal control. The **1.x** pro
 ### Repository health
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-dark.svg?sanitize=true&v=2">
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-light.svg?sanitize=true&v=2">
-  <img alt="Nession repository telemetry: repository health, quality and engineering activity" src="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-light.svg?sanitize=true&v=2">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-dark.svg?sanitize=true&v=3">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-light.svg?sanitize=true&v=3">
+  <img alt="Nession repository telemetry: repository health, quality, engineering activity, and Repository Analytics V2 codebase breakdown" src="https://raw.githubusercontent.com/BestNathan/nession/metrics/repo-metrics-light.svg?sanitize=true&v=3">
 </picture>
 
-<sub>Published from the <code>metrics</code> branch · <a href="https://raw.githubusercontent.com/BestNathan/nession/metrics/metrics.json">repository metrics (JSON)</a></sub>
+<sub>Published from the <code>metrics</code> branch · <a href="https://bestnathan.github.io/nession/#/repository">Pages repository analytics</a> · <a href="https://raw.githubusercontent.com/BestNathan/nession/metrics/metrics.json">repository metrics (JSON)</a></sub>
 
 ### Agent workflow activity
 

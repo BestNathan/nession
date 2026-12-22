@@ -208,7 +208,7 @@ impl AcpClient {
         };
 
         // Run ACP initialize handshake.
-        let init_resp = client
+        let init_resp = match client
             .call_rpc(
                 "initialize",
                 json!({
@@ -221,10 +221,35 @@ impl AcpClient {
                 }),
                 RPC_INIT_TIMEOUT,
             )
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                let _ = client.close_and_shutdown(None).await;
+                return Err(err);
+            }
+        };
 
-        let raw_line = serde_json::to_string(&init_resp).map_err(|_| Refusal::BackendError)?;
-        let caps = parse_acp_initialize_response(&raw_line).map_err(|_| Refusal::BackendError)?;
+        if let Some(err) = init_resp.get("error") {
+            let refusal = map_jsonrpc_error(err);
+            let _ = client.close_and_shutdown(None).await;
+            return Err(refusal);
+        }
+
+        let raw_line = match serde_json::to_string(&init_resp) {
+            Ok(line) => line,
+            Err(_) => {
+                let _ = client.close_and_shutdown(None).await;
+                return Err(Refusal::BackendError);
+            }
+        };
+        let caps = match parse_acp_initialize_response(&raw_line) {
+            Ok(caps) => caps,
+            Err(_) => {
+                let _ = client.close_and_shutdown(None).await;
+                return Err(Refusal::BackendError);
+            }
+        };
 
         Ok(Self { caps, ..client })
     }
@@ -780,7 +805,13 @@ fn map_jsonrpc_error(err: &Value) -> Refusal {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if msg.contains("authentication required") || msg.contains("unauthorized") {
+    if msg.contains("authentication required")
+        || msg.contains("unauthorized")
+        || msg.contains("unauthenticated")
+        || msg.contains("not authenticated")
+        || msg.contains("login required")
+        || msg.contains("invalid credentials")
+    {
         return Refusal::Forbidden;
     }
     if msg.contains("not found") {

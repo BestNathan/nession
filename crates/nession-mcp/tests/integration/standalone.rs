@@ -6302,3 +6302,502 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     baseline_agent.abort();
     server_task.abort();
 }
+
+/// Real isolated AGY 1.6.1 MCP -> Server -> Agent -> Service -> Provider
+/// end-to-end acceptance test (#5620 SC-06).
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires real installed agy binary and owner-authorized local auth (#5620 SC-06)"]
+async fn sc06_real_agy_mcp_server_agent_service_provider_end_to_end() {
+    use nession_agent::agy_session_host::{load_or_create_scope_key, AgySessionHost};
+    use nession_agent::coding_agent::{CodingAgentEndpoint, CodingAgentExtension};
+    use nession_agy::accounts::{
+        AgyAccountStore, NATIVE_APP_DATA_DIR_ENV_KEY, NATIVE_GEMINI_DIR_ENV_KEY,
+    };
+    use nession_agy::agent::{AgyAgentExtension, AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY};
+    use nession_agy::provider::{AgyProvider, AGY_PROVIDER_ID};
+    use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
+    use nession_coding_agent::{tools::CodingAgentTools, Provider};
+    use nession_common::extension::ExtensionContext;
+
+    struct NullAgyContext;
+
+    #[async_trait::async_trait]
+    impl AgySessionContext for NullAgyContext {
+        async fn session_snapshot(&self, _session_id: &str) -> Option<AgySessionSnapshot> {
+            None
+        }
+    }
+
+    let agy_bin = std::path::PathBuf::from(
+        std::env::var("NESSION_TEST_AGY_BIN").expect("NESSION_TEST_AGY_BIN must be set"),
+    );
+    assert!(agy_bin.is_file(), "NESSION_TEST_AGY_BIN must exist");
+    let bin_dir = agy_bin
+        .parent()
+        .expect("agy binary parent dir")
+        .to_path_buf();
+    let store_dir = std::path::PathBuf::from(
+        std::env::var("NESSION_AGY_SC06_STORE_DIR")
+            .expect("NESSION_AGY_SC06_STORE_DIR must be set"),
+    );
+    let account_alias =
+        std::env::var("NESSION_AGY_SC06_ALIAS").unwrap_or_else(|_| "sc06-acceptance".to_string());
+
+    let dir = tempfile::tempdir().expect("isolated tempdir");
+    let iso_home = dir.path().join("iso-home");
+    let work_dir = dir.path().join("work");
+    let iso_gemini = dir.path().join("iso-gemini");
+    let ext_data = dir.path().join("agy-ext-data");
+    std::fs::create_dir_all(&iso_home).expect("mkdir iso-home");
+    std::fs::create_dir_all(&work_dir).expect("mkdir work");
+    std::fs::create_dir_all(&iso_gemini).expect("mkdir iso-gemini");
+    std::fs::create_dir_all(&ext_data).expect("mkdir ext-data");
+    let iso_gemini_canon = std::fs::canonicalize(&iso_gemini).expect("canonical iso-gemini");
+    let iso_app_data = iso_gemini_canon.join("antigravity-cli");
+
+    let account_store = AgyAccountStore::new(store_dir).expect("open enrolled AgyAccountStore");
+    let _ = account_store
+        .stage_verified_token_into_isolated_dir(&account_alias, &iso_app_data)
+        .expect("stage verified file-backed token for enrolled SC-06 alias");
+
+    let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
+    let tmux = Arc::new(SessionManager::new());
+    let store = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&tmux),
+        dir.path().join("sessions"),
+    ));
+    let sess_name = unique_name("agy-sc06-mcp");
+    let path_val = format!(
+        "{}:{}",
+        bin_dir.to_string_lossy(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
+    );
+    // Create isolated Session WITHOUT NESSION_AGY_CONTROL_MODE.
+    tmux.create_session(
+        &sess_name,
+        100,
+        30,
+        &work_dir.to_string_lossy(),
+        &[
+            ("HOME".to_string(), iso_home.to_string_lossy().to_string()),
+            ("PATH".to_string(), path_val),
+            (
+                NATIVE_GEMINI_DIR_ENV_KEY.to_string(),
+                iso_gemini_canon.to_string_lossy().to_string(),
+            ),
+            (
+                NATIVE_APP_DATA_DIR_ENV_KEY.to_string(),
+                iso_app_data.to_string_lossy().to_string(),
+            ),
+            (
+                AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY.to_string(),
+                "true".to_string(),
+            ),
+        ],
+    )
+    .await
+    .expect("create isolated tmux session");
+    for (k, v) in [
+        (
+            NATIVE_GEMINI_DIR_ENV_KEY,
+            iso_gemini_canon.to_string_lossy().to_string(),
+        ),
+        (
+            NATIVE_APP_DATA_DIR_ENV_KEY,
+            iso_app_data.to_string_lossy().to_string(),
+        ),
+        (AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY, "true".to_string()),
+    ] {
+        tmux.tmux_dep()
+            .ops()
+            .set_environment(&sess_name, k, &v)
+            .await
+            .expect("set isolated session env");
+    }
+    let instance_id = tmux
+        .session_instance_id(&sess_name)
+        .await
+        .expect("session instance id");
+
+    let key = load_or_create_scope_key(&dir.path().join("agy-scope-key")).expect("scope key");
+    let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(NullAgyContext),
+        ExtensionContext::new("agy", ext_data),
+    ));
+    let host = Arc::new(AgySessionHost::new(Arc::clone(&tmux), agy_ext, Some(key)));
+    let provider: Arc<dyn Provider> = Arc::new(AgyProvider::new(host.clone()));
+    let mutations = nession_agent::execution::mutation_scheduler();
+    let endpoint = Arc::new(
+        CodingAgentEndpoint::new(
+            AGENT_ID,
+            Arc::clone(&tmux),
+            Arc::clone(&mutations),
+            [provider],
+            host,
+        )
+        .expect("CodingAgentEndpoint"),
+    );
+
+    let root = work_dir.to_string_lossy().into_owned();
+    let (resize, _updates) = nession_agent::server::ResizeReporter::new();
+    let mut agent = AgentServer::new(
+        "127.0.0.1:0",
+        AGENT_ID,
+        None,
+        root.clone(),
+        &root,
+        AttachMode::Plain,
+        AgentServerContext {
+            resize,
+            auth: Arc::new(P2pAuth::new(AGENT_TOKEN)),
+            mutations: Arc::clone(&mutations),
+            tmux: Arc::clone(&tmux),
+            session_metadata: Arc::clone(&store),
+            terminal_cols: 100,
+            handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
+        },
+    )
+    .expect("Agent listener")
+    .with_coding_agent(Arc::clone(&endpoint));
+    let config = AgentConfig {
+        mcp: McpConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    agent
+        .mount_mcp(
+            &config,
+            AGENT_TOKEN,
+            vec![Arc::new(CodingAgentTools(endpoint.clone()))],
+        )
+        .expect("mount CodingAgentTools");
+    let catalog = agent.mcp_catalog().expect("MCP catalog");
+    let context = agent.mcp_tool_context().expect("MCP context");
+    let (sessions, service) = agent.session_runtime();
+    let (agent_handle, agent_addr) = agent.start().await.expect("start Agent");
+    let registry = ExtensionRegistry::new(
+        AGENT_ID,
+        vec![Box::new(CodingAgentExtension(endpoint))],
+        nession_agent::protocol::served_descriptors().expect("core descriptors"),
+    )
+    .expect("extension registry");
+    let client = ServerClient::new(
+        format!("ws://{server_addr}"),
+        SERVER_TOKEN,
+        AGENT_ID,
+        "fixture-sc06",
+        "127.0.0.1",
+        agent_addr.port(),
+        None,
+        vec![],
+        None,
+        AgentMetadata {
+            tmux_version: "3.3".into(),
+            os_version: "test".into(),
+            nession_version: "1.5.1".into(),
+            image_tag: "test".into(),
+            architecture: String::new(),
+            os: String::new(),
+            variant: None,
+        },
+        Arc::clone(&tmux),
+        root,
+        Some(Arc::new(registry)),
+        SecretString::new(AGENT_TOKEN),
+        mutations,
+    )
+    .with_session_metadata(store)
+    .with_session_runtime(sessions, service)
+    .with_mcp_tools(catalog, context);
+    let (central, _) = client.connect_and_run().await.expect("Agent registered");
+
+    // Drive full MCP -> Server -> Agent -> Service -> Provider lifecycle.
+    let mcp_session = initialize_with(server_addr, SERVER_TOKEN).await;
+
+    // 1. Enter(New) without any control mode env -> Entered with verified runtime + conversation.
+    let enter_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_enter",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "expected_session_instance_id": instance_id,
+            "provider_id": AGY_PROVIDER_ID,
+            "mode": "new",
+            "operation_request_id": "sc06-mcp-enter-1",
+        }),
+    )
+    .await;
+    assert_eq!(enter_res["isError"], false, "enter failed: {enter_res}");
+    let enter_result = &enter_res["structuredContent"]["result"];
+    assert_eq!(enter_result["outcome"], "entered");
+    let runtime_instance_id = enter_result["runtime_ref"]["runtime_instance_id"]
+        .as_str()
+        .expect("runtime_instance_id")
+        .to_string();
+    let conversation_ref = enter_result["conversation_ref"].clone();
+    let conv_id = conversation_ref["provider_conversation_id"]
+        .as_str()
+        .expect("provider_conversation_id")
+        .to_string();
+
+    // 2. Status reports Running / Idle / Verified binding / Provider source.
+    let status_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_status",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "provider_id": AGY_PROVIDER_ID,
+        }),
+    )
+    .await;
+    assert_eq!(status_res["isError"], false, "status failed: {status_res}");
+    let obs = &status_res["structuredContent"]["result"][0]["discovery"]["observation"];
+    assert_eq!(obs["process"], "running");
+    assert_eq!(obs["activity"], "idle");
+    assert_eq!(obs["source"], "provider");
+    assert_eq!(obs["binding"]["state"], "verified");
+    assert_eq!(
+        obs["binding"]["conversation_ref"]["provider_conversation_id"],
+        conv_id
+    );
+
+    // 3. First submit via MCP -> Accepted or InputDispatched -> wait Idle -> readback response.
+    let submit1 = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_submit",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "expected_session_instance_id": instance_id,
+            "provider_id": AGY_PROVIDER_ID,
+            "runtime_instance_id": runtime_instance_id,
+            "expected_conversation_ref": conversation_ref,
+            "operation_request_id": "sc06-mcp-submit-1",
+            "prompt": "Reply with exactly the single token: NESSION_SC06_MCP_OK",
+        }),
+    )
+    .await;
+    assert_eq!(submit1["isError"], false, "submit1 failed: {submit1}");
+    let submit1_outcome = submit1["structuredContent"]["result"]["outcome"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        matches!(submit1_outcome, "accepted" | "input_dispatched"),
+        "unexpected submit1 outcome: {submit1}"
+    );
+
+    let mut idle_after_1 = false;
+    for _ in 0..180 {
+        let st = call_tool(
+            server_addr,
+            SERVER_TOKEN,
+            &mcp_session,
+            "nession_coding_agent_status",
+            json!({
+                "agent_id": AGENT_ID,
+                "session": sess_name,
+                "provider_id": AGY_PROVIDER_ID,
+            }),
+        )
+        .await;
+        if st["structuredContent"]["result"][0]["discovery"]["observation"]["activity"] == "idle" {
+            idle_after_1 = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(idle_after_1, "turn 1 must return to idle");
+
+    let conv_read = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_get_conversation",
+        json!({
+            "agent_id": AGENT_ID,
+            "conversation_ref": conversation_ref,
+            "limit": 50,
+        }),
+    )
+    .await;
+    assert_eq!(
+        conv_read["isError"], false,
+        "get_conversation failed: {conv_read}"
+    );
+    let items = conv_read["structuredContent"]["result"]["items"]
+        .as_array()
+        .expect("messages array");
+    let saw_token = items.iter().any(|m| {
+        m["kind"] == "assistant"
+            && m["blocks"].as_array().is_some_and(|blocks| {
+                blocks.iter().any(|b| {
+                    b["text"]
+                        .as_str()
+                        .is_some_and(|t| t.contains("NESSION_SC06_MCP_OK"))
+                })
+            })
+    });
+    assert!(
+        saw_token,
+        "assistant response must contain NESSION_SC06_MCP_OK"
+    );
+
+    // 4. Second submit + native cancel via MCP.
+    let submit2 = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_submit",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "expected_session_instance_id": instance_id,
+            "provider_id": AGY_PROVIDER_ID,
+            "runtime_instance_id": runtime_instance_id,
+            "expected_conversation_ref": conversation_ref,
+            "operation_request_id": "sc06-mcp-submit-2",
+            "prompt": "Write a comprehensive 2000-word essay covering every decade of computing history from 1800 to 2026 in ten numbered sections.",
+        }),
+    )
+    .await;
+    assert_eq!(submit2["isError"], false, "submit2 failed: {submit2}");
+    let turn_ref = match submit2["structuredContent"]["result"]["native_turn_ref"]
+        .as_str()
+        .map(str::to_string)
+    {
+        Some(tr) => Some(tr),
+        None => {
+            let st = call_tool(
+                server_addr,
+                SERVER_TOKEN,
+                &mcp_session,
+                "nession_coding_agent_status",
+                json!({
+                    "agent_id": AGENT_ID,
+                    "session": sess_name,
+                    "provider_id": AGY_PROVIDER_ID,
+                }),
+            )
+            .await;
+            st["structuredContent"]["result"][0]["discovery"]["observation"]["native_turn_ref"]
+                .as_str()
+                .map(str::to_string)
+        }
+    };
+    let mut cancel_args = json!({
+        "agent_id": AGENT_ID,
+        "session": sess_name,
+        "expected_session_instance_id": instance_id,
+        "provider_id": AGY_PROVIDER_ID,
+        "runtime_instance_id": runtime_instance_id,
+        "expected_conversation_ref": conversation_ref,
+        "operation_request_id": "sc06-mcp-cancel-2",
+    });
+    if let Some(tr) = turn_ref {
+        cancel_args["expected_native_turn_ref"] = json!(tr);
+    }
+    let cancel_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_cancel",
+        cancel_args,
+    )
+    .await;
+    assert_eq!(cancel_res["isError"], false, "cancel failed: {cancel_res}");
+    let cancel_outcome = cancel_res["structuredContent"]["result"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        matches!(cancel_outcome, "requested" | "confirmed"),
+        "unexpected cancel outcome: {cancel_res}"
+    );
+
+    let mut idle_after_cancel = false;
+    for _ in 0..80 {
+        let st = call_tool(
+            server_addr,
+            SERVER_TOKEN,
+            &mcp_session,
+            "nession_coding_agent_status",
+            json!({
+                "agent_id": AGENT_ID,
+                "session": sess_name,
+                "provider_id": AGY_PROVIDER_ID,
+            }),
+        )
+        .await;
+        if st["structuredContent"]["result"][0]["discovery"]["observation"]["activity"] == "idle" {
+            idle_after_cancel = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(
+        idle_after_cancel,
+        "runtime must return to idle after cancel"
+    );
+
+    // 5. Exit via MCP and verify clean Absent status.
+    let exit_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_exit",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "expected_session_instance_id": instance_id,
+            "provider_id": AGY_PROVIDER_ID,
+            "runtime_instance_id": runtime_instance_id,
+            "expected_conversation_ref": conversation_ref,
+            "operation_request_id": "sc06-mcp-exit-1",
+        }),
+    )
+    .await;
+    assert_eq!(exit_res["isError"], false, "exit failed: {exit_res}");
+    assert_eq!(exit_res["structuredContent"]["result"], "exited");
+
+    let status_after = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_coding_agent_status",
+        json!({
+            "agent_id": AGENT_ID,
+            "session": sess_name,
+            "provider_id": AGY_PROVIDER_ID,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status_after["structuredContent"]["result"][0]["discovery"]["state"],
+        "absent"
+    );
+
+    println!(
+        "sc06-mcp-e2e conv_id={} messages={} submit1={} cancel={} exit=exited",
+        conv_id,
+        items.len(),
+        submit1_outcome,
+        cancel_outcome
+    );
+
+    let _ = tmux.kill_session(&sess_name).await;
+    let _ = central.shutdown().await;
+    let _ = agent_handle.shutdown().await;
+    server_task.abort();
+}
