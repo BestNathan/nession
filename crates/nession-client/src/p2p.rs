@@ -84,28 +84,34 @@ impl P2pConnection {
 /// socket to a terminal, and a stream has one reader. The terminal takes it from
 /// the caller's next line.
 pub fn attach_frame(session_name: &str, cols: u16, rows: u16) -> Message<ClientAttachPayload> {
+    attach_frame_with_options(session_name, cols, rows, None, None, None)
+}
+
+/// Build an `agent.attach` frame with explicit size, bootstrap, and
+/// subscription identity options (`#4695` Phase 2).
+///
+/// New local terminal consumers (such as the native CLI) have no prior terminal
+/// buffer and should pass `size_known = Some(true)` and
+/// `needs_bootstrap = Some(true)` so even an already-attached Agent runtime
+/// delivers a fresh bootstrap snapshot.
+pub fn attach_frame_with_options(
+    session_name: &str,
+    cols: u16,
+    rows: u16,
+    size_known: Option<bool>,
+    needs_bootstrap: Option<bool>,
+    subscription_id: Option<String>,
+) -> Message<ClientAttachPayload> {
     proto_msg(
         wire::AGENT_ATTACH,
         ClientAttachPayload {
             session_name: session_name.to_string(),
             width: cols,
             height: rows,
-            // The caller's `cols`/`rows` are a *measurement* — this process is
-            // running in the terminal they came from — so the attach acts on
-            // them. `None` states the old meaning, which is what the CLI has
-            // always done (#1265).
-            size_known: None,
+            size_known,
             env_snapshots: Vec::new(),
-            // `None` — "decide it yourself", which is the agent's own rule for
-            // a backend it is not attached to yet (#321). This builder has no
-            // buffer to have an opinion about: what it serves is the CLI, whose
-            // terminal is the caller's.
-            needs_bootstrap: None,
-            // The CLI is one process and one terminal: the stable client id
-            // already names its subscription, which is the v1 rule. The
-            // per-page identity exists for same-origin browser tabs (#2469
-            // slice 4).
-            subscription_id: None,
+            needs_bootstrap,
+            subscription_id,
         },
     )
 }

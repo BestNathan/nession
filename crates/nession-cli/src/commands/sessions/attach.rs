@@ -8,8 +8,19 @@ use crate::connection::connect;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use nession_client::{AttachMode, ClientConnection, RelayBeginOutcome};
+use nession_client::{AttachMode, ClientConnection, RelayBeginOptions, RelayBeginReceiptOutcome};
 use nession_protocol::contracts::session::v1::ClientSessionAttachReply;
+
+use crate::terminal::attach::{
+    confirm_p2p_attach, validate_relay_receipt, AttachReceipt, AttachState,
+    P2P_ATTACH_RECEIPT_TIMEOUT, PRE_RECEIPT_MAX_BYTES, PRE_RECEIPT_MAX_FRAMES,
+};
+use crate::terminal::escape::{InputFilter, LocalEscapeAction};
+use crate::terminal::input_queue::{InputReconcileOutcome, PendingInputQueue};
+use crate::terminal::io::{BoundedStdoutWriter, RawInputEvent, RawInputReader};
+use crate::terminal::raw::{ExitReason, SessionLegConfig, TerminalTransport};
+use crate::terminal::reconnect::{PinnedAttachContext, ReconnectPolicy};
+use crate::terminal::tty::{RawTerminal, TtySize};
 
 /// How the CLI chooses a route to the Agent (`#2811`).
 ///
@@ -56,6 +67,12 @@ pub struct AttachRoute {
     pub relay: bool,
     /// The Agent address a P2P route dialled, or `"relay"`.
     pub route: String,
+    /// Verified positive attach receipt when already confirmed during route
+    /// establishment (Relay confirms via `server.session.relay.ready`; P2P
+    /// confirms on `agent.attach` in `attach_and_run`).
+    pub receipt: Option<AttachReceipt>,
+    /// Stable per-attach subscription identity used for ControlLease & receipt correlation.
+    pub subscription_id: String,
 }
 
 /// How long one advertised P2P candidate may take to accept a WebSocket.
@@ -230,6 +247,8 @@ pub async fn resolve_attach_route(
                             session_name,
                             relay: false,
                             route: url.clone(),
+                            receipt: None,
+                            subscription_id: format!("cli-{}", uuid::Uuid::new_v4()),
                         });
                     }
                     Ok(Err(error)) => {
@@ -303,11 +322,24 @@ async fn enter_relay(
     let session_name = attach_session_name(session_id, attach.session_name.as_deref());
     println!("Using relay mode (server proxies I/O)...");
 
+    let subscription_id = format!("cli-{}", uuid::Uuid::new_v4());
     // `size_known: Some(true)` because this is a measurement of the terminal
-    // the process is running in, not the 80x24 placeholder a client that has
-    // not measured would state (#1265).
+    // the process is running in, and `needs_bootstrap: Some(true)` because a
+    // fresh CLI process has no prior terminal buffer (#4695 Phase 2).
     let outcome = client
-        .relay_begin(session_id, cols, rows, Some(true))
+        .relay_begin_with_options(
+            session_id,
+            RelayBeginOptions {
+                cols,
+                rows,
+                size_known: Some(true),
+                needs_bootstrap: Some(true),
+                subscription_id: Some(subscription_id.clone()),
+                timeout: P2P_ATTACH_RECEIPT_TIMEOUT,
+                max_buffered_frames: PRE_RECEIPT_MAX_FRAMES,
+                max_buffered_bytes: PRE_RECEIPT_MAX_BYTES,
+            },
+        )
         .await
         .with_context(|| {
             format!(
@@ -315,11 +347,33 @@ async fn enter_relay(
                 p2p_context(p2p_failure.as_ref())
             )
         })?;
-    let buffered = match outcome {
-        RelayBeginOutcome::Ready { buffered } | RelayBeginOutcome::Unconfirmed { buffered } => {
-            buffered
+    let (buffered, receipt) = match outcome {
+        RelayBeginReceiptOutcome::Ready {
+            buffered,
+            receipt_payload,
+        } => {
+            let receipt =
+                validate_relay_receipt(&session_name, &receipt_payload).with_context(|| {
+                    format!(
+                        "{}Relay attach receipt failed validation",
+                        p2p_context(p2p_failure.as_ref())
+                    )
+                })?;
+            (buffered, receipt)
         }
-        RelayBeginOutcome::Refused { message } => {
+        RelayBeginReceiptOutcome::Unconfirmed { .. } => {
+            anyhow::bail!(
+                "{}Relay attach timed out without a positive confirmation receipt from the server/agent",
+                p2p_context(p2p_failure.as_ref())
+            )
+        }
+        RelayBeginReceiptOutcome::BufferOverflow { frames, bytes } => {
+            anyhow::bail!(
+                "{}Relay pre-receipt buffer overflow ({frames} frames, {bytes} bytes) before confirmation",
+                p2p_context(p2p_failure.as_ref())
+            )
+        }
+        RelayBeginReceiptOutcome::Refused { message } => {
             anyhow::bail!(
                 "{}Relay attach failed: {message}",
                 p2p_context(p2p_failure.as_ref())
@@ -339,6 +393,8 @@ async fn enter_relay(
         session_name,
         relay: true,
         route: "relay".to_string(),
+        receipt: Some(receipt),
+        subscription_id,
     })
 }
 
@@ -365,74 +421,344 @@ pub async fn run(
     // Measured once: the P2P attach frame and the relay begin both state the
     // terminal this process is running in.
     let (cols, rows) = crate::terminal::raw::RawTerminal::size()?;
+    let size = TtySize::validate(cols, rows)?;
 
+    let mut _state = AttachState::Resolving;
     let client = connect(server_url, auth_token).await?;
     println!(
         "Requesting to attach to session '{session_id}' (mode: {})...",
         policy.as_str()
     );
-    let route = resolve_attach_route(client, session_id, policy, cols, rows).await?;
+    let _state = AttachState::Connecting;
+    let route = resolve_attach_route(client, session_id, policy, size.cols, size.rows).await?;
     if !route.relay {
         println!("Using P2P route {}.", route.route);
     }
-    attach_and_run(
-        route.transport,
-        &route.session_name,
-        route.relay,
-        cols,
-        rows,
-    )
-    .await
+    let pinned = PinnedAttachContext {
+        server_url: server_url.to_string(),
+        auth_token: auth_token.to_string(),
+        session_id: session_id.to_string(),
+        session_name: route.session_name.clone(),
+        subscription_id: route.subscription_id.clone(),
+    };
+    attach_and_run(route, pinned, policy, size.cols, size.rows).await
 }
 
-/// Send `agent.attach` on a P2P transport (the Server already sent it on a
-/// relay) and run the terminal until the session ends or the user detaches.
-async fn attach_and_run<T: crate::terminal::TerminalTransport>(
-    transport: T,
-    session_name: &str,
-    relay: bool,
+/// Confirm `agent.attach` on a P2P transport (Relay already confirmed via
+/// `server.session.relay.ready`).
+async fn confirm_route_receipt(
+    route: &mut AttachRoute,
+    cols: u16,
+    rows: u16,
+) -> Result<AttachReceipt> {
+    if route.relay {
+        route
+            .receipt
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("relay route missing verified positive attach receipt"))
+    } else {
+        let confirmed = confirm_p2p_attach(
+            &mut route.transport,
+            &route.session_name,
+            cols,
+            rows,
+            &route.subscription_id,
+            P2P_ATTACH_RECEIPT_TIMEOUT,
+        )
+        .await?;
+        if !confirmed.pre_receipt_frames.is_empty() {
+            route
+                .transport
+                .prepend_pending(confirmed.pre_receipt_frames);
+        }
+        Ok(confirmed.receipt)
+    }
+}
+
+/// Wait for `delay` while allowing immediate user detach (`~.`) or termination signal.
+async fn cancellable_backoff(
+    delay: Duration,
+    input: &mut RawInputReader,
+    filter: &mut InputFilter,
+) -> Option<ExitReason> {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    #[cfg(unix)]
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+    #[cfg(unix)]
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut sleep => return None,
+            event = input.recv() => {
+                match event {
+                    Some(RawInputEvent::Bytes(bytes)) => {
+                        let out = filter.feed(&bytes);
+                        if out.action == Some(LocalEscapeAction::Detach) {
+                            return Some(ExitReason::UserDetach);
+                        }
+                    }
+                    Some(RawInputEvent::Eof) | None => return Some(ExitReason::StdinEof),
+                    Some(RawInputEvent::Error(_)) => return Some(ExitReason::StdinEof),
+                }
+            }
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sigterm.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGTERM")),
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sigint.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGINT")),
+            _ = async {
+                #[cfg(unix)]
+                if let Some(s) = sighup.as_mut() { s.recv().await; } else { std::future::pending::<()>().await; }
+                #[cfg(not(unix))]
+                std::future::pending::<()>().await;
+            } => return Some(ExitReason::Signal("SIGHUP")),
+        }
+    }
+}
+
+/// Confirm `agent.attach` on a P2P transport (Relay already confirmed via
+/// `server.session.relay.ready`) and run the terminal with Phase 3–5 control,
+/// stream/input reconciliation, and bounded reconnect until detach or failure.
+async fn attach_and_run(
+    mut route: AttachRoute,
+    pinned: PinnedAttachContext,
+    policy: AttachPolicy,
     cols: u16,
     rows: u16,
 ) -> Result<()> {
-    let mut transport = transport;
-    if !relay {
-        // One builder for both transports. `send_text` comes from the
-        // `T: TerminalTransport` bound on this function, so the trait needs no
-        // import of its own here.
-        let attach_msg = nession_client::attach_frame(session_name, cols, rows);
-        transport
-            .send_text(serde_json::to_string(&attach_msg)?)
-            .await?;
-    }
+    let session_name = pinned.session_name.clone();
+    let mut receipt = confirm_route_receipt(&mut route, cols, rows).await?;
 
-    if relay {
-        println!("Attached to session '{session_name}' via relay.");
+    // Only print attached AFTER positive receipt verification (#4695 Phase 2).
+    if route.relay {
+        println!(
+            "Attached to session '{session_name}' via relay. Detach with Enter then ~. (~~ for literal ~, ~c to take control)."
+        );
     } else {
-        println!("Attached to session '{session_name}'. Press Ctrl+B then D to detach.");
+        println!(
+            "Attached to session '{session_name}'. Detach with Enter then ~. (~~ for literal ~, ~c to take control)."
+        );
     }
 
-    // Create cancellation channel
-    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
-
-    // Spawn Ctrl+C handler
-    tokio::spawn(async move {
-        tokio::signal::ctrl_c().await.ok();
-        let _ = cancel_tx.send(true);
-    });
-
-    // Create and run terminal session
-    let session =
-        crate::terminal::TerminalSession::new(session_name.to_string(), transport, cancel_rx);
-
-    // Detach key: Ctrl+B followed by 'd'
-    let detach_key = crossterm::event::KeyEvent::new(
-        crossterm::event::KeyCode::Char('b'),
-        crossterm::event::KeyModifiers::CONTROL,
+    let reconnect_policy = ReconnectPolicy::default();
+    let mut raw = RawTerminal::enter()?;
+    let mut input = RawInputReader::start_stdin().context("start terminal input reader")?;
+    let mut stdout = BoundedStdoutWriter::start_stdout().context("start bounded stdout writer")?;
+    let mut input_queue = PendingInputQueue::new(
+        session_name.clone(),
+        receipt.input_epoch,
+        receipt.input_applied_through,
+        receipt.control_generation,
     );
 
-    session.run(Some(detach_key)).await?;
+    let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    let mut is_reconnect = false;
+    let mut current_transport = route.transport;
+    let final_reason: Result<ExitReason>;
 
-    println!("\nDetached from session.");
+    loop {
+        let (cur_cols, cur_rows) = RawTerminal::size().unwrap_or((cols, rows));
+        let mut session = crate::terminal::TerminalSession::new(
+            session_name.clone(),
+            current_transport,
+            cancel_rx.clone(),
+        );
+        let leg_result = session
+            .run_leg(
+                &mut input,
+                &mut stdout,
+                &mut input_queue,
+                SessionLegConfig {
+                    subscription_id: pinned.subscription_id.clone(),
+                    receipt: receipt.clone(),
+                    local_cols: cur_cols,
+                    local_rows: cur_rows,
+                    is_reconnect,
+                    reconnect_policy,
+                },
+            )
+            .await;
+
+        let disconnect_reason = match leg_result {
+            Ok(ExitReason::TransportLost(r)) | Ok(ExitReason::ReattachRequired(r)) => r,
+            other => {
+                final_reason = other;
+                break;
+            }
+        };
+
+        // Phase 5: Bounded, cancellable reconnect using the pinned connection context.
+        let mut recovered = None;
+        let mut cancel_filter = InputFilter::new(true);
+        let mut cancelled_during_recovery = None;
+
+        for attempt in 1..=reconnect_policy.max_attempts {
+            let delay = reconnect_policy.backoff_for_attempt(attempt);
+            let _ = stdout
+                .write(
+                    format!(
+                        "\r\n[nession] Connection lost ({disconnect_reason}). Reconnecting ({attempt}/{}) in {:?}... (Enter then ~. to detach)\r\n",
+                        reconnect_policy.max_attempts, delay
+                    )
+                    .into_bytes(),
+                )
+                .await;
+
+            if let Some(reason) = cancellable_backoff(delay, &mut input, &mut cancel_filter).await {
+                cancelled_during_recovery = Some(reason);
+                break;
+            }
+
+            let (m_cols, m_rows) = RawTerminal::size().unwrap_or((cols, rows));
+            let client = match connect(&pinned.server_url, &pinned.auth_token).await {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!("[nession] Reconnect attempt {attempt} failed: {err}\r\n")
+                                .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+            let mut next_route = match resolve_attach_route(
+                client,
+                &pinned.session_id,
+                policy,
+                m_cols,
+                m_rows,
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!(
+                                "[nession] Reconnect route attempt {attempt} failed: {err}\r\n"
+                            )
+                            .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+            // Keep our pinned subscription identity across passive reconnects.
+            next_route.subscription_id = pinned.subscription_id.clone();
+
+            let next_receipt = match confirm_route_receipt(&mut next_route, m_cols, m_rows).await {
+                Ok(r) => r,
+                Err(err) => {
+                    let _ = stdout
+                        .write(
+                            format!(
+                                "[nession] Reconnect receipt attempt {attempt} failed: {err}\r\n"
+                            )
+                            .into_bytes(),
+                        )
+                        .await;
+                    continue;
+                }
+            };
+
+            // Refuse silent attach to a different Session identity.
+            if next_receipt.session_name != pinned.session_name {
+                let _ = stdout
+                    .write(
+                        format!(
+                            "[nession] Refusing reconnect: server returned session '{}' instead of pinned '{}'\r\n",
+                            next_receipt.session_name, pinned.session_name
+                        )
+                        .into_bytes(),
+                    )
+                    .await;
+                break;
+            }
+
+            // Reconcile pending input (#1307) on the same proven identity before resuming.
+            match input_queue.reconcile_after_reconnect(
+                true,
+                next_receipt.input_epoch,
+                next_receipt.input_applied_through,
+                next_receipt.control_generation,
+                std::time::Instant::now(),
+            ) {
+                InputReconcileOutcome::Clean { .. } => {}
+                InputReconcileOutcome::Resend { frames, .. } => {
+                    for frame in frames {
+                        let _ = next_route.transport.send_text(frame).await;
+                    }
+                }
+                InputReconcileOutcome::UncertainDropped { reason, .. } => {
+                    let _ = stdout
+                        .write(format!("[nession] {reason}\r\n").into_bytes())
+                        .await;
+                }
+            }
+
+            recovered = Some((next_route.transport, next_receipt));
+            break;
+        }
+
+        if let Some(reason) = cancelled_during_recovery {
+            final_reason = Ok(reason);
+            break;
+        }
+
+        match recovered {
+            Some((next_transport, next_receipt)) => {
+                current_transport = next_transport;
+                receipt = next_receipt;
+                is_reconnect = true;
+                let _ = stdout
+                    .write(b"[nession] Reconnected (passive; use Enter then ~c to take control if observer).\r\n".to_vec())
+                    .await;
+            }
+            None => {
+                final_reason = Err(anyhow::anyhow!(
+                    "session '{session_name}' lost connection ({disconnect_reason}) and reconnect failed after {} attempts",
+                    reconnect_policy.max_attempts
+                ));
+                break;
+            }
+        }
+    }
+
+    // Stop workers BEFORE restoring local TTY.
+    input.shutdown();
+    stdout.shutdown();
+    raw.deactivate();
+
+    let reason = final_reason?;
+    match reason {
+        ExitReason::UserDetach => println!("\nDetached from session '{session_name}'."),
+        ExitReason::TransportLost(r) => {
+            println!("\nSession '{session_name}' connection closed ({r}).")
+        }
+        ExitReason::ReattachRequired(r) => {
+            println!("\nSession '{session_name}' stopped ({r}).")
+        }
+        ExitReason::Signal(sig) => println!("\nDetached from session '{session_name}' on {sig}."),
+        ExitReason::StdinEof => {
+            println!("\nDetached from session '{session_name}' (local stdin EOF).")
+        }
+        ExitReason::Cancelled => println!("\nDetached from session '{session_name}' (cancelled)."),
+    }
 
     Ok(())
 }

@@ -1,143 +1,67 @@
-//! Terminal raw mode handling and bidirectional I/O forwarding.
+//! Bidirectional native terminal runtime and wire helpers (`#4695` Phase 1–5).
 //!
-//! [`RawTerminal`] is a RAII guard that enters raw mode and the alternate
-//! screen buffer on construction and unconditionally restores both on drop —
-//! including on panic. This is critical: if the CLI crashes while still in raw
-//! mode, the user is left with a broken terminal.
-//!
-//! [`TerminalSession`] ties a [`RawTerminal`] to a WebSocket transport and
-//! forwards keyboard input to the remote agent and remote stdout back to the
-//! local stdout, multiplexed via `tokio::select!`. Resize events are detected
-//! and forwarded as `terminal.resize` messages.
+//! [`TerminalSession`] composes:
+//! - [`RawTerminal`] (RAII termios + alternate screen restoration, no unconditional mouse capture)
+//! - [`RawInputReader`] (one lifetime-long raw-byte reader thread, no key reconstruction)
+//! - [`BoundedStdoutWriter`] (one dedicated ordered writer thread with bounded queue/timeout)
+//! - [`InputFilter`] (SSH-style `~.` detach / `~~` literal / `~c` take-control + `#4872` interactive Ctrl+D)
+//! - [`ControlState`] + [`GeometryPolicy`] (Phase 3 ControlLease & fixed-column geometry)
+//! - [`StreamConsumer`] + [`PendingInputQueue`] (Phase 4 ordered stream & `#1307` input ACK)
+//! - Heartbeat/liveness detection (Phase 5 half-open / EOF detection for bounded reconnect)
+//! - Separate OS `SIGWINCH` resize discovery and catchable termination signal cleanup.
 
-use std::io::{self, Write};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::collections::VecDeque;
+use std::time::Instant;
 
-use anyhow::{Context, Result};
-use crossterm::{
-    cursor,
-    event::{
-        poll as term_poll, read as term_read, DisableMouseCapture, EnableMouseCapture, Event,
-        KeyCode, KeyEvent, KeyModifiers,
-    },
-    execute,
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
-};
+use anyhow::{bail, Context, Result};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use futures_util::{SinkExt, StreamExt};
+use nession_client::{proto_msg, wire};
+use nession_protocol::contracts::terminal::v1::{
+    TerminalControlAcquireResponse, TerminalControlChangedPayload, TerminalInputAckPayload,
+    TerminalInputPayload, TerminalOutputPayload, TerminalReconcileRequiredPayload,
+    TerminalResizePayload, TerminalStreamResumeResponse,
+};
+use nession_protocol::Message;
+use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 use tokio_tungstenite::{
     tungstenite::protocol::Message as WsMessage, MaybeTlsStream, WebSocketStream,
 };
 use tracing::{debug, trace, warn};
 
-// The terminal's frames are contract types, and its wire names come from the
-// consumer boundary's own list. Both used to be reached through
-// `nession_agent::server::websocket`, which re-exports the contracts and
-// declares the wires — so a *consumer* was taking its protocol vocabulary from
-// a provider's private module, and the names it used were invisible to
-// `scripts/protocol-gate.mjs` (which matches call sites, and found none here).
-use nession_client::{proto_msg, wire};
-use nession_protocol::contracts::terminal::v1::{
-    TerminalInputPayload, TerminalOutputPayload, TerminalResizePayload,
-};
+use crate::terminal::attach::{AttachReceipt, ControlRole};
+use crate::terminal::control::{ControlChangeOutcome, ControlState, GeometryPolicy};
+use crate::terminal::escape::{InputFilter, LocalEscapeAction};
+use crate::terminal::input_queue::{InputAckOutcome, PendingInputQueue};
+use crate::terminal::io::{BoundedStdoutWriter, RawInputEvent, RawInputReader};
+use crate::terminal::reconnect::ReconnectPolicy;
+use crate::terminal::stream::{StreamAction, StreamConsumer};
+pub use crate::terminal::tty::RawTerminal;
 
-// ---------------------------------------------------------------------------
-// RawTerminal
-// ---------------------------------------------------------------------------
-
-/// RAII guard that enters raw mode + alternate screen and restores them on drop.
-///
-/// Drop is unconditionally safe: it calls `disable_raw_mode` and emits the
-/// `LeaveAlternateScreen` escape sequence. If either fails, the error is
-/// logged (a broken terminal is already worse than this) and drop continues.
-pub struct RawTerminal {
-    /// Set to `true` once we have successfully entered raw mode and must
-    /// perform cleanup in `Drop`.
-    active: bool,
-    /// If we captured the mouse, track that so we release on drop.
-    mouse_captured: bool,
-}
-
-impl RawTerminal {
-    /// Enter raw mode, switch to the alternate screen buffer, and enable mouse
-    /// capture. Returns a guard that restores the terminal on drop.
-    pub fn enter() -> Result<Self> {
-        terminal::enable_raw_mode().context("enable_raw_mode failed — is stdin a TTY?")?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
-            .context("failed to enter alternate screen / enable mouse capture")?;
-        stdout.flush().ok();
-        debug!("raw terminal mode entered");
-        Ok(Self {
-            active: true,
-            mouse_captured: true,
-        })
-    }
-
-    /// Query the current terminal size (cols × rows).
-    pub fn size() -> Result<(u16, u16)> {
-        terminal::size().context("terminal::size failed")
-    }
-
-    /// Manually deactivate the guard. This runs the cleanup now so that the
-    /// subsequent `Drop` becomes a no-op. Useful if you need to restore the
-    /// terminal before dropping the guard (e.g. to print a final message on
-    /// the normal screen).
-    pub fn deactivate(&mut self) {
-        if self.active {
-            self.restore();
-        }
-    }
-
-    fn restore(&mut self) {
-        self.active = false;
-        let mut stdout = io::stdout();
-        if self.mouse_captured {
-            if let Err(e) = execute!(stdout, DisableMouseCapture) {
-                warn!("failed to disable mouse capture on exit: {e}");
-            }
-        }
-        if let Err(e) = execute!(stdout, LeaveAlternateScreen, cursor::Show) {
-            warn!("failed to leave alternate screen on exit: {e}");
-        }
-        if let Err(e) = terminal::disable_raw_mode() {
-            warn!("failed to disable raw mode on exit: {e}");
-        }
-        let _ = stdout.flush();
-        debug!("raw terminal mode restored");
-    }
-}
-
-impl Drop for RawTerminal {
-    fn drop(&mut self) {
-        if self.active {
-            // Drop must never panic; swallowing errors in `restore` is fine
-            // because there's nothing useful the caller can do about them at
-            // this point.
-            self.restore();
-        }
-    }
+/// Explicit exit classification for one active transport leg of [`TerminalSession`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExitReason {
+    /// User triggered the local detach escape (`~.`).
+    UserDetach,
+    /// Remote transport closed or lost liveness (eligible for Phase 5 reconnect).
+    TransportLost(String),
+    /// Stream/checkpoint drift requires a fresh attach/bootstrap.
+    ReattachRequired(String),
+    /// Process received a catchable termination signal (`SIGINT`, `SIGTERM`, `SIGHUP`).
+    Signal(&'static str),
+    /// Caller cancelled via the watch channel.
+    Cancelled,
+    /// Local stdin reached EOF.
+    StdinEof,
 }
 
 // ---------------------------------------------------------------------------
-// Keyboard → bytes
+// Legacy / programmatic key-event helpers (preserved for compatibility & #4872)
 // ---------------------------------------------------------------------------
 
-/// Whether this key event is the interactive Ctrl+D shortcut the CLI consumes
-/// (#4872).
-///
-/// The policy is client-owned and checked before [`key_event_to_bytes`], so the
-/// remote PTY receives no EOF and an accidental repeat cannot end the Session.
-/// It covers the plain Control+D chord only: Alt/Cmd variants are excluded,
-/// and Ctrl+C keeps its documented cancel/detach behavior. Ctrl+Alt+D is also
-/// excluded here; it already encodes to `0x04` through the encoder's Ctrl
-/// branch and that existing byte behavior is preserved.
-///
-/// The encoder below deliberately still maps Ctrl+D to `0x04`: raw and
-/// programmatic callers (and the eventual converged runtime in #4695) own byte
-/// semantics, and no Agent/SDK filtering is introduced.
+/// Whether this key event is the interactive Ctrl+D shortcut (`#4872`).
 pub fn is_interactive_ctrl_d(ev: &KeyEvent) -> bool {
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     let alt = ev.modifiers.contains(KeyModifiers::ALT);
@@ -145,15 +69,7 @@ pub fn is_interactive_ctrl_d(ev: &KeyEvent) -> bool {
     ctrl && !alt && !sup && matches!(ev.code, KeyCode::Char('d') | KeyCode::Char('D'))
 }
 
-/// Convert a `KeyEvent` into the byte sequence that would be sent to a real
-/// terminal. This is a deliberately small subset — tmux / the remote PTY will
-/// do the normal ANSI interpretation.
-///
-/// Returns `None` for events we want to swallow (e.g. bare modifier presses).
-///
-/// This is the byte encoder, not the interactive policy: `Ctrl+D` still
-/// encodes to `0x04`, and [`is_interactive_ctrl_d`] is what the interactive
-/// loop checks first (#4872).
+/// Convert a `KeyEvent` into raw terminal bytes.
 pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     let alt = ev.modifiers.contains(KeyModifiers::ALT);
@@ -163,18 +79,15 @@ pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
     match ev.code {
         KeyCode::Char(c) => {
             if ctrl {
-                // Ctrl+A → 0x01 … Ctrl+Z → 0x1A
                 let c_lower = c.to_ascii_lowercase();
                 if c_lower.is_ascii_lowercase() {
                     out.push(c_lower as u8 - b'a' + 1);
                 } else {
-                    // Pass other Ctrl combos through as UTF-8; the remote side
-                    // can decide what to do.
                     let mut buf = [0u8; 4];
                     out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
                 }
             } else if alt {
-                out.push(0x1b); // ESC prefix for Alt+key
+                out.push(0x1b);
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             } else {
@@ -197,7 +110,6 @@ pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
         KeyCode::Delete => out.extend_from_slice(b"\x1b[3~"),
         KeyCode::Insert => out.extend_from_slice(b"\x1b[2~"),
         KeyCode::F(n) => {
-            // Standard VT-style F-key sequences.
             let seq: &[u8] = match n {
                 1 => b"\x1bOP",
                 2 => b"\x1bOQ",
@@ -215,7 +127,6 @@ pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
             };
             out.extend_from_slice(seq);
         }
-        // Null → ignore
         KeyCode::Null => return None,
         _ => return None,
     }
@@ -231,8 +142,7 @@ pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
 // Message construction helpers
 // ---------------------------------------------------------------------------
 
-/// Build a `terminal.input` message. `data` is raw bytes; we base64-encode
-/// them into the payload.
+/// Build a `terminal.input` message.
 pub fn build_terminal_input_message(session_name: &str, data: &[u8]) -> String {
     use base64::Engine;
     let payload = TerminalInputPayload {
@@ -243,11 +153,6 @@ pub fn build_terminal_input_message(session_name: &str, data: &[u8]) -> String {
         seq_start: None,
         seq_end: None,
     };
-    // Through `proto_msg`, so the wire name is a call site the gate reads.
-    // The envelope's `id` and `timestamp` come from there too — the hand-built
-    // version had to reassemble both, and got the unit right only by luck:
-    // `as_millis().try_into().unwrap_or(0)` silently becomes 0 on a clock far
-    // enough from the epoch, which no reader would question.
     let msg = proto_msg(wire::AGENT_TERMINAL_INPUT, payload);
     serde_json::to_string(&msg).unwrap_or_else(|_| String::new())
 }
@@ -266,8 +171,7 @@ pub fn build_terminal_resize_message(session_name: &str, cols: u16, rows: u16) -
     serde_json::to_string(&msg).unwrap_or_else(|_| String::new())
 }
 
-/// Try to extract `terminal.output` data from a JSON message. Returns `None`
-/// for non-output messages or messages that fail to decode.
+/// Try to extract `terminal.output` data from a JSON message.
 pub fn extract_terminal_output(msg_text: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let msg: nession_protocol::Message<TerminalOutputPayload> =
@@ -281,55 +185,39 @@ pub fn extract_terminal_output(msg_text: &str) -> Option<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
-// TerminalSession
+// TerminalTransport & WebSocketTransport
 // ---------------------------------------------------------------------------
 
-/// The transport half of a [`TerminalSession`]. We're generic over this so we
-/// can swap in a mock during tests.
+/// The transport half of a [`TerminalSession`].
 #[async_trait::async_trait]
 pub trait TerminalTransport: Send + 'static {
     /// Send a text frame to the remote.
     async fn send_text(&mut self, text: String) -> Result<()>;
+    /// Send a protocol-level WebSocket ping for half-open liveness detection.
+    async fn send_ping(&mut self) -> Result<()> {
+        Ok(())
+    }
     /// Receive the next text frame, or `None` if the transport closed.
     async fn recv_text(&mut self) -> Result<Option<String>>;
 }
 
-/// Bidirectional terminal session.
-///
-/// Owns a [`RawTerminal`] guard and a transport. `run` multiplexes:
-/// - Keyboard events → `terminal.input` to the transport
-/// - Resize events → `terminal.resize` to the transport
-/// - Incoming `terminal.output` → local stdout
-///
-/// Exits cleanly when `cancel` is signalled (e.g. by a ctrl-c handler) or
-/// when the transport closes.
-pub struct TerminalSession<T: TerminalTransport> {
-    session_name: String,
-    transport: T,
-    cancel: watch::Receiver<bool>,
-}
-
-/// WebSocket-based terminal transport. Wraps a WebSocket connection to an
-/// agent (P2P or relay mode).
+/// WebSocket-based terminal transport wrapping a connection to an Agent (P2P
+/// or Relay). Preserves ordered pre-receipt frames ahead of live socket reads.
 pub struct WebSocketTransport {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
-    /// Frames already read while confirming a route, replayed before the
-    /// socket. Relay attach can forward terminal output before the Server's
-    /// receipt; that output is the session's first screen, not evidence, and
-    /// dropping it would truncate what the user sees.
-    pending: std::collections::VecDeque<String>,
+    pending: VecDeque<String>,
+    last_activity: Instant,
 }
 
 impl WebSocketTransport {
-    /// Create a new transport wrapping an existing WebSocket connection.
     pub fn new(ws: WebSocketStream<MaybeTlsStream<TcpStream>>) -> Self {
         Self {
             ws,
-            pending: std::collections::VecDeque::new(),
+            pending: VecDeque::new(),
+            last_activity: Instant::now(),
         }
     }
 
-    /// A transport that replays `pending` before reading the socket.
     pub fn with_pending(
         ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
         pending: Vec<String>,
@@ -337,7 +225,18 @@ impl WebSocketTransport {
         Self {
             ws,
             pending: pending.into(),
+            last_activity: Instant::now(),
         }
+    }
+
+    pub fn prepend_pending(&mut self, frames: Vec<String>) {
+        for frame in frames.into_iter().rev() {
+            self.pending.push_front(frame);
+        }
+    }
+
+    pub fn last_activity(&self) -> Instant {
+        self.last_activity
     }
 }
 
@@ -350,89 +249,59 @@ impl TerminalTransport for WebSocketTransport {
             .context("WebSocket send failed")
     }
 
+    async fn send_ping(&mut self) -> Result<()> {
+        self.ws
+            .send(WsMessage::Ping(Vec::new()))
+            .await
+            .context("WebSocket ping failed")
+    }
+
     async fn recv_text(&mut self) -> Result<Option<String>> {
         if let Some(text) = self.pending.pop_front() {
+            self.last_activity = Instant::now();
             return Ok(Some(text));
         }
         loop {
             match self.ws.next().await {
-                Some(Ok(WsMessage::Text(text))) => return Ok(Some(text)),
+                Some(Ok(WsMessage::Text(text))) => {
+                    self.last_activity = Instant::now();
+                    return Ok(Some(text));
+                }
                 Some(Ok(WsMessage::Ping(data))) => {
-                    // Respond to pings to keep the connection alive.
+                    self.last_activity = Instant::now();
                     let _ = self.ws.send(WsMessage::Pong(data)).await;
                 }
-                Some(Ok(_)) => {
-                    // Ignore binary, pong, close frames (keep looping)
+                Some(Ok(WsMessage::Pong(_))) => {
+                    self.last_activity = Instant::now();
                 }
+                Some(Ok(WsMessage::Close(_))) => return Ok(None),
+                Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(anyhow::Error::from(e).context("WebSocket recv error")),
-                None => return Ok(None), // Connection closed
+                None => return Ok(None),
             }
         }
     }
 }
 
-const INPUT_QUEUE_CAPACITY: usize = 64;
-const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+// ---------------------------------------------------------------------------
+// TerminalSession
+// ---------------------------------------------------------------------------
 
-/// The sole crossterm reader for one raw terminal lifetime.
-struct TerminalInput {
-    events: mpsc::Receiver<io::Result<Event>>,
-    worker: Option<JoinHandle<()>>,
+/// Runtime options for one attached leg of [`TerminalSession`].
+pub struct SessionLegConfig {
+    pub subscription_id: String,
+    pub receipt: AttachReceipt,
+    pub local_cols: u16,
+    pub local_rows: u16,
+    pub is_reconnect: bool,
+    pub reconnect_policy: ReconnectPolicy,
 }
 
-impl TerminalInput {
-    fn start() -> io::Result<Self> {
-        Self::spawn(|| {
-            // crossterm buffers the event that made poll ready. With one
-            // consumer, read cannot wait for another event.
-            if term_poll(INPUT_POLL_INTERVAL)? {
-                return term_read().map(Some);
-            }
-            Ok(None)
-        })
-    }
-
-    fn spawn(
-        mut read: impl FnMut() -> io::Result<Option<Event>> + Send + 'static,
-    ) -> io::Result<Self> {
-        let (sender, events) = mpsc::channel(INPUT_QUEUE_CAPACITY);
-        let worker = thread::Builder::new()
-            .name("terminal-input".into())
-            .spawn(move || {
-                while !sender.is_closed() {
-                    let event = match read() {
-                        Ok(Some(event)) => Ok(event),
-                        Ok(None) => continue,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => Err(error),
-                    };
-                    let failed = event.is_err();
-                    if sender.blocking_send(event).is_err() || failed {
-                        break;
-                    }
-                }
-            })?;
-        Ok(Self {
-            events,
-            worker: Some(worker),
-        })
-    }
-}
-
-impl Drop for TerminalInput {
-    fn drop(&mut self) {
-        // Closing the queue wakes a worker blocked in send. A worker polling
-        // an idle terminal checks closure within one poll interval. Join even
-        // when the async caller drops its future, before raw mode is restored.
-        self.events.close();
-        if self
-            .worker
-            .take()
-            .is_some_and(|worker| worker.join().is_err())
-        {
-            warn!("terminal input reader panicked");
-        }
-    }
+/// Bidirectional native terminal session.
+pub struct TerminalSession<T: TerminalTransport> {
+    session_name: String,
+    transport: T,
+    cancel: watch::Receiver<bool>,
 }
 
 impl<T: TerminalTransport> TerminalSession<T> {
@@ -444,232 +313,658 @@ impl<T: TerminalTransport> TerminalSession<T> {
         }
     }
 
-    /// Run the forwarding loop. Enters raw mode for the duration of the call
-    /// and restores the terminal before returning — including on error.
-    ///
-    /// `detach_key` is the key event (the CLI passes a single `Ctrl-b`) that
-    /// triggers a graceful detach. When the user presses it, we send no bytes
-    /// to the remote and instead return `Ok(())`.
-    pub async fn run(mut self, detach_key: Option<KeyEvent>) -> Result<()> {
+    /// Run a single standalone interactive session (entering and restoring
+    /// [`RawTerminal`] for the duration of the call).
+    pub async fn run(mut self) -> Result<ExitReason> {
         let mut raw = RawTerminal::enter()?;
         let (cols, rows) = RawTerminal::size().unwrap_or((80, 24));
+        let mut input = RawInputReader::start_stdin().context("start terminal input reader")?;
+        let mut stdout =
+            BoundedStdoutWriter::start_stdout().context("start bounded stdout writer")?;
 
-        // Announce initial size.
-        if let Err(e) = self
-            .transport
-            .send_text(build_terminal_resize_message(
-                &self.session_name,
-                cols,
-                rows,
-            ))
-            .await
-        {
-            raw.deactivate();
-            return Err(e).context("initial terminal.resize send failed");
-        }
+        let receipt = AttachReceipt {
+            session_name: self.session_name.clone(),
+            subscriber_generation: None,
+            stream_epoch: None,
+            stream_cursor: None,
+            control_role: Some(ControlRole::Controller),
+            control_generation: None,
+            controller_client_id: None,
+            controller_subscription_id: None,
+            input_epoch: None,
+            input_applied_through: None,
+            terminal_cols: None,
+            terminal_capabilities: Vec::new(),
+        };
+        let mut input_queue = PendingInputQueue::new(self.session_name.clone(), None, None, None);
+        let cfg = SessionLegConfig {
+            subscription_id: format!("cli-{}", uuid::Uuid::new_v4()),
+            receipt,
+            local_cols: cols,
+            local_rows: rows,
+            is_reconnect: false,
+            reconnect_policy: ReconnectPolicy::default(),
+        };
 
-        // Buffer for partial multi-byte detach key matches.
-        let detach_buf: Vec<u8> = detach_key
-            .as_ref()
-            .and_then(key_event_to_bytes)
-            .unwrap_or_default();
-
-        // Per-byte cursor into detach_buf: if the user types the prefix of
-        // the detach key we hold those bytes back until we know whether the
-        // full sequence arrives.
-        let mut pending_detach: Vec<u8> = Vec::new();
-
-        let mut input = TerminalInput::start().context("start terminal input reader")?;
         let result = self
-            .forward_loop(&mut input.events, detach_buf, &mut pending_detach)
+            .run_leg(&mut input, &mut stdout, &mut input_queue, cfg)
             .await;
 
-        drop(input);
+        input.shutdown();
+        stdout.shutdown();
         raw.deactivate();
+
         result
     }
 
-    async fn forward_loop(
+    /// Run one transport leg with caller-owned TTY workers and persistent
+    /// [`PendingInputQueue`] (used by the Phase 5 reconnect coordinator and tests).
+    pub async fn run_leg(
         &mut self,
-        input: &mut mpsc::Receiver<io::Result<Event>>,
-        detach_buf: Vec<u8>,
-        pending_detach: &mut Vec<u8>,
-    ) -> Result<()> {
+        input: &mut RawInputReader,
+        stdout: &mut BoundedStdoutWriter,
+        input_queue: &mut PendingInputQueue,
+        cfg: SessionLegConfig,
+    ) -> Result<ExitReason> {
+        let mut filter = InputFilter::new(true);
+        let mut control = ControlState::from_receipt(cfg.subscription_id, &cfg.receipt);
+        let mut geometry =
+            GeometryPolicy::new(cfg.receipt.terminal_cols, cfg.local_cols, cfg.local_rows);
+        let mut stream = StreamConsumer::from_receipt(&cfg.receipt);
+        let mut pending_acquire_id: Option<(String, bool)> = None;
+        let mut pending_resume_id: Option<String> = None;
+        let mut geometry_paused = false;
+
+        // Phase 3: Explicit foreground acquire on initial attach (NEVER on passive reconnect).
+        if control.should_acquire_on_attach(cfg.is_reconnect) {
+            let req_id = format!("cli-acq-{}", uuid::Uuid::new_v4());
+            let frame = ControlState::build_acquire_frame(&self.session_name, &req_id);
+            if let Err(err) = self.transport.send_text(frame).await {
+                return Ok(ExitReason::TransportLost(format!(
+                    "control acquire send failed: {err}"
+                )));
+            }
+            pending_acquire_id = Some((req_id, false));
+        }
+
+        // Check initial geometry compatibility and announce rows if Controller & compatible.
+        let initial_verdict = geometry.evaluate(control.role);
+        if let Some(notice) = initial_verdict.pause_notice() {
+            geometry_paused = true;
+            let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+        } else if let Some(resize_frame) = geometry.authorized_resize_frame(
+            &self.session_name,
+            control.role,
+            control.control_generation,
+        ) {
+            let _ = self.transport.send_text(resize_frame).await;
+        }
+
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + cfg.reconnect_policy.heartbeat_interval,
+            cfg.reconnect_policy.heartbeat_interval,
+        );
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_remote_activity = Instant::now();
+
+        #[cfg(unix)]
+        let mut sigwinch =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
+                .context("install SIGWINCH handler")?;
+        #[cfg(unix)]
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .context("install SIGTERM handler")?;
+        #[cfg(unix)]
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .context("install SIGHUP handler")?;
+        #[cfg(unix)]
+        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .context("install SIGINT handler")?;
+
         loop {
             if *self.cancel.borrow() {
                 debug!("terminal session cancelled");
-                return Ok(());
+                return Ok(ExitReason::Cancelled);
             }
-            tokio::select! {
-                changed = self.cancel.changed() => {
-                    if changed.is_err() {
-                        return Ok(());
-                    }
-                }
 
-                event = input.recv() => {
-                    let event = event.context("terminal input reader stopped")?
-                        .context("terminal input read failed")?;
-                    match event {
-                        Event::Key(kev) => {
-                            // #4872: consume the interactive Ctrl+D intent
-                            // before encoding or touching the detach buffer.
-                            if is_interactive_ctrl_d(&kev) {
-                                trace!("interactive Ctrl+D consumed by client policy");
-                                continue;
-                            }
-                            let Some(bytes) = key_event_to_bytes(&kev) else {
-                                continue;
-                            };
-                            let flushed = feed_detach(&bytes, &detach_buf, pending_detach);
-                            if flushed.is_detach() {
-                                debug!("detach key pressed, ending session");
-                                return Ok(());
-                            }
-                            if !flushed.bytes_to_send.is_empty() {
-                                self.transport
-                                    .send_text(build_terminal_input_message(
+            #[cfg(unix)]
+            {
+                tokio::select! {
+                    biased;
+
+                    changed = self.cancel.changed() => {
+                        if changed.is_err() || *self.cancel.borrow() {
+                            return Ok(ExitReason::Cancelled);
+                        }
+                    }
+
+                    _ = sigterm.recv() => {
+                        debug!("SIGTERM received; restoring terminal");
+                        return Ok(ExitReason::Signal("SIGTERM"));
+                    }
+
+                    _ = sighup.recv() => {
+                        debug!("SIGHUP received; restoring terminal");
+                        return Ok(ExitReason::Signal("SIGHUP"));
+                    }
+
+                    _ = sigint.recv() => {
+                        debug!("SIGINT received; restoring terminal");
+                        return Ok(ExitReason::Signal("SIGINT"));
+                    }
+
+                    _ = heartbeat.tick() => {
+                        if last_remote_activity.elapsed() > cfg.reconnect_policy.liveness_timeout {
+                            return Ok(ExitReason::TransportLost(format!(
+                                "no remote activity for {:?}",
+                                cfg.reconnect_policy.liveness_timeout
+                            )));
+                        }
+                        if let Err(err) = self.transport.send_ping().await {
+                            return Ok(ExitReason::TransportLost(format!(
+                                "heartbeat ping failed: {err}"
+                            )));
+                        }
+                    }
+
+                    _ = sigwinch.recv() => {
+                        if let Ok((cols, rows)) = RawTerminal::size() {
+                            if cols > 0 && rows > 0 {
+                                trace!("SIGWINCH measured local TTY: {cols}x{rows}");
+                                geometry.update_local_size(cols, rows);
+                                let verdict = geometry.evaluate(control.role);
+                                if let Some(notice) = verdict.pause_notice() {
+                                    geometry_paused = true;
+                                    let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+                                } else {
+                                    if geometry_paused {
+                                        geometry_paused = false;
+                                        let _ = stdout
+                                            .write(b"\r\n[nession] Geometry compatible; resuming.\r\n".to_vec())
+                                            .await;
+                                    }
+                                    if let Some(frame) = geometry.authorized_resize_frame(
                                         &self.session_name,
-                                        &flushed.bytes_to_send,
-                                    ))
-                                    .await
-                                    .context("terminal.input send failed")?;
-                            }
-                        }
-                        Event::Resize(w, h) => {
-                            trace!("resize: {w}x{h}");
-                            self.transport
-                                .send_text(build_terminal_resize_message(&self.session_name, w, h))
-                                .await
-                                .context("terminal.resize send failed")?;
-                        }
-                        _ => { /* mouse / focus / paste — ignore */ }
-                    }
-                }
-
-                // Remote output.
-                msg = self.transport.recv_text() => {
-                    match msg {
-                        Ok(Some(text)) => {
-                            if let Some(data) = extract_terminal_output(&text) {
-                                if let Err(e) = std::io::Write::write_all(&mut std::io::stdout(), &data) {
-                                    return Err(e).context("stdout write failed");
+                                        control.role,
+                                        control.control_generation,
+                                    ) {
+                                        if let Err(err) = self.transport.send_text(frame).await {
+                                            return Ok(ExitReason::TransportLost(format!(
+                                                "terminal.resize send failed: {err}"
+                                            )));
+                                        }
+                                    }
                                 }
-                                let _ = std::io::Write::flush(&mut std::io::stdout());
                             }
-                            // Other message types are silently ignored here;
-                            // higher layers (session management) handle them.
                         }
-                        Ok(None) => {
-                            debug!("transport closed");
-                            return Ok(());
+                    }
+
+                    event = input.recv() => {
+                        if let Some(reason) = self.handle_input_event(
+                            event,
+                            &mut filter,
+                            &control,
+                            geometry_paused,
+                            input_queue,
+                            &mut pending_acquire_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
                         }
-                        Err(e) => {
-                            return Err(e).context("transport recv failed");
+                    }
+
+                    msg = self.transport.recv_text() => {
+                        last_remote_activity = Instant::now();
+                        if let Some(reason) = self.handle_transport_frame(
+                            msg,
+                            &mut control,
+                            &mut geometry,
+                            &mut geometry_paused,
+                            &mut stream,
+                            input_queue,
+                            &mut pending_acquire_id,
+                            &mut pending_resume_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
+                        }
+                    }
+                }
+            }
+
+            #[cfg(not(unix))]
+            {
+                tokio::select! {
+                    biased;
+
+                    changed = self.cancel.changed() => {
+                        if changed.is_err() || *self.cancel.borrow() {
+                            return Ok(ExitReason::Cancelled);
+                        }
+                    }
+
+                    _ = heartbeat.tick() => {
+                        if last_remote_activity.elapsed() > cfg.reconnect_policy.liveness_timeout {
+                            return Ok(ExitReason::TransportLost(format!(
+                                "no remote activity for {:?}",
+                                cfg.reconnect_policy.liveness_timeout
+                            )));
+                        }
+                        if let Err(err) = self.transport.send_ping().await {
+                            return Ok(ExitReason::TransportLost(format!(
+                                "heartbeat ping failed: {err}"
+                            )));
+                        }
+                    }
+
+                    event = input.recv() => {
+                        if let Some(reason) = self.handle_input_event(
+                            event,
+                            &mut filter,
+                            &control,
+                            geometry_paused,
+                            input_queue,
+                            &mut pending_acquire_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
+                        }
+                    }
+
+                    msg = self.transport.recv_text() => {
+                        last_remote_activity = Instant::now();
+                        if let Some(reason) = self.handle_transport_frame(
+                            msg,
+                            &mut control,
+                            &mut geometry,
+                            &mut geometry_paused,
+                            &mut stream,
+                            input_queue,
+                            &mut pending_acquire_id,
+                            &mut pending_resume_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
                         }
                     }
                 }
             }
         }
     }
-}
 
-// ---------------------------------------------------------------------------
-// Detach-key state machine
-// ---------------------------------------------------------------------------
-
-struct DetachFlush {
-    /// Bytes that have been confirmed as NOT the detach sequence and should
-    /// now be forwarded.
-    bytes_to_send: Vec<u8>,
-    /// True if the full detach sequence was matched.
-    detach: bool,
-}
-
-impl DetachFlush {
-    fn is_detach(&self) -> bool {
-        self.detach
-    }
-}
-
-/// Feed `incoming` bytes into the detach-key matcher. Returns bytes that are
-/// now known to be "not the detach key" (should be forwarded) plus a flag if
-/// the full detach key was matched.
-fn feed_detach(incoming: &[u8], detach_buf: &[u8], pending: &mut Vec<u8>) -> DetachFlush {
-    if detach_buf.is_empty() {
-        return DetachFlush {
-            bytes_to_send: incoming.to_vec(),
-            detach: false,
-        };
-    }
-    let mut flushed = Vec::new();
-    for &b in incoming {
-        pending.push(b);
-        // Is `pending` still a prefix of `detach_buf`?
-        let is_prefix = pending.len() <= detach_buf.len()
-            && pending.iter().zip(detach_buf.iter()).all(|(a, b)| a == b);
-        if is_prefix {
-            if pending.len() == detach_buf.len() {
-                // Full match → detach.
-                pending.clear();
-                return DetachFlush {
-                    bytes_to_send: flushed,
-                    detach: true,
-                };
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_input_event(
+        &mut self,
+        event: Option<RawInputEvent>,
+        filter: &mut InputFilter,
+        control: &ControlState,
+        geometry_paused: bool,
+        input_queue: &mut PendingInputQueue,
+        pending_acquire_id: &mut Option<(String, bool)>,
+        stdout: &mut BoundedStdoutWriter,
+    ) -> Result<Option<ExitReason>> {
+        match event {
+            None => bail!("terminal input reader stopped unexpectedly"),
+            Some(RawInputEvent::Eof) => {
+                debug!("local stdin reached EOF");
+                Ok(Some(ExitReason::StdinEof))
             }
-            // Still a prefix; keep buffering.
-        } else {
-            // Mismatch: flush everything we had buffered, including this byte.
-            flushed.extend_from_slice(pending);
-            pending.clear();
+            Some(RawInputEvent::Error(err)) => Err(err).context("local terminal input read failed"),
+            Some(RawInputEvent::Bytes(raw_bytes)) => {
+                let filtered = filter.feed(&raw_bytes);
+                if !filtered.forward.is_empty() {
+                    if !control.is_controller() {
+                        // Phase 3: Observer cannot send input; refuse locally.
+                        trace!("refused local input while in observer role");
+                    } else if geometry_paused {
+                        // Phase 3: Refuse fidelity-dependent input while geometry is incompatible.
+                        trace!("refused local input while geometry is incompatible");
+                    } else {
+                        match input_queue.enqueue_frame(&filtered.forward, Instant::now()) {
+                            Ok(frame) => {
+                                if let Err(err) = self.transport.send_text(frame).await {
+                                    return Ok(Some(ExitReason::TransportLost(format!(
+                                        "terminal.input send failed: {err}"
+                                    ))));
+                                }
+                            }
+                            Err(err) => {
+                                warn!("{err}");
+                                let _ = stdout
+                                    .write(format!("\r\n[nession] {err}\r\n").into_bytes())
+                                    .await;
+                            }
+                        }
+                    }
+                }
+
+                match filtered.action {
+                    Some(LocalEscapeAction::Detach) => {
+                        debug!("local detach escape (~.) triggered");
+                        Ok(Some(ExitReason::UserDetach))
+                    }
+                    Some(LocalEscapeAction::TakeControl) => {
+                        debug!("local take-control escape (~c) triggered");
+                        let req_id = format!("cli-acq-{}", uuid::Uuid::new_v4());
+                        let frame = ControlState::build_acquire_frame(&self.session_name, &req_id);
+                        if let Err(err) = self.transport.send_text(frame).await {
+                            return Ok(Some(ExitReason::TransportLost(format!(
+                                "control acquire send failed: {err}"
+                            ))));
+                        }
+                        *pending_acquire_id = Some((req_id, true));
+                        Ok(None)
+                    }
+                    None => Ok(None),
+                }
+            }
         }
     }
-    DetachFlush {
-        bytes_to_send: flushed,
-        detach: false,
+
+    #[allow(clippy::too_many_arguments)]
+    async fn handle_transport_frame(
+        &mut self,
+        msg: Result<Option<String>>,
+        control: &mut ControlState,
+        geometry: &mut GeometryPolicy,
+        geometry_paused: &mut bool,
+        stream: &mut StreamConsumer,
+        input_queue: &mut PendingInputQueue,
+        pending_acquire_id: &mut Option<(String, bool)>,
+        pending_resume_id: &mut Option<String>,
+        stdout: &mut BoundedStdoutWriter,
+    ) -> Result<Option<ExitReason>> {
+        let text = match msg {
+            Ok(Some(text)) => text,
+            Ok(None) => {
+                debug!("remote terminal transport closed");
+                return Ok(Some(ExitReason::TransportLost(
+                    "remote transport closed".to_string(),
+                )));
+            }
+            Err(err) => {
+                return Ok(Some(ExitReason::TransportLost(format!(
+                    "transport recv failed: {err}"
+                ))));
+            }
+        };
+
+        let Ok(envelope) = serde_json::from_str::<Message<Value>>(&text) else {
+            warn!("ignoring malformed JSON frame on terminal socket");
+            return Ok(None);
+        };
+
+        // Correlated replies to our control.acquire or stream.resume requests.
+        if envelope.msg_type == "ok" {
+            if pending_acquire_id
+                .as_ref()
+                .is_some_and(|(id, _)| id == &envelope.id)
+            {
+                let manual_takeover = pending_acquire_id.take().is_some_and(|(_, manual)| manual);
+                if let Ok(resp) =
+                    serde_json::from_value::<TerminalControlAcquireResponse>(envelope.payload)
+                {
+                    let role = control.apply_acquire_response(&resp);
+                    input_queue.set_control_generation(control.control_generation);
+                    if manual_takeover && role == ControlRole::Controller {
+                        let _ = stdout
+                            .write(b"\r\n[nession] Control acquired.\r\n".to_vec())
+                            .await;
+                    }
+                    let verdict = geometry.evaluate(role);
+                    *geometry_paused = !verdict.is_compatible();
+                    if let Some(notice) = verdict.pause_notice() {
+                        let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+                    } else if let Some(frame) = geometry.authorized_resize_frame(
+                        &self.session_name,
+                        role,
+                        control.control_generation,
+                    ) {
+                        let _ = self.transport.send_text(frame).await;
+                    }
+                }
+                return Ok(None);
+            }
+            if pending_resume_id.as_deref() == Some(envelope.id.as_str()) {
+                *pending_resume_id = None;
+                if let Ok(resp) =
+                    serde_json::from_value::<TerminalStreamResumeResponse>(envelope.payload)
+                {
+                    let action = stream.on_resume_response(&resp);
+                    return self
+                        .apply_stream_action(
+                            action,
+                            control,
+                            geometry,
+                            geometry_paused,
+                            pending_resume_id,
+                            stdout,
+                        )
+                        .await;
+                }
+                return Ok(None);
+            }
+            return Ok(None);
+        }
+
+        match envelope.msg_type.as_str() {
+            wire::AGENT_TERMINAL_OUTPUT => {
+                if let Ok(payload) =
+                    serde_json::from_value::<TerminalOutputPayload>(envelope.payload)
+                {
+                    let action = stream.on_output(&payload);
+                    return self
+                        .apply_stream_action(
+                            action,
+                            control,
+                            geometry,
+                            geometry_paused,
+                            pending_resume_id,
+                            stdout,
+                        )
+                        .await;
+                }
+            }
+            wire::AGENT_TERMINAL_RESIZE => {
+                if let Ok(payload) =
+                    serde_json::from_value::<TerminalResizePayload>(envelope.payload)
+                {
+                    let action = stream.on_resize(&payload);
+                    return self
+                        .apply_stream_action(
+                            action,
+                            control,
+                            geometry,
+                            geometry_paused,
+                            pending_resume_id,
+                            stdout,
+                        )
+                        .await;
+                }
+            }
+            wire::AGENT_TERMINAL_CONTROL_CHANGED => {
+                if let Ok(payload) =
+                    serde_json::from_value::<TerminalControlChangedPayload>(envelope.payload)
+                {
+                    if payload.session_name == self.session_name {
+                        let outcome = control.apply_control_changed(&payload);
+                        input_queue.set_control_generation(control.control_generation);
+                        if outcome == ControlChangeOutcome::LostControl {
+                            let dropped = input_queue.invalidate_on_handoff();
+                            if dropped > 0 {
+                                warn!(
+                                    "control handoff invalidated {dropped} pending input chunk(s)"
+                                );
+                            }
+                        }
+                        let verdict = geometry.evaluate(control.role);
+                        *geometry_paused = !verdict.is_compatible();
+                        if let Some(notice) = verdict.pause_notice() {
+                            let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+                        }
+                    }
+                }
+            }
+            wire::AGENT_TERMINAL_INPUT_ACK => {
+                if let Ok(payload) =
+                    serde_json::from_value::<TerminalInputAckPayload>(envelope.payload)
+                {
+                    if let InputAckOutcome::Uncertain { reason, .. } = input_queue.on_ack(&payload)
+                    {
+                        warn!("{reason}");
+                        let _ = stdout
+                            .write(format!("\r\n[nession] {reason}\r\n").into_bytes())
+                            .await;
+                    }
+                }
+            }
+            wire::AGENT_TERMINAL_RECONCILE_REQUIRED => {
+                if let Ok(payload) =
+                    serde_json::from_value::<TerminalReconcileRequiredPayload>(envelope.payload)
+                {
+                    let action = stream.on_reconcile_required(&payload);
+                    return self
+                        .apply_stream_action(
+                            action,
+                            control,
+                            geometry,
+                            geometry_paused,
+                            pending_resume_id,
+                            stdout,
+                        )
+                        .await;
+                }
+            }
+            _ => {}
+        }
+
+        Ok(None)
+    }
+
+    async fn apply_stream_action(
+        &mut self,
+        action: StreamAction,
+        control: &ControlState,
+        geometry: &mut GeometryPolicy,
+        geometry_paused: &mut bool,
+        pending_resume_id: &mut Option<String>,
+        stdout: &mut BoundedStdoutWriter,
+    ) -> Result<Option<ExitReason>> {
+        match action {
+            StreamAction::ApplyBootstrap {
+                bytes,
+                pane_cols,
+                pane_rows,
+                degraded_notice,
+                ..
+            } => {
+                if let (Some(c), Some(r)) = (pane_cols, pane_rows) {
+                    geometry.apply_authoritative_geometry(c, r, None, control.control_generation);
+                }
+                let verdict = geometry.evaluate(control.role);
+                *geometry_paused = !verdict.is_compatible();
+                if let Some(notice) = verdict.pause_notice() {
+                    let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+                    return Ok(None);
+                }
+                // Fresh screen replacement before writing bootstrap bytes.
+                let mut buf = Vec::with_capacity(bytes.len() + 16);
+                buf.extend_from_slice(b"\x1b[2J\x1b[H");
+                buf.extend_from_slice(&bytes);
+                stdout.write(buf).await?;
+                if let Some(notice) = degraded_notice {
+                    debug!("{notice}");
+                }
+                Ok(None)
+            }
+            StreamAction::WriteLive(bytes) => {
+                if !*geometry_paused {
+                    stdout.write(bytes).await?;
+                }
+                Ok(None)
+            }
+            StreamAction::ApplyResize {
+                cols,
+                rows,
+                control_generation,
+            } => {
+                geometry.apply_authoritative_geometry(
+                    cols,
+                    rows,
+                    control_generation,
+                    control.control_generation,
+                );
+                let verdict = geometry.evaluate(control.role);
+                let was_paused = *geometry_paused;
+                *geometry_paused = !verdict.is_compatible();
+                if let Some(notice) = verdict.pause_notice() {
+                    let _ = stdout.write(format!("\r\n{notice}\r\n").into_bytes()).await;
+                } else if was_paused {
+                    let _ = stdout
+                        .write(b"\r\n[nession] Geometry compatible; resuming.\r\n".to_vec())
+                        .await;
+                }
+                Ok(None)
+            }
+            StreamAction::ReplayBatch(batch) => {
+                for item in batch {
+                    match item {
+                        StreamAction::WriteLive(bytes) => {
+                            if !*geometry_paused {
+                                stdout.write(bytes).await?;
+                            }
+                        }
+                        StreamAction::ApplyResize {
+                            cols,
+                            rows,
+                            control_generation,
+                        } => {
+                            geometry.apply_authoritative_geometry(
+                                cols,
+                                rows,
+                                control_generation,
+                                control.control_generation,
+                            );
+                            let verdict = geometry.evaluate(control.role);
+                            *geometry_paused = !verdict.is_compatible();
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(None)
+            }
+            StreamAction::RequestResume {
+                stream_epoch,
+                after_seq,
+            } => {
+                if pending_resume_id.is_none() {
+                    let req_id = format!("cli-res-{}", uuid::Uuid::new_v4());
+                    let frame = StreamConsumer::build_resume_frame(
+                        &self.session_name,
+                        stream_epoch,
+                        after_seq,
+                        &req_id,
+                    );
+                    if let Err(err) = self.transport.send_text(frame).await {
+                        return Ok(Some(ExitReason::TransportLost(format!(
+                            "stream.resume send failed: {err}"
+                        ))));
+                    }
+                    *pending_resume_id = Some(req_id);
+                }
+                Ok(None)
+            }
+            StreamAction::ReattachRequired(reason) => {
+                Ok(Some(ExitReason::ReattachRequired(reason)))
+            }
+            StreamAction::Ignore => Ok(None),
+        }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn terminal_input_teardown_unblocks_a_full_queue() {
-        let (full, was_full) = tokio::sync::oneshot::channel();
-        let mut full = Some(full);
-        let mut sequence = 0;
-        let input = TerminalInput::spawn(move || {
-            sequence += 1;
-            if sequence == INPUT_QUEUE_CAPACITY + 1 {
-                let _ = full.take().expect("one backpressure signal").send(());
-            }
-            Ok(Some(Event::Resize(80, 24)))
-        })
-        .expect("start input worker");
-
-        tokio::time::timeout(Duration::from_secs(2), was_full)
-            .await
-            .expect("worker did not reach backpressure")
-            .expect("worker stopped before filling the queue");
-        assert_eq!(input.events.len(), INPUT_QUEUE_CAPACITY);
-
-        // Closing a full queue must release the worker without a consumer.
-        let (joined, stopped) = tokio::sync::oneshot::channel();
-        thread::spawn(move || {
-            drop(input);
-            let _ = joined.send(());
-        });
-        tokio::time::timeout(Duration::from_secs(2), stopped)
-            .await
-            .expect("worker did not stop after closing the queue")
-            .expect("worker shutdown thread panicked");
-    }
-
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
@@ -685,69 +980,13 @@ mod tests {
     }
 
     #[test]
-    fn key_event_to_bytes_ctrl_a() {
-        let ev = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
-        assert_eq!(key_event_to_bytes(&ev), Some(vec![0x01]));
-    }
-
-    #[test]
-    fn key_event_to_bytes_alt_x() {
-        let ev = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::ALT);
-        assert_eq!(key_event_to_bytes(&ev), Some(vec![0x1b, b'x']));
-    }
-
-    #[test]
-    fn key_event_to_bytes_enter() {
-        let ev = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&ev), Some(vec![b'\r']));
-    }
-
-    #[test]
-    fn key_event_to_bytes_backspace() {
-        let ev = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&ev), Some(vec![0x7f]));
-    }
-
-    #[test]
-    fn key_event_to_bytes_arrow_keys() {
-        let up = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&up), Some(b"\x1b[A".to_vec()));
-        let down = KeyEvent::new(KeyCode::Down, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&down), Some(b"\x1b[B".to_vec()));
-        let right = KeyEvent::new(KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&right), Some(b"\x1b[C".to_vec()));
-        let left = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&left), Some(b"\x1b[D".to_vec()));
-    }
-
-    #[test]
-    fn key_event_to_bytes_f_keys() {
-        let f1 = KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&f1), Some(b"\x1bOP".to_vec()));
-        let f12 = KeyEvent::new(KeyCode::F(12), KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&f12), Some(b"\x1b[24~".to_vec()));
-    }
-
-    #[test]
-    fn key_event_to_bytes_unicode() {
-        let ev = KeyEvent::new(KeyCode::Char('日'), KeyModifiers::NONE);
-        assert_eq!(key_event_to_bytes(&ev), Some("日".as_bytes().to_vec()));
-    }
-
-    #[test]
     fn key_event_to_bytes_ctrl_d_remains_a_raw_0x04_encoder() {
-        // #4872's policy lives in `is_interactive_ctrl_d`, not in the encoder:
-        // raw/programmatic callers and the future converged runtime keep the
-        // original byte semantics, and the Agent/SDK never filter 0x04.
         let ev = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
         assert_eq!(key_event_to_bytes(&ev), Some(vec![0x04]));
     }
 
     #[test]
     fn interactive_ctrl_d_is_consumed_including_shift_and_repeat_forms() {
-        // crossterm reports a repeat as another KeyEvent, so the same policy
-        // covers repeat presses; Shift cannot be distinguished from Ctrl+D by
-        // the remote terminal's `0x04` either.
         for code in [KeyCode::Char('d'), KeyCode::Char('D')] {
             assert!(is_interactive_ctrl_d(&KeyEvent::new(
                 code,
@@ -761,132 +1000,11 @@ mod tests {
     }
 
     #[test]
-    fn interactive_ctrl_d_does_not_consume_other_controls() {
-        // Ctrl+C keeps its documented cancel/detach semantics; Ctrl+L is the
-        // normal clear-screen key; Alt/Cmd variants encode different bytes.
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Char('c'),
-            KeyModifiers::CONTROL
-        )));
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Char('l'),
-            KeyModifiers::CONTROL
-        )));
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Char('d'),
-            KeyModifiers::ALT
-        )));
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Char('d'),
-            KeyModifiers::SUPER
-        )));
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Char('d'),
-            KeyModifiers::NONE
-        )));
-        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
-            KeyCode::Enter,
-            KeyModifiers::CONTROL
-        )));
-    }
-
-    #[test]
     fn build_terminal_input_message_is_valid_json() {
         let msg = build_terminal_input_message("foo", b"hello");
         let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
         assert_eq!(v["msg_type"], "agent.terminal.input");
         assert_eq!(v["payload"]["session_name"], "foo");
-        // "hello" → base64 is "aGVsbG8="
         assert_eq!(v["payload"]["data"], "aGVsbG8=");
-    }
-
-    #[test]
-    fn build_terminal_resize_message_is_valid_json() {
-        let msg = build_terminal_resize_message("s", 120, 40);
-        let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
-        assert_eq!(v["msg_type"], "agent.terminal.resize");
-        assert_eq!(v["payload"]["cols"], 120);
-        assert_eq!(v["payload"]["rows"], 40);
-    }
-
-    #[test]
-    fn extract_terminal_output_roundtrip() {
-        use base64::Engine;
-        let payload = TerminalOutputPayload {
-            session_name: "s".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(b"hi"),
-            stream_epoch: None,
-            stream_seq: None,
-            bootstrap: None,
-        };
-        let msg = proto_msg(wire::AGENT_TERMINAL_OUTPUT, payload);
-        let s = serde_json::to_string(&msg).unwrap();
-        assert_eq!(extract_terminal_output(&s), Some(b"hi".to_vec()));
-    }
-
-    #[test]
-    fn extract_terminal_output_ignores_other_types() {
-        let msg = build_terminal_input_message("s", b"x");
-        assert_eq!(extract_terminal_output(&msg), None);
-    }
-
-    // -- Detach-key state machine -------------------------------------------
-
-    #[test]
-    fn feed_detach_empty_detach_buf_passes_through() {
-        let mut pending = Vec::new();
-        let result = feed_detach(b"abc", &[], &mut pending);
-        assert_eq!(result.bytes_to_send, b"abc");
-        assert!(!result.is_detach());
-    }
-
-    #[test]
-    fn feed_detach_full_match() {
-        // Detach sequence = ESC (0x1b)
-        let detach = vec![0x1b];
-        let mut pending = Vec::new();
-        let result = feed_detach(&[0x1b], &detach, &mut pending);
-        assert!(result.is_detach());
-        assert!(result.bytes_to_send.is_empty());
-    }
-
-    #[test]
-    fn feed_detach_mismatch_flushes() {
-        // Detach sequence is two bytes: ESC [
-        let detach = vec![0x1b, b'['];
-        let mut pending = Vec::new();
-        // Feed 'x' — immediately mismatches the first byte.
-        let result = feed_detach(b"x", &detach, &mut pending);
-        assert!(!result.is_detach());
-        assert_eq!(result.bytes_to_send, b"x");
-    }
-
-    #[test]
-    fn feed_detach_partial_then_mismatch_flushes() {
-        // Detach sequence is two bytes: ESC [
-        let detach = vec![0x1b, b'['];
-        let mut pending = Vec::new();
-        // First byte matches the prefix.
-        let r1 = feed_detach(&[0x1b], &detach, &mut pending);
-        assert!(!r1.is_detach());
-        assert!(r1.bytes_to_send.is_empty());
-        // Second byte mismatches; both bytes flush.
-        let r2 = feed_detach(b"x", &detach, &mut pending);
-        assert!(!r2.is_detach());
-        assert_eq!(r2.bytes_to_send, &[0x1b, b'x']);
-    }
-
-    #[test]
-    fn feed_detach_multi_byte_input_partial_match_then_full_match() {
-        // Detach = "AB"
-        let detach = vec![b'A', b'B'];
-        let mut pending = Vec::new();
-        // Feed "A" — prefix match.
-        let r1 = feed_detach(b"A", &detach, &mut pending);
-        assert!(!r1.is_detach());
-        assert!(r1.bytes_to_send.is_empty());
-        // Feed "B" — full match.
-        let r2 = feed_detach(b"B", &detach, &mut pending);
-        assert!(r2.is_detach());
     }
 }

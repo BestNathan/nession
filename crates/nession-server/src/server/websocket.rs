@@ -2271,6 +2271,38 @@ fn agent_attached_relay_ready(
             out_payload["controller_client_id"] = serde_json::json!(client_id);
         }
     }
+    if let Some(sub_id) = payload
+        .get("controller_subscription_id")
+        .and_then(|v| v.as_str())
+    {
+        if !sub_id.is_empty() {
+            out_payload["controller_subscription_id"] = serde_json::json!(sub_id);
+        }
+    }
+    if let Some(stream_cursor) = payload
+        .get("stream_cursor")
+        .and_then(serde_json::Value::as_u64)
+    {
+        out_payload["stream_cursor"] = serde_json::json!(stream_cursor);
+    }
+    if let Some(input_epoch) = payload
+        .get("input_epoch")
+        .and_then(serde_json::Value::as_u64)
+    {
+        out_payload["input_epoch"] = serde_json::json!(input_epoch);
+    }
+    if let Some(applied_through) = payload
+        .get("input_applied_through")
+        .and_then(serde_json::Value::as_u64)
+    {
+        out_payload["input_applied_through"] = serde_json::json!(applied_through);
+    }
+    if let Some(terminal_cols) = payload
+        .get("terminal_cols")
+        .and_then(serde_json::Value::as_u64)
+    {
+        out_payload["terminal_cols"] = serde_json::json!(terminal_cols);
+    }
     // Notification-only capabilities (#2877) are the Agent's statement, so the
     // Server forwards them unchanged — it neither adds nor validates an entry.
     // The browser negotiates the response-less progress wire from this list;
