@@ -86,6 +86,14 @@ pub use build::import::{
 pub use build::oci::{
     pinned_digest, OciConversion, OciConversionRequest, OciErofsConverter, ProcessOciConverter,
 };
+#[cfg(all(feature = "sources", feature = "registry"))]
+pub use build::oci_rootfs::convert_oci_registry_to_erofs;
+#[cfg(feature = "sources")]
+pub use build::oci_rootfs::{
+    convert_oci_layout_to_erofs, mkfs_tar_args, OciFlattenLimits, OciRootfsBuildOptions,
+    OciRootfsOutcome, OciRootfsProvenance, PrivilegeMetadataPolicy, XattrPolicy,
+    ANNOTATION_ROOTFS_TREE_DIGEST, ANNOTATION_SOURCE_DIGEST, ANNOTATION_SOURCE_MANIFEST,
+};
 #[cfg(feature = "sources")]
 pub use build::publication::{
     host_platform, image_documents, image_documents_with_runtime, publish_composite, publish_layer,
