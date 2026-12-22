@@ -748,6 +748,26 @@ test('a derived merged-PR association recovers an intermediate accepted head and
   committed.tree.sha=id('c');
   committed.parents=[{sha:id('8')}];
   await assert.rejects(observe(),/historical PR merge parents differ/);
+  // #5599: Legitimate Loose-mode squash onto an advanced protected main parent
+  // whose base lineage descends from pr.base.sha (with a legitimately updated
+  // tree containing the intervening main commit) must succeed while rejecting
+  // unrelated parents, tampered associations, and out-of-PR heads.
+  const advancedMain=id('9');
+  reads[compare(finalBase,advancedMain)]={merge_base_commit:{sha:finalBase}};
+  committed.parents=[{sha:advancedMain}];
+  committed.tree.sha=id('7');
+  const looseSquashed=await observe();
+  assert.deepEqual(observedAtomicGateJobs(f.run,looseSquashed.jobs).gates.map(g=>g.id),['alpha','beta']);
+  reads[compare(finalBase,advancedMain)]={merge_base_commit:{sha:id('8')}};
+  await assert.rejects(observe(),/historical PR merge parents differ/);
+  reads[compare(finalBase,advancedMain)]={merge_base_commit:{sha:finalBase}};
+  setAssociation([{...pr,merge_commit_sha:id('8')}]);
+  await assert.rejects(observe(),/missing verified historical PR association/);
+  setAssociation([pr]);
+  reads[compare(head,finalHead)]={merge_base_commit:{sha:finalHead}};
+  await assert.rejects(observe(),/historical Quality head is outside the merged PR/);
+  reads[compare(head,finalHead)]={merge_base_commit:{sha:head}};
+  committed.tree.sha=id('c');
   committed.parents=[{sha:finalBase},{sha:finalHead}];
 
   // The sealed plan artifact authenticates the event base, policy and digest.

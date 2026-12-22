@@ -192,26 +192,46 @@ function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical
       const parents=merge.parents.map(parent=>parent.sha);
       const merged=parents.length===2 && parents[0]===mergeParent && parents[1]===pr.head.sha;
       // A post-cutover ordinary PR squashes into one commit on the protected
-      // base whose tree is the reviewed head tree. Keep the two-parent merge
-      // contract unchanged and require content identity for the squash shape.
-      const squashed=parents.length===1 && parents[0]===mergeParent;
-      assert.ok(merged||squashed,'historical PR merge parents differ');
-      if (squashed) assert.equal(merge.tree.sha,headCommit.tree.sha,
-        'historical PR merge tree differs');
-      assert.ok(Array.isArray(associated) && associated.length<100 && associated.some(p=>
-        p.number===pr.number && p.merged_at===pr.merged_at && p.merge_commit_sha===merge.sha &&
-        p.head?.sha===pr.head.sha && p.base?.sha===pr.base.sha && p.base.ref===source.target &&
-        p.head.repo?.full_name===repo && p.base.repo?.full_name===repo),
-      'missing verified historical PR association');
-      assert.ok(headOnPr,'historical Quality head is outside the merged PR');
-      assert.ok(baseOnTarget,'historical event base is outside the merged target');
-      assert.ok(baseOnMerge,'historical PR base lineage differs from the protected merge parent');
-      assert.equal(branch.name,source.target);
-      assert.equal(branch.protected,true,'historical PR target is unprotected');
-      return then(ancestor(merge.sha,branch.commit.sha), merged=>{
-        assert.ok(merged,'historical PR merge is outside the protected target');
-        return recoverHistorical && (alwaysRecover || source.preflightRun) ?
-          recoverHistorical(pr,source) : [source.head,source.base];
+      // base. When merged directly onto mergeParent, require exact tree
+      // identity with headCommit. Under Loose branch protection (#5573, #5599),
+      // unrelated commits may advance the protected base before squash merge:
+      // allow a single-parent squash only when source.mergeParent is not pinned
+      // and mergeParent is a verified Git ancestor of parents[0] (forming
+      // pr.base <= parents[0] < merge.sha <= protected target), while preserving
+      // exact PR HEAD, trusted CI, PR association, and protected-target proofs.
+      const exactSquashed=parents.length===1 && parents[0]===mergeParent;
+      const looseCandidate=!source.mergeParent && parents.length===1 &&
+        parents[0]!==mergeParent && sha.test(parents[0]) && parents[0]!==merge.sha;
+      const safeAncestor=(base,head)=>{
+        try {
+          const result=ancestor(base,head);
+          return typeof result?.then==='function' ? result.catch(()=>false) : Boolean(result);
+        } catch {
+          return false;
+        }
+      };
+      const parentCheck=(merged||exactSquashed) ? true
+        : looseCandidate ? safeAncestor(mergeParent,parents[0])
+        : false;
+      return then(parentCheck, parentValid=>{
+        assert.ok(parentValid,'historical PR merge parents differ');
+        if (exactSquashed) assert.equal(merge.tree.sha,headCommit.tree.sha,
+          'historical PR merge tree differs');
+        assert.ok(Array.isArray(associated) && associated.length<100 && associated.some(p=>
+          p.number===pr.number && p.merged_at===pr.merged_at && p.merge_commit_sha===merge.sha &&
+          p.head?.sha===pr.head.sha && p.base?.sha===pr.base.sha && p.base.ref===source.target &&
+          p.head.repo?.full_name===repo && p.base.repo?.full_name===repo),
+        'missing verified historical PR association');
+        assert.ok(headOnPr,'historical Quality head is outside the merged PR');
+        assert.ok(baseOnTarget,'historical event base is outside the merged target');
+        assert.ok(baseOnMerge,'historical PR base lineage differs from the protected merge parent');
+        assert.equal(branch.name,source.target);
+        assert.equal(branch.protected,true,'historical PR target is unprotected');
+        return then(ancestor(merge.sha,branch.commit.sha), onProtected=>{
+          assert.ok(onProtected,'historical PR merge is outside the protected target');
+          return recoverHistorical && (alwaysRecover || source.preflightRun) ?
+            recoverHistorical(pr,source) : [source.head,source.base];
+        });
       });
     });
   });
@@ -484,13 +504,22 @@ async function readCurrentMergedPr(run,read) {
   assert.equal(merge.sha,pr.merge_commit_sha);
   assert.equal(source.sha,head);
   assert.match(source.tree.sha,sha);
-  assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
   const parents=merge.parents.map(parent=>parent.sha);
   const merged=parents.length===2 && parents[0]===base && parents[1]===head;
-  // Post-cutover ordinary PRs squash into one commit on the protected base
-  // whose tree is identical to the reviewed head.
-  const squashed=parents.length===1 && parents[0]===base;
-  assert.ok(merged||squashed,'merged Quality parents differ');
+  // Post-cutover ordinary PRs squash into one commit on the protected base.
+  // When merged directly onto base, require exact tree identity with head.
+  // Under Loose branch protection (#5573, #5599), unrelated commits may advance
+  // the protected base before squash merge: allow a single-parent squash only
+  // when base is a verified Git ancestor of parents[0] (forming
+  // base <= parents[0] < merge.sha <= protected target) while preserving exact
+  // PR HEAD, GitHub PR association, and protected-target lineage proofs.
+  const exactSquashed=parents.length===1 && parents[0]===base;
+  const looseSquashed=parents.length===1 && parents[0]!==base && sha.test(parents[0]) &&
+    parents[0]!==merge.sha && await hasExactMergeBase(read,base,parents[0]).catch(()=>false);
+  assert.ok(merged||exactSquashed||looseSquashed,'merged Quality parents differ');
+  if (merged||exactSquashed) {
+    assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
+  }
   assert.equal(branch.name,pr.base.ref);
   assert.equal(branch.protected,true,'unprotected merged Quality target');
   assert.ok(headIncludesBase && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
