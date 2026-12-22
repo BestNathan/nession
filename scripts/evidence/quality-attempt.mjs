@@ -504,13 +504,22 @@ async function readCurrentMergedPr(run,read) {
   assert.equal(merge.sha,pr.merge_commit_sha);
   assert.equal(source.sha,head);
   assert.match(source.tree.sha,sha);
-  assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
   const parents=merge.parents.map(parent=>parent.sha);
   const merged=parents.length===2 && parents[0]===base && parents[1]===head;
-  // Post-cutover ordinary PRs squash into one commit on the protected base
-  // whose tree is identical to the reviewed head.
-  const squashed=parents.length===1 && parents[0]===base;
-  assert.ok(merged||squashed,'merged Quality parents differ');
+  // Post-cutover ordinary PRs squash into one commit on the protected base.
+  // When merged directly onto base, require exact tree identity with head.
+  // Under Loose branch protection (#5573, #5599), unrelated commits may advance
+  // the protected base before squash merge: allow a single-parent squash only
+  // when base is a verified Git ancestor of parents[0] (forming
+  // base <= parents[0] < merge.sha <= protected target) while preserving exact
+  // PR HEAD, GitHub PR association, and protected-target lineage proofs.
+  const exactSquashed=parents.length===1 && parents[0]===base;
+  const looseSquashed=parents.length===1 && parents[0]!==base && sha.test(parents[0]) &&
+    parents[0]!==merge.sha && await hasExactMergeBase(read,base,parents[0]).catch(()=>false);
+  assert.ok(merged||exactSquashed||looseSquashed,'merged Quality parents differ');
+  if (merged||exactSquashed) {
+    assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
+  }
   assert.equal(branch.name,pr.base.ref);
   assert.equal(branch.protected,true,'unprotected merged Quality target');
   assert.ok(headIncludesBase && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
