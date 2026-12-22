@@ -245,7 +245,12 @@ function runIgnoredLinuxRuntimeTestAsContainerRoot(testName, extraEnv, timeoutMs
   for (const [key, value] of Object.entries(extraEnv || {})) {
     envPairs.push(`${key}=${value}`);
   }
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4247-root-'));
+  // Place the Agent-in-container test root directly under the system temp root
+  // (owned by 0:0) rather than inside `runner`'s 0700 `TMPDIR`, because
+  // `bwrap --unshare-user --uid 0 --gid 0` drops host `CAP_DAC_READ_SEARCH`
+  // before binding source paths and cannot traverse a 0700 `runner`-owned parent.
+  const tmpRoot = fs.mkdtempSync(path.join(path.sep, 'tmp', 'nession-4247-root-'));
+  checked('sudo', ['chown', '0:0', tmpRoot], 30_000);
   envPairs.push(`TMPDIR=${tmpRoot}`);
   try {
     return checked(
