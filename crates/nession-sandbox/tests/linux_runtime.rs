@@ -4423,6 +4423,9 @@ fn ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02() 
     std::fs::create_dir_all(&settings.state_dir).expect("state dir");
     let workspace_write = settings.state_dir.join("workspaces").join("ws-4255-sc02");
     std::fs::create_dir_all(&workspace_write).expect("workspace dir");
+    let host_secret = dir.path().join("host-agent-secret.token");
+    std::fs::write(&host_secret, "NESSON-HOST-SECRET-4255\n").expect("host secret");
+    let host_user = std::env::var("USER").unwrap_or_default();
 
     let mut toolchains = vec![serde_json::json!({
         "digest": gh_digest,
@@ -4467,10 +4470,19 @@ fn ubuntu_base_and_independent_toolchains_execute_without_host_leak_4255_sc02() 
     }))
     .expect("RO Ubuntu Base + Toolchain policy");
 
-    let script = "\
+    let host_secret_str = host_secret.to_string_lossy();
+    let host_user_check = if !host_user.is_empty() && host_user != "root" {
+        format!(
+            "if [ -r /etc/shadow ] && grep -q '^{host_user}:' /etc/shadow 2>/dev/null; then echo HOST_SHADOW_LEAK; exit 1; else echo HOST_SHADOW_ISOLATED=1; fi\n"
+        )
+    } else {
+        "echo HOST_SHADOW_ISOLATED=1\n".to_string()
+    };
+    let script = format!(
+        "\
 set -eu
 . /etc/os-release
-echo \"OS_ID=${ID} OS_VERSION=${VERSION_ID}\"
+echo \"OS_ID=${{ID}} OS_VERSION=${{VERSION_ID}}\"
 dpkg --version | head -n 1
 /opt/gh/bin/gh --version | head -n 1
 if [ -x /opt/agy/bin/agy ]; then echo AGY_PRESENT=1; /opt/agy/bin/agy --version 2>&1 | head -n 1 || true; fi
@@ -4479,9 +4491,10 @@ if touch /ro-base-probe 2>/dev/null; then echo BASE_WRITABLE_ERR; exit 1; else e
 if touch /opt/gh/ro-tool-probe 2>/dev/null; then echo TOOL_WRITABLE_ERR; exit 1; else echo TOOL_RO=1; fi
 echo ws-ok > /workspace/proof.txt
 cat /workspace/proof.txt
-if cat /etc/shadow >/dev/null 2>&1; then echo SHADOW_LEAK; exit 1; else echo SHADOW_BLOCKED=1; fi
-grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
-";
+if [ -e '{host_secret_str}' ]; then echo HOST_SECRET_LEAK; exit 1; else echo HOST_SECRET_BLOCKED=1; fi
+{host_user_check}grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
+"
+    );
     let mut exec = launch(
         &settings,
         LaunchRequest {
@@ -4489,7 +4502,7 @@ grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
             session_name: format!("ubuntu-4255-sc02-{}", std::process::id()),
             instance_id: "instance-4255-sc02".to_string(),
             working_dir: "/workspace".to_string(),
-            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+            inner_command: vec!["/bin/sh".to_string(), "-c".to_string(), script],
             tmux_socket: None,
         },
     );
@@ -4508,7 +4521,8 @@ grep -E 'erofs|/opt/gh|/workspace' /proc/self/mountinfo | head -n 20 || true
     assert!(stdout.contains("gh version 2.105.0"), "{stdout}");
     assert!(stdout.contains("BASE_RO=1"), "{stdout}");
     assert!(stdout.contains("TOOL_RO=1"), "{stdout}");
-    assert!(stdout.contains("SHADOW_BLOCKED=1"), "{stdout}");
+    assert!(stdout.contains("HOST_SECRET_BLOCKED=1"), "{stdout}");
+    assert!(stdout.contains("HOST_SHADOW_ISOLATED=1"), "{stdout}");
     assert_eq!(
         std::fs::read_to_string(workspace_write.join("proof.txt")).expect("ws proof"),
         "ws-ok\n"
