@@ -79,6 +79,18 @@ pub struct OverlayMountSpec {
 /// Mount one `fuse-overlayfs` Merged View, with a bounded helper and a
 /// verified mountinfo observation.
 pub fn mount_overlay(spec: &OverlayMountSpec, settings: &OverlaySettings) -> Result<()> {
+    mount_overlay_with_options(spec, settings, false)
+}
+
+/// Mount one OverlayFS view, optionally enabling `squash_to_root` for
+/// execution-owned transient writable Base RootFS mounts (#4247) so Base `0:0`
+/// files appear owned by UID/GID 0 inside `--unshare-user --uid 0 --gid 0`
+/// while remaining unprivileged on the host.
+pub fn mount_overlay_with_options(
+    spec: &OverlayMountSpec,
+    settings: &OverlaySettings,
+    squash_to_root: bool,
+) -> Result<()> {
     if spec.lowers.is_empty() {
         anyhow::bail!("an Overlay mount needs at least one read-only lower");
     }
@@ -103,11 +115,15 @@ pub fn mount_overlay(spec: &OverlayMountSpec, settings: &OverlaySettings) -> Res
         .map(|lower| lower.display().to_string())
         .collect::<Vec<_>>()
         .join(":");
-    command.arg("-o").arg(format!(
+    let mut options = format!(
         "lowerdir={lowerdir},upperdir={},workdir={}",
         spec.upper.display(),
         spec.work.display()
-    ));
+    );
+    if squash_to_root {
+        options.push_str(",squash_to_root");
+    }
+    command.arg("-o").arg(options);
     command.arg(&spec.merged);
     let label = format!(
         "{} for {}",

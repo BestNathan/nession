@@ -1840,6 +1840,7 @@ mod tests {
             upper_device: 1,
             work_device: 1,
             xattrs: true,
+            available_bytes: 1024 * 1024 * 1024,
         };
         let error = fixture
             .manager

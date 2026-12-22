@@ -50,9 +50,23 @@ fn mount_settings(settings: &SandboxSettings) -> MountSettings {
     )
 }
 
-/// Whether the unprivileged OverlayFS helper is available.
+/// Whether the unprivileged OverlayFS helper and a local writable backing
+/// filesystem on `settings.state_dir` are available (#4247).
 pub fn overlay_available(settings: &SandboxSettings) -> bool {
-    mount::executable(&settings.fuse_overlayfs_path)
+    if !mount::executable(&settings.fuse_overlayfs_path) {
+        return false;
+    }
+    let mut probe_dir = settings.state_dir.as_path();
+    while !probe_dir.exists() {
+        let Some(parent) = probe_dir.parent() else {
+            return true;
+        };
+        probe_dir = parent;
+    }
+    match crate::mount::overlay::probe::filesystem_type(probe_dir) {
+        Ok(fs_type) => crate::mount::overlay::probe::is_local_overlay_fs(&fs_type),
+        Err(_) => false,
+    }
 }
 
 /// Compile and execute the typed Mount plan for one composition.
@@ -88,6 +102,7 @@ pub fn mount_composition(
     let mut mounted = plan.execute(&consumer, settings, execution_dir)?;
     let expected_machine = crate::elf::host_elf_machine();
     let mut need_private_opt_tmpfs = false;
+    let mut need_compose_root_from_entries = false;
 
     // An image-root composition mounts over directories the Base image
     // provides, or over a private `/opt` tmpfs when the immutable Base ships an
@@ -114,8 +129,30 @@ pub fn mount_composition(
         )?;
         let effective_machine = expected_machine.or(base_machine);
 
-        for required in ["dev", "proc", "home", "tmp", "run/nession", "workspace"] {
+        for required in ["dev", "proc", "home", "tmp", "run"] {
             require_dir(&base, Path::new(required))?;
+        }
+        if composition.workspace.is_some() {
+            match std::fs::symlink_metadata(base.join("workspace")) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(SandboxError::Prepare(
+                            "the Base Runtime mountpoint /workspace must be a real directory"
+                                .to_string(),
+                        ));
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if !mounted.resolved().base_writable {
+                        need_compose_root_from_entries = true;
+                    }
+                }
+                Err(error) => {
+                    return Err(SandboxError::Prepare(format!(
+                        "cannot inspect Base Runtime mountpoint /workspace: {error}"
+                    )));
+                }
+            }
         }
         for toolchain in &composition.toolchains {
             let rel = toolchain
@@ -250,6 +287,9 @@ pub fn mount_composition(
     }
     if need_private_opt_tmpfs {
         mounted.set_private_opt_tmpfs(true);
+    }
+    if need_compose_root_from_entries {
+        mounted.set_compose_root_from_entries(true);
     }
     Ok(mounted)
 }
