@@ -188,6 +188,11 @@ pub struct ResolvedComposition {
     /// the immutable Base image ships an empty `/opt` without pre-baked
     /// `/opt/<name>` toolchain directories (#4255).
     pub private_opt_tmpfs: bool,
+    /// Whether a read-only Base Runtime image lacks a pre-baked `/workspace`
+    /// directory (e.g. standard upstream Ubuntu 24.04 EROFS) and should be
+    /// mounted by binding its top-level entries read-only onto a remounted-RO
+    /// root tmpfs so `/workspace` can be attached without mutating the Base.
+    pub compose_root_from_entries: bool,
     pub workspace: Option<WorkspaceMount>,
     /// `(sandbox target, host view)`, sorted by target.
     pub toolchains: Vec<(PathBuf, PathBuf)>,
@@ -234,6 +239,7 @@ impl MountedComposition {
                 base,
                 base_writable,
                 private_opt_tmpfs: false,
+                compose_root_from_entries: false,
                 workspace,
                 toolchains,
             },
@@ -242,6 +248,10 @@ impl MountedComposition {
 
     pub fn set_private_opt_tmpfs(&mut self, enabled: bool) {
         self.resolved.private_opt_tmpfs = enabled;
+    }
+
+    pub fn set_compose_root_from_entries(&mut self, enabled: bool) {
+        self.resolved.compose_root_from_entries = enabled;
     }
 
     pub fn resolved(&self) -> &ResolvedComposition {

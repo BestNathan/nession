@@ -380,7 +380,7 @@ impl MountBackend for TransientRootfsBackend {
                 work: work.clone(),
                 merged: merged.clone(),
             };
-            overlay::mount::mount_overlay(&spec, &overlay_settings)
+            overlay::mount::mount_overlay_with_options(&spec, &overlay_settings, true)
                 .map_err(|error| SandboxError::Prepare(format!("{error:#}")))?;
             if !overlay::mount::is_overlay_mount(&merged) {
                 let rollback = overlay::mount::unmount_overlay(&overlay_settings, &merged);

@@ -31,6 +31,11 @@ pub enum StorageSupport {
     Unsupported,
 }
 
+/// Minimum free space required on the backing local filesystem before mounting
+/// a writable OverlayFS (`TransientRootfs` or Workspace Overlay) so low-disk
+/// hosts fail closed with an actionable budget diagnostic before copy-up (#4247).
+pub const MIN_OVERLAY_FREE_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The measured facts one upper/work pair exposes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageFacts {
@@ -40,6 +45,8 @@ pub struct StorageFacts {
     pub work_device: u64,
     /// `user.*` xattrs are accepted by both directories.
     pub xattrs: bool,
+    /// Available unprivileged bytes on the backing filesystem (`statvfs`).
+    pub available_bytes: u64,
 }
 
 impl StorageFacts {
@@ -51,6 +58,7 @@ impl StorageFacts {
             upper_device: 1,
             work_device: 1,
             xattrs: true,
+            available_bytes: 1024 * 1024 * 1024,
         }
     }
 
@@ -65,6 +73,15 @@ impl StorageFacts {
     }
 
     pub fn validate_paths(&self, upper: &Path, work: &Path) -> Result<()> {
+        self.validate_paths_with_min_free(upper, work, MIN_OVERLAY_FREE_BYTES)
+    }
+
+    pub fn validate_paths_with_min_free(
+        &self,
+        upper: &Path,
+        work: &Path,
+        min_free_bytes: u64,
+    ) -> Result<()> {
         for (path, fs_type) in [(upper, &self.upper_fs), (work, &self.work_fs)] {
             match classify(fs_type) {
                 StorageSupport::Local => {}
@@ -99,8 +116,22 @@ impl StorageFacts {
                 work.display()
             );
         }
+        if self.available_bytes < min_free_bytes {
+            anyhow::bail!(
+                "insufficient disk space (ENOSPC) on Overlay storage {}: {} bytes available, \
+                 at least {} bytes required for writable copy-up",
+                upper.display(),
+                self.available_bytes,
+                min_free_bytes
+            );
+        }
         Ok(())
     }
+}
+
+/// Whether `fs_type` is an approved local writable Overlay backing filesystem.
+pub fn is_local_overlay_fs(fs_type: &str) -> bool {
+    classify(fs_type) == StorageSupport::Local
 }
 
 fn classify(fs_type: &str) -> StorageSupport {
@@ -147,7 +178,31 @@ pub fn probe_storage(upper: &Path, work: &Path) -> Result<StorageFacts> {
         upper_device,
         work_device,
         xattrs: xattrs_supported(upper) && xattrs_supported(work),
+        available_bytes: available_space_bytes(upper).unwrap_or(u64::MAX),
     })
+}
+
+fn available_space_bytes(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
+        if rc != 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+        let bavail = stat.f_bavail as u64;
+        #[allow(clippy::unnecessary_cast, clippy::cast_lossless)]
+        let frsize = stat.f_frsize as u64;
+        Some(bavail.saturating_mul(frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Some(u64::MAX)
+    }
 }
 
 /// The filesystem type containing `path`, derived from the longest mountpoint
@@ -271,5 +326,16 @@ mod tests {
         assert_eq!(classify("fuse.erofsfuse"), StorageSupport::Shared);
         assert_eq!(classify("fuse-overlayfs"), StorageSupport::Shared);
         assert_eq!(classify("ext4"), StorageSupport::Local);
+    }
+
+    #[test]
+    fn insufficient_disk_space_is_refused_before_mount_4247() {
+        let mut facts = StorageFacts::local_for_test();
+        facts.available_bytes = 1024;
+        let error = facts.validate().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("ENOSPC"),
+            "low-disk failure must report ENOSPC budget refusal: {error:#}"
+        );
     }
 }
