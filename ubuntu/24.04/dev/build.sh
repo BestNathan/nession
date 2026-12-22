@@ -10,7 +10,7 @@ readonly SOURCE_REPO="docker.io/library/ubuntu"
 readonly SOURCE_INDEX_DIGEST="sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09"
 readonly SOURCE_MANIFEST_AMD64="sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a"
 readonly SOURCE_MANIFEST_ARM64="sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563"
-readonly APT_SNAPSHOT_ID="20261201T000000Z"
+readonly APT_SNAPSHOT_ID="20261221T000000Z"
 readonly APT_SNAPSHOT_URL="https://snapshot.ubuntu.com/ubuntu/${APT_SNAPSHOT_ID}"
 readonly DEV_PACKAGES=(
   ca-certificates
