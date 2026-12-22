@@ -1,5 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 
+// Local runs are forbidden: the full-stack harness runs real Server/Agent/tmux
+// processes. Trusted PR CI executes this spec with CI=true.
+test.skip(!process.env.CI, 'local only — runs in CI workflow only');
+
 /**
  * Requirement #5624 SC-05: Discovery-first AGY Account Manager across Web
  * desktop (1180x900) and App mobile (390x844 / 375x844) viewports.

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2219,
+    "entries": 2218,
     "references": 1417,
     "unresolved": 0
   },
@@ -8426,16 +8426,6 @@
       "disposition": "e2e-runtime"
     },
     {
-      "file": "e2e/acceptance/cases/5624/SC-01/verify.cjs",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
-      "file": "e2e/acceptance/cases/5624/SC-05/verify.spec.ts",
-      "owner": "e2e/runner/runtime/full-stack.js",
-      "disposition": "e2e-runtime"
-    },
-    {
       "file": "e2e/acceptance/cases/565/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8617,6 +8607,11 @@
     },
     {
       "file": "e2e/tests/browser/agent-process-discovery.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/agy-account-manager.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
