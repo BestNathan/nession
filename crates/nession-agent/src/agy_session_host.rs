@@ -36,8 +36,8 @@ use nession_agy::{
     },
     process::{is_agy_command, ObservedAgyProcess},
     provider::{
-        agy_runtime_reference, AgyControlMode, AgyHost, AgyLaunchContext, AgyObservedProcess,
-        AgyObservedSession, AgyProvider, AgyWindow, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
+        agy_runtime_reference, AgyHost, AgyLaunchContext, AgyObservedProcess, AgyObservedSession,
+        AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
     },
     security::{agy_app_data_root, validate_app_data_root},
 };
@@ -45,7 +45,7 @@ use nession_coding_agent::{
     EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider, Refusal, SessionRef,
 };
 use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
-use nession_tmux::ops::{NewWindow, PaneSummary};
+use nession_tmux::ops::PaneSummary;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,6 @@ use crate::{
     tmux::manager::SessionManager,
 };
 
-const RUNTIME_WINDOW_NAME: &str = "nession-agy-runtime";
 const MAX_HOOK_HISTORY_LINES: usize = 128;
 const SCOPE_NONCE: [u8; 16] = [0; 16];
 const MAX_SCOPE_PAYLOAD_BYTES: usize = 8192;
@@ -144,12 +143,20 @@ fn resolve_agy_binary(path: &OsStr, cwd: &Path) -> Option<PathBuf> {
     })
 }
 
-fn window_of(pane: &PaneSummary) -> Option<AgyWindow> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaneWindow {
+    id: String,
+    pane: String,
+    pid: u32,
+    start: (u64, u64),
+}
+
+fn window_of(pane: &PaneSummary) -> Option<PaneWindow> {
     if pane.window_linked {
         return None;
     }
     let pid = pane.pane_pid?;
-    Some(AgyWindow {
+    Some(PaneWindow {
         id: pane.window_id.clone(),
         pane: pane.pane_id.clone(),
         pid,
@@ -440,16 +447,6 @@ impl AgySessionHost {
             .map_err(|_| Refusal::Unavailable)?;
         Ok(instance.as_deref() == Some(context.instance_id.as_str()))
     }
-
-    fn owns_window(context: &AgyLaunchContext, panes: &[PaneSummary], window: &AgyWindow) -> bool {
-        let mut members = panes.iter().filter(|pane| pane.window_id == window.id);
-        let Some(pane) = members.next() else {
-            return false;
-        };
-        pane.session_id == context.native_session_id
-            && window_of(pane).as_ref() == Some(window)
-            && members.next().is_none()
-    }
 }
 
 #[async_trait]
@@ -651,11 +648,17 @@ impl AgyHost for AgySessionHost {
         self.verify_user()?;
 
         let ops = self.tmux.tmux_dep().ops();
-        let control_mode_raw = ops
+        if let Ok(Some(legacy_mode)) = ops
             .inherited_environment(&pane.session_id, AGY_CONTROL_MODE_ENV_KEY)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
-        let control_mode = AgyControlMode::parse_env(control_mode_raw.as_deref())?;
+        {
+            if !legacy_mode.trim().is_empty() {
+                tracing::warn!(
+                    session = %target.session.session,
+                    "NESSION_AGY_CONTROL_MODE is deprecated and ignored; native AGY enter always uses managed ACP"
+                );
+            }
+        }
 
         let path = ops
             .inherited_environment(&pane.session_id, "PATH")
@@ -723,7 +726,6 @@ impl AgyHost for AgySessionHost {
             binary,
             app_data_root,
             scope,
-            control_mode,
             env,
             acp_extra_args,
         };
@@ -735,91 +737,6 @@ impl AgyHost for AgySessionHost {
 
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal> {
         self.unseal_and_revalidate_scope(scope)
-    }
-
-    async fn launch_tui_window(
-        &self,
-        context: &AgyLaunchContext,
-        args: Vec<String>,
-    ) -> Result<AgyWindow, Refusal> {
-        let mut command = Vec::with_capacity(args.len() + 1);
-        command.push(context.binary.to_string_lossy().to_string());
-        command.extend(args);
-        let ops = self.tmux.tmux_dep().ops();
-        let created = ops
-            .new_window(&NewWindow {
-                session_name: context.native_session_id.clone(),
-                name: RUNTIME_WINDOW_NAME.to_string(),
-                working_dir: context.cwd.to_string_lossy().to_string(),
-                env: Vec::new(),
-                command,
-            })
-            .await
-            .map_err(|_| Refusal::Unavailable)?;
-        let panes = self
-            .tmux
-            .list_panes()
-            .await
-            .map_err(|_| Refusal::Unavailable)?;
-        let pane = panes
-            .iter()
-            .find(|p| p.window_id == created.window_id && p.session_id == context.native_session_id)
-            .ok_or(Refusal::Unavailable)?;
-        window_of(pane).ok_or(Refusal::Unavailable)
-    }
-
-    async fn window_exists(
-        &self,
-        context: &AgyLaunchContext,
-        window: &AgyWindow,
-    ) -> Result<bool, Refusal> {
-        let panes = self
-            .tmux
-            .list_panes()
-            .await
-            .map_err(|_| Refusal::Unavailable)?;
-        if !self.same_session(context, &panes).await? {
-            return Ok(false);
-        }
-        Ok(Self::owns_window(context, &panes, window))
-    }
-
-    async fn focus_window(
-        &self,
-        context: &AgyLaunchContext,
-        window: &AgyWindow,
-    ) -> Result<(), Refusal> {
-        if !self.window_exists(context, window).await? {
-            return Err(Refusal::Conflict);
-        }
-        self.tmux
-            .tmux_dep()
-            .ops()
-            .select_window(&window.id)
-            .await
-            .map_err(|_| Refusal::Unavailable)
-    }
-
-    async fn close_window(
-        &self,
-        context: &AgyLaunchContext,
-        window: &AgyWindow,
-    ) -> Result<(), Refusal> {
-        let panes = self
-            .tmux
-            .list_panes()
-            .await
-            .map_err(|_| Refusal::Unavailable)?;
-        if !self.same_session(context, &panes).await? || !Self::owns_window(context, &panes, window)
-        {
-            return Err(Refusal::Conflict);
-        }
-        self.tmux
-            .tmux_dep()
-            .ops()
-            .kill_window(&window.id)
-            .await
-            .map_err(|_| Refusal::Unavailable)
     }
 
     async fn has_competing_tui_in_scope(&self, scope: &HistoryScope) -> Result<bool, Refusal> {
@@ -1220,8 +1137,26 @@ mod tests {
             .await
             .expect("competing check"));
 
-        // 3. launch_context resolves default TUI mode and fake agy binary.
+        // 3. launch_context resolves fake agy binary without requiring any control mode env,
+        //    and ignores legacy NESSION_AGY_CONTROL_MODE=tui without forwarding it.
         let ctx = host
+            .launch_context(&EnterTarget {
+                session: session_ref.clone(),
+                expected_session_instance_id: instance_id.clone(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: nession_coding_agent::EnterMode::New,
+            })
+            .await
+            .expect("launch_context");
+        assert!(ctx.env.iter().all(|(k, _)| k != AGY_CONTROL_MODE_ENV_KEY));
+
+        host.tmux
+            .tmux_dep()
+            .ops()
+            .set_environment(&sess_name, AGY_CONTROL_MODE_ENV_KEY, "tui")
+            .await
+            .expect("set legacy tui env");
+        let ctx_with_legacy = host
             .launch_context(&EnterTarget {
                 session: session_ref.clone(),
                 expected_session_instance_id: instance_id,
@@ -1229,21 +1164,11 @@ mod tests {
                 mode: nession_coding_agent::EnterMode::New,
             })
             .await
-            .expect("launch_context");
-        assert_eq!(ctx.control_mode, AgyControlMode::Tui);
-
-        // 4. Launch TUI window, verify exists, focus, and close cleanly.
-        let win = host
-            .launch_tui_window(&ctx, Vec::new())
-            .await
-            .expect("launch_tui_window");
-        assert!(host.window_exists(&ctx, &win).await.expect("window_exists"));
-        host.focus_window(&ctx, &win).await.expect("focus_window");
-        host.close_window(&ctx, &win).await.expect("close_window");
-        assert!(!host
-            .window_exists(&ctx, &win)
-            .await
-            .expect("window_exists after close"));
+            .expect("launch_context ignores legacy tui env");
+        assert!(ctx_with_legacy
+            .env
+            .iter()
+            .all(|(k, _)| k != AGY_CONTROL_MODE_ENV_KEY));
 
         let _ = host.tmux.kill_session(&sess_name).await;
     }
@@ -1264,10 +1189,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires real installed agy binary (invoked by SC-05 native Case)"]
     async fn native_agy_manual_discovery_enter_resume_refusal_and_exit() {
-        use nession_coding_agent::{
-            ConversationRef, Discovery, EnterMode, EnterOutcome, ExitOutcome, GuardedRuntime,
-            ProcessPresence,
-        };
+        use nession_coding_agent::{ConversationRef, Discovery, EnterMode, ProcessPresence};
+        use nession_tmux::ops::NewWindow;
         use std::time::Duration;
 
         let agy_bin = PathBuf::from(
@@ -1460,39 +1383,12 @@ mod tests {
             Discovery::Absent
         );
 
-        // 5. Native Enter(New) in default TUI mode + safe Exit preserving original shell.
-        let entered = provider2
-            .enter(&EnterTarget {
-                session: session_ref.clone(),
-                expected_session_instance_id: instance_id,
-                provider_id: AGY_PROVIDER_ID.to_string(),
-                mode: EnterMode::New,
-            })
-            .await
-            .expect("native Enter(New)");
-        let entered_ref = match entered {
-            EnterOutcome::Entered { runtime_ref, .. } => *runtime_ref,
-            other => panic!("expected Entered, got {other:?}"),
-        };
-        println!(
-            "native-process entered-tui runtime_ref={}",
-            entered_ref.runtime_instance_id
-        );
-
-        let exit_out = provider2
-            .exit(&GuardedRuntime {
-                runtime_ref: entered_ref,
-                expected_conversation_ref: None,
-            })
-            .await
-            .expect("safe Exit");
-        assert_eq!(exit_out, ExitOutcome::Exited);
-
-        // Original Session shell is still alive after Exit!
-        let panes_after = tmux.list_panes().await.expect("list panes after exit");
+        // 5. Manual TUI remains observation-only: native exit refuses Unsupported
+        //    and preserves the original Session shell.
+        let panes_after = tmux.list_panes().await.expect("list panes after test");
         assert!(
             panes_after.iter().any(|p| p.session_name == sess_name),
-            "original Session shell must survive safe Exit"
+            "original Session shell must remain intact"
         );
         let _ = tmux.kill_session(&sess_name).await;
     }

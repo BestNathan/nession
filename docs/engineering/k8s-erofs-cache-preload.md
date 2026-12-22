@@ -43,6 +43,8 @@ spec:
             - --preload-erofs
             - --erofs-dir
             - /data/erofs
+            - --server-blob-dir
+            - /data/server/images/blobs
             - --agent-id
             - k8s-agent
             - --platform

@@ -8,7 +8,9 @@ import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validateRunStoreChange} from './run-store-integrity.mjs';
-import {PROJECTION_FILES,reconcileRepoMetricsProjection} from './generate-repo-metrics.mjs';
+import {DAILY_PATH} from './repository-analytics/record.mjs';
+import {loadAnalyticsSummaryFromStore} from './repository-analytics/summary.mjs';
+import {PROJECTION_FILES,reconcileRepoMetricsProjection,refreshAnalyticsProjection} from './generate-repo-metrics.mjs';
 
 const HEX40=/^[0-9a-f]{40}$/;
 const STORE_REF=/^(acceptance-results|task-results|metrics|agent-store)$/;
@@ -163,6 +165,9 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
     typeof sourceRun.path!=='string'||typeof sourceRun.event!=='string'||
     !sourceRun.head_repository?.full_name))fail('invalid verified upstream Run');
   const metricsReconcile=options?.metricsCandidate!==undefined||options?.sourceRepo!==undefined;
+  const analyticsReconcile=options?.analyticsReconcile===true;
+  if(metricsReconcile&&analyticsReconcile)fail('cannot combine --metrics-candidate and --analytics-reconcile');
+  if(analyticsReconcile&&store!=='metrics')fail('analytics reconcile is only valid for the metrics store');
   if(metricsReconcile&&(store!=='metrics'||
     typeof options?.metricsCandidate!=='string'||!path.isAbsolute(options.metricsCandidate)||
     typeof options?.sourceRepo!=='string'||!path.isAbsolute(options.sourceRepo)||
@@ -176,6 +181,8 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
   const changed=delta(root,base,head,store);
   if(metricsReconcile&&changed.some(entry=>!PROJECTION_FILES.includes(entry.path)))
     fail('repo metrics projection reconcile only accepts projection changes');
+  if(analyticsReconcile&&changed.some(entry=>!DAILY_PATH.test(entry.path)&&!PROJECTION_FILES.includes(entry.path)))
+    fail('analytics reconcile only accepts daily records and repo metrics projection changes');
   const message=git(root,['log','-1','--format=%B']);
   for(let attempt=0;attempt<maxAttempts;attempt++){
     const remote=remoteHead(root,store);
@@ -187,7 +194,7 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
       let reconciled;
       try{
         reconciled=reconcileRepoMetricsProjection({candidate,previous,
-          sourceRepo:options.sourceRepo});
+          sourceRepo:options.sourceRepo,metricsStore:root,metricsStoreRef:remote});
       }catch(error){
         fail('repo metrics projection reconcile failed: '+
           String(error?.message??error).split('\n')[0].slice(0,240));
@@ -216,12 +223,50 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
           return {status:current===null?'A':'M',path:name,before:current,after:blobs.get(name)};
         });
       }
+    }else if(analyticsReconcile&&remote!==base){
+      // Concurrent writer advanced metrics while analytics was staging: keep
+      // immutable daily record additions and reconcile repository.analytics
+      // onto remote's newer health/efficiency projection without rollback.
+      const dailyEntries=changed.filter(entry=>DAILY_PATH.test(entry.path));
+      const extraEntries=dailyEntries.map(entry=>({
+        path:entry.path,
+        bytes:execFileSync('git',['-C',root,'cat-file','blob',entry.after],{
+          maxBuffer:4*1024*1024,timeout:20000,
+          env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1'},
+          stdio:['ignore','pipe','pipe'],
+        }),
+      }));
+      const previous=remoteMetricsSnapshot(root,remote);
+      let refreshed;
+      try{
+        const candidateMetrics=JSON.parse(git(root,['show',head+':metrics.json']));
+        const publishedAt=candidateMetrics?.repository?.analytics?.published_at??new Date().toISOString();
+        const analyticsSummary=loadAnalyticsSummaryFromStore(root,remote,{
+          now:Date.parse(publishedAt),publishedAt,extraEntries,
+        });
+        refreshed=refreshAnalyticsProjection({previous,analyticsSummary});
+      }catch(error){
+        fail('analytics projection reconcile failed: '+
+          String(error?.message??error).split('\n')[0].slice(0,240));
+      }
+      if(refreshed.skipped){
+        effective=dailyEntries;
+      }else{
+        const files=refreshed.files;
+        const blobs=new Map(PROJECTION_FILES.map(name=>[name,writeBlob(root,files[name])]));
+        const projectionEntries=PROJECTION_FILES.map(name=>{
+          const current=treeEntry(root,remote,name);
+          return {status:current===null?'A':'M',path:name,before:current,after:blobs.get(name)};
+        });
+        effective=[...dailyEntries,...projectionEntries];
+      }
     }
     const pending=[];
     for(const entry of effective){
       const current=treeEntry(root,remote,entry.path);
       if(current===entry.after)continue;
-      if(!metricsReconcile&&current!==entry.before)
+      const allowReconciledProjection=metricsReconcile||(analyticsReconcile&&PROJECTION_FILES.includes(entry.path));
+      if(!allowReconciledProjection&&current!==entry.before)
         fail('divergent record, index or projection collision: '+entry.path);
       pending.push(entry);
     }
@@ -230,7 +275,7 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
       git(root,['reset','--hard',remote]);
       receipt(root,store,remote,effective,true,sourceRun);
       return {commit_sha:remote,replayed:true,attempt:attempt+1,
-        ...(metricsReconcile?{projection_reconciled:true}:{})};
+        ...(metricsReconcile||analyticsReconcile?{projection_reconciled:true}:{})};
     }
     const sameAsCandidate=remote===base&&pending.length===changed.length&&
       pending.every((entry,index)=>entry.path===changed[index].path&&
@@ -246,7 +291,7 @@ export function publish(store,root,maxAttempts=4,sourceRun,options={}){
     git(root,['reset','--hard',proposed]);
     receipt(root,store,proposed,effective,false,sourceRun);
     return {commit_sha:proposed,replayed:false,attempt:attempt+1,
-      ...(metricsReconcile?{projection_reconciled:true}:{})};
+      ...(metricsReconcile||analyticsReconcile?{projection_reconciled:true}:{})};
   }
   fail('bounded CAS retry exhausted');
 }
@@ -257,11 +302,12 @@ if(process.argv[1]===fileURLToPath(import.meta.url)){
     for(let i=0;i<argv.length;i++){
       if(argv[i]==='--metrics-candidate')flags.metricsCandidate=argv[++i];
       else if(argv[i]==='--source-repo')flags.sourceRepo=argv[++i];
+      else if(argv[i]==='--analytics-reconcile')flags.analyticsReconcile=true;
       else if(argv[i].startsWith('--'))fail('unknown option '+argv[i]);
       else positional.push(argv[i]);
     }
     const [store,root,sourceRunPath]=positional;
-    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR [VERIFIED_SOURCE_RUN_JSON] [--metrics-candidate ABS_JSON --source-repo ABS_GIT_DIR]');
+    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR [VERIFIED_SOURCE_RUN_JSON] [--metrics-candidate ABS_JSON --source-repo ABS_GIT_DIR | --analytics-reconcile]');
     if((flags.metricsCandidate===undefined)!==(flags.sourceRepo===undefined))
       fail('both --metrics-candidate and --source-repo are required');
     // The privileged caller supplies its independently verified upstream Run

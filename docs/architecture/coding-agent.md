@@ -134,20 +134,26 @@ statically alongside Codex with no version gate, `--help`/`--version` probe, or
 startup availability check, sharing the Agent's single `AgyAgentExtension`
 context for accounts, native read routes, and storage authorization.
 
-Ordinary manual `agy` CLI/TUI launch remains the default experience
-(`NESSION_AGY_CONTROL_MODE` unset or `"tui"`). At `enter`, the Agent launches
-`agy` (or `agy --conversation <exact-id>` on verified resume) in a dedicated
-Session tmux window using the Session's inherited `PATH`, `HOME`, `cwd`, and
-native environment; failed or missing resume refuses before launch and never
-creates a new conversation. Because interactive `agy` TUI exposes no documented
-shared local RPC endpoint, manual TUI runtimes are observed via real OS process
-identity (`ProcessTable` + `process_start`) and Hook correlation (`Stop` means
-`Idle`, not exit; stale or PID-reused hooks fail closed), and refuse
-unsupported structured mutations without PTY `send-keys` fallback.
+Programmatic Coding Agent `enter` (`new` / `resume`) for AGY exclusively
+launches a Nession-managed ACP child (`agy acp --stdio`) over bounded stdio
+JSON-RPC with stdout/stderr separation using the Session's inherited `PATH`,
+`HOME`, `cwd`, and authorized account/storage scope (#5620). Legacy
+`NESSION_AGY_CONTROL_MODE` is deprecated and ignored without leaking its value
+and can never select a native TUI launch branch. Failed or missing resume
+refuses before launch and never creates a new conversation. `enter` returns
+`Entered` only with a verified conversation reference and authoritative ready
+runtime (`Pending` while startup is in progress, explicit refusal on auth or
+capability failure, and cleanup of only the owned child).
 
-Structured task dispatch (`submit`, `cancel`, `exit`) uses an explicitly
-selected Nession-managed ACP child (`NESSION_AGY_CONTROL_MODE=acp`, running
-`agy acp --stdio`) over bounded stdio JSON-RPC with stdout/stderr separation.
+Manually launched `agy` CLI/TUI processes remain observation-only for Coding
+Agent APIs: `status` observes them via real OS process identity (`ProcessTable`
++ `process_start`) and Hook correlation (`Stop` means `Idle`, not exit; stale
+or PID-reused hooks fail closed), persistent history remains readable, and
+native `submit`, `cancel`, and `exit` refuse with `Unsupported` after identity
+and authority validation (before idle checks, never PTY `send-keys` fallback,
+and never terminating unowned TUI processes). Ordinary authorized terminal
+interaction remains available through explicit terminal APIs.
+
 Single-writer fencing blocks managed ACP entry and submission whenever any live
 TUI or competing ACP runtime shares the authorized storage scope or
 conversation. Server-initiated permission prompts are never auto-approved and

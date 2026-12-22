@@ -13,7 +13,7 @@ pub mod tools;
 pub use endpoint::{dispatch_websocket, Endpoint};
 pub use history::{HistoryScopeResolver, HistorySelector};
 pub use model::*;
-pub use provider::{HistorySnapshot, MessageSnapshot, Provider};
+pub use provider::{HistorySnapshot, MessageSnapshot, Provider, RuntimeControlOperation};
 pub use service::{CodingAgentService, MutationAuthority};
 mod terminal;
 pub use terminal::{TerminalAdapter, TerminalControl, TerminalInput};
