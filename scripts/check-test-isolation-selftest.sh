@@ -258,6 +258,58 @@ else
 fi
 rm -rf "$HARNESS_TMP"
 
+echo "→ sweep-test-sessions.sh reclaims macOS-aged socket orphans while keeping unverified look-alikes"
+SWEEP_AGED=$(mktemp -d /tmp/nession-test-runtime.selftest-aged.XXXXXX)
+SWEEP_FORGED=$(mktemp -d /tmp/nession-test-runtime.selftest-forged.XXXXXX)
+SWEEP_FOREIGN=$(mktemp -d /tmp/nession-test-runtime.selftest-foreign.XXXXXX)
+chmod 700 "$SWEEP_AGED" "$SWEEP_FORGED" "$SWEEP_FOREIGN"
+if command -v tmux >/dev/null 2>&1; then
+    tmux -S "$SWEEP_AGED/tmux.sock" new-session -d -s selftest-aged 'sleep 60' >/dev/null 2>&1 || true
+    tmux -S "$SWEEP_FOREIGN/tmux.sock" new-session -d -s selftest-foreign 'sleep 60' >/dev/null 2>&1 || true
+    printf 'keep\n' >"$SWEEP_FOREIGN/user-file.txt"
+    sweep_out=$(./scripts/sweep-test-sessions.sh --kill 2>&1 || true)
+    if [[ ! -e $SWEEP_AGED ]] &&
+        ! tmux -S "$SWEEP_AGED/tmux.sock" has-session -t selftest-aged 2>/dev/null &&
+        [[ -d $SWEEP_FORGED ]] &&
+        [[ -d $SWEEP_FOREIGN && -f $SWEEP_FOREIGN/user-file.txt ]]; then
+        echo "  ✓ aged socket orphan reclaimed; forged and foreign-file directories preserved"
+        pass=$((pass + 1))
+    else
+        echo "  ✗ MISSED: sweep-test-sessions.sh aged-orphan / fail-closed boundary"
+        echo "$sweep_out" | sed 's/^/      /'
+        fail=$((fail + 1))
+    fi
+    tmux -S "$SWEEP_AGED/tmux.sock" kill-server >/dev/null 2>&1 || true
+    tmux -S "$SWEEP_FOREIGN/tmux.sock" kill-server >/dev/null 2>&1 || true
+fi
+rm -rf "$SWEEP_AGED" "$SWEEP_FORGED" "$SWEEP_FOREIGN"
+
+echo "→ control-mode-cases.cjs kills its isolated tmux server and removes its temp dir on exit"
+if command -v tmux >/dev/null 2>&1; then
+    cmc_out=$(node -e '
+        const { spawnSync } = require("node:child_process");
+        const { run, isolatedTmuxEnv } = require("./e2e/acceptance/shared/control-mode-cases.cjs");
+        const env = isolatedTmuxEnv("nession-selftest-cmc");
+        run(({ evidence }) => {
+            const r = spawnSync("tmux", ["-S", env.NESSION_TMUX_SOCKET, "new-session", "-d", "-s", "probe", "sleep 60"]);
+            if (r.status !== 0) throw new Error("failed to start probe tmux");
+            evidence.push({ type: "runtime", value: env.NESSION_TMUX_SOCKET });
+            return env.NESSION_TMUX_SOCKET;
+        });
+    ' 2>&1)
+    cmc_sock=$(node -e 'const d = JSON.parse(process.argv[1]); process.stdout.write(d.summary || "");' "$cmc_out" 2>/dev/null || true)
+    if [[ -n $cmc_sock && ! -e $cmc_sock && ! -d $(dirname "$cmc_sock") ]] &&
+        ! tmux -S "$cmc_sock" has-session -t probe 2>/dev/null; then
+        echo "  ✓ isolatedTmuxEnv tmux server killed and temp dir removed"
+        pass=$((pass + 1))
+    else
+        echo "  ✗ MISSED: isolatedTmuxEnv leaked tmux server or temp dir: $cmc_out"
+        [[ -n $cmc_sock ]] && tmux -S "$cmc_sock" kill-server >/dev/null 2>&1 || true
+        [[ -n $cmc_sock ]] && rm -rf "$(dirname "$cmc_sock")" 2>/dev/null || true
+        fail=$((fail + 1))
+    fi
+fi
+
 echo "→ the inventory merge-head contract must prove the owning parent, compose without unresolved references, and reject tampered heads"
 if node scripts/test-runtime-inventory.mjs --self-test; then
     echo "  ✓ merge-head contract fixtures passed"
