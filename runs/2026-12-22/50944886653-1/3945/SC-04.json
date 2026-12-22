@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "issue": 3945,
+  "criterion": "SC-04",
+  "criterion_text": ": After the distinct operator credentials/DNS preconditions are proven, a separately reviewed activation re-enables HTTPS-only `/mcp` and reports externally verified TLS/auth, or explicitly leaves this SC Pending when cluster/Cloudflare readback is unavailable.",
+  "stage": "post-merge",
+  "target_sha": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+  "case_revision": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+  "case_tree_sha": "95e857013aa3a464fc38970e9563b1fc490cb1dc",
+  "contract_sha256": "5bda093d5b6e9c16ac5a234da56be45e740e73243135816909aaf917e106c6d6",
+  "run_id": 50944886653,
+  "run_attempt": 1,
+  "runtime_profile": "remote-staging",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-22T01:29:44.354Z",
+  "finished_at": "2026-12-22T01:29:46.960Z",
+  "duration_ms": 2606,
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "assertion.json",
+      "result": "Pass",
+      "summary": "Authenticated Staging tools/list returned the expected read capability; anonymous invocation returned 401",
+      "evidence": [
+        {
+          "type": "artifact",
+          "value": "MCP catalog assertion 17499902550 (sha256:c721c793dc6564d43402cff9d250139daa7a77180904d989bc6053d7ec3fd616)"
+        }
+      ]
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging",
+    "deployed_source_sha": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+    "attestation_execution_id": "43aa64b703f9248c3c517ddd05bf92f13dde535151e4220d14baf0c264c50ac4",
+    "gitops_revision": "a97492b69072aeb9a9c7c0876e2c17533dc6d669",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui",
+      "mcp"
+    ],
+    "image_digests": {
+      "agent": "sha256:b44b5946234ed2e1f4026c4668fef60f7cd744d3e6bb42793b82493910cd5752",
+      "server": "sha256:26b1ffaf8c2b0804021c60cf09222e4933130710f77299bcaf778bd2d86a1d20",
+      "ui": "sha256:24a31efbce9885b295820e2166a1e4060e5e13dfd19afa8d74690e20bac4ee27",
+      "mcp": "sha256:f576d1ca7a9ba182978cf7877dc9296d5a0f6af45c52f8f2477c34f8c46e74ef"
+    }
+  },
+  "execution_id": "43bf1c8073a99894a6461d8cbd899b73b4c8e8d421a6c256de0ad1cc19d29459",
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 50944886653,
+      "run_attempt": 1,
+      "workflow_id": 395306893,
+      "event": "workflow_dispatch",
+      "head_sha": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+      "head_branch": "main",
+      "run_environment": "staging",
+      "source_kind": "remote-staging-mcp",
+      "remote_mcp_inputs": {
+        "observation_run": "50944886653/1",
+        "end_run": "50945368561/1",
+        "target_sha": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+        "issue_criterion": "3945/SC-04"
+      },
+      "assertion_artifact": {
+        "id": 17499902550,
+        "digest": "sha256:c721c793dc6564d43402cff9d250139daa7a77180904d989bc6053d7ec3fd616"
+      },
+      "start_record": {
+        "path": "runs/2026-12-22/50944886653-1/deployment/staging.json",
+        "blob": "d2e0ffb61d990cce61e674760d5bccdbcf33b360"
+      },
+      "end_record": {
+        "path": "runs/2026-12-22/50945368561-1/deployment/staging.json",
+        "blob": "9ac3161edfa2f9e1624fe5a2e0677615077b321f"
+      },
+      "deployment_demand": {
+        "kind": "case",
+        "key": "case:03b01ef4b361d6a40a7ad6bb6158d37c02307146b1084d3833a57f63738b27eb",
+        "implementing_sha": "d6f9d66518e5285774657c54e31ddfb75816ed0e",
+        "deployment_revision": "a97492b69072aeb9a9c7c0876e2c17533dc6d669",
+        "issue": 3945,
+        "criterion": "SC-04",
+        "target_sha": "ce427c5bc91ddaef95aea963b90f28f3054e6b5a",
+        "environment": "staging",
+        "attestation": "43aa64b703f9248c3c517ddd05bf92f13dde535151e4220d14baf0c264c50ac4",
+        "contract_sha256": "5bda093d5b6e9c16ac5a234da56be45e740e73243135816909aaf917e106c6d6",
+        "case_tree_sha": "95e857013aa3a464fc38970e9563b1fc490cb1dc"
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/50944886653",
+    "record_path": "runs/2026-12-22/50944886653-1/3945/SC-04.json",
+    "source_result_sha256": "b5bd80b056cd248553f2da5c48137299d58d9c86e1ee5c9cc2cbbe93f6c19928"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-50944886653-1",
+    "sha256": "b5bd80b056cd248553f2da5c48137299d58d9c86e1ee5c9cc2cbbe93f6c19928",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/50944886653",
+    "durability": "time-limited; object archival not configured"
+  }
+}
