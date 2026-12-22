@@ -50,9 +50,23 @@ fn mount_settings(settings: &SandboxSettings) -> MountSettings {
     )
 }
 
-/// Whether the unprivileged OverlayFS helper is available.
+/// Whether the unprivileged OverlayFS helper and a local writable backing
+/// filesystem on `settings.state_dir` are available (#4247).
 pub fn overlay_available(settings: &SandboxSettings) -> bool {
-    mount::executable(&settings.fuse_overlayfs_path)
+    if !mount::executable(&settings.fuse_overlayfs_path) {
+        return false;
+    }
+    let mut probe_dir = settings.state_dir.as_path();
+    while !probe_dir.exists() {
+        let Some(parent) = probe_dir.parent() else {
+            return true;
+        };
+        probe_dir = parent;
+    }
+    match crate::mount::overlay::probe::filesystem_type(probe_dir) {
+        Ok(fs_type) => crate::mount::overlay::probe::is_local_overlay_fs(&fs_type),
+        Err(_) => false,
+    }
 }
 
 /// Compile and execute the typed Mount plan for one composition.

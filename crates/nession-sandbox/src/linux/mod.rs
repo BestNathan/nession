@@ -545,7 +545,33 @@ fn prepare_inner(
         )?),
         None => None,
     };
-    let plan = bwrap::build(
+    let require_network_isolation = compiled
+        .network
+        .as_ref()
+        .is_some_and(crate::policy::CompiledNetwork::blocks_host_network);
+    let execution_dns = if mounted
+        .as_ref()
+        .is_some_and(|mounted| mounted.resolved().base.is_some())
+        && !require_network_isolation
+    {
+        Some(crate::dns::prepare_execution_dns(execution_dir)?)
+    } else {
+        None
+    };
+    let apt_sandbox_conf = if let Some(base) = mounted
+        .as_ref()
+        .filter(|mounted| mounted.resolved().base_writable)
+        .and_then(|mounted| mounted.resolved().base.as_ref())
+    {
+        if base.join("etc/apt/apt.conf.d").is_dir() {
+            Some(crate::dns::prepare_apt_sandbox_conf(execution_dir)?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let plan = bwrap::build_with_runtime(
         compiled,
         working_dir,
         &forbidden,
@@ -560,13 +586,10 @@ fn prepare_inner(
             .as_deref(),
         &request.inner_command,
         mounted.as_ref().map(erofs::MountedComposition::resolved),
+        execution_dns.as_ref(),
+        apt_sandbox_conf.as_deref(),
         settings,
     )?;
-
-    let require_network_isolation = compiled
-        .network
-        .as_ref()
-        .is_some_and(crate::policy::CompiledNetwork::blocks_host_network);
 
     let mut warnings = plan.warnings;
     warnings.push(
@@ -611,7 +634,7 @@ fn prepare_inner(
                 }
             })
         }),
-        recovery_pending: false,
+        recovery_pending: true,
         shared_mounts: mounted
             .as_ref()
             .map(erofs::MountedComposition::shared_mounts)

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2202,
+    "entries": 2203,
     "references": 1399,
     "unresolved": 0
   },
@@ -2710,6 +2710,12 @@
       "line": 140
     },
     {
+      "file": "crates/nession-sandbox/src/dns.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 177
+    },
+    {
       "file": "crates/nession-sandbox/src/draft.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2719,13 +2725,13 @@
       "file": "crates/nession-sandbox/src/exec.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1655
+      "line": 1659
     },
     {
       "file": "crates/nession-sandbox/src/linux/bwrap.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 526
+      "line": 602
     },
     {
       "file": "crates/nession-sandbox/src/linux/cgroup.rs",
@@ -2737,7 +2743,7 @@
       "file": "crates/nession-sandbox/src/linux/erofs.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 214
+      "line": 228
     },
     {
       "file": "crates/nession-sandbox/src/linux/seccomp.rs",
@@ -2773,13 +2779,13 @@
       "file": "crates/nession-sandbox/src/mount/overlay/mount.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 210
+      "line": 226
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/probe.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 214
+      "line": 267
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/recovery.rs",

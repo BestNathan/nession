@@ -537,11 +537,36 @@ fn http_connect(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let authority = parts.next().unwrap_or_default();
-    if method != "CONNECT" {
+    let version = parts.next().unwrap_or("HTTP/1.1");
+    if method == "CONNECT" {
+        let Some((host, port)) = split_authority(authority) else {
+            let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            return Err(EgressDenial::NotAllowed);
+        };
+        let target = match host.parse::<IpAddr>() {
+            Ok(ip) => Target::Ip(ip),
+            Err(_) => Target::Domain(host.to_string()),
+        };
+        return match connect_target(&target, port, rules) {
+            Ok(upstream) => {
+                let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
+                Ok((upstream, leftover.to_vec()))
+            }
+            Err(denial) => {
+                let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
+                Err(denial)
+            }
+        };
+    }
+
+    if !matches!(
+        method,
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "OPTIONS" | "PATCH"
+    ) {
         let _ = client.write_all(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n");
         return Err(EgressDenial::NotAllowed);
     }
-    let Some((host, port)) = split_authority(authority) else {
+    let Some((host, port, origin_path)) = split_http_proxy_url(authority) else {
         let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
         return Err(EgressDenial::NotAllowed);
     };
@@ -549,16 +574,65 @@ fn http_connect(
         Ok(ip) => Target::Ip(ip),
         Err(_) => Target::Domain(host.to_string()),
     };
-    match connect_target(&target, port, rules) {
-        Ok(upstream) => {
-            let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
-            Ok((upstream, leftover.to_vec()))
-        }
+    let upstream = match connect_target(&target, port, rules) {
+        Ok(upstream) => upstream,
         Err(denial) => {
             let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n");
-            Err(denial)
+            return Err(denial);
         }
+    };
+    let mut forwarded = format!("{method} {origin_path} {version}\r\n").into_bytes();
+    let mut has_connection = false;
+    for line in text.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("proxy-connection:") || lower.starts_with("proxy-authorization:") {
+            continue;
+        }
+        if lower.starts_with("connection:") {
+            has_connection = true;
+        }
+        forwarded.extend_from_slice(line.as_bytes());
+        forwarded.extend_from_slice(b"\r\n");
     }
+    if !has_connection {
+        forwarded.extend_from_slice(b"Connection: close\r\n");
+    }
+    forwarded.extend_from_slice(b"\r\n");
+    forwarded.extend_from_slice(leftover);
+    Ok((upstream, forwarded))
+}
+
+fn split_http_proxy_url(raw: &str) -> Option<(&str, u16, &str)> {
+    let rest = raw.strip_prefix("http://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (rest.get(..idx)?, rest.get(idx..)?),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let end = bracketed.find(']')?;
+        let host = bracketed.get(..end)?;
+        let tail = bracketed.get(end + 1..)?;
+        if tail.is_empty() {
+            (host, 80)
+        } else {
+            let port_str = tail.strip_prefix(':')?;
+            (host, port_str.parse().ok()?)
+        }
+    } else if let Some((host, port_str)) = authority.rsplit_once(':') {
+        (host, port_str.parse().ok()?)
+    } else {
+        (authority, 80)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, path))
 }
 
 fn split_authority(authority: &str) -> Option<(&str, u16)> {
