@@ -28,6 +28,14 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         return Ok(());
     }
+    // `--preload-erofs` is the independent CLI / K8s Job entrypoint (#5617)
+    // that pre-downloads digest-addressed OCI/EROFS images (Toolchains and
+    // Base Runtimes) directly into an Agent's persistent PVC ErofsCache
+    // without starting a Server, pre-mounting FUSE, or touching MountManager.
+    if let Some(index) = args.iter().position(|arg| arg == "--preload-erofs") {
+        nession_server::image::preload::run_from_args(args.get(index + 1..).unwrap_or(&[])).await?;
+        return Ok(());
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--print-config") {
         let config_path = args
             .get(index + 1)

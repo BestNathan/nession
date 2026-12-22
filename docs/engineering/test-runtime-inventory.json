@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2206,
-    "references": 1410,
+    "entries": 2208,
+    "references": 1412,
     "unresolved": 0
   },
   "crates": [
@@ -2716,6 +2716,12 @@
       "line": 140
     },
     {
+      "file": "crates/nession-sandbox/src/dns.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 177
+    },
+    {
       "file": "crates/nession-sandbox/src/draft.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2731,13 +2737,13 @@
       "file": "crates/nession-sandbox/src/exec.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1655
+      "line": 1659
     },
     {
       "file": "crates/nession-sandbox/src/linux/bwrap.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 534
+      "line": 692
     },
     {
       "file": "crates/nession-sandbox/src/linux/cgroup.rs",
@@ -2749,7 +2755,7 @@
       "file": "crates/nession-sandbox/src/linux/erofs.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 330
+      "line": 370
     },
     {
       "file": "crates/nession-sandbox/src/linux/seccomp.rs",
@@ -2785,13 +2791,13 @@
       "file": "crates/nession-sandbox/src/mount/overlay/mount.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 210
+      "line": 226
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/probe.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 214
+      "line": 269
     },
     {
       "file": "crates/nession-sandbox/src/mount/overlay/recovery.rs",
@@ -2815,7 +2821,7 @@
       "file": "crates/nession-sandbox/src/mount/view.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 384
+      "line": 394
     },
     {
       "file": "crates/nession-sandbox/src/network.rs",
@@ -2893,7 +2899,13 @@
       "file": "crates/nession-server/src/image/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 24
+      "line": 25
+    },
+    {
+      "file": "crates/nession-server/src/image/preload.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 336
     },
     {
       "file": "crates/nession-server/src/image/pull.rs",
@@ -17553,7 +17565,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 1341,
+      "line": 1342,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -17562,7 +17574,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 3643,
+      "line": 3644,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -17571,11 +17583,29 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 5155,
+      "line": 5156,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "std::fs::remove_file(path).unwrap();",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/src/image/preload.rs",
+      "line": 520,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let cdn_handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/src/image/preload.rs",
+      "line": 608,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let reg_handle = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

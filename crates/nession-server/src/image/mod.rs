@@ -18,6 +18,7 @@
 
 pub mod builds;
 pub mod http;
+pub mod preload;
 pub mod pull;
 pub mod registry;
 

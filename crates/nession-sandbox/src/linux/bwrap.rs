@@ -95,6 +95,43 @@ pub fn build(
     composition: Option<&crate::linux::erofs::ResolvedComposition>,
     settings: &SandboxSettings,
 ) -> Result<BwrapPlan> {
+    build_with_runtime(
+        policy,
+        working_dir,
+        forbidden,
+        bridge,
+        visible_probes,
+        hidden_probes,
+        not_socket_probes,
+        seccomp_profile,
+        cgroup_procs,
+        inner_command,
+        composition,
+        None,
+        None,
+        settings,
+    )
+}
+
+/// Build the trusted launcher with optional execution-owned DNS and transient
+/// APT configuration files (#4247).
+#[allow(clippy::too_many_arguments)]
+pub fn build_with_runtime(
+    policy: &CompiledSandboxPolicy,
+    working_dir: &Path,
+    forbidden: &ForbiddenPaths,
+    bridge: &BridgePlacement,
+    visible_probes: &[PathBuf],
+    hidden_probes: &[PathBuf],
+    not_socket_probes: &[PathBuf],
+    seccomp_profile: &Path,
+    cgroup_procs: Option<&Path>,
+    inner_command: &[String],
+    composition: Option<&crate::linux::erofs::ResolvedComposition>,
+    execution_dns: Option<&crate::dns::ExecutionDns>,
+    apt_sandbox_conf: Option<&Path>,
+    settings: &SandboxSettings,
+) -> Result<BwrapPlan> {
     if inner_command.is_empty() {
         return Err(SandboxError::Prepare(
             "sandbox launch has no command to execute".to_string(),
@@ -123,6 +160,21 @@ pub fn build(
     }
     args.push("--cap-drop".to_string());
     args.push("ALL".to_string());
+    let base_writable = composition.is_some_and(|resolved| resolved.base_writable);
+    if base_writable {
+        // Explicit transient writable RootFS (#4247): map the unprivileged
+        // Agent UID to UID/GID 0 inside the private user namespace and grant
+        // only the narrow userns-scoped filesystem capabilities required by
+        // `dpkg`/`apt` (zero host privileges; NoNewPrivs and seccomp remain).
+        args.push("--uid".to_string());
+        args.push("0".to_string());
+        args.push("--gid".to_string());
+        args.push("0".to_string());
+        for cap in ["CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_FOWNER", "CAP_FSETID"] {
+            args.push("--cap-add".to_string());
+            args.push(cap.to_string());
+        }
+    }
 
     let composition_requested = policy
         .filesystem
@@ -144,16 +196,92 @@ pub fn build(
                 // overrides the read-only Project image.
                 args.push("--tmpfs".to_string());
                 args.push("/".to_string());
-                push_bind(
-                    &mut args,
-                    if resolved.base_writable {
-                        "--bind"
-                    } else {
-                        "--ro-bind"
-                    },
-                    base,
-                    Path::new("/"),
-                );
+                if resolved.compose_root_from_entries && !resolved.base_writable {
+                    let mut entries: Vec<_> = std::fs::read_dir(base)
+                        .map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot list Base Runtime root {}: {error}",
+                                base.display()
+                            ))
+                        })?
+                        .collect::<std::result::Result<Vec<_>, _>>()
+                        .map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot read Base Runtime root entry under {}: {error}",
+                                base.display()
+                            ))
+                        })?;
+                    entries.sort_by_key(std::fs::DirEntry::file_name);
+                    for entry in entries {
+                        let name = entry.file_name();
+                        let Some(name_str) = name.to_str() else {
+                            continue;
+                        };
+                        if matches!(
+                            name_str,
+                            "workspace" | "dev" | "proc" | "tmp" | "home" | "run"
+                        ) || (name_str == "opt"
+                            && resolved.private_opt_tmpfs
+                            && !resolved.toolchains.is_empty())
+                        {
+                            continue;
+                        }
+                        let host_entry = entry.path();
+                        let dest = PathBuf::from(format!("/{name_str}"));
+                        let meta = std::fs::symlink_metadata(&host_entry).map_err(|error| {
+                            SandboxError::Prepare(format!(
+                                "cannot inspect Base Runtime entry {}: {error}",
+                                host_entry.display()
+                            ))
+                        })?;
+                        if meta.file_type().is_symlink() {
+                            let target = std::fs::read_link(&host_entry).map_err(|error| {
+                                SandboxError::Prepare(format!(
+                                    "cannot read Base Runtime symlink {}: {error}",
+                                    host_entry.display()
+                                ))
+                            })?;
+                            args.push("--symlink".to_string());
+                            args.push(path_string(&target)?);
+                            args.push(path_string(&dest)?);
+                        } else {
+                            push_bind(&mut args, "--ro-bind", &host_entry, &dest);
+                        }
+                    }
+                    args.push("--dir".to_string());
+                    args.push("/dev".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/proc".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/tmp".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/home".to_string());
+                    args.push("--dir".to_string());
+                    args.push("/run".to_string());
+                    if resolved.workspace.is_some() {
+                        args.push("--dir".to_string());
+                        args.push("/workspace".to_string());
+                    }
+                    if resolved.private_opt_tmpfs && !resolved.toolchains.is_empty() {
+                        args.push("--dir".to_string());
+                        args.push("/opt".to_string());
+                    }
+                } else {
+                    push_bind(
+                        &mut args,
+                        if resolved.base_writable {
+                            "--bind"
+                        } else {
+                            "--ro-bind"
+                        },
+                        base,
+                        Path::new("/"),
+                    );
+                    if resolved.base_writable && resolved.workspace.is_some() {
+                        args.push("--dir".to_string());
+                        args.push("/workspace".to_string());
+                    }
+                }
                 if let Some(workspace) = &resolved.workspace {
                     match workspace {
                         crate::linux::erofs::WorkspaceMount::Bind(path)
@@ -169,10 +297,35 @@ pub fn build(
                 for (target, mountpoint) in &resolved.toolchains {
                     push_bind(&mut args, "--ro-bind", mountpoint, target);
                 }
+                args.push("--perms".to_string());
+                args.push("1777".to_string());
                 args.push("--tmpfs".to_string());
                 args.push("/tmp".to_string());
                 args.push("--tmpfs".to_string());
                 args.push("/home".to_string());
+                args.push("--tmpfs".to_string());
+                args.push("/run".to_string());
+                if let Some(dns) = execution_dns {
+                    push_bind(
+                        &mut args,
+                        "--ro-bind",
+                        &dns.resolv_conf,
+                        Path::new("/etc/resolv.conf"),
+                    );
+                    push_bind(&mut args, "--ro-bind", &dns.hosts, Path::new("/etc/hosts"));
+                }
+                if let Some(apt_conf) = apt_sandbox_conf {
+                    push_bind(
+                        &mut args,
+                        "--ro-bind",
+                        apt_conf,
+                        Path::new("/etc/apt/apt.conf.d/99nession-sandbox"),
+                    );
+                }
+                if resolved.compose_root_from_entries && !resolved.base_writable {
+                    args.push("--remount-ro".to_string());
+                    args.push("/".to_string());
+                }
                 warnings.push(if resolved.base_writable {
                     "filesystem composition: empty tmpfs root with transient writable Base Runtime, \
                      writable /workspace bind, read-only toolchain mounts"
@@ -317,18 +470,23 @@ pub fn build(
     {
         unset_proxy_environment(&mut args);
         let endpoint = format!("127.0.0.1:{SANDBOX_PROXY_PORT}");
-        args.push("--setenv".to_string());
-        args.push("ALL_PROXY".to_string());
-        args.push(format!("socks5h://{endpoint}"));
-        args.push("--setenv".to_string());
-        args.push("HTTPS_PROXY".to_string());
-        args.push(format!("http://{endpoint}"));
-        args.push("--setenv".to_string());
-        args.push("NO_PROXY".to_string());
-        args.push(String::new());
+        for (key, value) in [
+            ("ALL_PROXY", format!("socks5h://{endpoint}")),
+            ("all_proxy", format!("socks5h://{endpoint}")),
+            ("HTTPS_PROXY", format!("http://{endpoint}")),
+            ("https_proxy", format!("http://{endpoint}")),
+            ("HTTP_PROXY", format!("http://{endpoint}")),
+            ("http_proxy", format!("http://{endpoint}")),
+            ("NO_PROXY", String::new()),
+            ("no_proxy", String::new()),
+        ] {
+            args.push("--setenv".to_string());
+            args.push(key.to_string());
+            args.push(value);
+        }
         warnings.push(format!(
-            "restricted network: only SOCKS5 and HTTP CONNECT through {endpoint} may egress; \
-             plain HTTP proxy requests are not supported"
+            "restricted network: only SOCKS5, HTTP CONNECT, and allowlisted HTTP proxy requests \
+             through {endpoint} may egress"
         ));
     }
 
@@ -634,6 +792,7 @@ mod tests {
             base: None,
             base_writable: false,
             private_opt_tmpfs: false,
+            compose_root_from_entries: false,
             workspace: Some(crate::linux::erofs::WorkspaceMount::Bind(PathBuf::from(
                 "/tmp/ws",
             ))),

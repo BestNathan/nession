@@ -436,6 +436,7 @@ impl PreparedSandbox {
             )?);
         }
         self.record.pane_pid = Some(pane_pid);
+        self.record.recovery_pending = false;
         write_record(&self.settings, &self.record)?;
         Ok(())
     }
@@ -1549,9 +1550,12 @@ pub fn reconcile(
                     protected_digests.insert(shared.digest.clone());
                 }
                 if let Some(overlay) = &record.overlay {
-                    // A live record protects both the physical Overlay and its
-                    // read-only lower from orphan reclamation.
+                    // A live record protects the physical Overlay and every
+                    // ordered read-only lower from orphan reclamation (#4247).
                     protected_digests.insert(overlay.lower_digest.clone());
+                    for lower in &overlay.lowers {
+                        protected_digests.insert(lower.digest.clone());
+                    }
                     match overlay_workspace(overlay) {
                         Ok(workspace) => {
                             protected_overlays.insert(workspace);
