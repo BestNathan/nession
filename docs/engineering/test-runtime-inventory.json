@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2228,
-    "references": 1440,
+    "entries": 2229,
+    "references": 1441,
     "unresolved": 0
   },
   "crates": [
@@ -11299,6 +11299,11 @@
     },
     {
       "file": "web/src/product/session/patterns/__tests__/integration/SessionListMetadata.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/product/session/sessionEventStream.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -24709,6 +24714,15 @@
       "effect": "resolve/read",
       "disposition": "pure-unit",
       "reference": "endpoint_url: 'http://127.0.0.1:19091/mcp',",
+      "replacement": "Vitest unit environment (no host resource)"
+    },
+    {
+      "file": "web/src/product/session/sessionEventStream.test.ts",
+      "line": 187,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "pure-unit",
+      "reference": "serverUrl: 'http://127.0.0.1:8080',",
       "replacement": "Vitest unit environment (no host resource)"
     },
     {
