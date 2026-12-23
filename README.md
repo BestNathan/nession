@@ -212,3 +212,5 @@ The Project/EROFS prototype now provides Projects + Create, per-row edit/delete 
 ## Session Project context (#3082, 2026-11-09)
 
 The shared Project prototype now shows a context-sensed Terminal Project Capsule/Peek derived from the focused Session's explicit project_id, an in-Session Project capability view, and an explicit Associate/Change/Remove form. Sidebar Project remains an independent resource. No Workspace/Project identity conflation or runtime migration.
+
+- [#5658 · Session status & human attention](session-attention-5658/index.html) · [Scenario and fidelity](session-attention-5658/README.md)
