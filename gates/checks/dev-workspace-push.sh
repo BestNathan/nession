@@ -7,9 +7,9 @@ source "${GATE_DIR}/../lib/common.sh"
 GATE_ID='dev-workspace-push'
 GATE_NAME='Development workspace push policy'
 GATE_COMMAND='./scripts/check-dev-workspace.sh push'
-GATE_SUCCESS='push is running from a clean linked development worktree matching HEAD'
-GATE_FAILURE='the current checkout violates the repository push workspace or clean-worktree policy'
-GATE_REPAIR='push from a clean linked feature worktree with no staged, unstaged, untracked, or unauthorized ignored files'
+GATE_SUCCESS='push is running from an allowed linked development worktree'
+GATE_FAILURE='the current checkout violates the repository push workspace policy'
+GATE_REPAIR='push from a linked feature worktree; never push development from the root main checkout'
 GATE_OWNER='scripts/check-dev-workspace.sh'
 GATE_MATCH_MODE='always'
 GATE_INPUTS=('scripts/check-dev-workspace.sh')

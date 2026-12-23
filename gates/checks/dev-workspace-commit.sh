@@ -7,9 +7,9 @@ source "${GATE_DIR}/../lib/common.sh"
 GATE_ID='dev-workspace-commit'
 GATE_NAME='Development workspace commit policy'
 GATE_COMMAND='./scripts/check-dev-workspace.sh commit'
-GATE_SUCCESS='commit is running from a linked development worktree with all changes staged and no unauthorized untracked or ignored files'
-GATE_FAILURE='the current checkout violates the repository commit workspace or clean-worktree policy'
-GATE_REPAIR='commit from a linked feat/fix/chore/docs worktree with all intended changes staged and unwanted unstaged, untracked, or unauthorized ignored files explicitly removed or moved'
+GATE_SUCCESS='commit is running from an allowed linked development worktree'
+GATE_FAILURE='the current checkout violates the repository commit workspace policy'
+GATE_REPAIR='refresh the root main checkout and commit from a linked feat/fix/chore/docs worktree'
 GATE_OWNER='scripts/check-dev-workspace.sh'
 GATE_MATCH_MODE='always'
 GATE_INPUTS=('scripts/check-dev-workspace.sh')
