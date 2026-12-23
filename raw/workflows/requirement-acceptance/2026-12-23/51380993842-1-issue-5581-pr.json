@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 51380993842,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "pull_request_target",
+    "unique_run_name": "51380993842-1-issue-5581-pr"
+  },
+  "task": {
+    "id": "issue-5581-pr",
+    "type": "acceptance",
+    "issue": 5581,
+    "stage": "pr",
+    "target_ref": "26b1c4cdfc4f4fa276bea0c49eee4c1ffbe84bc4",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "45c2b36b-82fc-4255-9fc7-92aa4d233d44",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 13,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 30,
+    "output": 4830,
+    "cache_read": 560700,
+    "cache_write": 16712,
+    "reasoning": null,
+    "total": 582272
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-23T16:29:07.764Z",
+    "finished_at": "2026-12-23T16:32:00.102Z",
+    "agent_duration_ms": 56857,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 7,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "acceptance result is missing criteria: SC-01, SC-02, SC-04, SC-05, SC-06, SC-07",
+      "started_at": "2026-12-23T16:25:55.012Z",
+      "finished_at": "2026-12-23T16:29:07.764Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 338,
+        "cache_read": 147971,
+        "cache_write": 5190,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-23T16:29:07.764Z",
+      "finished_at": "2026-12-23T16:32:00.102Z",
+      "turns": 13,
+      "tokens": {
+        "input": 24,
+        "output": 4492,
+        "cache_read": 412729,
+        "cache_write": 11522,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
