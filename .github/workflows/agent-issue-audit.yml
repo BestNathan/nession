@@ -266,6 +266,13 @@ jobs:
     if: >-
       (needs.contract.outputs.needs_agent == 'true' && needs.contract.outputs.allow_agent == 'true') ||
       (github.event_name == 'workflow_dispatch' && inputs.simulate_missing_provider_config == true)
+    # Serialize Issue-body mutations with Agent / SC Acceptance (`update` job)
+    # via a shared per-Issue concurrency group (#5661). GitHub's Issues API
+    # lacks atomic CAS; this provides server-side mutual exclusion between
+    # Issue Audit and SC Acceptance for the same Issue.
+    concurrency:
+      group: issue-body-writer-${{ needs.contract.outputs.issue_number || github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ needs.contract.outputs.mode == 'tree' && 60 || 20 }}
     environment: ${{ needs.contract.outputs.environment }}

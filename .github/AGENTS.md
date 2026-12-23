@@ -103,3 +103,11 @@ All scheduled GitHub Actions triggers have completed cutover to AWS EventBridge 
 ## Change discipline
 
 Workflow changes happen in a worktree and receive the same Gate/review treatment as code. Preserve concurrency/cancellation semantics deliberately; do not add broad retries that hide deterministic failures.
+
+### Issue-body writer concurrency and GitHub API no-CAS boundary (#5661)
+
+GitHub's Issues REST/GraphQL API (`gh issue edit` / `PATCH /repos/{owner}/{repo}/issues/{number}`) replaces the whole Issue body without a server-side atomic Compare-And-Swap (`If-Match`/body-SHA) precondition. Re-reading before write shrinks but does not by itself eliminate the TOCTOU window.
+
+- **Cross-workflow mutual exclusion**: `.github/workflows/agent-issue-audit.yml` (`agent` job) and `.github/workflows/agent-sc-acceptance.yml` (`update` job) share the repository-scoped per-Issue concurrency group `issue-body-writer-<issue_number>` (`cancel-in-progress: false`), serializing Issue Audit writes against SC Acceptance projections server-side.
+- **Deterministic field protection & conflict handling**: `scripts/lib/agent/tools/gh/issue/update.mjs` (`enforceAcceptanceReadOnly`, `enforceE2EReadOnly`, `reconcileIssueAuditBody`) deterministically blocks Issue Audit from altering `Acceptance Report` rows, `SC-xx` checkbox states, or protected E2E sections, rebases pure trusted-projection drift onto the live body with bounded retry, and fails closed (`ISSUE_AUDIT_STALE_CONFLICT`) on semantic conflicts.
+- **Residual out-of-group boundary**: Multi-issue batch projectors (`e2e-test-ingest.yml`, `acceptance-case-ingest.yml`, which project multiple issues in one job) and manual human edits via the GitHub web UI do not participate in `issue-body-writer-<issue_number>`. For those out-of-group writers, the bounded re-read/rebase/post-write check narrows the race window to milliseconds and detects post-write violations, but cannot make GitHub's non-CAS API 100% atomic.

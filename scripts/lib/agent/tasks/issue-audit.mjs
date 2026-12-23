@@ -4,7 +4,7 @@ import { auditIssue, KIND_LABELS, AREA_LABELS } from '../../../issue-contract.mj
 import { readVerificationTier, VERIFICATION_TIERS } from '../../../verification-tier-policy.mjs';
 import { parseModelJsonWithRepair } from './model-json.mjs';
 import { createIssueReadTool, fetchGitHubIssue } from '../tools/gh/issue/read.mjs';
-import { createIssueUpdateTool, completeIssueUpdateProposal, candidateIssue, enforceE2EReadOnly, isNoneOnlyMissingE2EReport, completeNoneOnlyE2EBody } from '../tools/gh/issue/update.mjs';
+import { createIssueUpdateTool, completeIssueUpdateProposal, candidateIssue, reconcileIssueAuditBody, isNoneOnlyMissingE2EReport, completeNoneOnlyE2EBody } from '../tools/gh/issue/update.mjs';
 import { createIssueCommentTool } from '../tools/gh/issue/comment.mjs';
 import { createVerificationTierTool } from '../tools/gh/issue/verification-tier.mjs';
 import { createTreeAuditTools } from '../issue-audit-tree.mjs';
@@ -114,6 +114,8 @@ const PREWRITE_REJECTIONS = Object.freeze({
   ISSUE_AUDIT_LABEL_CONTRACT: 'Canonical kind/area label proposal rejected before write',
   ISSUE_AUDIT_FIELD_CONTRACT: 'Explicit blank Issue title/body proposal rejected before write',
   ISSUE_AUDIT_E2E_PROTECTED: 'Proposed E2E Verification / Report mutation rejected before write',
+  ISSUE_AUDIT_ACCEPTANCE_PROTECTED: 'Proposed Acceptance Report / checked SC mutation rejected before write',
+  ISSUE_AUDIT_STALE_CONFLICT: 'Concurrent Issue change conflicted with stale audit snapshot before write',
   ISSUE_AUDIT_CONTRACT_REJECTED: 'Proposed Issue did not satisfy the full Issue Contract before write',
   ISSUE_AUDIT_TIER_PROPOSAL: 'Verification tier/reason proposal invalid before write',
   ISSUE_AUDIT_TIER_DOWNGRADE: 'Verification tier downgrade needs separate trusted approval',
@@ -202,6 +204,7 @@ export function isIssueAuditRepairableRejection(error) {
   if (error?.code === 'ISSUE_AUDIT_LABEL_CONTRACT' ||
       error?.code === 'ISSUE_AUDIT_FIELD_CONTRACT' ||
       error?.code === 'ISSUE_AUDIT_E2E_PROTECTED' ||
+      error?.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED' ||
       error?.code === 'ISSUE_AUDIT_TIER_PROPOSAL' ||
       error?.code === 'ISSUE_AUDIT_CONTRACT_REJECTED') return true;
   const message = error instanceof Error ? error.message : '';
@@ -334,16 +337,22 @@ export async function applyIssueAuditProposal(issue, envelope, repository = proc
   }
   const safeBody = proposal.body_without_e2e == null ? proposal.body :
     completeNoneOnlyE2EBody(current.body, proposal.body_without_e2e);
+  const bodyProposed = proposal.body != null || proposal.body_without_e2e != null;
   const fields = hasIssueRepair ?
     completeIssueUpdateProposal(current, {...proposal, body:safeBody}) : null;
+  let reconciledFields = fields;
   if (fields) {
     if (typeof fields.title !== 'string' || !fields.title.trim() ||
         typeof fields.body !== 'string' || !fields.body.trim()) {
       throw Object.assign(new Error('Issue title and body must be non-empty strings'),
         {code:'ISSUE_AUDIT_FIELD_CONTRACT'});
     }
-    enforceE2EReadOnly(current.body, fields.body);
-    const candidate = candidateIssue(current, fields.title, fields.body, fields.labels);
+    const reconciled = reconcileIssueAuditBody(issue, current, fields.body, {
+      proposedTitle: proposal.title ?? null,
+      bodyProposed,
+    });
+    reconciledFields = { ...fields, body: reconciled.body };
+    const candidate = candidateIssue(current, reconciledFields.title, reconciledFields.body, reconciledFields.labels);
     const validation = auditIssue(candidate);
     if (!validation.ok) {
       throw Object.assign(new Error('Issue Contract validation failed before write: ' +
@@ -356,8 +365,8 @@ export async function applyIssueAuditProposal(issue, envelope, repository = proc
         validation.errors.join('; ')),{code:'ISSUE_AUDIT_CONTRACT_REJECTED'});
     }
   }
-  if (fields) {
-    await createIssueUpdateTool(issue, repository).execute(fields);
+  if (reconciledFields) {
+    await createIssueUpdateTool(current, repository, { bodyProposed }).execute(reconciledFields);
   }
   if (proposal.verification_tier != null) {
     await createVerificationTierTool(issue, repository).execute({

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createIssueUpdateTool, enforceE2EReadOnly, completeIssueUpdateProposal } from './update.mjs';
+import { createIssueUpdateTool, enforceE2EReadOnly, enforceAcceptanceReadOnly, rebaseProtectedSections, reconcileIssueAuditBody, completeIssueUpdateProposal } from './update.mjs';
+import { validateIssueAuditCandidate } from './validate.mjs';
 import { applyIssueAuditProposal, applyIssueAuditWithContractRetry, renderIssueAuditContractRepairPrompt, isIssueAuditRepairableRejection, describeIssueAuditRejection, issueAuditProposalSchemaForIssue } from '../../../tasks/issue-audit.mjs';
+import { fileURLToPath } from 'node:url';
 import { createIssueReadTool } from './read.mjs';
 import { createIssueCommentTool } from './comment.mjs';
 import { parseIssueE2E } from '../../../../../issue-e2e-contract.mjs';
@@ -68,13 +70,13 @@ try {
     {title:beforePartial.title,body:beforePartial.body,labels:['requirement','ci']});
   assert.deepEqual(completeIssueUpdateProposal(beforePartial, {title:'Requirement: renamed'}),
     {title:'Requirement: renamed',body:beforePartial.body,labels:['requirement','backend']});
-  await applyIssueAuditProposal(issue, {result:JSON.stringify({labels:['requirement','ci']})}, 'example/repo');
+  await applyIssueAuditProposal(beforePartial, {result:JSON.stringify({labels:['requirement','ci']})}, 'example/repo');
   const labelsOnly = JSON.parse(readFileSync(filename, 'utf8'));
   assert.equal(labelsOnly.title, beforePartial.title);
   assert.equal(labelsOnly.body, beforePartial.body);
   assert.deepEqual(labelsOnly.labels.map(x=>x.name).sort(),['ci','in-progress','requirement']);
 
-  await applyIssueAuditProposal(issue,
+  await applyIssueAuditProposal(labelsOnly,
     {result:JSON.stringify({title:'Requirement: renamed by audit'})},'example/repo');
   const titleOnly = JSON.parse(readFileSync(filename,'utf8'));
   assert.equal(titleOnly.title,'Requirement: renamed by audit');
@@ -82,7 +84,7 @@ try {
   assert.deepEqual(titleOnly.labels,labelsOnly.labels);
 
   const revisedBody=titleOnly.body+'\n\nAdditional rationale retained.';
-  await applyIssueAuditProposal(issue,
+  await applyIssueAuditProposal(titleOnly,
     {result:JSON.stringify({body:revisedBody})},'example/repo');
   const bodyOnly=JSON.parse(readFileSync(filename,'utf8'));
   assert.equal(bodyOnly.title,titleOnly.title);
@@ -90,12 +92,12 @@ try {
   assert.deepEqual(bodyOnly.labels,labelsOnly.labels);
 
   const beforeInvalid=readFileSync(filename,'utf8');
-  await assert.rejects(applyIssueAuditProposal(issue,
+  await assert.rejects(applyIssueAuditProposal(bodyOnly,
     {result:JSON.stringify({labels:['requirement','noncanonical']})},'example/repo'),
     /canonical kind\/area labels/);
-  await assert.rejects(applyIssueAuditProposal(issue,
+  await assert.rejects(applyIssueAuditProposal(bodyOnly,
     {result:JSON.stringify({title:' '})},'example/repo'),/non-empty strings/);
-  await assert.rejects(applyIssueAuditProposal(issue,
+  await assert.rejects(applyIssueAuditProposal(bodyOnly,
     {result:JSON.stringify({issue_number:18,labels:['requirement','ci']})},'example/repo'),
     /unauthorized fields/);
   assert.equal(readFileSync(filename,'utf8'),beforeInvalid,'rejected proposals cannot edit the Issue');
@@ -120,20 +122,20 @@ try {
     ['bug',/not_array/],
   ]) {
     await assert.rejects(
-      applyIssueAuditProposal(issue,{result:JSON.stringify({
+      applyIssueAuditProposal(unlabelled,{result:JSON.stringify({
         labels, comment:'must not post',verification_tier:null,
       })},'example/repo'), reason,
     );
     assert.equal(readFileSync(filename,'utf8'),absentLabelSnapshot,
       'invalid Issue Audit proposal must not mutate the target');
   }
-  await assert.rejects(applyIssueAuditProposal(issue,
+  await assert.rejects(applyIssueAuditProposal(unlabelled,
     {result:JSON.stringify({title:'Bug: renamed without labels'})},'example/repo'),
     /kind_count/);
   assert.equal(readFileSync(filename,'utf8'),absentLabelSnapshot);
   assert.deepEqual(completeIssueUpdateProposal(unlabelled,{labels:['bug','cli']}),
     {title:unlabelled.title,body:unlabelled.body,labels:['bug','cli']});
-  await applyIssueAuditProposal(issue,
+  await applyIssueAuditProposal(unlabelled,
     {result:JSON.stringify({labels:['bug','cli']})},'example/repo');
   const repairedNoLabels=JSON.parse(readFileSync(filename,'utf8'));
   assert.deepEqual(repairedNoLabels.labels.map(x=>x.name).sort(),['bug','cli']);
@@ -143,7 +145,7 @@ try {
   // #2915: missing_area/kind_count are typed, pre-write proposal rejections.
   writeFileSync(filename,absentLabelSnapshot);
   let labelRepairCalls=0;
-  const labelRepair=await applyIssueAuditWithContractRetry(issue,{
+  const labelRepair=await applyIssueAuditWithContractRetry(unlabelled,{
     result:JSON.stringify({labels:['bug']}),
   },'example/repo',{
     contractRepair:async(previous,error)=>{
@@ -164,7 +166,7 @@ try {
   // A second invalid draft is terminal; no Issue or model comment is written.
   writeFileSync(filename,absentLabelSnapshot);
   let exhaustedLabelCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(unlabelled,{
     result:JSON.stringify({labels:['bug','ci','ci'],comment:'must not publish'}),
   },'example/repo',{
     contractRepair:async()=>{
@@ -192,7 +194,7 @@ try {
   ]) {
     writeFileSync(filename,absentLabelSnapshot);
     let correctionCalls=0;
-    const result=await applyIssueAuditWithContractRetry(issue,{
+    const result=await applyIssueAuditWithContractRetry(unlabelled,{
       result:JSON.stringify(scenario.proposal),
     },'example/repo',{
       contractRepair:async(previous,error)=>{
@@ -219,7 +221,7 @@ try {
   // No model comment, completed E2E result or partial Issue write is permitted.
   writeFileSync(filename,absentLabelSnapshot);
   let exhaustedFieldCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(unlabelled,{
     result:JSON.stringify({body:'',labels:['bug','ci'],comment:'must not publish'}),
   },'example/repo',{
     contractRepair:async()=>{
@@ -297,22 +299,21 @@ try {
   // Exercise the exact Qwen-style body proposal via the fixed-target trusted
   // updater, including no-write rejection and revalidated persisted readback.
   const preE2eIssue=JSON.parse(readFileSync(filename,'utf8'));
-  writeFileSync(filename,JSON.stringify({
-    ...preE2eIssue,body:preE2eIssue.body+'\n\n'+malformedE2e,
-  }));
+  const malformedTarget={...preE2eIssue,body:preE2eIssue.body+'\n\n'+malformedE2e};
+  writeFileSync(filename,JSON.stringify(malformedTarget));
   const malformedSnapshot=readFileSync(filename,'utf8');
   const previousComment=readFileSync(filename+'.comment','utf8');
-  await assert.rejects(applyIssueAuditProposal(issue,{
+  await assert.rejects(applyIssueAuditProposal(malformedTarget,{
     result:JSON.stringify({comment:'invalid source must not be annotated as audited'}),
   },'example/repo'),/left the invalid Issue Contract unrepaired/);
   assert.equal(readFileSync(filename,'utf8'),malformedSnapshot);
   assert.equal(readFileSync(filename+'.comment','utf8'),previousComment);
-  await assert.rejects(applyIssueAuditProposal(issue,{
+  await assert.rejects(applyIssueAuditProposal(malformedTarget,{
     result:JSON.stringify({body:preE2eIssue.body+'\n\n'+badPending}),
   },'example/repo'),/Unauthorized E2E/);
   assert.equal(readFileSync(filename,'utf8'),malformedSnapshot,
     'invalid proposed E2E repairs must not write the Issue');
-  await applyIssueAuditProposal(issue,{
+  await applyIssueAuditProposal(malformedTarget,{
     result:JSON.stringify({body:preE2eIssue.body+'\n\n'+e2eContract}),
   },'example/repo');
   const repairedE2e=JSON.parse(readFileSync(filename,'utf8'));
@@ -364,7 +365,7 @@ try {
     {body_without_e2e:semanticBug+'\n## E2E Report\n| fake |',labels:['bug','agent']},
     {body_without_e2e:semanticBug+'\n## E2E Verification\n### New\n- none: invented',labels:['bug','agent']},
   ]) {
-    await assert.rejects(applyIssueAuditProposal(issue,{
+    await assert.rejects(applyIssueAuditProposal(sourceNoneBug,{
       result:JSON.stringify(rejected),
     },'example/repo'),error=>{
       assert.equal(error.code,'ISSUE_AUDIT_E2E_PROTECTED');
@@ -373,12 +374,12 @@ try {
     assert.equal(readFileSync(filename,'utf8'),noneBugSnapshot,
       'an unauthorized E2E proposal cannot partially write an Issue');
   }
-  await assert.rejects(applyIssueAuditProposal(issue,{
+  await assert.rejects(applyIssueAuditProposal(sourceNoneBug,{
     result:JSON.stringify({body_without_e2e:'## Description\nStill invalid',
       labels:['bug','agent']}),
   },'example/repo'),/Issue Contract validation failed before write/);
   assert.equal(readFileSync(filename,'utf8'),noneBugSnapshot);
-  await applyIssueAuditProposal(issue,{result:JSON.stringify({
+  await applyIssueAuditProposal(sourceNoneBug,{result:JSON.stringify({
     body_without_e2e:semanticBug,
     labels:['bug','agent','protocol'],
   })},'example/repo');
@@ -397,7 +398,7 @@ try {
   assert.deepEqual(completedNoneBug.labels.map(x=>x.name).sort(),
     ['agent','bug','protocol']);
   const completedSnapshot=readFileSync(filename,'utf8');
-  await assert.rejects(applyIssueAuditProposal(issue,{result:JSON.stringify({
+  await assert.rejects(applyIssueAuditProposal(completedNoneBug,{result:JSON.stringify({
     body_without_e2e:semanticBug,
   })},'example/repo'),/only permitted for a none-only E2E source/);
   assert.equal(readFileSync(filename,'utf8'),completedSnapshot);
@@ -418,7 +419,7 @@ try {
   writeFileSync(filename,JSON.stringify(noneTarget));
   const noneSnapshot=readFileSync(filename,'utf8');
   let noneRepairCalls=0;
-  const noneRepair=await applyIssueAuditWithContractRetry(issue,{
+  const noneRepair=await applyIssueAuditWithContractRetry(noneTarget,{
     result:JSON.stringify({body:noneTarget.body}),
   },'example/repo',{
     contractRepair:async(previous,error)=>{
@@ -441,7 +442,7 @@ try {
   // A second malformed Report still fails closed, leaving the target intact.
   writeFileSync(filename,noneSnapshot);
   let noneFailedCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(noneTarget,{
     result:JSON.stringify({body:noneTarget.body}),
   },'example/repo',{
     contractRepair:async()=>{
@@ -481,7 +482,7 @@ try {
   writeFileSync(filename,JSON.stringify(originalWithTwoDefects));
   const originalSnapshot=readFileSync(filename,'utf8');
   let contractCalls=0;
-  const outcome=await applyIssueAuditWithContractRetry(issue,{
+  const outcome=await applyIssueAuditWithContractRetry(originalWithTwoDefects,{
     result:JSON.stringify({body:firstDraft}),
   },'example/repo',{
     contractRepair:async(previous,error)=>{
@@ -506,7 +507,7 @@ try {
   // A second invalid draft fails closed after exactly one retry; no writes.
   writeFileSync(filename,originalSnapshot);
   let rejectedCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(originalWithTwoDefects,{
     result:JSON.stringify({body:firstDraft}),
   },'example/repo',{
     contractRepair:async()=>{rejectedCalls++;return {result:JSON.stringify({body:firstDraft})};},
@@ -527,7 +528,7 @@ try {
     .replace('- terminal-attach','- terminal-replay')
     .replace('| terminal-attach | Regression','| terminal-replay | Regression');
   let protectedRepairCalls=0;
-  const protectedRepair=await applyIssueAuditWithContractRetry(issue,{
+  const protectedRepair=await applyIssueAuditWithContractRetry(originalValid,{
     result:JSON.stringify({body:changedE2e}),
   },'example/repo',{
     contractRepair:async(previous,error)=>{
@@ -551,7 +552,7 @@ try {
   // A second unsafe proposal, including forged evidence, fails closed.
   writeFileSync(filename,validSnapshot);
   let unsafeCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(originalValid,{
     result:JSON.stringify({body:changedE2e}),
   },'example/repo',{
     contractRepair:async()=>{
@@ -578,7 +579,7 @@ try {
     new Error('verification-tier downgrade requires separate trusted approval'),
   ])assert.equal(isIssueAuditRepairableRejection(failure),false,failure.message);
   let unauthorizedCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(originalValid,{
     result:JSON.stringify({issue_number:999,body:originalValid.body}),
   },'example/repo',{
     contractRepair:async()=>{unauthorizedCalls++;return {result:'{}'};},
@@ -592,7 +593,7 @@ try {
   // tier tool invocation may add the optional verification label.
   const preTierSnapshot=readFileSync(filename,'utf8');
   let tierRepairCalls=0;
-  const tierRepair=await applyIssueAuditWithContractRetry(issue,{
+  const tierRepair=await applyIssueAuditWithContractRetry(preE2eIssue,{
     result:JSON.stringify({verification_tier:'verification:scoped',tier_reason:'short'}),
   },'example/repo',{
     contractRepair:async(previous,error)=>{
@@ -621,7 +622,7 @@ try {
   // The second invalid reason is terminal and does not publish any labels.
   writeFileSync(filename,preTierSnapshot);
   let exhaustedTierCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(preE2eIssue,{
     result:JSON.stringify({verification_tier:'verification:scoped'}),
   },'example/repo',{
     contractRepair:async()=>{
@@ -642,7 +643,7 @@ try {
   writeFileSync(filename,JSON.stringify(downgradeTarget));
   const downgradeSnapshot=readFileSync(filename,'utf8');
   let downgradeCalls=0;
-  await assert.rejects(applyIssueAuditWithContractRetry(issue,{
+  await assert.rejects(applyIssueAuditWithContractRetry(downgradeTarget,{
     result:JSON.stringify({
       verification_tier:'verification:scoped',
       tier_reason:'This is a sufficiently long but forbidden downgrade justification.',
@@ -670,7 +671,7 @@ try {
     {title:'Requirement: rejected downgrade',verification_tier:'verification:scoped',tier_reason:validTierReason},
     {title:'Requirement: rejected comment',comment:'x'.repeat(8001)},
   ]){
-    await assert.rejects(applyIssueAuditProposal(issue,{
+    await assert.rejects(applyIssueAuditProposal(tierLocked,{
       result:JSON.stringify(proposal),
     },'example/repo'),/invalid Issue verification-tier proposal|downgrade|invalid Issue Audit comment/);
     assert.equal(readFileSync(filename,'utf8'),lockedSnapshot,
@@ -678,7 +679,238 @@ try {
   }
   writeFileSync(filename,JSON.stringify(preE2eIssue));
 
-  console.log('gh issue tools self-test: malformed E2E repair and immutable evidence passed');
+  // #5661: Deterministic Acceptance Report / checked SC protection and
+  // concurrent-writer race regression reproducing #5645.
+  const base5645Body = [
+    '## Bug',
+    'Priority P1: fail-closed defects in attestation.',
+    '## Success Criteria',
+    '- [ ] SC-01 replay attestation works',
+    '- [ ] SC-02 loose squash merge lineage works',
+    '## Acceptance Plan',
+    '```yaml',
+    'acceptance:',
+    '  SC-01:',
+    '    when: pr',
+    '    method: agent',
+    '  SC-02:',
+    '    when: pr',
+    '    method: agent',
+    '```',
+    '## Acceptance Report',
+    '| Criterion | Result | Evidence |',
+    '|---|---|---|',
+    '| SC-01 | Pending | - |',
+    '| SC-02 | Pending | - |',
+    '## E2E Verification',
+    '### New',
+    '- none: tooling-only script change',
+    '### Regression',
+    '- none: deterministic self-tests own verification',
+    '## E2E Report',
+    '| ID | Type | Result | Evidence |',
+    '|---|---|---|---|',
+  ].join('\n');
+
+  const trustedPass5645Body = base5645Body
+    .replace('- [ ] SC-01', '- [x] SC-01')
+    .replace('- [ ] SC-02', '- [x] SC-02')
+    .replace('| SC-01 | Pending | - |', '| SC-01 | Pass | run 51215086920; ref ' + 'a'.repeat(40) + '; verified |')
+    .replace('| SC-02 | Pending | - |', '| SC-02 | Pass | run 51215086920; ref ' + 'a'.repeat(40) + '; verified |');
+
+  const repaired5645BodyFromStale = [
+    '## Description',
+    'Priority P1: fail-closed defects in attestation.',
+    '## Reproduction',
+    '1. Replay passing attempt 1 after attempt 2 failed.',
+    '## Root Cause',
+    'Missing attempt endpoint readback.',
+    '## Impact',
+    'Blocks trusted E2E projection.',
+    '## Fix Direction',
+    'Fetch immutable attempt record.',
+    '## Location',
+    '- scripts/issue-e2e-source-attestation.mjs',
+    '## Success Criteria',
+    '- [ ] SC-01 replay attestation works',
+    '- [ ] SC-02 loose squash merge lineage works',
+    '## Acceptance Plan',
+    '```yaml',
+    'acceptance:',
+    '  SC-01:',
+    '    when: pr',
+    '    method: agent',
+    '  SC-02:',
+    '    when: pr',
+    '    method: agent',
+    '```',
+    '## Acceptance Report',
+    '| Criterion | Result | Evidence |',
+    '|---|---|---|',
+    '| SC-01 | Pending | - |',
+    '| SC-02 | Pending | - |',
+    '## E2E Verification',
+    '### New',
+    '- none: tooling-only script change',
+    '### Regression',
+    '- none: deterministic self-tests own verification',
+    '## E2E Report',
+    '| ID | Type | Result | Evidence |',
+    '|---|---|---|---|',
+    '### Knowledge Impact',
+    '- Decision: None',
+    '- Related knowledge: scripts/AGENTS.md',
+    '- Reason: Localized attestation fix',
+    '- Owner and timing: CI owner during PR',
+    '- Evidence: run 51215086920',
+  ].join('\n');
+
+  // SC-01: enforceAcceptanceReadOnly blocks Pass->Pending, unchecking SC,
+  // checking SC, altering evidence, and forging Pass; allows legitimate edits.
+  enforceAcceptanceReadOnly(trustedPass5645Body, trustedPass5645Body + '\n\nExtra note.');
+  assert.throws(() => enforceAcceptanceReadOnly(trustedPass5645Body, base5645Body),
+    err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.throws(() => enforceAcceptanceReadOnly(trustedPass5645Body,
+    trustedPass5645Body.replace('- [x] SC-01', '- [ ] SC-01')),
+    err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.throws(() => enforceAcceptanceReadOnly(base5645Body,
+    base5645Body.replace('- [ ] SC-01', '- [x] SC-01')),
+    err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.throws(() => enforceAcceptanceReadOnly(base5645Body,
+    base5645Body.replace('| SC-01 | Pending | - |', '| SC-01 | Pass | forged |')),
+    err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.throws(() => enforceAcceptanceReadOnly(trustedPass5645Body,
+    trustedPass5645Body.replace('run 51215086920', 'tampered')),
+    err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+
+  // SC-01: MCP preflight candidate validator also blocks Acceptance/SC tampering.
+  const validPassIssue = {
+    number: 17, state: 'OPEN', title: 'Bug: attestation defects',
+    labels: [{ name: 'bug' }, { name: 'ci' }],
+    body: rebaseProtectedSections(trustedPass5645Body, repaired5645BodyFromStale),
+  };
+  assert.equal(validateIssueAuditCandidate(validPassIssue, {
+    body: repaired5645BodyFromStale,
+  }).code, 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.equal(validateIssueAuditCandidate(validPassIssue, {
+    body: validPassIssue.body.replace('- [x] SC-01', '- [ ] SC-01'),
+  }).code, 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+
+  // SC-02: Reproduce #5645 race — base snapshot at t0 had Pending + unchecked SC;
+  // live Issue at t1 received trusted Pass + checked SC; stale audit submits
+  // structural repair from t0. Updater must rebase live Pass/checked SC and NOT revert.
+  const base5645Issue = {
+    number: 17, state: 'OPEN', title: 'Bug: attestation defects',
+    labels: [{ name: 'bug' }, { name: 'ci' }],
+    body: base5645Body,
+  };
+  const live5645Issue = { ...base5645Issue, body: trustedPass5645Body };
+  writeFileSync(filename, JSON.stringify(live5645Issue));
+  await applyIssueAuditProposal(base5645Issue, {
+    result: JSON.stringify({ body: repaired5645BodyFromStale }),
+  }, 'example/repo');
+  const after5645 = JSON.parse(readFileSync(filename, 'utf8'));
+  assert.ok(after5645.body.includes('## Description'), 'legitimate structural repair preserved');
+  assert.ok(after5645.body.includes('### Knowledge Impact'), 'legitimate Knowledge Impact preserved');
+  assert.ok(after5645.body.includes('- [x] SC-01 replay attestation works'), 'checked SC-01 preserved');
+  assert.ok(after5645.body.includes('- [x] SC-02 loose squash merge lineage works'), 'checked SC-02 preserved');
+  assert.ok(after5645.body.includes('| SC-01 | Pass | run 51215086920;'), 'trusted SC-01 Pass preserved');
+  assert.ok(after5645.body.includes('| SC-02 | Pass | run 51215086920;'), 'trusted SC-02 Pass preserved');
+  assert.equal(auditIssue(after5645).ok, true, auditIssue(after5645).errors.join('; '));
+
+  // SC-02: Model tampering against its own base snapshot is NEVER laundered by rebase.
+  writeFileSync(filename, JSON.stringify(live5645Issue));
+  const tamperedProposal = repaired5645BodyFromStale
+    .replace('| SC-01 | Pending | - |', '| SC-01 | Pass | model-forged |');
+  await assert.rejects(applyIssueAuditProposal(base5645Issue, {
+    result: JSON.stringify({ body: tamperedProposal }),
+  }, 'example/repo'), err => err.code === 'ISSUE_AUDIT_ACCEPTANCE_PROTECTED');
+  assert.equal(JSON.parse(readFileSync(filename, 'utf8')).body, trustedPass5645Body,
+    'forged model proposal must never mutate live Issue');
+
+  // SC-02: Concurrent semantic edit (human changed prose or title) fails closed
+  // with ISSUE_AUDIT_STALE_CONFLICT and is NOT retried with stale LLM context.
+  const semanticallyEditedLive = {
+    ...base5645Issue,
+    body: trustedPass5645Body.replace('Priority P1: fail-closed defects in attestation.',
+      'Priority P1: human updated problem scope concurrently.'),
+  };
+  writeFileSync(filename, JSON.stringify(semanticallyEditedLive));
+  let staleRetryCalls = 0;
+  await assert.rejects(applyIssueAuditWithContractRetry(base5645Issue, {
+    result: JSON.stringify({ body: repaired5645BodyFromStale }),
+  }, 'example/repo', {
+    contractRepair: async () => { staleRetryCalls += 1; return { result: '{}' }; },
+  }), err => {
+    assert.equal(err.code, 'ISSUE_AUDIT_STALE_CONFLICT');
+    assert.equal(describeIssueAuditRejection(err)?.code, 'ISSUE_AUDIT_STALE_CONFLICT');
+    assert.equal(isIssueAuditRepairableRejection(err), false);
+    return true;
+  });
+  assert.equal(staleRetryCalls, 0, 'semantic conflict must not trigger stale LLM repair');
+  assert.equal(JSON.parse(readFileSync(filename, 'utf8')).body, semanticallyEditedLive.body,
+    'semantic conflict must leave live Issue untouched');
+
+  // SC-03: Bounded retry on concurrent projection write landing between initial
+  // read and pre-write re-read, plus fail-closed on retry exhaustion.
+  const partialPassBody = base5645Body
+    .replace('- [ ] SC-01', '- [x] SC-01')
+    .replace('| SC-01 | Pending | - |', '| SC-01 | Pass | run 51215086920; SC-01 verified |');
+  let raceReadCount = 0;
+  let writtenBody = null;
+  const retryTool = createIssueUpdateTool(base5645Issue, 'example/repo', {
+    maxAttempts: 3,
+    readIssue: () => {
+      raceReadCount += 1;
+      if (raceReadCount === 1) return { ...base5645Issue, body: partialPassBody };
+      if (writtenBody !== null) return { ...base5645Issue, body: writtenBody };
+      // Second read (pre-write re-read on attempt 1) sees SC-02 also turned Pass!
+      return { ...base5645Issue, body: trustedPass5645Body };
+    },
+    writeIssue: (_args, bodyText) => { writtenBody = bodyText; },
+  });
+  const retryDiag = await retryTool.execute({
+    title: base5645Issue.title,
+    body: repaired5645BodyFromStale,
+    labels: ['bug', 'ci'],
+  });
+  assert.match(retryDiag, /attempts=2, rebased=true/);
+  assert.ok(writtenBody.includes('| SC-02 | Pass | run 51215086920;'),
+    'bounded retry rebased the newer SC-02 Pass discovered on pre-write re-read');
+
+  // Exhausting maxAttempts on continuous concurrent projection churn fails closed with 0 writes.
+  let churnStep = 0;
+  let churnWrites = 0;
+  const exhaustTool = createIssueUpdateTool(base5645Issue, 'example/repo', {
+    maxAttempts: 2,
+    readIssue: () => {
+      churnStep += 1;
+      return {
+        ...base5645Issue,
+        body: base5645Body.replace('| SC-01 | Pending | - |',
+          '| SC-01 | Pass | run ' + (51215086920 + churnStep) + '; concurrent projection |'),
+      };
+    },
+    writeIssue: () => { churnWrites += 1; },
+  });
+  await assert.rejects(exhaustTool.execute({
+    title: base5645Issue.title,
+    body: repaired5645BodyFromStale,
+    labels: ['bug', 'ci'],
+  }), err => err.code === 'ISSUE_AUDIT_STALE_CONFLICT' && /Bounded retry exhausted/.test(err.message));
+  assert.equal(churnWrites, 0, 'retry exhaustion must fail closed without writing');
+
+  // SC-04: Verify cross-workflow server-side serialization contract in workflow YAML.
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../..');
+  const auditWf = readFileSync(path.join(repoRoot, '.github/workflows/agent-issue-audit.yml'), 'utf8');
+  const acceptWf = readFileSync(path.join(repoRoot, '.github/workflows/agent-sc-acceptance.yml'), 'utf8');
+  assert.match(auditWf, /group:\s*issue-body-writer-\$\{\{\s*needs\.contract\.outputs\.issue_number\s*\|\|\s*github\.run_id\s*\}\}\n\s*cancel-in-progress:\s*false/,
+    'agent-issue-audit.yml agent job must join shared issue-body-writer concurrency group');
+  assert.match(acceptWf, /group:\s*issue-body-writer-\$\{\{\s*inputs\.issue_number\s*\}\}\n\s*cancel-in-progress:\s*false/,
+    'agent-sc-acceptance.yml update job must join shared issue-body-writer concurrency group');
+
+  writeFileSync(filename,JSON.stringify(preE2eIssue));
+  console.log('gh issue tools self-test: malformed E2E repair, Acceptance/SC protection, and concurrent-writer regression passed');
 } finally {
   process.env.PATH = oldPath;
   if (oldFile == null) delete process.env.FAKE_GH_ISSUE_FILE;

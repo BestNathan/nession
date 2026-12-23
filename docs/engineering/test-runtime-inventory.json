@@ -23789,7 +23789,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 12,
+      "line": 14,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23798,7 +23798,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 47,
+      "line": 49,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23807,7 +23807,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 48,
+      "line": 50,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23816,7 +23816,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 683,
+      "line": 915,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23825,7 +23825,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 685,
+      "line": 917,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -23834,7 +23834,7 @@
     },
     {
       "file": "scripts/lib/agent/tools/gh/issue/selftest.mjs",
-      "line": 686,
+      "line": 918,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

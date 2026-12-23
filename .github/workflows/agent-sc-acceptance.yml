@@ -458,6 +458,11 @@ jobs:
     if: >-
       needs.execute.result == 'success' &&
       (needs.execute.outputs.criteria_count != '0' || needs.execute.outputs.source == 'no-criteria')
+    # Serialize Issue-body mutations with Agent / Issue Audit (`agent` job)
+    # via the shared per-Issue concurrency group (#5661).
+    concurrency:
+      group: issue-body-writer-${{ inputs.issue_number }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       actions: read
