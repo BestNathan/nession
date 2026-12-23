@@ -148,6 +148,7 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_agent_v2_lifecycle_readback',
   'verified_issue_session_case_readback',
   'verified_external_runtime_receipts_5554',
+  'verified_external_runtime_receipts_5546',
 ]));
 
 function camelCaseField(field) {

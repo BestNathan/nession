@@ -84,6 +84,7 @@ import {
   collectExternalRuntime5096,
 } from '../acceptance-external-runtime-5095-5096.mjs';
 import { collectExternalRuntime5554 } from '../acceptance-external-runtime-5554.mjs';
+import { collectExternalRuntime5546 } from '../acceptance-external-runtime-5546.mjs';
 import { collectSandbox3145 } from '../acceptance-knowledge-sandbox-3145.mjs';
 import { collectToolchain4160 } from '../acceptance-toolchain-4160-evidence.mjs';
 import { collectToolchain4241 } from '../acceptance-toolchain-4241-evidence.mjs';
@@ -550,6 +551,12 @@ const CODECS = new Map([
     get: ctx.get,
   })],
   ['external-runtime-5554', async (ctx) => collectExternalRuntime5554({
+    repo: ctx.repository,
+    targetSha: ctx.sha,
+    stage: ctx.stage,
+    get: ctx.get,
+  })],
+  ['external-runtime-5546', async (ctx) => collectExternalRuntime5546({
     repo: ctx.repository,
     targetSha: ctx.sha,
     stage: ctx.stage,
