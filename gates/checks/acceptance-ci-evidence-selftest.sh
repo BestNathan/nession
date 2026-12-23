@@ -42,6 +42,7 @@ GATE_INPUTS=(
   'scripts/acceptance-knowledge-writer-2358.mjs'
   'scripts/acceptance-external-runtime-5095-5096.mjs'
   'scripts/acceptance-external-runtime-5554.mjs'
+  'scripts/acceptance-external-runtime-5546.mjs'
   'scripts/acceptance-main-full-failure-bug-evidence.mjs'
   'scripts/acceptance-main-periodic-full-evidence.mjs'
   'scripts/acceptance-metrics-replay-proof.mjs'
