@@ -296,9 +296,15 @@ jobs:
             git -C results-repo commit -m "e2e: trusted Issue test $run_id attempt $attempt"
             node trusted/scripts/run-store-cas-push.mjs acceptance-results "${GITHUB_WORKSPACE}/results-repo" scratch/metadata/run.json
           fi
+          run_event="$(jq -r .event scratch/metadata/run.json)"
           live_pr="$(jq -r .number scratch/metadata/pr.json)"
-          current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$live_pr" --jq .head.sha)"
-          [[ "$current_head" == "$sha" ]] || { echo "Superseded PR; no Issue projection"; exit 0; }
+          if [[ "$run_event" == "push" ]]; then
+            current_merge="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$live_pr" --jq .merge_commit_sha)"
+            [[ "$current_merge" == "$sha" ]] || { echo "Mismatched merged PR commit; no Issue projection"; exit 0; }
+          else
+            current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$live_pr" --jq .head.sha)"
+            [[ "$current_head" == "$sha" ]] || { echo "Superseded PR; no Issue projection"; exit 0; }
+          fi
           # Persist a projection receipt ONLY after a trusted Issue PATCH and
           # an independent GitHub Issue GET read-back. Never persist a receipt
           # for stale/foreign/changed Issue projections.
