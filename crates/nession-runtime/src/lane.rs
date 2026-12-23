@@ -1734,6 +1734,59 @@ mod tests {
         });
     }
 
+    /// Run a long-running lane workload under a progress-based stall watchdog.
+    ///
+    /// Unlike a fixed wall-clock ceiling over the entire workload (which flakes
+    /// under host CPU contention even when the lane is steadily advancing),
+    /// this checks that the reported progress counter strictly advances within
+    /// each `stall_budget` window. A truly parked or deadlocked lane makes zero
+    /// progress and fails promptly within `stall_budget`.
+    async fn try_within_progress_watchdog<F, P>(
+        what: &str,
+        stall_budget: Duration,
+        progress: P,
+        body: F,
+    ) -> Result<(), String>
+    where
+        F: Future<Output = ()>,
+        P: Fn() -> u64,
+    {
+        tokio::pin!(body);
+        let mut last_progress = progress();
+        loop {
+            tokio::select! {
+                () = &mut body => return Ok(()),
+                () = tokio::time::sleep(stall_budget) => {
+                    let current = progress();
+                    if current <= last_progress {
+                        return Err(format!(
+                            "{what} made no progress for {stall_budget:?} (stalled at {current}): the lane parked instead of dispatching"
+                        ));
+                    }
+                    last_progress = current;
+                }
+            }
+        }
+    }
+
+    /// Panicking wrapper around [`try_within_progress_watchdog`] for stress
+    /// tests whose liveness invariant is forward progress rather than a fixed
+    /// wall-clock throughput floor.
+    async fn within_progress_watchdog<F, P>(
+        what: &str,
+        stall_budget: Duration,
+        progress: P,
+        body: F,
+    ) where
+        F: Future<Output = ()>,
+        P: Fn() -> u64,
+    {
+        if let Err(message) = try_within_progress_watchdog(what, stall_budget, progress, body).await
+        {
+            panic!("{message}");
+        }
+    }
+
     /// A boxed no-op, so a test states only what it is about.
     fn nothing() -> Work {
         Box::pin(async {})
@@ -3080,21 +3133,101 @@ lane it is on was ended with the connection that left"
     /// has ever run. The retained count tracks the bound, not the message count.
     #[tokio::test]
     async fn a_hundred_thousand_queries_settle_with_bounded_retained_records() {
-        within_patience("the stress lane never settled", async {
-            let mut lane = QueryLane::new(4, "stress ");
-            for _ in 0..100_000 {
-                lane.dispatch(async {}).await;
+        let completed = Arc::new(AtomicU64::new(0));
+        let progress = Arc::clone(&completed);
+        within_progress_watchdog(
+            "the stress lane never settled",
+            PATIENCE,
+            move || progress.load(Ordering::Relaxed),
+            async move {
+                let mut lane = QueryLane::new(4, "stress ");
+                for _ in 0..100_000 {
+                    let completed = Arc::clone(&completed);
+                    lane.dispatch(async move {
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .await;
+                }
+                lane.drain().await;
+                let snapshot = lane.snapshot();
+                assert_eq!(snapshot.started, 100_000);
+                assert_eq!(snapshot.completed, 100_000);
+                assert_eq!(snapshot.retained, 0, "finished records were not reaped");
+                assert_eq!(snapshot.in_flight, 0);
+                assert!(snapshot.peak_in_flight <= 4);
+                assert!(snapshot.reaped >= 100_000);
+            },
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn progress_watchdog_detects_a_parked_lane_promptly() {
+        let mut lane = QueryLane::new(1, "stall ");
+        let held = gate();
+        let completed = Arc::new(AtomicU64::new(0));
+
+        lane.dispatch({
+            let held = Arc::clone(&held);
+            let completed = Arc::clone(&completed);
+            async move {
+                pass(&held).await;
+                completed.fetch_add(1, Ordering::Relaxed);
             }
-            lane.drain().await;
-            let snapshot = lane.snapshot();
-            assert_eq!(snapshot.started, 100_000);
-            assert_eq!(snapshot.completed, 100_000);
-            assert_eq!(snapshot.retained, 0, "finished records were not reaped");
-            assert_eq!(snapshot.in_flight, 0);
-            assert!(snapshot.peak_in_flight <= 4);
-            assert!(snapshot.reaped >= 100_000);
         })
         .await;
+
+        let progress = Arc::clone(&completed);
+        let err = try_within_progress_watchdog(
+            "stalled stress lane",
+            Duration::from_millis(25),
+            move || progress.load(Ordering::Relaxed),
+            async {
+                lane.dispatch(async {}).await;
+            },
+        )
+        .await
+        .expect_err("a parked lane with zero progress must fail the watchdog");
+        assert!(
+            err.contains("made no progress") && err.contains("stalled at 0"),
+            "unexpected stall diagnostic: {err}"
+        );
+
+        held.add_permits(1);
+        lane.drain().await;
+        assert_eq!(lane.snapshot().completed, 1);
+        assert_eq!(lane.snapshot().retained, 0);
+    }
+
+    #[tokio::test]
+    async fn progress_watchdog_allows_forward_progress_beyond_one_stall_window() {
+        let mut lane = QueryLane::new(1, "slow-progress ");
+        let completed = Arc::new(AtomicU64::new(0));
+        let progress = Arc::clone(&completed);
+
+        try_within_progress_watchdog(
+            "slow advancing lane",
+            Duration::from_millis(120),
+            move || progress.load(Ordering::Relaxed),
+            async {
+                for _ in 0..20 {
+                    let completed = Arc::clone(&completed);
+                    lane.dispatch(async move {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        completed.fetch_add(1, Ordering::Relaxed);
+                    })
+                    .await;
+                }
+                lane.drain().await;
+            },
+        )
+        .await
+        .expect("a steadily advancing lane must not flake past a single stall window");
+
+        let snapshot = lane.snapshot();
+        assert_eq!(snapshot.started, 20);
+        assert_eq!(snapshot.completed, 20);
+        assert_eq!(snapshot.retained, 0);
     }
 
     /// SC-01: 100,000 keyed mutations across changing keys, including injected

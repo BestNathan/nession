@@ -3796,6 +3796,28 @@ esac"#,
 
     // ── the shell adapter, against a real shell ──────────────────────────────
 
+    /// Detach a test shell child from any controlling TTY inherited from the
+    /// test runner (e.g. an interactive macOS PTY) by starting a new POSIX
+    /// session before `exec`.
+    ///
+    /// Without this, `zsh -i` opens `/dev/tty` and contends for foreground
+    /// job-control signals (`SIGTTIN`/`SIGTTOU`) when invoked from an attached
+    /// terminal, stalling before it answers the piped stdin/stdout prompt.
+    #[cfg(unix)]
+    fn detach_controlling_tty(command: &mut tokio::process::Command) {
+        // SAFETY: `libc::setsid` is POSIX async-signal-safe and runs in the
+        // freshly forked child process (never a process group leader) before
+        // `exec`.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
     /// Spawn the generated adapter in a real interactive shell and return the
     /// child, its stdin, and a line reader over stdout.
     #[cfg(unix)]
@@ -3836,6 +3858,7 @@ esac"#,
         // The test's user config lives in `home`; a ZDOTDIR inherited from the
         // developer's own shell must not redirect it.
         command.env("NESSION_RUNTIME_USER_ZDOTDIR", home);
+        detach_controlling_tty(&mut command);
         let mut child = command.spawn().expect("the shell starts");
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -4726,6 +4749,7 @@ esac"#,
         if let Some(marker) = injected_marker {
             command.env(USER_ZDOTDIR_VAR, marker);
         }
+        detach_controlling_tty(&mut command);
         let mut child = command.spawn().expect("the shell starts");
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
@@ -6207,7 +6231,8 @@ export ZDOTDIR
         .unwrap();
 
         // Run a real login interactive zsh with the adapter ZDOTDIR.
-        let output = tokio::process::Command::new(zsh_shell) // not-tmux: real zsh phase test
+        let mut zsh_cmd = tokio::process::Command::new(zsh_shell); // not-tmux: real zsh phase test
+        zsh_cmd
             .args([
                 "-l",
                 "-i",
@@ -6220,10 +6245,9 @@ export ZDOTDIR
                 "PATH",
                 std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
             )
-            .env("ZDOTDIR", &adapter_dir)
-            .output()
-            .await
-            .expect("run real zsh");
+            .env("ZDOTDIR", &adapter_dir);
+        detach_controlling_tty(&mut zsh_cmd);
+        let output = zsh_cmd.output().await.expect("run real zsh");
         assert!(
             output.status.success(),
             "zsh failed: {}",
@@ -6320,15 +6344,15 @@ export ZDOTDIR
             )
             .unwrap();
 
-            let ctrl_zsh = tokio::process::Command::new(zsh_bin) // not-tmux: native zsh control for #4904 SC-05
+            let mut ctrl_zsh_cmd = tokio::process::Command::new(zsh_bin); // not-tmux: native zsh control for #4904 SC-05
+            ctrl_zsh_cmd
                 .args(["-l", "-i", "-c", "true"])
                 .env_clear()
                 .env("HOME", &home)
                 .env("PATH", &path_env)
-                .stdin(std::process::Stdio::null())
-                .output()
-                .await
-                .expect("run native zsh control");
+                .stdin(std::process::Stdio::null());
+            detach_controlling_tty(&mut ctrl_zsh_cmd);
+            let ctrl_zsh = ctrl_zsh_cmd.output().await.expect("run native zsh control");
             assert!(
                 ctrl_zsh.status.success(),
                 "native zsh failed: {}",
