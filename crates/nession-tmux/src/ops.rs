@@ -97,6 +97,112 @@ pub const PASTE_SETTLE_DELAY: Duration = Duration::from_millis(250);
 /// unset when nobody managed to ask.
 const UNKNOWN_VARIABLE: &str = "unknown variable";
 
+/// Borrow a fixed-arity owned argument array as `&str` slices without
+/// allocating a `Vec`.
+fn as_strs<const N: usize>(args: &[String; N]) -> [&str; N] {
+    args.each_ref().map(String::as_str)
+}
+
+/// Whether `value` is a native tmux Session target (`$N`).
+pub fn is_native_session_id(value: &str) -> bool {
+    value
+        .strip_prefix('$')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether `value` is a native tmux Window target (`@N`).
+pub fn is_native_window_id(value: &str) -> bool {
+    value
+        .strip_prefix('@')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether `value` is a native tmux Pane target (`%N`).
+pub fn is_native_pane_id(value: &str) -> bool {
+    value
+        .strip_prefix('%')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Format an exact `-t` target for `target-session` subcommands
+/// (`kill-session`, `set-environment`, `show-environment`, `attach-session`)
+/// (#5671).
+///
+/// - Rejects empty targets and NUL bytes.
+/// - Preserves native `$N` Session IDs intact (`=$0` would search for a
+///   Session literally named `"$0"` rather than native ID `$0`).
+/// - Rejects native `@N` Window and `%N` Pane IDs on `target-session` routes.
+/// - Formats named Sessions as `=<session>` so tmux never prefix- or
+///   `fnmatch`-matches a sibling Session.
+pub fn exact_session_target(session: &str) -> Result<String> {
+    if session.is_empty() {
+        anyhow::bail!("refusing an empty tmux Session target");
+    }
+    validate_tmux_arg(session, "session target")?;
+    if is_native_session_id(session) {
+        return Ok(session.to_string());
+    }
+    if is_native_window_id(session) || is_native_pane_id(session) {
+        anyhow::bail!("refusing window/pane identifier {session:?} as a tmux Session target");
+    }
+    Ok(format!("={session}"))
+}
+
+/// Pure formatting half of [`exact_window_or_pane_target`] for infallible
+/// encoders (`ControlCommand::encode`) (#5671).
+pub(crate) fn format_window_or_pane_target_unchecked(target: &str) -> String {
+    if is_native_session_id(target) || is_native_window_id(target) || is_native_pane_id(target) {
+        target.to_string()
+    } else {
+        format!("={target}:")
+    }
+}
+
+/// Format an exact `-t` target for `target-window` / `target-pane` subcommands
+/// (`show-options`, `set-option`, `display-message`, `resize-window`,
+/// `send-keys`, `capture-pane`, `clear-history`) (#5671).
+///
+/// - Rejects empty targets and NUL bytes.
+/// - Preserves native `$N`, `@N`, and `%N` identifiers intact.
+/// - Formats named Sessions as `=<session>:` so tmux resolves only the exact
+///   Session's active window/pane and never intercepts a peer Session's
+///   matching window name or prefix-matches a sibling Session.
+pub fn exact_window_or_pane_target(target: &str) -> Result<String> {
+    if target.is_empty() {
+        anyhow::bail!("refusing an empty tmux target");
+    }
+    validate_tmux_arg(target, "target")?;
+    Ok(format_window_or_pane_target_unchecked(target))
+}
+
+/// Format an exact `-t` target for `new-window` (#5671).
+///
+/// Keeps the trailing `:` on both named Sessions (`=<session>:`) and native
+/// `$N` Session IDs (`$N:`) so every tmux 3.x version allocates the next free
+/// window index in that Session instead of colliding with the active window.
+fn new_window_target(session: &str) -> Result<String> {
+    if session.is_empty() {
+        anyhow::bail!("refusing an empty tmux Session target for new-window");
+    }
+    validate_tmux_arg(session, "session target")?;
+    if is_native_session_id(session) {
+        return Ok(format!("{session}:"));
+    }
+    if is_native_window_id(session) || is_native_pane_id(session) {
+        anyhow::bail!("refusing window/pane identifier {session:?} as a new-window Session target");
+    }
+    Ok(format!("={session}:"))
+}
+
+/// Whether `show-options -v` stderr indicates that the requested option is
+/// simply unset on a live Session (`invalid option:` / `unknown option:`), as
+/// opposed to a missing/unreadable Session (`no such session` / `can't find
+/// session`).
+fn is_unknown_option_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("invalid option") || lower.contains("unknown option")
+}
+
 /// The argument vector for one `set-environment`, in the order tmux receives it.
 ///
 /// Both halves of #980 are properties of this array and of nothing else:
@@ -115,8 +221,15 @@ const UNKNOWN_VARIABLE: &str = "unknown variable";
 ///
 /// The arity is part of the type — a sixth entry cannot be appended without
 /// changing this signature.
-fn set_environment_args<'a>(session: &'a str, name: &'a str, value: &'a str) -> [&'a str; 5] {
-    ["set-environment", "-t", session, name, value]
+fn set_environment_args(session: &str, name: &str, value: &str) -> Result<[String; 5]> {
+    let target = exact_session_target(session)?;
+    Ok([
+        "set-environment".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+        value.to_string(),
+    ])
 }
 
 /// The argument vector for one `show-environment`.
@@ -126,13 +239,20 @@ fn set_environment_args<'a>(session: &'a str, name: &'a str, value: &'a str) -> 
 /// decoration: measured on tmux 3.6b with two sessions on one socket, a
 /// target-less query answered out of a session the caller never named, and
 /// reported `unknown variable` for a variable the other one held.
-fn show_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 4] {
-    ["show-environment", "-t", session, name]
+fn show_environment_args(session: &str, name: &str) -> Result<[String; 4]> {
+    let target = exact_session_target(session)?;
+    Ok([
+        "show-environment".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+    ])
 }
 
 /// The argument vector for the whole session environment.
-fn show_environment_all_args(session: &str) -> [&str; 3] {
-    ["show-environment", "-t", session]
+fn show_environment_all_args(session: &str) -> Result<[String; 3]> {
+    let target = exact_session_target(session)?;
+    Ok(["show-environment".to_string(), "-t".to_string(), target])
 }
 
 /// The argument vector for one `set-environment -u`.
@@ -141,8 +261,15 @@ fn show_environment_all_args(session: &str) -> [&str; 3] {
 /// variable is removed from the session environment instead of set. The arity
 /// is part of the type for the same reason as `set_environment_args`: a value
 /// entry appended to an unset is a different command.
-fn unset_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
-    ["set-environment", "-u", "-t", session, name]
+fn unset_environment_args(session: &str, name: &str) -> Result<[String; 5]> {
+    let target = exact_session_target(session)?;
+    Ok([
+        "set-environment".to_string(),
+        "-u".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+    ])
 }
 
 /// The argument vector for one `set-environment -r` (removal marker).
@@ -151,8 +278,15 @@ fn unset_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
 /// environment show through again), `-r` marks `name` as removed (`-NAME`) in
 /// the session table so future panes/windows do not inherit a stale value from
 /// tmux's global environment (#4800). Never mutates global tmux state.
-fn remove_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
-    ["set-environment", "-r", "-t", session, name]
+fn remove_environment_args(session: &str, name: &str) -> Result<[String; 5]> {
+    let target = exact_session_target(session)?;
+    Ok([
+        "set-environment".to_string(),
+        "-r".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+    ])
 }
 
 /// The argument vector for reading tmux's default shell.
@@ -195,8 +329,15 @@ const WINDOW_SIZE_FORMAT: &str = "#{window_width} #{window_height}";
 ///
 /// The arity is part of the type, like [`set_environment_args`]'s: a second
 /// format entry cannot be appended without changing this signature.
-fn window_size_args(session: &str) -> [&str; 5] {
-    ["display-message", "-p", "-t", session, WINDOW_SIZE_FORMAT]
+fn window_size_args(session: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "display-message".to_string(),
+        "-p".to_string(),
+        "-t".to_string(),
+        target,
+        WINDOW_SIZE_FORMAT.to_string(),
+    ])
 }
 
 /// Parse the `"<cols> <rows>"` line [`TmuxOps::window_size`] asks for.
@@ -297,8 +438,15 @@ fn pane_mode_field_count() -> usize {
 /// [`window_size_args`] and for the same reasons: `-p` prints instead of
 /// writing a status line, `-t` binds the answer to the session that was asked
 /// about, and the arity is in the type so a second format cannot be appended.
-fn pane_mode_args(session: &str) -> [&str; 5] {
-    ["display-message", "-p", "-t", session, PANE_MODE_FORMAT]
+fn pane_mode_args(session: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "display-message".to_string(),
+        "-p".to_string(),
+        "-t".to_string(),
+        target,
+        PANE_MODE_FORMAT.to_string(),
+    ])
 }
 
 /// The pane cursor's position, as tmux reports it (#2464).
@@ -322,8 +470,15 @@ fn pane_mode_args(session: &str) -> [&str; 5] {
 /// "no answer" apart from "cursor at 0 0".
 const PANE_CURSOR_FORMAT: &str = "#{cursor_x} #{cursor_y} #{pane_height}";
 
-fn pane_cursor_args(session: &str) -> [&str; 5] {
-    ["display-message", "-p", "-t", session, PANE_CURSOR_FORMAT]
+fn pane_cursor_args(session: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "display-message".to_string(),
+        "-p".to_string(),
+        "-t".to_string(),
+        target,
+        PANE_CURSOR_FORMAT.to_string(),
+    ])
 }
 
 /// Parse the cursor line [`TmuxOps::pane_cursor`] asks for.
@@ -401,14 +556,27 @@ const PANE_OBSERVATION_FORMAT: &str = concat!(
 
 /// The argument vector for one pane observation, shaped like
 /// [`pane_cursor_args`] and for the same reasons.
-fn pane_observation_args(session: &str) -> [&str; 5] {
-    [
-        "display-message",
-        "-p",
-        "-t",
-        session,
-        PANE_OBSERVATION_FORMAT,
-    ]
+fn pane_observation_args(session: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "display-message".to_string(),
+        "-p".to_string(),
+        "-t".to_string(),
+        target,
+        PANE_OBSERVATION_FORMAT.to_string(),
+    ])
+}
+
+fn display_message_args(session: &str, format: &str) -> Result<[String; 6]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "display-message".to_string(),
+        "-p".to_string(),
+        "-t".to_string(),
+        target,
+        "-F".to_string(),
+        format.to_string(),
+    ])
 }
 
 /// Parse the observation line [`TmuxOps::pane_observation`] asks for.
@@ -522,19 +690,57 @@ fn pane_mode_flags_from_line(line: &str) -> Result<PaneModeFlags> {
 /// stdin instead. That is a different transport — no process, no exit status,
 /// no stderr to carry — not a second grammar to keep in step; the same split
 /// `send_keys` documents.
-fn resize_window_args<'a>(session: &'a str, cols: &'a str, rows: &'a str) -> [&'a str; 7] {
-    ["resize-window", "-t", session, "-x", cols, "-y", rows]
+fn resize_window_args(session: &str, cols: &str, rows: &str) -> Result<[String; 7]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "resize-window".to_string(),
+        "-t".to_string(),
+        target,
+        "-x".to_string(),
+        cols.to_string(),
+        "-y".to_string(),
+        rows.to_string(),
+    ])
 }
 
 /// The argument vector for one line typed into a session:
-/// `send-keys -t <session> <keys> Enter`.
+/// `send-keys -t <exact-target> <keys> Enter`.
 ///
 /// `keys` is ONE entry, so a line containing spaces arrives as the single
 /// argument the caller passed and nothing here splits it into key names. `Enter`
 /// is the last of the fixed five, so pressing it cannot be forgotten at a call
 /// site and cannot drift out of the grammar.
-fn send_keys_args<'a>(session: &'a str, keys: &'a str) -> [&'a str; 5] {
-    ["send-keys", "-t", session, keys, "Enter"]
+fn send_keys_args(session: &str, keys: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "send-keys".to_string(),
+        "-t".to_string(),
+        target,
+        keys.to_string(),
+        "Enter".to_string(),
+    ])
+}
+
+fn send_literal_text_args(session: &str, text: &str) -> Result<[String; 6]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "send-keys".to_string(),
+        "-l".to_string(),
+        "-t".to_string(),
+        target,
+        "--".to_string(),
+        text.to_string(),
+    ])
+}
+
+fn send_literal_enter_args(session: &str) -> Result<[String; 4]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "send-keys".to_string(),
+        "-t".to_string(),
+        target,
+        "Enter".to_string(),
+    ])
 }
 
 /// The argument vector for capturing a pane's content with its escapes kept:
@@ -568,41 +774,78 @@ fn send_keys_args<'a>(session: &'a str, keys: &'a str) -> [&'a str; 5] {
 ///
 /// `from` is one entry, so the sign cannot be dropped at a call site and turn
 /// "the last N lines" into "from line N" — the mistake this arity prevents.
-fn capture_pane_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 10] {
-    [
-        "capture-pane",
-        "-t",
-        session,
-        "-p",
-        "-S",
-        from,
-        "-E",
-        "-",
-        "-e",
-        "-J",
-    ]
+fn capture_pane_args(session: &str, from: &str) -> Result<[String; 10]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "capture-pane".to_string(),
+        "-t".to_string(),
+        target,
+        "-p".to_string(),
+        "-S".to_string(),
+        from.to_string(),
+        "-E".to_string(),
+        "-".to_string(),
+        "-e".to_string(),
+        "-J".to_string(),
+    ])
 }
 
 /// The argument vector for capturing a pane's grid **without** joining wrapped
-/// rows: `capture-pane -t <session> -p -S <from> -E - -e` (#4860).
+/// rows: `capture-pane -t <exact-target> -p -S <from> -E - -e` (#4860).
 ///
 /// [`capture_pane_args`] adds `-J` because a client being fed a replay wants
 /// logical lines. A Snapshot capture is addressed by physical grid row instead:
 /// its cursor coordinates count rows, so a joined row would shift every row
 /// after it. `-e` and `-S`/`-E -` keep the same meaning as there; this vector
 /// is the same grammar with the one incompatible flag removed.
-fn capture_pane_styled_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 9] {
-    [
-        "capture-pane",
-        "-t",
-        session,
-        "-p",
-        "-S",
-        from,
-        "-E",
-        "-",
-        "-e",
-    ]
+fn capture_pane_styled_args(session: &str, from: &str) -> Result<[String; 9]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "capture-pane".to_string(),
+        "-t".to_string(),
+        target,
+        "-p".to_string(),
+        "-S".to_string(),
+        from.to_string(),
+        "-E".to_string(),
+        "-".to_string(),
+        "-e".to_string(),
+    ])
+}
+
+fn kill_session_args(name: &str) -> Result<[String; 3]> {
+    if name.is_empty() {
+        anyhow::bail!("refusing to kill an empty tmux Session target");
+    }
+    let target = exact_session_target(name)?;
+    Ok(["kill-session".to_string(), "-t".to_string(), target])
+}
+
+fn show_option_args(session: &str, name: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "show-options".to_string(),
+        "-v".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+    ])
+}
+
+fn set_option_args(session: &str, name: &str, value: &str) -> Result<[String; 5]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok([
+        "set-option".to_string(),
+        "-t".to_string(),
+        target,
+        name.to_string(),
+        value.to_string(),
+    ])
+}
+
+fn clear_history_args(session: &str) -> Result<[String; 3]> {
+    let target = exact_window_or_pane_target(session)?;
+    Ok(["clear-history".to_string(), "-t".to_string(), target])
 }
 
 /// The query that resolves a client's name from the process that owns it.
@@ -760,27 +1003,28 @@ pub struct NewWindowOutcome {
 }
 
 /// The options followed by the caller's command argv.
-fn new_window_command_args(request: &NewWindow) -> Vec<String> {
-    let mut args = new_window_args(request);
+fn new_window_command_args(request: &NewWindow) -> Result<Vec<String>> {
+    let mut args = new_window_args(request)?;
     args.extend(request.command.iter().cloned());
-    args
+    Ok(args)
 }
 
 /// The `new-window` argv, without environment injection.
-fn new_window_args(request: &NewWindow) -> Vec<String> {
-    vec![
+fn new_window_args(request: &NewWindow) -> Result<Vec<String>> {
+    let target = new_window_target(&request.session_name)?;
+    Ok(vec![
         "new-window".to_string(),
         "-d".to_string(),
         "-P".to_string(),
         "-F".to_string(),
         "#{pane_id}|#{window_id}|#{pane_pid}".to_string(),
         "-t".to_string(),
-        format!("{}:", request.session_name),
+        target,
         "-n".to_string(),
         request.name.clone(),
         "-c".to_string(),
         request.working_dir.clone(),
-    ]
+    ])
 }
 
 /// One `list-sessions` row, in tmux's own terms.
@@ -883,13 +1127,6 @@ fn session_summary_from_line(line: &str) -> Option<SessionSummary> {
         parent_session_instance_id: (!parent_session_instance_id.is_empty())
             .then(|| parent_session_instance_id.to_string()),
     })
-}
-
-/// Whether `value` is a native tmux Session target (`$N`).
-fn is_native_session_id(value: &str) -> bool {
-    value
-        .strip_prefix('$')
-        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Parse one [`SESSION_IDENTITY_LIST_FORMAT`] row.
@@ -1146,11 +1383,12 @@ impl TmuxOps {
             );
         }
 
+        let args = set_environment_args(session, name, value)?;
         // `TmuxCommand::output` captures stderr: tmux's message is the only thing
         // that says *why* a mutation failed.
         let output = self
             .command
-            .output(&set_environment_args(session, name, value))
+            .output(&as_strs(&args))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux set-environment for {name} on session {session}")
@@ -1189,9 +1427,10 @@ impl TmuxOps {
         session: &str,
         name: &str,
     ) -> Result<SessionEnvEntry> {
+        let args = show_environment_args(session, name)?;
         let output = self
             .command
-            .output_observing(&show_environment_args(session, name))
+            .output_observing(&as_strs(&args))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux show-environment for {name} on session {session}")
@@ -1268,9 +1507,10 @@ impl TmuxOps {
     /// not an empty environment: a caller composing defaults must not mistake
     /// "could not look" for "the session holds nothing".
     pub async fn environment(&self, session: &str) -> Result<Vec<(String, String)>> {
+        let args = show_environment_all_args(session)?;
         let output = self
             .command
-            .output(&show_environment_all_args(session))
+            .output(&as_strs(&args))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux show-environment for session {session}")
@@ -1304,9 +1544,10 @@ impl TmuxOps {
     /// the operation as idempotent, which is what a binding removal needs when
     /// a key was never managed or was removed concurrently.
     pub async fn unset_environment(&self, session: &str, name: &str) -> Result<()> {
+        let args = unset_environment_args(session, name)?;
         let output = self
             .command
-            .output(&unset_environment_args(session, name))
+            .output(&as_strs(&args))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux set-environment -u for {name} on session {session}")
@@ -1329,9 +1570,10 @@ impl TmuxOps {
     /// a global value for future panes/windows in this session without mutating
     /// tmux's global environment.
     pub async fn remove_environment(&self, session: &str, name: &str) -> Result<()> {
+        let args = remove_environment_args(session, name)?;
         let output = self
             .command
-            .output(&remove_environment_args(session, name))
+            .output(&as_strs(&args))
             .await
             .with_context(|| {
                 format!("failed to spawn tmux set-environment -r for {name} on session {session}")
@@ -1398,8 +1640,9 @@ impl TmuxOps {
     }
 
     async fn window_size_mode(&self, session: &str, observing: bool) -> Result<(u16, u16)> {
+        let args = window_size_args(session)?;
         let output = self
-            .output_args(&window_size_args(session), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1443,8 +1686,9 @@ impl TmuxOps {
     }
 
     async fn pane_mode_flags_mode(&self, session: &str, observing: bool) -> Result<PaneModeFlags> {
+        let args = pane_mode_args(session)?;
         let output = self
-            .output_args(&pane_mode_args(session), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1488,8 +1732,9 @@ impl TmuxOps {
     }
 
     async fn pane_cursor_mode(&self, session: &str, observing: bool) -> Result<(u16, u16, u16)> {
+        let args = pane_cursor_args(session)?;
         let output = self
-            .output_args(&pane_cursor_args(session), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1528,8 +1773,9 @@ impl TmuxOps {
         session: &str,
         observing: bool,
     ) -> Result<PaneObservation> {
+        let args = pane_observation_args(session)?;
         let output = self
-            .output_args(&pane_observation_args(session), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1573,8 +1819,9 @@ impl TmuxOps {
         from: &str,
         observing: bool,
     ) -> Result<Vec<u8>> {
+        let args = capture_pane_styled_args(session, from)?;
         let output = self
-            .output_args(&capture_pane_styled_args(session, from), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
         if !output.status.success() {
@@ -1616,8 +1863,9 @@ impl TmuxOps {
     ) -> Result<()> {
         let cols = cols.to_string();
         let rows = rows.to_string();
+        let args = resize_window_args(session, &cols, &rows)?;
         let output = self
-            .output_args(&resize_window_args(session, &cols, &rows), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux resize-window for session {session}"))?;
         if output.status.success() {
@@ -1650,8 +1898,8 @@ impl TmuxOps {
     /// tmux context). No caller's *class* changed — `EnvManager` still
     /// propagates, `SessionManager`'s legacy stage 2 still ignores.
     pub async fn send_keys(&self, session: &str, keys: &str) -> Result<()> {
-        self.run_send_keys(&send_keys_args(session, keys), session)
-            .await
+        let args = send_keys_args(session, keys)?;
+        self.run_send_keys(&as_strs(&args), session).await
     }
 
     /// Type one **literal** line into `session`'s active pane and press Enter:
@@ -1676,11 +1924,11 @@ impl TmuxOps {
     /// PTY; whether the application consumed them as intended is the caller's
     /// read-back to prove (#4665).
     pub async fn send_literal_line(&self, session: &str, text: &str) -> Result<()> {
-        self.run_send_keys(&["send-keys", "-l", "-t", session, "--", text], session)
-            .await?;
+        let text_args = send_literal_text_args(session, text)?;
+        let enter_args = send_literal_enter_args(session)?;
+        self.run_send_keys(&as_strs(&text_args), session).await?;
         tokio::time::sleep(PASTE_SETTLE_DELAY).await;
-        self.run_send_keys(&["send-keys", "-t", session, "Enter"], session)
-            .await
+        self.run_send_keys(&as_strs(&enter_args), session).await
     }
 
     async fn run_send_keys(&self, args: &[&str], session: &str) -> Result<()> {
@@ -1738,8 +1986,9 @@ impl TmuxOps {
         observing: bool,
     ) -> Result<Option<Vec<u8>>> {
         let from = format!("-{lines}");
+        let args = capture_pane_args(session, &from)?;
         let output = self
-            .output_args(&capture_pane_args(session, &from), observing)
+            .output_args(&as_strs(&args), observing)
             .await
             .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
         if !output.status.success() {
@@ -2198,7 +2447,7 @@ impl TmuxOps {
     /// variables are diagnostic identity, while the launcher argv carries the
     /// channel and policy, so losing them degrades evidence but not isolation.
     pub async fn new_window(&self, request: &NewWindow) -> Result<NewWindowOutcome> {
-        let mut args = new_window_args(request);
+        let mut args = new_window_args(request)?;
         for (key, value) in &request.env {
             args.push("-e".to_string());
             args.push(format!("{key}={value}"));
@@ -2208,9 +2457,8 @@ impl TmuxOps {
         let output = if first.status.success() || request.env.is_empty() {
             first
         } else {
-            let retry = self
-                .run_create_args(&new_window_command_args(request))
-                .await?;
+            let fallback = new_window_command_args(request)?;
+            let retry = self.run_create_args(&fallback).await?;
             if !retry.status.success() {
                 anyhow::bail!(
                     "Failed to create window in session {}: {} ({})",
@@ -2262,18 +2510,27 @@ impl TmuxOps {
         )
     }
 
-    /// Make one Window the current Window of its Session.
+    /// Make one Window (`@N`) the current Window of its Session.
     pub async fn select_window(&self, window_id: &str) -> Result<()> {
+        if !is_native_window_id(window_id) {
+            anyhow::bail!("refusing a non-native tmux window target");
+        }
         self.run_mutating("select-window", window_id).await
     }
 
-    /// Make one Pane the active Pane of its Window.
+    /// Make one Pane (`%N`) the active Pane of its Window.
     pub async fn select_pane(&self, pane_id: &str) -> Result<()> {
+        if !is_native_pane_id(pane_id) {
+            anyhow::bail!("refusing a non-native tmux pane target");
+        }
         self.run_mutating("select-pane", pane_id).await
     }
 
-    /// Remove one Window this caller owns. Used to roll back a failed Enter.
+    /// Remove one Window (`@N`) this caller owns. Used to roll back a failed Enter.
     pub async fn kill_window(&self, window_id: &str) -> Result<()> {
+        if !is_native_window_id(window_id) {
+            anyhow::bail!("refusing a non-native tmux window target");
+        }
         let output = tokio::time::timeout(
             self.kill_timeout,
             self.command.output(&["kill-window", "-t", window_id]),
@@ -2471,15 +2728,14 @@ impl TmuxOps {
             .collect())
     }
 
-    /// `tmux display-message -p -t <session> -F <format>`, trimmed.
+    /// `tmux display-message -p -t <exact-target> -F <format>`, trimmed.
     pub async fn display_message(&self, session: &str, format: &str) -> Result<String> {
-        let output = tokio::time::timeout(
-            self.list_timeout,
-            self.command
-                .output(&["display-message", "-p", "-t", session, "-F", format]),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
+        let args = display_message_args(session, format)?;
+        let output = tokio::time::timeout(self.list_timeout, self.command.output(&as_strs(&args)))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout)
+            })??;
         if !output.status.success() {
             anyhow::bail!(
                 "tmux display-message failed for session {}: {}",
@@ -2494,15 +2750,12 @@ impl TmuxOps {
     pub async fn kill_session(&self, name: &str) -> Result<()> {
         // tmux treats an empty target as "the current session"; a caller with
         // no exact target must never kill whatever happens to be current.
-        if name.is_empty() {
-            anyhow::bail!("refusing to kill an empty tmux Session target");
-        }
-        let output = tokio::time::timeout(
-            self.kill_timeout,
-            self.command.output(&["kill-session", "-t", name]),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.kill_timeout))??;
+        let args = kill_session_args(name)?;
+        let output = tokio::time::timeout(self.kill_timeout, self.command.output(&as_strs(&args)))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("tmux command timed out after {:?}", self.kill_timeout)
+            })??;
         if !output.status.success() {
             anyhow::bail!(
                 "Failed to kill session {name}: {} ({})",
@@ -2540,26 +2793,26 @@ impl TmuxOps {
         Ok(())
     }
 
-    /// Set one session-scoped option: `tmux set-option -t <session> <name> <value>`.
+    /// Read one session-scoped option: `tmux show-options -v -t <exact-target> <name>`.
     ///
-    /// The caller decides whether a failure is required or merely observable;
-    /// this returns it either way, carrying tmux's own stderr.
-    /// Read one session-scoped option: `tmux show-options -qv -t <session> <name>`.
-    ///
-    /// `-q` suppresses tmux's "unknown option" diagnostic and `-v` prints only
-    /// the value. A missing user option is `Ok(None)` — the normal state of a
-    /// Session that has not been asked for metadata yet — while an unreadable
-    /// Session is an error the caller must not mistake for absence.
+    /// `-v` prints only the value. `-q` is deliberately omitted: on tmux 3.6b,
+    /// `-q` also passes `CMD_FIND_QUIET` to target lookup and silently exits 0
+    /// with empty stdout when the Session does not exist! Inspecting stderr for
+    /// `invalid option:` / `unknown option:` turns only an unset option on a
+    /// live Session into `Ok(None)`, while a missing or unreadable Session
+    /// fails closed with `Err` (`no such session` / `can't find session`).
     pub async fn show_option(&self, session: &str, name: &str) -> Result<Option<String>> {
-        let output = self
-            .command
-            .output_observing(&["show-options", "-qv", "-t", session, name])
-            .await?;
+        let args = show_option_args(session, name)?;
+        let output = self.command.output_observing(&as_strs(&args)).await?;
         if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if is_unknown_option_stderr(&stderr) {
+                return Ok(None);
+            }
             anyhow::bail!(
                 "tmux show-options -t {session} {name} failed: {} ({})",
                 output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+                stderr.trim()
             );
         }
         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -2596,11 +2849,13 @@ impl TmuxOps {
             .collect())
     }
 
+    /// Set one session-scoped option: `tmux set-option -t <exact-target> <name> <value>`.
+    ///
+    /// The caller decides whether a failure is required or merely observable;
+    /// this returns it either way, carrying tmux's own stderr.
     pub async fn set_option(&self, session: &str, name: &str, value: &str) -> Result<()> {
-        let output = self
-            .command
-            .output(&["set-option", "-t", session, name, value])
-            .await?;
+        let args = set_option_args(session, name, value)?;
+        let output = self.command.output(&as_strs(&args)).await?;
         if !output.status.success() {
             anyhow::bail!(
                 "tmux set-option -t {session} {name} {value} failed: {} ({})",
@@ -2630,7 +2885,14 @@ impl TmuxOps {
     /// environment was delivered by the statement, so a failed cleanup is
     /// logged rather than reported as the create's result.
     pub async fn clear_history(&self, session: &str) {
-        match self.command.output(&["clear-history", "-t", session]).await {
+        let args = match clear_history_args(session) {
+            Ok(args) => args,
+            Err(e) => {
+                tracing::warn!("clear-history for session {session} refused invalid target: {e}");
+                return;
+            }
+        };
+        match self.command.output(&as_strs(&args)).await {
             Ok(out) if out.status.success() => {}
             Ok(out) => tracing::warn!(
                 "clear-history for session {session} failed ({}): {}",
@@ -2684,15 +2946,16 @@ mod tests {
             working_dir: "/workspace".to_string(),
             env: Vec::new(),
             command: vec!["/usr/bin/bwrap".to_string(), "--".to_string()],
-        });
+        })
+        .expect("valid named session");
         assert_eq!(argv[0], "new-window");
         assert!(
             argv.contains(&"-d".to_string()),
             "focus must not move before verification: {argv:?}"
         );
         assert!(
-            argv.contains(&"work:".to_string()),
-            "the Window is created in the named Session: {argv:?}"
+            argv.contains(&"=work:".to_string()),
+            "the Window is created in the exact named Session: {argv:?}"
         );
         assert!(argv.contains(&"#{pane_id}|#{window_id}|#{pane_pid}".to_string()));
         assert_eq!(argv.last().map(String::as_str), Some("/workspace"));
@@ -2703,7 +2966,8 @@ mod tests {
             working_dir: "/workspace".to_string(),
             env: Vec::new(),
             command: vec!["/usr/bin/bwrap".to_string(), "--".to_string()],
-        });
+        })
+        .expect("valid named session");
         assert_eq!(full.last().map(String::as_str), Some("--"));
         let command_at = full
             .iter()
@@ -2749,10 +3013,13 @@ mod tests {
     fn set_environment_argv_splits_name_from_value() {
         // The two halves of #980 in one assertion: no `-e`, and `name`/`value`
         // as two entries rather than one joined `KEY=VALUE`.
-        let argv = set_environment_args("sess", "KEY", "value");
-        assert_eq!(argv, ["set-environment", "-t", "sess", "KEY", "value"]);
+        let argv = set_environment_args("sess", "KEY", "value").unwrap();
+        assert_eq!(
+            as_strs(&argv),
+            ["set-environment", "-t", "=sess", "KEY", "value"]
+        );
         assert!(
-            !argv.contains(&"-e"),
+            !as_strs(&argv).contains(&"-e"),
             "`-e` is new-session's flag; set-environment refuses it: {argv:?}"
         );
         assert_eq!(argv.len(), 5, "arity is part of the grammar: {argv:?}");
@@ -2768,7 +3035,7 @@ mod tests {
         // what "passed as a separate argv value" means, and the `=` is the sharp
         // case: a joined `KEY=VALUE` would split it here rather than at tmux.
         for value in ["k=v=w", "a b  c", r#"he said "hi""#, "", "v "] {
-            let argv = set_environment_args("sess", "KEY", value);
+            let argv = set_environment_args("sess", "KEY", value).unwrap();
             assert_eq!(argv[4], value, "the value must arrive unchanged: {argv:?}");
             assert_eq!(
                 argv[3], "KEY",
@@ -2781,10 +3048,10 @@ mod tests {
     fn show_environment_argv_names_the_session_and_the_variable() {
         // Without `-t`, tmux resolves a session of its own choosing (measured on
         // 3.6b), so an answer can come from a session the caller never named.
-        let argv = show_environment_args("sess", "KEY");
-        assert_eq!(argv, ["show-environment", "-t", "sess", "KEY"]);
+        let argv = show_environment_args("sess", "KEY").unwrap();
+        assert_eq!(as_strs(&argv), ["show-environment", "-t", "=sess", "KEY"]);
         assert!(
-            argv.contains(&"-t"),
+            as_strs(&argv).contains(&"-t"),
             "the target is what binds the answer to the session asked about: {argv:?}"
         );
         assert_eq!(argv.len(), 4, "arity is part of the grammar: {argv:?}");
@@ -2792,15 +3059,18 @@ mod tests {
 
     #[test]
     fn unset_environment_argv_carries_the_unset_flag_and_the_session() {
-        let argv = unset_environment_args("sess", "KEY");
-        assert_eq!(argv, ["set-environment", "-u", "-t", "sess", "KEY"]);
+        let argv = unset_environment_args("sess", "KEY").unwrap();
+        assert_eq!(
+            as_strs(&argv),
+            ["set-environment", "-u", "-t", "=sess", "KEY"]
+        );
         assert!(
-            argv.contains(&"-u"),
+            as_strs(&argv).contains(&"-u"),
             "`-u` is what makes this a removal rather than a set: {argv:?}"
         );
         assert_eq!(argv.len(), 5, "arity is part of the grammar: {argv:?}");
         assert!(
-            !argv.contains(&"-e"),
+            !as_strs(&argv).contains(&"-e"),
             "`-e` is new-session's flag; set-environment refuses it: {argv:?}"
         );
     }
@@ -2926,7 +3196,7 @@ mod tests {
             vec![vec![
                 "show-environment",
                 "-t",
-                "sess",
+                "=sess",
                 "NESSION_TEST_MALFORMED"
             ]],
             "the query must be the owner's grammar, run against the injected binary"
@@ -2953,7 +3223,7 @@ mod tests {
         );
         assert_eq!(
             fake.calls(),
-            vec![vec!["show-environment", "-t", "sess"]],
+            vec![vec!["show-environment", "-t", "=sess"]],
             "the query must be bound to the exact session"
         );
     }
@@ -2968,14 +3238,29 @@ mod tests {
         // without `-J` emits one line **per grid row**, so a line the pane
         // wrapped at 80 arrives as two and nothing downstream can rejoin them,
         // because to a terminal that break is a real newline.
-        let argv = capture_pane_args("sess", "-5000");
+        let argv = capture_pane_args("sess", "-5000").unwrap();
+        assert_eq!(
+            as_strs(&argv),
+            [
+                "capture-pane",
+                "-t",
+                "=sess:",
+                "-p",
+                "-S",
+                "-5000",
+                "-E",
+                "-",
+                "-e",
+                "-J",
+            ]
+        );
         assert!(
-            argv.contains(&"-J"),
+            as_strs(&argv).contains(&"-J"),
             "without -J the capture carries the pane's wrapping, not the \
              session's lines: {argv:?}"
         );
         assert!(
-            argv.contains(&"-e"),
+            as_strs(&argv).contains(&"-e"),
             "and it still has to carry the escapes, or every colour is lost"
         );
     }
@@ -2987,27 +3272,27 @@ mod tests {
         //   - drop `-t`            → the first, and `names the target` below
         //   - swap `-p`/`-t`       → the first (the order is asserted)
         //   - ask only one dimension → `asks for both dimensions` fails
-        let argv = window_size_args("sess");
+        let argv = window_size_args("sess").unwrap();
         assert_eq!(
-            argv,
+            as_strs(&argv),
             [
                 "display-message",
                 "-p",
                 "-t",
-                "sess",
+                "=sess:",
                 "#{window_width} #{window_height}"
             ]
         );
         assert!(
-            argv.contains(&"-p"),
+            as_strs(&argv).contains(&"-p"),
             "without -p tmux writes into a status line instead of stdout: {argv:?}"
         );
         assert!(
-            argv.contains(&"-t"),
+            as_strs(&argv).contains(&"-t"),
             "without -t tmux resolves a target of its own choosing, so the answer \
              can come from a session nobody asked about: {argv:?}"
         );
-        let format = argv[4];
+        let format = &argv[4];
         assert!(
             format.contains("#{window_width}") && format.contains("#{window_height}"),
             "one query answers both dimensions, or a resize between two queries \
@@ -3018,11 +3303,11 @@ mod tests {
 
     #[test]
     fn pane_mode_args_ask_for_every_flag_in_the_structs_order() {
-        let argv = pane_mode_args("sess");
+        let argv = pane_mode_args("sess").unwrap();
         assert_eq!(argv[0], "display-message");
         assert_eq!(
-            argv,
-            ["display-message", "-p", "-t", "sess", PANE_MODE_FORMAT],
+            as_strs(&argv),
+            ["display-message", "-p", "-t", "=sess:", PANE_MODE_FORMAT],
             "`-p` and `-t` are load-bearing for the reasons window_size_args gives"
         );
         // The order the parse reads in is the order the format asks in, and
@@ -3105,10 +3390,10 @@ mod tests {
 
     #[test]
     fn pane_cursor_args_ask_for_both_zero_based_coordinates() {
-        let argv = pane_cursor_args("sess");
+        let argv = pane_cursor_args("sess").unwrap();
         assert_eq!(
-            argv,
-            ["display-message", "-p", "-t", "sess", PANE_CURSOR_FORMAT],
+            as_strs(&argv),
+            ["display-message", "-p", "-t", "=sess:", PANE_CURSOR_FORMAT],
             "`-p` and `-t` are load-bearing for the reasons window_size_args gives"
         );
         assert_eq!(
@@ -3156,14 +3441,14 @@ mod tests {
 
     #[test]
     fn pane_observation_asks_for_identity_grid_cursor_and_screen_in_one_line() {
-        let argv = pane_observation_args("sess");
+        let argv = pane_observation_args("sess").unwrap();
         assert_eq!(
-            argv,
+            as_strs(&argv),
             [
                 "display-message",
                 "-p",
                 "-t",
-                "sess",
+                "=sess:",
                 PANE_OBSERVATION_FORMAT
             ],
             "`-p` and `-t` are load-bearing for the reasons window_size_args gives"
@@ -3233,13 +3518,13 @@ mod tests {
 
     #[test]
     fn capture_pane_styled_keeps_physical_rows_and_attributes() {
-        let argv = capture_pane_styled_args("sess", "-40");
+        let argv = capture_pane_styled_args("sess", "-40").unwrap();
         assert_eq!(
-            argv,
+            as_strs(&argv),
             [
                 "capture-pane",
                 "-t",
-                "sess",
+                "=sess:",
                 "-p",
                 "-S",
                 "-40",
@@ -3249,18 +3534,18 @@ mod tests {
             ]
         );
         assert!(
-            argv.contains(&"-e"),
+            as_strs(&argv).contains(&"-e"),
             "without -e the renderer cannot see attributes: {argv:?}"
         );
         assert!(
-            argv.contains(&"-S") && argv.contains(&"-40"),
+            as_strs(&argv).contains(&"-S") && as_strs(&argv).contains(&"-40"),
             "the history bound is one entry, so the sign cannot be dropped: {argv:?}"
         );
         // The mutation this pins: reusing the replay capture's `-J`. It joins
         // wrapped rows, and a row-addressed snapshot's cursor coordinates
         // would then point at rows that no longer exist.
         assert!(
-            !argv.contains(&"-J"),
+            !as_strs(&argv).contains(&"-J"),
             "a Snapshot capture is addressed by physical row: {argv:?}"
         );
         assert_eq!(argv.len(), 9, "arity is part of the grammar: {argv:?}");
@@ -3316,11 +3601,14 @@ mod tests {
         // could make: dropping `Enter` (the line is typed but never submitted)
         // and splitting `keys` into key names (a line with spaces becomes
         // several keystrokes).
-        let argv = send_keys_args("sess", "export A='b c'");
-        assert_eq!(argv, ["send-keys", "-t", "sess", "export A='b c'", "Enter"]);
+        let argv = send_keys_args("sess", "export A='b c'").unwrap();
         assert_eq!(
-            argv.last(),
-            Some(&"Enter"),
+            as_strs(&argv),
+            ["send-keys", "-t", "=sess:", "export A='b c'", "Enter"]
+        );
+        assert_eq!(
+            argv.last().map(String::as_str),
+            Some("Enter"),
             "the operation is \"type this line AND submit it\": {argv:?}"
         );
         assert_eq!(
@@ -3456,7 +3744,7 @@ mod tests {
             vec![vec![
                 "resize-window",
                 "-t",
-                "nession-fake-sess",
+                "=nession-fake-sess:",
                 "-x",
                 "80",
                 "-y",
@@ -3621,8 +3909,8 @@ mod tests {
     #[test]
     fn remove_environment_argv_uses_r_flag_and_session() {
         assert_eq!(
-            remove_environment_args("work", "NESSION_MCP_TOKEN"),
-            ["set-environment", "-r", "-t", "work", "NESSION_MCP_TOKEN"]
+            as_strs(&remove_environment_args("work", "NESSION_MCP_TOKEN").unwrap()),
+            ["set-environment", "-r", "-t", "=work", "NESSION_MCP_TOKEN"]
         );
     }
 
@@ -3808,5 +4096,229 @@ mod tests {
             .await
             .expect_err("required future-pane replay failure must return Err");
         assert!(format!("{err:#}").contains("required future-pane env propagation"));
+    }
+
+    #[test]
+    fn exact_target_helpers_separate_target_session_target_window_and_native_ids() {
+        // SC-01 (#5671): `target-session` commands format named Sessions as
+        // `=<session>` and keep `$N` intact, while rejecting empty/NUL/@N/%N.
+        assert_eq!(exact_session_target("agy").unwrap(), "=agy");
+        assert_eq!(exact_session_target("agy-5658").unwrap(), "=agy-5658");
+        assert_eq!(exact_session_target("$0").unwrap(), "$0");
+        assert_eq!(exact_session_target("$42").unwrap(), "$42");
+        assert!(exact_session_target("").is_err());
+        assert!(exact_session_target("bad\0name").is_err());
+        assert!(exact_session_target("@0").is_err());
+        assert!(exact_session_target("%0").is_err());
+
+        assert_eq!(
+            as_strs(&set_environment_args("agy", "K", "V").unwrap()),
+            ["set-environment", "-t", "=agy", "K", "V"]
+        );
+        assert_eq!(
+            as_strs(&set_environment_args("$0", "K", "V").unwrap()),
+            ["set-environment", "-t", "$0", "K", "V"]
+        );
+        assert_eq!(
+            as_strs(&show_environment_args("agy", "K").unwrap()),
+            ["show-environment", "-t", "=agy", "K"]
+        );
+        assert_eq!(
+            as_strs(&show_environment_all_args("agy").unwrap()),
+            ["show-environment", "-t", "=agy"]
+        );
+        assert_eq!(
+            as_strs(&unset_environment_args("agy", "K").unwrap()),
+            ["set-environment", "-u", "-t", "=agy", "K"]
+        );
+        assert_eq!(
+            as_strs(&remove_environment_args("agy", "K").unwrap()),
+            ["set-environment", "-r", "-t", "=agy", "K"]
+        );
+        assert_eq!(
+            as_strs(&kill_session_args("agy").unwrap()),
+            ["kill-session", "-t", "=agy"]
+        );
+        assert!(kill_session_args("").is_err());
+
+        // SC-01 (#5671): `target-window` / `target-pane` commands format named
+        // Sessions as `=<session>:` and keep `$N`, `@N`, and `%N` intact.
+        assert_eq!(exact_window_or_pane_target("agy").unwrap(), "=agy:");
+        assert_eq!(exact_window_or_pane_target("$0").unwrap(), "$0");
+        assert_eq!(exact_window_or_pane_target("@12").unwrap(), "@12");
+        assert_eq!(exact_window_or_pane_target("%7").unwrap(), "%7");
+        assert!(exact_window_or_pane_target("").is_err());
+        assert!(exact_window_or_pane_target("bad\0name").is_err());
+
+        assert_eq!(
+            as_strs(&show_option_args("agy", "@nession_instance_id").unwrap()),
+            ["show-options", "-v", "-t", "=agy:", "@nession_instance_id"]
+        );
+        assert_eq!(
+            as_strs(&show_option_args("$0", "@nession_instance_id").unwrap()),
+            ["show-options", "-v", "-t", "$0", "@nession_instance_id"]
+        );
+        assert_eq!(
+            as_strs(&set_option_args("agy", "@nession_instance_id", "inst").unwrap()),
+            ["set-option", "-t", "=agy:", "@nession_instance_id", "inst"]
+        );
+        assert_eq!(
+            as_strs(&display_message_args("agy", "#{pane_current_path}").unwrap()),
+            [
+                "display-message",
+                "-p",
+                "-t",
+                "=agy:",
+                "-F",
+                "#{pane_current_path}"
+            ]
+        );
+        assert_eq!(
+            as_strs(&display_message_args("%3", "#{pane_current_path}").unwrap()),
+            [
+                "display-message",
+                "-p",
+                "-t",
+                "%3",
+                "-F",
+                "#{pane_current_path}"
+            ]
+        );
+        assert_eq!(
+            as_strs(&resize_window_args("agy", "120", "40").unwrap()),
+            ["resize-window", "-t", "=agy:", "-x", "120", "-y", "40"]
+        );
+        assert_eq!(
+            as_strs(&send_keys_args("agy", "echo ok").unwrap()),
+            ["send-keys", "-t", "=agy:", "echo ok", "Enter"]
+        );
+        assert_eq!(
+            as_strs(&send_literal_text_args("agy", "literal text").unwrap()),
+            ["send-keys", "-l", "-t", "=agy:", "--", "literal text"]
+        );
+        assert_eq!(
+            as_strs(&send_literal_enter_args("agy").unwrap()),
+            ["send-keys", "-t", "=agy:", "Enter"]
+        );
+        assert_eq!(
+            as_strs(&capture_pane_args("agy", "-50").unwrap()),
+            [
+                "capture-pane",
+                "-t",
+                "=agy:",
+                "-p",
+                "-S",
+                "-50",
+                "-E",
+                "-",
+                "-e",
+                "-J"
+            ]
+        );
+        assert_eq!(
+            as_strs(&capture_pane_args("%2", "0").unwrap()),
+            [
+                "capture-pane",
+                "-t",
+                "%2",
+                "-p",
+                "-S",
+                "0",
+                "-E",
+                "-",
+                "-e",
+                "-J"
+            ]
+        );
+        assert_eq!(
+            as_strs(&clear_history_args("agy").unwrap()),
+            ["clear-history", "-t", "=agy:"]
+        );
+
+        let native_new_window = new_window_args(&NewWindow {
+            session_name: "$0".to_string(),
+            name: "runtime".to_string(),
+            working_dir: "/tmp".to_string(),
+            env: Vec::new(),
+            command: Vec::new(),
+        })
+        .unwrap();
+        assert!(
+            native_new_window.contains(&"$0:".to_string()),
+            "native $N new-window target keeps its trailing colon: {native_new_window:?}"
+        );
+        assert!(new_window_target("").is_err());
+        assert!(new_window_target("@0").is_err());
+        assert!(new_window_target("%0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fake_tmux_observes_exact_targets_for_session_and_native_operations() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = crate::testing::FakeTmux::new(dir.path(), "exit 0");
+        let ops = TmuxOps::new(fake.command());
+
+        assert_eq!(
+            ops.show_option("agy", "@nession_instance_id")
+                .await
+                .unwrap(),
+            None
+        );
+        ops.set_option("agy", "@nession_instance_id", "inst-1")
+            .await
+            .unwrap();
+        ops.display_message("agy", "#{session_name}").await.unwrap();
+        ops.display_message("%4", "#{pane_current_path}")
+            .await
+            .unwrap();
+        ops.clear_history("agy").await;
+        ops.kill_session("agy").await.unwrap();
+        ops.kill_session_id_observing("$9").await.unwrap();
+        ops.select_window("@2").await.unwrap();
+        ops.select_pane("%4").await.unwrap();
+        ops.kill_window("@2").await.unwrap();
+
+        // Native-only operations refuse display names before spawning.
+        assert!(ops.kill_session_id_observing("agy").await.is_err());
+        assert!(ops.select_window("agy").await.is_err());
+        assert!(ops.select_pane("agy").await.is_err());
+        assert!(ops.kill_window("agy").await.is_err());
+
+        assert_eq!(
+            fake.calls(),
+            vec![
+                vec!["show-options", "-v", "-t", "=agy:", "@nession_instance_id"],
+                vec![
+                    "set-option",
+                    "-t",
+                    "=agy:",
+                    "@nession_instance_id",
+                    "inst-1"
+                ],
+                vec![
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "=agy:",
+                    "-F",
+                    "#{session_name}"
+                ],
+                vec![
+                    "display-message",
+                    "-p",
+                    "-t",
+                    "%4",
+                    "-F",
+                    "#{pane_current_path}"
+                ],
+                vec!["clear-history", "-t", "=agy:"],
+                vec!["kill-session", "-t", "=agy"],
+                vec!["kill-session", "-t", "$9"],
+                vec!["select-window", "-t", "@2"],
+                vec!["select-pane", "-t", "%4"],
+                vec!["kill-window", "-t", "@2"],
+            ]
+        );
     }
 }

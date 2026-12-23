@@ -27,7 +27,9 @@ async fn create_session(command: &TmuxCommand, name: &str) -> anyhow::Result<()>
 }
 
 async fn kill_session(command: &TmuxCommand, name: &str) {
-    let _ = command.output(&["kill-session", "-t", name]).await;
+    let _ = command
+        .output(&["kill-session", "-t", &format!("={name}")])
+        .await;
 }
 
 /// Attach, consume the welcome pair, and prove a typed command round-trips.
@@ -344,4 +346,286 @@ exec "$real_tmux" "$@"
 
     kill_session(&command, &name).await;
     result
+}
+
+/// SC-02 (#5671): On a real private-socket `tmux` server:
+/// (a) a peer Session (`nession-main`) whose active window name (`agy`) matches
+///     another Session (`agy`) never intercepts `show_option`, `set_option`,
+///     `display_message`, `pane_observation`, `window_size`, `capture_pane`,
+///     `send_keys`, `resize_window`, or control-mode `attach`; and
+/// (b) after `agy` is killed, every Session-named operation against `agy` fails
+///     closed without prefix-matching sibling `agy-5658` or peer window `agy`.
+#[tokio::test]
+async fn peer_window_collision_and_prefix_sibling_never_hijack_exact_targets() -> anyhow::Result<()>
+{
+    use nession_tmux::TmuxOps;
+
+    struct ServerGuard(TmuxCommand);
+    impl Drop for ServerGuard {
+        fn drop(&mut self) {
+            let _ = self.0.output_blocking(&["kill-server"]);
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let command =
+        TmuxCommand::new("tmux", dir.path().join("tmux.sock")).with_config_file("/dev/null");
+    command.validate()?;
+    let _guard = ServerGuard(command.clone());
+    let ops = TmuxOps::new(command.clone());
+
+    // Create the exact live-incident topology from #5671:
+    // 1. Session `agy` (80x24, window `shell`)
+    // 2. Sibling `agy-5658` (90x26, window `shell`)
+    // 3. Peer `nession-main` (120x40, active window named `agy`, created last so
+    //    bare `-t agy` resolves `nession-main`'s window `0:agy` on unfixed tmux).
+    for (sess, win, cols, rows, marker) in [
+        ("agy", "shell", "80", "24", "MARKER_ONLY_IN_AGY"),
+        ("agy-5658", "shell", "90", "26", "MARKER_ONLY_IN_5658"),
+        ("nession-main", "agy", "120", "40", "MARKER_ONLY_IN_MAIN"),
+    ] {
+        let out = command
+            .output(&[
+                "new-session",
+                "-d",
+                "-s",
+                sess,
+                "-n",
+                win,
+                "-x",
+                cols,
+                "-y",
+                rows,
+                "/bin/sh",
+                "-c",
+                &format!("printf '%s\\n' '{marker}'; exec cat"),
+            ])
+            .await?;
+        anyhow::ensure!(
+            out.status.success(),
+            "new-session {sess} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+
+    ops.set_option("agy", "@nession_instance_id", "inst-agy")
+        .await?;
+    ops.set_option("agy-5658", "@nession_instance_id", "inst-5658")
+        .await?;
+    ops.set_option("nession-main", "@nession_instance_id", "inst-main")
+        .await?;
+
+    ops.set_environment("agy", "NESSION_PROBE_ENV", "env-agy")
+        .await?;
+    ops.set_environment("agy-5658", "NESSION_PROBE_ENV", "env-5658")
+        .await?;
+    ops.set_environment("nession-main", "NESSION_PROBE_ENV", "env-main")
+        .await?;
+
+    // Positive control: prove that bare `-t agy` on this exact running server
+    // really WOULD misresolve to `nession-main`'s window `0:agy`.
+    let raw_bare = command
+        .output(&["show-options", "-qv", "-t", "agy", "@nession_instance_id"])
+        .await?;
+    anyhow::ensure!(
+        String::from_utf8_lossy(&raw_bare.stdout).trim() == "inst-main",
+        "reproduction topology invalid: bare `-t agy` did not hit `nession-main`: {:?}",
+        String::from_utf8_lossy(&raw_bare.stdout)
+    );
+
+    // Wait for all three panes to render their initial distinct markers.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for (sess, expected_marker) in [
+        ("agy", "MARKER_ONLY_IN_AGY"),
+        ("agy-5658", "MARKER_ONLY_IN_5658"),
+        ("nession-main", "MARKER_ONLY_IN_MAIN"),
+    ] {
+        loop {
+            let body = ops.capture_pane(sess, 50).await?.unwrap_or_default();
+            if String::from_utf8_lossy(&body).contains(expected_marker) {
+                break;
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "timed out waiting for initial marker in {sess}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    // (a) Peer window collision checks: `TmuxOps` against `"agy"` resolves ONLY
+    // Session `agy`, never `nession-main`'s window `agy` or `agy-5658`.
+    anyhow::ensure!(
+        ops.show_option("agy", "@nession_instance_id")
+            .await?
+            .as_deref()
+            == Some("inst-agy")
+    );
+    anyhow::ensure!(ops.show_option("agy", "@unset_user_opt").await?.is_none());
+
+    ops.set_option("agy", "@scoped_mutation", "owned-by-agy")
+        .await?;
+    anyhow::ensure!(
+        ops.show_option("agy", "@scoped_mutation").await?.as_deref() == Some("owned-by-agy")
+    );
+    anyhow::ensure!(ops
+        .show_option("nession-main", "@scoped_mutation")
+        .await?
+        .is_none());
+    anyhow::ensure!(ops
+        .show_option("agy-5658", "@scoped_mutation")
+        .await?
+        .is_none());
+
+    anyhow::ensure!(
+        ops.display_message("agy", "#{session_name}|#{window_name}")
+            .await?
+            == "agy|shell"
+    );
+    let obs = ops.pane_observation("agy").await?;
+    anyhow::ensure!(
+        (obs.pane_width, obs.pane_height) == (80, 24),
+        "pane_observation hit wrong session: {obs:?}"
+    );
+    anyhow::ensure!(ops.window_size("agy").await? == (80, 24));
+
+    ops.resize_window("agy", 104, 32).await?;
+    anyhow::ensure!(ops.window_size("agy").await? == (104, 32));
+    anyhow::ensure!(
+        ops.window_size("nession-main").await? == (120, 40),
+        "resizing `agy` must not resize `nession-main`"
+    );
+    anyhow::ensure!(
+        ops.window_size("agy-5658").await? == (90, 26),
+        "resizing `agy` must not resize `agy-5658`"
+    );
+
+    ops.send_keys("agy", "INPUT_FOR_AGY_ONLY").await?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let agy_bytes = ops.capture_pane("agy", 50).await?.unwrap_or_default();
+        let agy_text = String::from_utf8_lossy(&agy_bytes);
+        if agy_text.contains("INPUT_FOR_AGY_ONLY") {
+            anyhow::ensure!(agy_text.contains("MARKER_ONLY_IN_AGY"));
+            anyhow::ensure!(!agy_text.contains("MARKER_ONLY_IN_MAIN"));
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "typed input never reached `agy` pane: {agy_text:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let main_text = String::from_utf8_lossy(
+        &ops.capture_pane("nession-main", 50)
+            .await?
+            .unwrap_or_default(),
+    )
+    .into_owned();
+    anyhow::ensure!(
+        !main_text.contains("INPUT_FOR_AGY_ONLY"),
+        "`send_keys(\"agy\", ...)` leaked into `nession-main` window `agy`: {main_text:?}"
+    );
+
+    // Control-mode `attach` to `"agy"` also attaches to Session `agy` rather
+    // than prefix-matching or hitting `nession-main`.
+    let mut client = TmuxClient::connect(&command, "agy")?;
+    let mut events = client
+        .take_events()
+        .ok_or_else(|| anyhow::anyhow!("missing control event stream"))?;
+    let welcome = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("control event stream ended before welcome"))?;
+    anyhow::ensure!(welcome == TmuxEvent::Handshaken);
+    let ctrl_capture = String::from_utf8_lossy(&client.capture_pane(50).await?).into_owned();
+    anyhow::ensure!(
+        ctrl_capture.contains("MARKER_ONLY_IN_AGY")
+            && !ctrl_capture.contains("MARKER_ONLY_IN_MAIN"),
+        "control-mode capture hit wrong pane: {ctrl_capture:?}"
+    );
+    client.close().await;
+
+    // (b) Kill `agy`, then prove every Session-named operation against `"agy"`
+    // fails closed instead of prefix-matching `agy-5658` or `nession-main:agy`.
+    ops.kill_session("agy").await?;
+    let remaining: Vec<String> = ops
+        .list_sessions()
+        .await?
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    anyhow::ensure!(
+        remaining.contains(&"agy-5658".to_string())
+            && remaining.contains(&"nession-main".to_string())
+            && !remaining.contains(&"agy".to_string()),
+        "unexpected surviving sessions after killing `agy`: {remaining:?}"
+    );
+
+    anyhow::ensure!(ops
+        .show_option("agy", "@nession_instance_id")
+        .await
+        .is_err());
+    anyhow::ensure!(ops
+        .set_option("agy", "@nession_instance_id", "hijacked")
+        .await
+        .is_err());
+    anyhow::ensure!(ops
+        .show_environment("agy", "NESSION_PROBE_ENV")
+        .await
+        .is_err());
+    anyhow::ensure!(ops.environment("agy").await.is_err());
+    anyhow::ensure!(ops
+        .set_environment("agy", "NESSION_PROBE_ENV", "hijacked")
+        .await
+        .is_err());
+    // Also exercise the streamed `source-file` path (> 4 KiB value) against dead `agy`.
+    let oversized = "X".repeat(6 * 1024);
+    anyhow::ensure!(ops
+        .set_environment("agy", "NESSION_PROBE_ENV", &oversized)
+        .await
+        .is_err());
+    anyhow::ensure!(ops
+        .unset_environment("agy", "NESSION_PROBE_ENV")
+        .await
+        .is_err());
+    anyhow::ensure!(ops
+        .remove_environment("agy", "NESSION_PROBE_ENV")
+        .await
+        .is_err());
+    anyhow::ensure!(ops.capture_pane("agy", 50).await.is_err());
+    anyhow::ensure!(ops.capture_pane_styled("agy", "0").await.is_err());
+    anyhow::ensure!(ops.send_keys("agy", "SHOULD_NOT_DELIVER").await.is_err());
+    anyhow::ensure!(ops.resize_window("agy", 70, 20).await.is_err());
+    anyhow::ensure!(ops.pane_observation("agy").await.is_err());
+    anyhow::ensure!(ops.window_size("agy").await.is_err());
+    anyhow::ensure!(ops.kill_session("agy").await.is_err());
+
+    // Both surviving Sessions retain their exact identities, env, geometry, and panes.
+    anyhow::ensure!(
+        ops.show_option("agy-5658", "@nession_instance_id")
+            .await?
+            .as_deref()
+            == Some("inst-5658")
+    );
+    anyhow::ensure!(
+        ops.show_option("nession-main", "@nession_instance_id")
+            .await?
+            .as_deref()
+            == Some("inst-main")
+    );
+    anyhow::ensure!(
+        ops.show_environment("agy-5658", "NESSION_PROBE_ENV")
+            .await?
+            .as_deref()
+            == Some("env-5658")
+    );
+    anyhow::ensure!(ops.window_size("agy-5658").await? == (90, 26));
+    anyhow::ensure!(ops.window_size("nession-main").await? == (120, 40));
+    let surv_5658 =
+        String::from_utf8_lossy(&ops.capture_pane("agy-5658", 50).await?.unwrap_or_default())
+            .into_owned();
+    anyhow::ensure!(!surv_5658.contains("SHOULD_NOT_DELIVER"));
+
+    Ok(())
 }

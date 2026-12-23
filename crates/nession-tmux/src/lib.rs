@@ -39,8 +39,9 @@ pub use client::{
     TmuxClientError, TmuxEvent,
 };
 pub use ops::{
-    NewSession, NewSessionOutcome, NewWindow, NewWindowOutcome, PaneModeFlags, PaneObservation,
-    PaneSummary, SessionIdentitySummary, SessionSummary, TmuxOps,
+    exact_session_target, exact_window_or_pane_target, is_native_pane_id, is_native_session_id,
+    is_native_window_id, NewSession, NewSessionOutcome, NewWindow, NewWindowOutcome, PaneModeFlags,
+    PaneObservation, PaneSummary, SessionIdentitySummary, SessionSummary, TmuxOps,
 };
 pub use parser::{parse_control_line, parse_control_line_bytes, ControlMessage};
 pub use process::{heal_stale_socket, TmuxCommand};

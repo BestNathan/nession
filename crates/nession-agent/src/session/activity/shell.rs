@@ -359,7 +359,7 @@ mod runtime_tests {
         let output = manager
             .tmux_dep()
             .cmd()
-            .output(&["send-keys", "-t", session_name, key])
+            .output(&["send-keys", "-t", &format!("={session_name}:"), key])
             .await?;
         if !output.status.success() {
             anyhow::bail!(

@@ -55,7 +55,7 @@ impl Drop for TestSession {
         // means the test already cleaned up, so the result is ignored.
         let _ = crate::tmux::cmd::global()
             .std()
-            .args(["kill-session", "-t", &self.name])
+            .args(["kill-session", "-t", &format!("={}", self.name)])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();

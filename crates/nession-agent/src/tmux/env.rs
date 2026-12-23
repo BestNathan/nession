@@ -2733,7 +2733,7 @@ esac"#,
                 == &vec![
                     "set-environment".to_string(),
                     "-t".to_string(),
-                    "nession-binding-sess".to_string(),
+                    "=nession-binding-sess".to_string(),
                     "BASE_KEPT".to_string(),
                     "base".to_string()
                 ]),
@@ -2745,7 +2745,7 @@ esac"#,
                     "set-environment".to_string(),
                     "-u".to_string(),
                     "-t".to_string(),
-                    "nession-binding-sess".to_string(),
+                    "=nession-binding-sess".to_string(),
                     "ABSENT".to_string()
                 ]),
             "a key with no base value must be unset: {calls:#?}"
@@ -3057,10 +3057,11 @@ esac"#,
         assert!(released.last_error.is_none());
 
         let calls = fake.calls();
+        let exact_session = format!("={session}");
         assert_eq!(
             matching_calls(
                 &calls,
-                &["set-environment", "-t", session, "MODE", "default"]
+                &["set-environment", "-t", &exact_session, "MODE", "default"]
             )
             .len(),
             2,
@@ -3149,8 +3150,13 @@ esac"#,
             .contains_key("ABSENT"));
 
         let calls = fake.calls();
+        let exact_session = format!("={session}");
         assert_eq!(
-            matching_calls(&calls, &["set-environment", "-u", "-t", session, "ABSENT"]).len(),
+            matching_calls(
+                &calls,
+                &["set-environment", "-u", "-t", &exact_session, "ABSENT"]
+            )
+            .len(),
             2,
             "one failed unset and one successful retry: {calls:#?}"
         );
@@ -3680,7 +3686,7 @@ esac"#,
                 == &vec![
                     "set-environment".to_string(),
                     "-t".to_string(),
-                    "nession-fish-sess".to_string(),
+                    "=nession-fish-sess".to_string(),
                     "X".to_string(),
                     "2".to_string()
                 ]),
