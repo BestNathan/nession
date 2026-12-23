@@ -469,6 +469,7 @@ describe('sessionAttention domain model (#5658)', () => {
       retention_floor_offset: '10',
       high_watermark_offset: '12',
       reason: 'expired',
+      irrecoverable_history_gap: true,
     });
     expect(afterReset.storeEpoch).toBeNull();
     expect(afterReset.openAttentionBySession.get('devbox-01:agy-urgent')).toHaveLength(1);

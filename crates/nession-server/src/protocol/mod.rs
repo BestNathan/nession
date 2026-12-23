@@ -176,12 +176,21 @@ macro_rules! server_routes {
             let version = $crate::protocol::named_contract_version(&$msg.payload);
             match (msg_type.as_str(), version) {
                 $( ($wire, $version) => $body, )*
-                // Unreachable through the caller's membership test for a unit
-                // this table serves, and reachable for a message naming a
-                // version no arm declares — answered the way the tail match
-                // answers anything unknown. `#963` Stage 3 owns making it a
-                // refusal.
-                _ => Ok(HandlerAction::Reply(None)),
+                // Reachable for a message naming a `contract_version` no arm
+                // declares (#5581 SC-01). Refuse explicitly with the canonical
+                // `contract_not_supported` unit-scoped error rather than silently
+                // dropping the frame and leaving the caller waiting forever.
+                (unsupported_wire, unsupported_version) => Ok(super::reply_json(
+                    &$msg.id,
+                    unsupported_wire,
+                    serde_json::json!({
+                        "error": "contract_not_supported",
+                        "available": false,
+                        "message": format!(
+                            "this server does not serve `{unsupported_wire}` at contract_version {unsupported_version}"
+                        ),
+                    }),
+                )),
             }
         }
     };

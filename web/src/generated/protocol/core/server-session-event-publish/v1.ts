@@ -22,7 +22,7 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type SessionEventType = "session.created" | "session.started" | "session.terminating" | "session.terminated" | "session.creation_failed" | "connectivity.disconnected" | "connectivity.reconnected" | "connectivity.unreachable" | "execution.submitted" | "execution.started" | "execution.completed" | "execution.failed" | "execution.interrupted" | "attention.required" | "attention.resolved" | "binding.established" | "binding.invalidated" | "binding.restored" | "unknown";
-export type SessionLifecycleState = "active" | "terminated";
+export type SessionLifecycleState = "starting" | "active" | "terminating" | "terminated" | "creation_failed";
 export type SessionConnectivityState = "online" | "offline" | "degraded" | "unknown";
 export type SessionExecutionState = "running" | "waiting" | "idle" | "completed" | "failed" | "unknown";
 export type SessionAttentionReason = "approval" | "input" | "auth" | "update" | "resource" | "blocked" | "unknown";
@@ -37,7 +37,7 @@ export type SessionEventDetail = { "kind": "lifecycle", status: SessionLifecycle
  * auto-recovering and must not generate human attention (#5658 SC-05).
  */
 recoverable: boolean, } | { "kind": "attention_required", attention_ref: string, reason: SessionAttentionReason, severity: SessionAttentionSeverity, title: string, summary: string, reference?: string | null, } | { "kind": "attention_resolved", attention_ref: string, status: SessionAttentionStatus, reason?: string | null, } | { "kind": "binding", provider_id: string, conversation_id?: string | null, reason?: string | null, } | { "kind": "unknown", };
-export type SessionEventErrorCode = "unauthorized" | "invalid_payload" | "invalid_cursor" | "offset_expired" | "store_epoch_mismatch" | "conflicting_duplicate" | "stale_instance" | "stale_revision" | "not_found" | "agent_offline" | "source_confirmation_required" | "storage_unavailable";
+export type SessionEventErrorCode = "unauthorized" | "invalid_payload" | "invalid_cursor" | "offset_expired" | "store_epoch_mismatch" | "conflicting_duplicate" | "stale_instance" | "stale_revision" | "not_found" | "agent_offline" | "source_confirmation_required" | "storage_unavailable" | "stale_lease" | "invalid_ack" | "filter_revision_mismatch" | "quota_exceeded" | "slow_consumer" | "subscription_not_found";
 export type AgentSessionEventPublishPayload = { event_id: string, agent_id: string, session_name: string, instance_id: string, server_instance_id?: string | null, native_session_id?: string | null, event_type: SessionEventType, source: SessionEventSource, source_epoch?: string | null, source_sequence?: number | null, execution_ref?: string | null, correlation_id?: string | null, causation_id?: string | null, occurred_at_ms: number, detail: SessionEventDetail, 
 /**
  * Optional explicit source gap indicator when the Agent's local outbox or

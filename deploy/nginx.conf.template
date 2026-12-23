@@ -30,6 +30,26 @@ server {
         proxy_send_timeout 86400s;
     }
 
+    # Dedicated Session Event SSE stream (#5581): keep buffering and caching
+    # disabled, preserve Authorization/Origin/Last-Event-ID, and hold long-lived
+    # streaming timeouts independently of control/API routes.
+    location = /api/v1/events/stream {
+        proxy_pass http://nession_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Last-Event-ID $http_last_event_id;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
     # API proxy
     location /api {
         proxy_pass http://nession_backend;

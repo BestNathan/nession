@@ -5,17 +5,19 @@ events and human-blocking attention requests across Agent, Server, Web, and App
 without collapsing independent state dimensions or introducing a parallel event
 bus.
 
-This document is the canonical architecture owner for the `#5581` Session Event
-System foundation slice and Requirement
+This document is the canonical architecture owner for Requirement
+[#5581](https://github.com/BestNathan/nession/issues/5581) (*Session Event
+System*) and Requirement
 [#5658](https://github.com/BestNathan/nession/issues/5658) (*Project Sidebar
 multi-select status filtering and persistent Needs attention section*).
 
 | Package | Owner | Responsibility |
 |---|---|---|
-| Protocol contracts & codegen | `crates/nession-protocol/src/contracts/session/events_v1.rs`, `crates/nession-protocol-codegen/src/catalog.rs` | Canonical wire vocabulary (`server.session.event.publish`, `server.session.event.list`, `server.session.attention.act`), orthogonal axis enums, and deterministic detail sanitization/redaction |
-| Agent producer & durable outbox | `crates/nession-agent/src/session/events.rs`, `crates/nession-agent/src/sync/session_watcher.rs`, `crates/nession-agent/src/connection/server_client.rs` | Native provider state translation (`agy` ACP, `claude-code`, `codex`, `workflow`), false-positive exclusion, bounded disk-backed 0600 outbox, and ACK-gated reconnect replay |
-| Server durable log, projection & HTTP/SSE | `crates/nession-server/src/db/migration/m015_session_events.rs`, `crates/nession-server/src/events.rs`, `crates/nession-server/src/server/websocket.rs` | SQLite append log, idempotent dedup, open attention request state, execution projection, Project ACL isolation, snapshot + offset recovery (`GET /api/v1/events`), and bounded SSE fan-out (`GET /api/v1/events/stream`) |
-| Web & App consumption & selectors | `web/src/product/session/model/sessionAttention.ts`, `web/src/product/session/sessionEventStream.ts`, `web/src/product/session/hooks/useSessionAttention.tsx`, `web/src/app/patterns/` | Single live snapshot/stream reducer, orthogonal 4-axis row projection, independent `Needs attention` queue, per-Project multi-select filter facets, and non-blocking attention acknowledgement |
+| Protocol contracts & codegen | `crates/nession-protocol/src/contracts/session/events_v1.rs`, `crates/nession-protocol-codegen/src/catalog.rs` | Canonical wire vocabulary (`server.session.event.publish`, `server.session.event.list`, `server.session.event.subscribe`, `server.session.event.ack`, `server.session.attention.act`), SSE frame constants, orthogonal axis enums, subscription/ACK DTOs, and deterministic detail sanitization/redaction |
+| Agent producer & durable outbox | `crates/nession-agent/src/session/events.rs`, `crates/nession-agent/src/coding_agent.rs`, `crates/nession-agent/src/sync/session_watcher.rs`, `crates/nession-agent/src/connection/server_client.rs`, `crates/nession-agent/src/runtime.rs` | Runtime lifecycle events (`created`/`started`/`terminating`/`terminated`/`creation_failed`), Coding Agent binding/execution events (`binding.*`, `execution.*`), native provider state translation (`agy` ACP, `claude-code`, `codex`, `workflow`), false-positive exclusion, bounded disk-backed 0600 outbox with 7-day expiry, peer capability pause (`contract_not_supported`), and ACK-gated reconnect replay |
+| Server durable log, subscriptions, projection & HTTP/SSE | `crates/nession-server/src/db/migration/m015_session_events.rs`, `crates/nession-server/src/db/migration/m016_event_subscriptions.rs`, `crates/nession-server/src/events.rs`, `crates/nession-server/src/server/handler/server_session_event_{publish,list,subscribe,ack}_v1.rs`, `crates/nession-server/src/server/handler/server_session_attention_act_v1.rs`, `crates/nession-server/src/server/websocket.rs` | SQLite append log, 7-day idempotent dedup + expiry horizon, instance ownership validation, durable owner-scoped subscriptions + exclusive lease fencing + cumulative ACK, open attention request state, execution projection, Project + Agent ACL isolation, CSRF/Origin checks, operational metrics, snapshot + offset recovery (`GET /api/v1/events`), and bounded SSE fan-out (`GET /api/v1/events/stream`) |
+| Reverse proxy (SSE) | `deploy/nginx.conf.template` | Exact-match `location = /api/v1/events/stream` with `proxy_http_version 1.1`, `Connection ""`, `proxy_buffering off`, `proxy_cache off`, header forwarding (`Authorization`, `Origin`, `Last-Event-ID`), and 86400s streaming timeouts |
+| Web & App consumption & selectors | `web/src/product/session/model/sessionAttention.ts`, `web/src/product/session/sessionEventStream.ts`, `web/src/product/session/hooks/useSessionAttention.tsx`, `web/src/app/patterns/` | Generated-contract HTTP/SSE clients (including durable subscription & ACK helpers), single live snapshot/stream reducer, orthogonal 4-axis row projection, independent `Needs attention` queue, per-Project multi-select filter facets, and non-blocking attention acknowledgement |
 
 The UI presentation and interaction rules for the Sidebar queue, row glyphs, and
 anchored non-modal Filters Popover are owned by
@@ -33,14 +35,23 @@ nession-agent: SessionEventProducer + SessionEventOutbox (0600 disk-backed)
   │  server.session.event.publish (v1, persist-before-send, ACK-gated removal)
   ▼
 nession-server: EventService (SQLite WAL)
-  ├── session_event_store_meta        (store_epoch)
-  ├── session_event_dedup             (7-day idempotent ledger + payload hash)
+  ├── session_event_store_meta        (store_epoch, pruned_through_offset, high_watermark_offset, retention_hours, dedup_pruned_before_ms)
+  ├── session_event_dedup_receipts    (7-day idempotent ledger + content hash)
   ├── session_events                  (monotonic server offset append log)
   ├── session_attention_requests      (current/recent request records, survives log retention)
-  └── session_execution_projections   (authoritative lifecycle/connectivity/execution projection)
+  ├── session_execution_projections   (authoritative lifecycle/connectivity/execution projection)
+  ├── event_subscriptions             (durable owner-scoped filters, filter_revision, start_position, store_epoch)
+  └── event_consumer_offsets          (committed_offset, delivered_offset, exclusive lease_generation)
   │
-  ├── WS Query/Command: server.session.event.list / server.session.attention.act
-  └── HTTP/SSE: GET /api/v1/events & GET /api/v1/events/stream (Authorization: Bearer <token>)
+  ├── WS Query/Command: server.session.event.{list,subscribe,ack} / server.session.attention.act
+  └── HTTP/SSE:
+        GET  /api/v1/events
+        GET  /api/v1/events/stream                (ephemeral filters or durable subscription_id)
+        POST /api/v1/events/subscriptions         (create)
+        GET  /api/v1/events/subscriptions         (list)
+        GET/DELETE /api/v1/events/subscriptions/{id}
+        POST /api/v1/events/subscriptions/{id}/ack
+        POST /api/v1/events/subscriptions/{id}/reset
   ▼
 web (Web & App): LiveSessionAttentionProvider -> sessionAttention.ts pure selectors
 ```
@@ -48,19 +59,34 @@ web (Web & App): LiveSessionAttentionProvider -> sessionAttention.ts pure select
 Invariants:
 
 1. **Generated contracts only.** TypeScript types come exclusively from
-   `web/src/generated/protocol/core/server-session-event-{publish,list}/v1.ts`
+   `web/src/generated/protocol/core/server-session-event-{publish,list,subscribe,ack}/v1.ts`
    and `server-session-attention-act/v1.ts`. Handwritten mirror DTOs or parallel
-   ad-hoc WebSocket push channels are forbidden.
-2. **One projection authority.** `EventService` owns durable offsets, attention
-   request transitions, and Server-side execution/connectivity reconciliation;
+   ad-hoc WebSocket push channels are forbidden. All Nession wire fields are
+   `snake_case`, and server-assigned offsets travel as lossless decimal strings.
+2. **One projection authority.** `EventService` owns durable offsets, dedup,
+   subscriptions, exclusive leases, cumulative ACKs, attention request
+   transitions, and Server-side execution/connectivity reconciliation;
    `sessionAttention.ts` owns pure client-side filtering, display precedence,
-   and `Needs attention` queue derivation. Web and App share the exact same
-   model and anchored Popover pattern.
-3. **Incarnation fencing.** Attention requests and lifecycle transitions bind to
-   `(agent_id, session_id, instance_id)` plus `revision`. Killing, exiting, or
-   replacing a Session incarnation (`instance_id` change or `gone` sync) cancels
-   stale open requests so a recreated Session with the same name never inherits
-   a predecessor's blocker.
+   and `Needs attention` queue derivation.
+3. **Incarnation & ownership fencing.** Attention requests and lifecycle
+   transitions bind to `(agent_id, session_id, instance_id)` plus `revision`.
+   Server ingestion rejects events whose `agent_id` does not match the
+   authenticated connection OR whose `instance_id` already belongs to a
+   different `agent_id`. Killing, exiting, or replacing a Session incarnation
+   cancels stale open requests so a recreated Session with the same name never
+   inherits a predecessor's blocker. `session.creation_failed` refers to a
+   reserved attempt UUID and never invents an active Session projection.
+4. **No inferred completion.** Quiet terminal output or plain shell idle never
+   emits `execution.completed`; only an explicit provider turn-end signal emits
+   completion. Completion denotes turn end, not Session termination or verified
+   business outcome.
+5. **Compatibility & negotiation.** All Session Event units are independently
+   versioned at v1 in the Server `ProtocolManifest`. Unsupported
+   `contract_version` calls return unit-scoped `contract_not_supported` without
+   dropping the WebSocket. If an older Server rejects
+   `server.session.event.publish` with `contract_not_supported`, the Agent
+   marks `peer_unsupported` on the outbox and pauses flushing on that
+   connection until reconnect without blocking terminal I/O.
 
 ## 2. Four orthogonal status axes and display precedence
 
@@ -196,7 +222,81 @@ not** enter `Needs attention`:
    - Enforces strict character length bounds on `summary`, `prompt`, and
      `context`.
 
-## 6. Sidebar filtering & persistent `Needs attention` contract
+## 6. Event taxonomy and producer / transition matrix (#5581 SC-02)
+
+| Family | Event types (`msg_type` / `event_type`) | Authoritative owner | Transition notes |
+|---|---|---|---|
+| **Lifecycle** | `session.created`, `session.started`, `session.terminating`, `session.terminated`, `session.creation_failed` | Agent runtime (`server_client.rs`, `session_watcher.rs`) + Server kill/gone confirmation | `created` (`starting`) → `started` (`active`); `creation_failed` uses a reserved attempt UUID and creates no active projection; `terminating` precedes kill; `terminated` cancels open attention. |
+| **Connectivity** | `connectivity.disconnected`, `connectivity.reconnected`, `connectivity.unreachable` | Server (`websocket.rs`, `server_agent_register_v1.rs`) | Independent of Session lifecycle; disconnect never resolves open attention. |
+| **Execution** | `execution.submitted`, `execution.started`, `execution.completed`, `execution.failed`, `execution.interrupted` | Coding Agent endpoint (`coding_agent.rs`) + native provider producer (`events.rs`) | Keyed per `execution_ref` (distinct turn identity); `causation_id` links `started` to `submitted`. Quiet PTY output never emits `execution.completed`. |
+| **Attention** | `attention.required`, `attention.resolved` | Native provider / workflow (`events.rs`) | Keyed by stable `attention_ref` with reason (`approval`, `input`, `auth`, `update`, `resource`, `blocked`, `unknown`). |
+| **Binding** | `binding.established`, `binding.invalidated`, `binding.restored` | Coding Agent endpoint (`coding_agent.rs`) | Emitted on `enter` (`new` → `established`, `resume` → `restored`) and `exit` (`invalidated`). |
+
+> **Test fixture caveat:** Deterministic Coding Agent and runtime test fixtures
+> verify ordering, identity separation, fault recovery, and protocol invariants
+> locally; they do **not** claim live third-party provider qualification.
+
+## 7. Durable subscriptions, lease fencing, ACK, and operational bounds (#5581 SC-04..SC-06)
+
+- **Filter semantics:** `project_ids`, `agent_ids`, `instance_ids`, and
+  `event_types` evaluate OR within each dimension and AND across dimensions.
+  Empty filters match all events within the caller's ACL. Changing a durable
+  subscription's filter requires explicit `/reset` and increments
+  `filter_revision`.
+- **Resume & lease fencing:**
+  - Ephemeral streams support `start=latest`, `start=earliest`, `after_offset`,
+    and browser `Last-Event-ID`.
+  - Durable subscriptions (`subscription_id=...`) **always** resume from SQLite
+    `committed_offset` and ignore browser `Last-Event-ID`.
+  - Connecting a durable stream acquires an exclusive monotonic
+    `lease_generation` and immediately cancels any superseded active stream.
+- **Cumulative ACK & Checkpoints:**
+  - Skipped non-matching offsets emit `session.event.checkpoint` frames so
+    consumers can advance past filtered ranges.
+  - `POST /api/v1/events/subscriptions/{id}/ack` (and WS
+    `server.session.event.ack`) rejects stale `lease_generation` (`409
+    stale_lease`), `store_epoch` mismatch (`410 store_epoch_mismatch`), future
+    offsets past `delivered_offset` (`400 invalid_ack`), and cursor regressions
+    (`400 invalid_ack`). Repeated ACK at `committed_offset` returns
+    `idempotent: true`.
+- **Retention & recovery:** Default retention is 72h (configurable 24–72h).
+  `pruned_through_offset` persists even when `session_events` is empty. Dedup
+  receipts persist for 7 days and advance `dedup_pruned_before_ms` on cleanup;
+  Agent outbox retires unacked events older than 7 days with `expired_drops` and
+  `source_gap_before: true`. Expired cursors return `410 Gone` (`offset_expired`
+  / `store_epoch_mismatch`) before SSE headers or a `session.event.reset_required`
+  frame (`irrecoverable_history_gap: true`) mid-stream, then close.
+- **Backpressure & limits:**
+  - Agent outbox: `MAX_DURABLE_OUTBOX_EVENTS = 512`, `MAX_DURABLE_OUTBOX_BYTES =
+    1 MiB`, `MAX_OUTBOX_FLUSH_BATCH = 16`, `DEFAULT_MAX_RETRY_AGE_MS = 7d`.
+  - Server query/stream: `DEFAULT_EVENT_QUERY_LIMIT = 100`,
+    `MAX_EVENT_QUERY_LIMIT = 500`, `MAX_SSE_STREAMS_PER_PRINCIPAL = 16`,
+    `MAX_SUBSCRIPTIONS_PER_PRINCIPAL = 64`, `SSE_STREAM_QUEUE_CAPACITY = 32`,
+    `DEFAULT_SSE_SLOW_CONSUMER_TIMEOUT = 5s`, `SSE_HEARTBEAT_INTERVAL = 15s`.
+  - No DB transaction is held across network writes or SSE channel waits.
+- **Operational metrics:**
+  - Agent (`SessionEventOutboxHealth`): `pending_events`, `pending_bytes`,
+    `oldest_pending_age_ms`, `degraded_drops`, `expired_drops`,
+    `persistence_errors`, `acked_events`, `retried_events`, `next_gap_pending`,
+    `peer_unsupported`.
+  - Server (`EventServiceMetricsSnapshot`): `events_ingested`,
+    `ingestion_duplicates`, `ingestion_conflicts`, `ingestion_failures`,
+    `active_sse_streams`, `slow_consumer_disconnects`,
+    `expired_cursor_rejections`, `retention_runs`, `retention_pruned_events`,
+    `durable_subscriptions_active`, `max_consumer_lag_offsets`.
+
+## 8. Explicitly deferred scope
+
+The following items are **out of scope** for `#5581` and remain separate future
+designs:
+
+- Intelligence Control Plane (Task, Intent, Decision, Primary Conversation)
+- Claude SDK integration or model wakeup triggers
+- External notification channels (email, Slack, mobile push)
+- Kafka or any standalone event-broker service
+- New UI surfaces beyond `#5658`'s existing Sidebar queue/filters
+
+## 9. Sidebar filtering & persistent `Needs attention` contract
 
 - **`Needs attention` queue independence (`SC-01`, `SC-06`, `SC-07`).**
   `buildNeedsAttentionQueue` derives the persistent queue above the ordinary

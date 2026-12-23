@@ -1830,15 +1830,24 @@ impl ServerClient {
                 debug!("Late registration response ignored");
             }
             msg_types::AGENT_SESSION_EVENT_PUBLISH => {
-                match serde_json::from_value::<
-                    nession_protocol::contracts::session::v1::SessionEventPublishReceipt,
-                >(msg.payload)
+                // Older Servers without `server.session.event.publish` reply with
+                // `contract_not_supported` JSON rather than a publish receipt;
+                // pause delivery on this connection without closing WS or blocking terminal IO.
+                if msg.payload.get("error").and_then(serde_json::Value::as_str)
+                    == Some("contract_not_supported")
                 {
-                    Ok(receipt) => {
-                        self.event_outbox.acknowledge_receipt(&receipt);
-                    }
-                    Err(error) => {
-                        warn!("Invalid SessionEventPublishReceipt from server: {error}");
+                    self.event_outbox.mark_peer_unsupported();
+                } else {
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::session::v1::SessionEventPublishReceipt,
+                    >(msg.payload)
+                    {
+                        Ok(receipt) => {
+                            self.event_outbox.acknowledge_receipt(&receipt);
+                        }
+                        Err(error) => {
+                            warn!("Invalid SessionEventPublishReceipt from server: {error}");
+                        }
                     }
                 }
             }
@@ -5677,6 +5686,27 @@ core_routes!(agent, msg, responses;
                         workspace,
                     ) = match outcome {
                         Ok(outcome) => {
+                            if let Some(inst) = outcome.instance_id.as_deref() {
+                                let producer = crate::session::events::SessionEventProducer::new(
+                                    Arc::clone(&agent.event_outbox),
+                                );
+                                let now_ms = chrono::Utc::now().timestamp_millis();
+                                let created_id = producer.observe_session_created(
+                                    &name,
+                                    inst,
+                                    None,
+                                    None,
+                                    now_ms,
+                                );
+                                let _ = producer.emit_session_started(
+                                    &name,
+                                    inst,
+                                    None,
+                                    None,
+                                    created_id.as_deref(),
+                                    now_ms,
+                                );
+                            }
                             if let Some(publish) = agent.session_publish_handle() {
                                 if let Err(e) = crate::sync::session_watcher::publish_session_snapshot(
                                     &publish,
@@ -5711,9 +5741,20 @@ core_routes!(agent, msg, responses;
                             if let Some(prepared) = managed.as_ref() {
                                 let _ = std::fs::remove_dir_all(&prepared.workspace);
                             }
+                            let attempt_id = uuid::Uuid::new_v4().to_string();
+                            let err_text = format!("{e:#}");
+                            let producer = crate::session::events::SessionEventProducer::new(
+                                Arc::clone(&agent.event_outbox),
+                            );
+                            let _ = producer.observe_session_creation_failed(
+                                &name,
+                                &attempt_id,
+                                &err_text,
+                                chrono::Utc::now().timestamp_millis(),
+                            );
                             (
                                 false,
-                                Some(format!("{e:#}")),
+                                Some(err_text),
                                 None,
                                 Vec::new(),
                                 None,
@@ -6005,6 +6046,21 @@ core_routes!(agent, msg, responses;
 
                     info!("Server requested session kill: name={}", name);
 
+                    let kill_producer = crate::session::events::SessionEventProducer::new(
+                        Arc::clone(&agent.event_outbox),
+                    );
+                    let kill_instance_id = expected.map(str::to_string);
+                    if let Some(ref inst) = kill_instance_id {
+                        let _ = kill_producer.observe_session_terminating(
+                            &name,
+                            inst,
+                            None,
+                            None,
+                            Some("session_kill_requested"),
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                    }
+
                     let (success, error, error_kind) =
                         if matches!(
                             nession_protocol::contracts::session::v1::decode_session_id(&name),
@@ -6076,6 +6132,18 @@ core_routes!(agent, msg, responses;
                                 }
                             }
                         };
+
+                    if success {
+                        if let Some(ref inst) = kill_instance_id {
+                            kill_producer.observe_session_terminated(
+                                &name,
+                                inst,
+                                None,
+                                None,
+                                chrono::Utc::now().timestamp_millis(),
+                            );
+                        }
+                    }
 
                     let response = serde_json::json!({
                         "msg_type": "server.agent.command-response",

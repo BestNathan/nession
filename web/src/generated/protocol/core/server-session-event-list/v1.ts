@@ -22,7 +22,7 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type SessionEventType = "session.created" | "session.started" | "session.terminating" | "session.terminated" | "session.creation_failed" | "connectivity.disconnected" | "connectivity.reconnected" | "connectivity.unreachable" | "execution.submitted" | "execution.started" | "execution.completed" | "execution.failed" | "execution.interrupted" | "attention.required" | "attention.resolved" | "binding.established" | "binding.invalidated" | "binding.restored" | "unknown";
-export type SessionLifecycleState = "active" | "terminated";
+export type SessionLifecycleState = "starting" | "active" | "terminating" | "terminated" | "creation_failed";
 export type SessionConnectivityState = "online" | "offline" | "degraded" | "unknown";
 export type SessionExecutionState = "running" | "waiting" | "idle" | "completed" | "failed" | "unknown";
 export type SessionAttentionReason = "approval" | "input" | "auth" | "update" | "resource" | "blocked" | "unknown";
@@ -37,7 +37,7 @@ export type SessionEventDetail = { "kind": "lifecycle", status: SessionLifecycle
  * auto-recovering and must not generate human attention (#5658 SC-05).
  */
 recoverable: boolean, } | { "kind": "attention_required", attention_ref: string, reason: SessionAttentionReason, severity: SessionAttentionSeverity, title: string, summary: string, reference?: string | null, } | { "kind": "attention_resolved", attention_ref: string, status: SessionAttentionStatus, reason?: string | null, } | { "kind": "binding", provider_id: string, conversation_id?: string | null, reason?: string | null, } | { "kind": "unknown", };
-export type SessionEventErrorCode = "unauthorized" | "invalid_payload" | "invalid_cursor" | "offset_expired" | "store_epoch_mismatch" | "conflicting_duplicate" | "stale_instance" | "stale_revision" | "not_found" | "agent_offline" | "source_confirmation_required" | "storage_unavailable";
+export type SessionEventErrorCode = "unauthorized" | "invalid_payload" | "invalid_cursor" | "offset_expired" | "store_epoch_mismatch" | "conflicting_duplicate" | "stale_instance" | "stale_revision" | "not_found" | "agent_offline" | "source_confirmation_required" | "storage_unavailable" | "stale_lease" | "invalid_ack" | "filter_revision_mismatch" | "quota_exceeded" | "slow_consumer" | "subscription_not_found";
 export type SessionEventRecord = { 
 /**
  * Lossless decimal commit offset (Server commit order).
@@ -54,7 +54,7 @@ export type ProjectAttentionCount = {
  * `None` represents unassigned Sessions (`project_id == None`).
  */
 project_id?: string | null, distinct_session_count: number, open_request_count: number, };
-export type SessionEventStreamFrame = { "frame": "snapshot", store_epoch: string, retention_floor_offset: string, watermark_offset: string, open_attention: Array<SessionAttentionRequest>, execution_states: Array<SessionExecutionProjection>, project_attention_counts: Array<ProjectAttentionCount>, } | { "frame": "event", store_epoch: string, scanned_through_offset: string, event: SessionEventRecord, attention?: SessionAttentionRequest | null, execution?: SessionExecutionProjection | null, } | { "frame": "checkpoint", store_epoch: string, scanned_through_offset: string, } | { "frame": "reset_required", error_code: SessionEventErrorCode, store_epoch: string, retention_floor_offset: string, high_watermark_offset: string, reason: string, };
+export type SessionEventStreamFrame = { "frame": "snapshot", store_epoch: string, retention_floor_offset: string, watermark_offset: string, open_attention: Array<SessionAttentionRequest>, execution_states: Array<SessionExecutionProjection>, project_attention_counts: Array<ProjectAttentionCount>, subscription_id?: string | null, lease_generation?: number | null, filter_revision?: number | null, } | { "frame": "event", store_epoch: string, scanned_through_offset: string, event: SessionEventRecord, attention?: SessionAttentionRequest | null, execution?: SessionExecutionProjection | null, subscription_id?: string | null, lease_generation?: number | null, filter_revision?: number | null, } | { "frame": "checkpoint", store_epoch: string, scanned_through_offset: string, subscription_id?: string | null, lease_generation?: number | null, filter_revision?: number | null, } | { "frame": "reset_required", error_code: SessionEventErrorCode, store_epoch: string, retention_floor_offset: string, high_watermark_offset: string, reason: string, subscription_id?: string | null, lease_generation?: number | null, irrecoverable_history_gap: boolean, };
 export type ClientSessionEventListPayload = { 
 /**
  * Decimal offset cursor; `None` starts from the earliest retained offset
