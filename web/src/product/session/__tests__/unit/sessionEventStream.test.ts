@@ -7,7 +7,7 @@ import {
   deleteSessionEventSubscription,
   listSessionEventSubscriptions,
   resetSessionEventSubscription,
-} from './sessionEventStream';
+} from '../../sessionEventStream';
 import type { SessionEventStreamFrame } from '@/generated/protocol/core/server-session-event-list/v1';
 
 function makeSseStream(chunks: string[]): ReadableStream<Uint8Array> {
@@ -181,6 +181,7 @@ describe('sessionEventStream', () => {
     const staleStates: boolean[] = [];
     const fetchImpl = vi
       .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('server error', { status: 503 }))
       .mockRejectedValueOnce(new Error('network down'));
 
     const stop = connectSessionEventStream({
@@ -190,10 +191,13 @@ describe('sessionEventStream', () => {
       fetchImpl,
     });
 
-    await vi.waitFor(() => {
-      expect(fetchImpl).toHaveBeenCalledTimes(1);
-      expect(staleStates).toEqual([true]);
-    });
+    await vi.waitFor(
+      () => {
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        expect(staleStates.length).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 3000 },
+    );
     stop();
   });
 

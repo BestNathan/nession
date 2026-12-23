@@ -11203,6 +11203,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/product/session/__tests__/unit/sessionEventStream.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/product/session/__tests__/unit/sessionHistory.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -11299,11 +11304,6 @@
     },
     {
       "file": "web/src/product/session/patterns/__tests__/integration/SessionListMetadata.test.tsx",
-      "owner": "web vitest",
-      "disposition": "web-unit"
-    },
-    {
-      "file": "web/src/product/session/sessionEventStream.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -24717,8 +24717,8 @@
       "replacement": "Vitest unit environment (no host resource)"
     },
     {
-      "file": "web/src/product/session/sessionEventStream.test.ts",
-      "line": 187,
+      "file": "web/src/product/session/__tests__/unit/sessionEventStream.test.ts",
+      "line": 188,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "pure-unit",
