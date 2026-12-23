@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2227,
-    "references": 1434,
+    "references": 1437,
     "unresolved": 0
   },
   "crates": [
@@ -1561,7 +1561,7 @@
       "file": "crates/nession-codex/src/history.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 378
+      "line": 406
     },
     {
       "file": "crates/nession-codex/src/native.rs",
@@ -15272,6 +15272,33 @@
       "disposition": "test-runtime-root",
       "reference": "tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-codex/tests/native_status.rs",
+      "line": 282,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-codex/tests/native_status.rs",
+      "line": 284,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-codex/tests/native_status.rs",
+      "line": 485,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "path-string-fixture",
+      "reference": "fs::remove_file(sessions_dir.join(format!(",
+      "replacement": "serialized path string, not a resolved host resource"
     },
     {
       "file": "crates/nession-common/src/config.rs",
