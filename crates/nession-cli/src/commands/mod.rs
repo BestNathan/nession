@@ -116,6 +116,7 @@ fn command_path(command: &Commands) -> &'static str {
             AgentAction::Stop { .. } => "agent stop",
             AgentAction::Restart { .. } => "agent restart",
             AgentAction::Status { .. } => "agent status",
+            AgentAction::Doctor { .. } => "agent doctor",
             AgentAction::Logs { .. } => "agent logs",
             AgentAction::InstallService { .. } => "agent install-service",
             AgentAction::UninstallService => "agent uninstall-service",
@@ -307,6 +308,11 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 .await?
             }
             AgentAction::Status { pid_file } => agent::status::run(pid_file).await?,
+            AgentAction::Doctor {
+                pid_file,
+                config,
+                json,
+            } => agent::doctor::run(pid_file, config, json).await?,
             AgentAction::Logs(options) => agent::logs::run(options).await?,
             AgentAction::InstallService { config, pid_file } => {
                 agent::install_service::run(config, pid_file)?
@@ -746,6 +752,7 @@ mod tests {
     /// This is the checked-in command/module inventory. A new leaf command
     /// without a file (or a file without an entry) fails the inventory test.
     const LEAF_FILES: &[&str] = &[
+        "agent/doctor.rs",
         "agent/install_service.rs",
         "agent/logs.rs",
         "agent/mount.rs",
@@ -926,6 +933,7 @@ mod tests {
             ),
             (&["agent", "stop"], false, false, false),
             (&["agent", "status"], false, false, false),
+            (&["agent", "doctor"], false, false, false),
             (&["agent", "logs"], false, false, false),
             (&["server", "logs"], false, false, false),
             (&["agent", "install-service"], false, false, false),

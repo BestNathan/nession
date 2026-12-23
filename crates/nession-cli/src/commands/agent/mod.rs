@@ -1,5 +1,6 @@
 //! `nession agent …` — one module per leaf command.
 
+pub mod doctor;
 pub mod install_service;
 pub mod logs;
 pub mod mount;

@@ -161,11 +161,13 @@ pub(crate) async fn run_with(
         // Record this process's identity together with the configuration it
         // actually loaded, so `status` can report a verified source instead of
         // presenting a default file as live state.
-        let identity = pid_file::publish_start(
+        let identity = pid_file::publish_start_with_mcp(
             &state.current,
             pid_file::Component::Agent,
             pid_file::ConfigRecord::from_loaded(&selection.path, from_file),
             startup::attempt_id(&lock)?,
+            Some(config.mcp.enabled),
+            Some(config.mcp.path.clone()),
         )?;
 
         // A foreground daemon owns the terminal for its whole lifetime. Holding

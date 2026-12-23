@@ -18,7 +18,17 @@ fn main() -> Result<()> {
     if nession_sandbox::bridge::is_bridge_invocation(&arguments) {
         std::process::exit(nession_sandbox::bridge::run_from_std_args());
     }
+    // Side-effect-free version query (#5647): exits before config-path
+    // interpretation, token generation, listener binding, or runtime startup.
+    if is_version_flag(&arguments) {
+        println!("nession-agent {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     tokio::runtime::Runtime::new()?.block_on(async_main())
+}
+
+fn is_version_flag(args: &[String]) -> bool {
+    args.len() == 2 && matches!(args.get(1).map(String::as_str), Some("--version" | "-V"))
 }
 
 async fn async_main() -> Result<()> {

@@ -290,6 +290,11 @@ pub struct ProcessIdentity {
     /// The absolute `NESSION_HOME` the process resolved, recorded by the
     /// process itself. `None` is a legacy record and is reported as unknown.
     pub home: Option<String>,
+    /// Whether embedded MCP was enabled for this running Agent process (#5647).
+    /// `None` for Server or legacy records written before #5647.
+    pub mcp_enabled: Option<bool>,
+    /// The configured embedded MCP HTTP path for this running Agent process (#5647).
+    pub mcp_path: Option<String>,
     pub(crate) instance: Option<super::native::Instance>,
     pub(crate) attempt: Option<uuid::Uuid>,
     pub(crate) serving: bool,
@@ -310,6 +315,8 @@ impl ProcessIdentity {
             release_version: None,
             log_dir: None,
             home: None,
+            mcp_enabled: None,
+            mcp_path: None,
             instance: super::native::current_instance(pid)?,
             attempt: Some(uuid::Uuid::new_v4()),
             serving: false,
@@ -357,11 +364,13 @@ pub fn write_identity(
     write_start_identity(path, kind, config_source, uuid::Uuid::new_v4())
 }
 
-pub(crate) fn write_start_identity(
+pub(crate) fn write_start_identity_with_mcp(
     path: &str,
     kind: Component,
     config_source: ConfigRecord,
     attempt: uuid::Uuid,
+    mcp_enabled: Option<bool>,
+    mcp_path: Option<String>,
 ) -> Result<ProcessIdentity> {
     let mut identity = ProcessIdentity::of_current_process(kind)?;
     identity.attempt = Some(attempt);
@@ -377,9 +386,21 @@ pub(crate) fn write_start_identity(
         .ok()
         .map(|path| path.to_string_lossy().into_owned())
         .filter(|path| !path.contains(['\n', '\r']));
+    identity.mcp_enabled = mcp_enabled;
+    identity.mcp_path = mcp_path.filter(|path| !path.contains(['\n', '\r']));
     let _record = lock_record(path)?;
     publish(path, &identity, false)?;
     Ok(identity)
+}
+
+#[cfg(test)]
+pub(crate) fn write_start_identity(
+    path: &str,
+    kind: Component,
+    config_source: ConfigRecord,
+    attempt: uuid::Uuid,
+) -> Result<ProcessIdentity> {
+    write_start_identity_with_mcp(path, kind, config_source, attempt, None, None)
 }
 
 /// Publish the primary identity and the v1 compatibility record while
@@ -391,8 +412,20 @@ pub(crate) fn publish_start(
     config: ConfigRecord,
     attempt: uuid::Uuid,
 ) -> Result<ProcessIdentity> {
+    publish_start_with_mcp(path, kind, config, attempt, None, None)
+}
+
+pub(crate) fn publish_start_with_mcp(
+    path: &str,
+    kind: Component,
+    config: ConfigRecord,
+    attempt: uuid::Uuid,
+    mcp_enabled: Option<bool>,
+    mcp_path: Option<String>,
+) -> Result<ProcessIdentity> {
     let alias = legacy_alias(path, kind)?;
-    let identity = write_start_identity(path, kind, config, attempt)?;
+    let identity =
+        write_start_identity_with_mcp(path, kind, config, attempt, mcp_enabled, mcp_path)?;
     if let Some(alias) = alias {
         let result = (|| {
             let _record = lock_record(&alias)?;
@@ -446,7 +479,7 @@ fn publish(path: &str, identity: &ProcessIdentity, replace: bool) -> Result<()> 
         ConfigRecord::Unknown => String::new(),
     };
     let scope_lines = format!(
-        "{}{}",
+        "{}{}{}{}",
         identity
             .log_dir
             .as_deref()
@@ -456,6 +489,15 @@ fn publish(path: &str, identity: &ProcessIdentity, replace: bool) -> Result<()> 
             .home
             .as_deref()
             .map(|home| format!("home={home}\n"))
+            .unwrap_or_default(),
+        identity
+            .mcp_enabled
+            .map(|enabled| format!("mcp_enabled={enabled}\n"))
+            .unwrap_or_default(),
+        identity
+            .mcp_path
+            .as_deref()
+            .map(|mcp_path| format!("mcp_path={mcp_path}\n"))
             .unwrap_or_default(),
     );
     let instance = identity
@@ -594,6 +636,8 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
     let mut native_start = None;
     let mut attempt = None;
     let mut serving = false;
+    let mut mcp_enabled = None;
+    let mut mcp_path = None;
     for line in content.lines() {
         let Some((key, value)) = line.split_once('=') else {
             continue;
@@ -607,6 +651,13 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
             "version" => release_version = Some(value.trim().to_string()),
             "log_dir" => log_dir = Some(value.trim().to_string()),
             "home" => home = Some(value.trim().to_string()),
+            "mcp_enabled" => mcp_enabled = value.trim().parse::<bool>().ok(),
+            "mcp_path" => {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    mcp_path = Some(trimmed.to_string());
+                }
+            }
             "boot" => boot = Some(value.to_string()),
             "native_start" => native_start = Some(value.parse()?),
             "attempt" => attempt = Some(uuid::Uuid::parse_str(value)?),
@@ -648,6 +699,8 @@ pub fn read_identity(path: &str) -> Result<ProcessIdentity> {
                 release_version,
                 log_dir,
                 home,
+                mcp_enabled,
+                mcp_path,
                 instance,
                 attempt,
                 serving,
@@ -1343,5 +1396,38 @@ mod tests {
 
         assert_eq!(inspection.records[1].state, RecordState::Unprovable);
         assert!(inspection.live().is_none());
+    }
+
+    #[test]
+    fn mcp_identity_fields_round_trip_and_stay_optional_for_legacy_records() {
+        let dir = TempDir::new().unwrap();
+        let state_path = dir.path().join("agent.pid");
+        let path_str = state_path.to_str().unwrap();
+
+        let written = write_start_identity_with_mcp(
+            path_str,
+            Component::Agent,
+            ConfigRecord::Defaults,
+            uuid::Uuid::new_v4(),
+            Some(true),
+            Some("/mcp".to_string()),
+        )
+        .expect("write start identity with mcp");
+        assert_eq!(written.mcp_enabled, Some(true));
+        assert_eq!(written.mcp_path.as_deref(), Some("/mcp"));
+
+        let read_back = read_identity(path_str).expect("read back identity");
+        assert_eq!(read_back.mcp_enabled, Some(true));
+        assert_eq!(read_back.mcp_path.as_deref(), Some("/mcp"));
+
+        let legacy_path = dir.path().join("legacy-agent.pid");
+        let legacy_str = legacy_path.to_str().unwrap();
+        let legacy = write_identity(legacy_str, Component::Agent, ConfigRecord::Unknown)
+            .expect("write legacy identity without mcp");
+        assert_eq!(legacy.mcp_enabled, None);
+        assert_eq!(legacy.mcp_path, None);
+        let legacy_read = read_identity(legacy_str).expect("read legacy identity");
+        assert_eq!(legacy_read.mcp_enabled, None);
+        assert_eq!(legacy_read.mcp_path, None);
     }
 }

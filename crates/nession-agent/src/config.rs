@@ -720,14 +720,20 @@ pub struct AgentConfig {
     /// Host-local Sandbox backend configuration (#2681).
     #[serde(default)]
     pub sandbox: SandboxConfig,
-    /// MCP access layer (`#565`). Disabled unless `[mcp] enabled = true`.
+    /// MCP access layer (`#565`, `#5647`). Enabled by default (`enabled = true`)
+    /// on both native macOS/Linux and OCI: omitting `[mcp]` or omitting
+    /// `enabled` under `[mcp]` defaults to `true`, while explicit
+    /// `enabled = false` is preserved.
     ///
     /// The inbound token is `agent_token`: the Agent presents it to clients of
     /// its own P2P socket in standalone mode, and MCP reuses the same
     /// configured token source rather than inventing a second user system. It
     /// is **not** added to the P2P credential store for a Server-connected
     /// Agent — the MCP bearer check is independent of P2P authorization.
-    #[serde(default)]
+    #[serde(
+        default = "McpConfig::default_enabled",
+        deserialize_with = "McpConfig::deserialize_default_enabled"
+    )]
     pub mcp: McpConfig,
     /// Opt-in read-only OCI Registry capability (`#4090`). Disabled unless
     /// `[registry] enabled = true`; the private local CAS is never exposed by
@@ -794,7 +800,7 @@ impl Default for AgentConfig {
             memory_threshold_percent: default_memory_threshold_percent(),
             terminal_cols: default_terminal_cols(),
             sandbox: SandboxConfig::default(),
-            mcp: McpConfig::default(),
+            mcp: McpConfig::default_enabled(),
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
             git: GitConfig::default(),
@@ -1107,6 +1113,60 @@ mod tests {
             .mcp
             .validate_for_host("agent-secret", "agent_token")
             .expect("a resolved token makes MCP startable");
+    }
+
+    /// #5647 SC-01: Agent embedded MCP defaults to enabled (`enabled = true`)
+    /// for fresh defaults, legacy configs omitting `[mcp]`, and `[mcp]` tables
+    /// omitting `enabled`, while preserving explicit `[mcp] enabled = false`.
+    #[test]
+    fn mcp_defaults_enabled_for_agent_and_preserves_explicit_false() {
+        assert!(
+            AgentConfig::default().mcp.enabled,
+            "AgentConfig::default() must enable embedded MCP by default"
+        );
+
+        let legacy_no_mcp: AgentConfig = toml::from_str(
+            r#"
+server_url = "ws://127.0.0.1:8443"
+auth_token = "server-secret"
+listen_address = "127.0.0.1:18443"
+"#,
+        )
+        .expect("parse legacy config without [mcp]");
+        assert!(
+            legacy_no_mcp.mcp.enabled,
+            "legacy Agent config without [mcp] must default to enabled = true"
+        );
+        assert_eq!(legacy_no_mcp.mcp.path, "/mcp");
+
+        let partial_mcp: AgentConfig = toml::from_str(
+            r#"
+server_url = "ws://127.0.0.1:8443"
+auth_token = "server-secret"
+[mcp]
+path = "/custom-mcp"
+"#,
+        )
+        .expect("parse [mcp] table omitting enabled");
+        assert!(
+            partial_mcp.mcp.enabled,
+            "[mcp] table omitting enabled must default to enabled = true"
+        );
+        assert_eq!(partial_mcp.mcp.path, "/custom-mcp");
+
+        let explicit_disabled: AgentConfig = toml::from_str(
+            r#"
+server_url = "ws://127.0.0.1:8443"
+auth_token = "server-secret"
+[mcp]
+enabled = false
+"#,
+        )
+        .expect("parse explicit [mcp] enabled = false");
+        assert!(
+            !explicit_disabled.mcp.enabled,
+            "explicit [mcp] enabled = false must be preserved"
+        );
     }
 
     #[test]

@@ -359,7 +359,70 @@ impl Default for McpConfig {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Deserialization shadow for hosts where embedded MCP defaults to enabled
+/// (`AgentConfig`, `#5647`): omitting `[mcp]` or omitting `enabled` under
+/// `[mcp]` produces `enabled = true`, while an explicit `enabled = false` is
+/// preserved.
+#[derive(Deserialize)]
+struct McpConfigDefaultEnabled {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default = "default_mcp_path")]
+    path: String,
+    #[serde(default)]
+    listen_address: Option<String>,
+    #[serde(default)]
+    auth_token: Option<String>,
+    #[serde(default)]
+    tls_cert_path: Option<String>,
+    #[serde(default)]
+    tls_key_path: Option<String>,
+    #[serde(default = "default_mcp_tool_timeout_secs")]
+    tool_timeout_secs: u64,
+    #[serde(default = "default_mcp_max_concurrent_calls")]
+    max_concurrent_calls: usize,
+    #[serde(default)]
+    allowed_origins: Vec<String>,
+    #[serde(default)]
+    allowed_hosts: Option<Vec<String>>,
+}
+
 impl McpConfig {
+    /// Default MCP configuration for hosts where embedded MCP is enabled by
+    /// default (`AgentConfig`, `#5647`), matching OCI image defaults while
+    /// keeping `ServerConfig` opt-in.
+    pub fn default_enabled() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    /// Deserialize an `[mcp]` table whose omitted `enabled` field defaults to
+    /// `true`, while preserving an explicit `enabled = false` (`#5647`).
+    pub fn deserialize_default_enabled<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = McpConfigDefaultEnabled::deserialize(deserializer)?;
+        Ok(Self {
+            enabled: raw.enabled,
+            path: raw.path,
+            listen_address: raw.listen_address,
+            auth_token: raw.auth_token,
+            tls_cert_path: raw.tls_cert_path,
+            tls_key_path: raw.tls_key_path,
+            tool_timeout_secs: raw.tool_timeout_secs,
+            max_concurrent_calls: raw.max_concurrent_calls,
+            allowed_origins: raw.allowed_origins,
+            allowed_hosts: raw.allowed_hosts,
+        })
+    }
+
     /// Refuse a configuration that would expose an unauthenticated endpoint.
     ///
     /// `host_token` is the token the host's existing auth uses; `token_name`
