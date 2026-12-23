@@ -168,6 +168,8 @@ export const overlay = {
   viewportMaxWidth: "calc(100% - 2rem)",
   viewportMaxHeight: "calc(100dvh - 2rem)",
   choiceMaxWidth: "30rem",
+  filterPopoverWidth: "min(280px, calc(100vw - 1rem))",
+  filterPopoverMaxHeight: "min(360px, calc(100dvh - 1rem))",
   dialogZ: 50,
   anchoredZ: 100,
   tooltipZ: 110,

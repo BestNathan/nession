@@ -127,7 +127,7 @@ export function applySessionProjectBindings(
  * has (`useDashboard.filterSessions`) and which the fixture already expresses
  * through `statusFilter` and the search field.
  */
-export type FixtureSessionParentScenario = 'none' | 'relations' | 'cycle';
+export type FixtureSessionParentScenario = 'none' | 'relations' | 'cycle' | 'instances';
 
 /**
  * The declared-parent input a fixture route advertises (#4729).
@@ -140,11 +140,18 @@ export type FixtureSessionParentScenario = 'none' | 'relations' | 'cycle';
 export function fixtureSessionParentScenario(
   search: string,
 ): FixtureSessionParentScenario {
-  const value = new URLSearchParams(search).get('sessionParent');
-  return value === 'relations' || value === 'cycle' ? value : 'none';
+  const params = new URLSearchParams(search);
+  const value = params.get('sessionParent');
+  if (value === 'relations' || value === 'cycle') {
+    return value;
+  }
+  if (params.get('sessionAttention')) {
+    return 'instances';
+  }
+  return 'none';
 }
 
-const FIXTURE_INSTANCES: Record<string, string> = {
+export const FIXTURE_INSTANCES: Record<string, string> = {
   'devbox-01:fix-terminal-reconnect': '11111111-1111-4111-8111-111111111111',
   'devbox-01:design-system': '22222222-2222-4222-8222-222222222222',
   'devbox-01:staging-deploy': '33333333-3333-4333-8333-333333333333',
@@ -165,6 +172,9 @@ export function applySessionParents(
     ...session,
     instance_id: FIXTURE_INSTANCES[session.session_id] ?? null,
   }));
+  if (scenario === 'instances') {
+    return fixed;
+  }
   if (scenario === 'cycle') {
     return fixed.map((session) => {
       if (session.session_id === 'devbox-01:fix-terminal-reconnect') {

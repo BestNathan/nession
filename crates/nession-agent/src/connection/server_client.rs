@@ -100,6 +100,7 @@ use crate::connection::execution::ExecutionPolicy::{Inline, Key, Query};
 use crate::env::EnvStore;
 use crate::extension::ExtensionRegistry;
 use crate::protocol::core_routes;
+use crate::session::events::{SessionEventDraft, SessionEventOutbox, MAX_OUTBOX_FLUSH_BATCH};
 use crate::session::metadata::{
     attach_session_summaries, error_kind_and_detail, SessionMetadataStore,
 };
@@ -275,6 +276,9 @@ pub mod msg_types {
     /// rebuilt from the runtime that owns it (#170).
     pub const AGENT_SESSION_ENV_BINDING: &str = "server.agent.session-env-binding";
     pub const AGENT_ADDRESS_UPDATE: &str = "server.agent.address-update";
+    /// Durable Session Event publication (`#5581`, `#5658`), acknowledged by
+    /// the Server with a `SessionEventPublishReceipt` under the same wire name.
+    pub const AGENT_SESSION_EVENT_PUBLISH: &str = "server.session.event.publish";
     /// Server asks the agent for its live tmux session list. Used by the web
     /// UI's force-refresh so the server can rebuild its registry from the
     /// agent's actual state instead of waiting for the next watcher poll.
@@ -388,6 +392,9 @@ pub struct ServerClient {
     /// not compose a Session runtime; those commands then refuse explicitly.
     sessions: Option<Arc<SessionRegistry>>,
     service: Option<Arc<SessionService>>,
+    /// Durable disk-backed Session Event outbox (`#5581`, `#5658`), drained on
+    /// connect/notify and retired only after `SessionEventPublishReceipt`.
+    event_outbox: Arc<SessionEventOutbox>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -458,6 +465,7 @@ fn server_tls_connector(path: &str) -> Result<Connector> {
 #[derive(Clone)]
 pub struct ServerClientHandle {
     outbox: Outbox,
+    event_outbox: Arc<SessionEventOutbox>,
     shutdown_tx: mpsc::Sender<()>,
     agent_id: String,
     /// Agent version info — included in each heartbeat.
@@ -648,6 +656,16 @@ impl ServerClientHandle {
         self.outbox.send_address_update(frame(&msg)?)
     }
 
+    /// Access the durable Session Event outbox shared with the connection writer.
+    pub fn event_outbox(&self) -> &Arc<SessionEventOutbox> {
+        &self.event_outbox
+    }
+
+    /// Persist and enqueue one canonical Session Event for ACK-gated delivery (`#5581`, `#5658`).
+    pub fn send_session_event(&self, draft: SessionEventDraft) -> Option<String> {
+        self.event_outbox.enqueue(draft)
+    }
+
     /// Queue a terminal resize event for delivery to the central server, which
     /// broadcasts it to relay clients attached to the session.
     ///
@@ -749,10 +767,12 @@ impl ServerClientHandle {
     pub(crate) fn test_handle(connected: bool) -> (Self, OutboxFrames) {
         let sync_intent = Arc::new(SyncIntent::new());
         let (outbox, frames) = Outbox::new(Arc::clone(&sync_intent));
+        let event_outbox = SessionEventOutbox::in_memory("test-agent");
         let (shutdown_tx, _shutdown_rx) = mpsc::channel(1);
         (
             Self {
                 outbox,
+                event_outbox,
                 shutdown_tx,
                 agent_id: "test-agent".to_string(),
                 metadata: AgentMetadata {
@@ -817,12 +837,14 @@ impl ServerClient {
     ) -> Self {
         let env_root = nession_common::paths::agent_envs_dir()
             .unwrap_or_else(|_| std::path::PathBuf::from(".nession/agent/envs"));
+        let agent_id_str = agent_id.into();
+        let event_outbox = SessionEventOutbox::in_memory(agent_id_str.clone());
         Self {
             server_url: server_url.into(),
             connect_attempt_timeout: DEFAULT_CONNECT_ATTEMPT_TIMEOUT,
             tls_connector: None,
             auth_token: auth_token.into(),
-            agent_id: agent_id.into(),
+            agent_id: agent_id_str,
             hostname: hostname.into(),
             ip_address: ip_address.into(),
             port,
@@ -847,6 +869,7 @@ impl ServerClient {
             session_created: None,
             sessions: None,
             service: None,
+            event_outbox,
         }
     }
 
@@ -909,6 +932,12 @@ impl ServerClient {
 
     pub fn with_session_metadata(mut self, store: Arc<SessionMetadataStore>) -> Self {
         self.session_metadata = store;
+        self
+    }
+
+    /// Attach a disk-backed durable Session Event outbox (`#5581`, `#5658`).
+    pub fn with_event_outbox(mut self, outbox: Arc<SessionEventOutbox>) -> Self {
+        self.event_outbox = outbox;
         self
     }
 
@@ -978,6 +1007,7 @@ impl ServerClient {
 
         let handle = ServerClientHandle {
             outbox,
+            event_outbox: Arc::clone(&self.event_outbox),
             shutdown_tx,
             agent_id: self.agent_id.clone(),
             metadata: self.metadata.clone(),
@@ -1319,8 +1349,42 @@ impl ServerClient {
             Arc::clone(&lifecycle),
         ));
 
+        // Reset in-flight send timestamps so any unacknowledged durable Session
+        // Events are replayed immediately on this newly connected socket (#5581).
+        self.event_outbox.reset_in_flight_for_reconnect();
+        let mut event_retry_ticker = tokio::time::interval(Duration::from_secs(2));
+        event_retry_ticker.tick().await;
+
         let outcome = loop {
+            for event_payload in self.event_outbox.next_ready_batch(MAX_OUTBOX_FLUSH_BATCH) {
+                let envelope = new_message("server.session.event.publish", event_payload);
+                let Ok(frame_msg) = frame(&envelope) else {
+                    continue;
+                };
+                match tokio::time::timeout(write_timeouts.write, sink.send(frame_msg)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => {
+                        warn!("Failed to send Session Event to server: {:#}", e);
+                        lifecycle.settle(CloseReason::WriteError);
+                        reader.abort();
+                        let _ = reader.await;
+                        return ConnectionOutcome::Disconnected;
+                    }
+                    Err(_) => {
+                        lifecycle.settle(CloseReason::WriteTimeout);
+                        reader.abort();
+                        let _ = reader.await;
+                        return ConnectionOutcome::Disconnected;
+                    }
+                }
+            }
+
+            let event_notified = self.event_outbox.notified();
+            tokio::pin!(event_notified);
+
             tokio::select! {
+                () = &mut event_notified => {}
+                _ = event_retry_ticker.tick() => {}
                 // Outgoing: drain the outbox (heartbeats, session updates).
                 //
                 // Each class on it is bounded and coalescing, so this arm is
@@ -1545,11 +1609,14 @@ impl ServerClient {
 
                     let policy = match core_policy(&msg) {
                         Some(policy) => policy,
-                        // Not a unit this connection serves. Control is not an
-                        // operation and not a request anybody is waiting on —
-                        // its whole handler is a log line — so it is applied
-                        // where it stands. See `is_control`.
-                        None if is_control(&msg.msg_type) => Inline,
+                        // Not a unit this connection serves. Control (and
+                        // Server receipts for Agent-published messages) are not
+                        // requests anybody is waiting on, so apply inline.
+                        None if is_control(&msg.msg_type)
+                            || msg.msg_type == msg_types::AGENT_SESSION_EVENT_PUBLISH =>
+                        {
+                            Inline
+                        }
                         // Everything else is an extension's own command unit.
                         // Its provider declares whether that is a read or a
                         // mutation (#974); an undeclared unit keeps the
@@ -1761,6 +1828,19 @@ impl ServerClient {
             msg_types::AGENT_REGISTER => {
                 // Already handled during connect; log late/duplicate responses.
                 debug!("Late registration response ignored");
+            }
+            msg_types::AGENT_SESSION_EVENT_PUBLISH => {
+                match serde_json::from_value::<
+                    nession_protocol::contracts::session::v1::SessionEventPublishReceipt,
+                >(msg.payload)
+                {
+                    Ok(receipt) => {
+                        self.event_outbox.acknowledge_receipt(&receipt);
+                    }
+                    Err(error) => {
+                        warn!("Invalid SessionEventPublishReceipt from server: {error}");
+                    }
+                }
             }
             msg_types::CONTROL_HEARTBEAT => {
                 // An agent does not receive its own heartbeat; the arm is the

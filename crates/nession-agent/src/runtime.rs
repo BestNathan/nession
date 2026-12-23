@@ -826,6 +826,32 @@ pub async fn run(
         // #4869: one filesystem view, shared with the P2P listener, so the
         // Server can relay bounded directory navigation to this Agent.
         .with_file_ops(shared_file_ops);
+        let server_client = match nession_common::paths::ensure_runtime_dir() {
+            Ok(dir) => {
+                use sha2::{Digest, Sha256};
+                let mut hasher = Sha256::new();
+                hasher.update(agent_id.as_bytes());
+                let digest = hasher.finalize();
+                let mut suffix = String::with_capacity(16);
+                for byte in digest.iter().take(8) {
+                    use std::fmt::Write as _;
+                    let _ = write!(suffix, "{byte:02x}");
+                }
+                let outbox_path = dir.join(format!("session-events-outbox-{suffix}.json"));
+                server_client.with_event_outbox(
+                    crate::session::events::SessionEventOutbox::open_durable(
+                        agent_id.clone(),
+                        outbox_path,
+                    ),
+                )
+            }
+            Err(error) => {
+                warn!(
+                    "Session Event outbox is running in-memory (runtime dir unavailable): {error}"
+                );
+                server_client
+            }
+        };
         // A cooperative handoff ingress presents a private-CA certificate;
         // `AgentConfig::validate` already refused an unusable bundle before
         // readiness, so this only builds the connector the connection uses.

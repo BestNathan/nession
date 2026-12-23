@@ -22,7 +22,7 @@ decides which overlay family presents it.
 |---|---|---|---|
 | **Tooltip** | Name or explain a control without taking focus | Short, non-interactive text on hover/focus | Actions, long help, anything a pointer must enter |
 | **Anchored choice** (Select, ContextMenu, DropdownMenu) | Pick from a bounded list attached to a trigger | The trigger already names the current value or target; one choice per row | Multi-field editing, content that outgrows the anchor, a list that should be a page |
-| **Popover** | Brief contextual controls beside their trigger | One or two compact controls that stay in context | A form that needs scrolling, a decision that must block work |
+| **Popover** | Brief contextual controls or multi-select list facets beside their trigger | Compact controls or bounded multi-select filter facets (`experience.*.overlay.filterPopoverWidth` / `filterPopoverMaxHeight`, `280×360` clamped to viewport) that apply live in context without blocking the list or Terminal (#5658) | Multi-step creation/configuration editors, destructive decisions that must block work |
 | **Confirmation** (AlertDialog) | Interrupt for a consequential or destructive decision | One decision with explicit action and cancel; the safe action is the default | Data entry, long copy, a decision the user can defer into a page |
 | **Simple dialog** | Short focused action that is not destructive | A handful of fields/choices that fit a compact surface | Multi-step editing, long lists, operations with child depths |
 | **Complex operation** | Multi-step edit or creation over the current work | Web wide/standard dialog with an internal body scroll; App full-height operation depth | A confirmation, a menu, or a surface the user must keep beside the Terminal |
@@ -117,6 +117,7 @@ the role, decides on a small viewport. Roles do not imply a fixed height.
 | Substantial create/edit/configuration | **Full-height operation page** with exactly one header/Back |
 | Destructive confirmation | Small accessible **confirmation** surface |
 | Anchored choice | Menu/Select over the current layer, at the App control band |
+| Non-modal filter facets (#5658) | Unified **anchored non-modal Popover** (`280×360` clamped to viewport, internal body scroll, no backdrop/sheet/modal focus trap) over the `Sessions` layer at the App 44px control band |
 
 The Experience, not the viewport alone, selects the presentation. `?experience=app`
 on a wide viewport keeps the App operation/page behavior; `?experience=web` on a
@@ -204,6 +205,7 @@ focus. A change to one must not silently re-specify the other.
 | Project/Agent/Session delete | AlertDialog confirmation | Confirmation | Owner flow |
 | Files create/rename/delete | Compact dialog or AlertDialog | Simple dialog / confirmation | Files capability |
 | Env selection/edit | Select/popover + compact dialog | Anchored choice / simple dialog | Env capability |
+| SessionList multi-select filters (#5658) | Unified Web & App anchored non-modal Popover (`experience.*.overlay.filterPopoverWidth` / `filterPopoverMaxHeight`, fixed header/footer + scrollable facet body, dismiss on outside click / trigger / Done / `×` / Escape / owning list scroll) | Popover | `SessionFiltersPopover` (`web/src/app/patterns/`) |
 | Workspace context menus | Anchored menu/Select | Anchored choice | Workspace composition |
 | Tooltips on chrome controls | Tooltip | Tooltip | Shell/pattern owner |
 

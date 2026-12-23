@@ -100,10 +100,41 @@ impl ConnectionHandler {
 
         if status_str == "gone" {
             info!("Session {} removed (agent: {})", session_id, agent_id);
+            let prior = self.session_registry.get(&session_id).await;
+            let gone_instance = instance_id
+                .map(str::to_string)
+                .or_else(|| prior.as_ref().and_then(|info| info.instance_id.clone()));
+            let effective_name = if session_name.is_empty() {
+                prior
+                    .as_ref()
+                    .map_or_else(String::new, |info| info.session_name.clone())
+            } else {
+                session_name.to_string()
+            };
             self.session_registry.remove(&session_id).await;
             // The Session is gone; its desired binding and observed cache are
             // no longer live claims.
             self.env_service.clear_session_state(&session_id).await;
+            if let Some(inst) = gone_instance.as_deref() {
+                if let Err(error) = self
+                    .db
+                    .events()
+                    .record_instance_terminated(
+                        &agent_id,
+                        &session_id,
+                        &effective_name,
+                        inst,
+                        &self.session_registry,
+                        chrono::Utc::now().timestamp_millis(),
+                    )
+                    .await
+                {
+                    warn!(
+                        "Failed to record session.terminated event for {}: {error:#}",
+                        session_id
+                    );
+                }
+            }
             self.broadcast_sessions().await;
             return Ok(HandlerAction::Reply(None));
         }
@@ -196,6 +227,26 @@ impl ConnectionHandler {
             session_name, agent_id, session_info.status, window_count, attached_clients
         );
         self.session_registry.update_session(session_info).await;
+        if let Some(curr_inst) = instance_id {
+            if let Err(error) = self
+                .db
+                .events()
+                .cancel_replaced_session_instances(
+                    &agent_id,
+                    &session_id,
+                    session_name,
+                    curr_inst,
+                    &self.session_registry,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+            {
+                warn!(
+                    "Failed to cancel replaced session instance attention for {}: {error:#}",
+                    session_id
+                );
+            }
+        }
         self.broadcast_sessions().await;
 
         Ok(HandlerAction::Reply(None))

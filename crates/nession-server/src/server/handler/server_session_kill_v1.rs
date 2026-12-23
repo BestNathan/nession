@@ -228,9 +228,32 @@ impl ConnectionHandler {
                     .map(std::string::ToString::to_string);
 
                 if success {
+                    let terminated_instance = expected_instance_id
+                        .clone()
+                        .or_else(|| session.instance_id.clone());
                     self.session_registry.remove(session_id).await;
                     // The Session is gone; its binding is no longer live state.
                     self.env_service.clear_session_state(session_id).await;
+                    if let Some(inst) = terminated_instance.as_deref() {
+                        if let Err(error) = self
+                            .db
+                            .events()
+                            .record_instance_terminated(
+                                &agent_id,
+                                session_id,
+                                &session.session_name,
+                                inst,
+                                &self.session_registry,
+                                chrono::Utc::now().timestamp_millis(),
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                session_id,
+                                "Failed to record session.terminated event on kill: {error:#}"
+                            );
+                        }
+                    }
                 }
 
                 Ok(session_kill_reply(

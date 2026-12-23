@@ -55,6 +55,7 @@ import { fixtureOperation } from './fixtureOperations';
 import { fixtureSelectedSession } from './fixtureSelectedSession';
 import { AppAttachSurface } from '@/app/experiences/app/AppAttachSurface';
 import { AppCreateSessionSurface } from '@/app/experiences/app/AppCreateSessionSurface';
+import { FixtureSessionAttentionProvider } from './fixtureSessionAttention';
 
 // Module-stable — the stub is immutable and stateless (same pattern as
 // FixtureWorkspace's fixtureOps).
@@ -167,6 +168,8 @@ function fixtureSidebarProps({
     onAssociateProject,
     agents,
     filteredSessions,
+    sessions,
+    serverScope: 'fixture',
     // The unfiltered population: this fixture exercises real filters.
     totalSessionCount: sessions.length,
     staleAgents,
@@ -387,74 +390,30 @@ function useFixtureRefresh() {
   return { refreshingSessions, onRefresh };
 }
 
+function useFixtureAppStubs(search: string): void {
+  useFixtureGitSurfaces(search);
+  useEffect(() => claudeCodeApi.install(fixtureTranscriptsSurface(search)), [search]);
+  useEffect(() => envApi.install(fixtureEnvSurface(search)), [search]);
+  useEffect(() => commandsApi.install(fixtureCommandsSurface(search)), [search]);
+  useFixtureAgentDirectory(search);
+  useFixtureAppSurfaces(search);
+}
+
 export function FixtureApp() {
-  // Read before the stubs below, because one of them is parameterised by it.
   const search = useLocation().search;
-  // #2789: rows and the Workspace Session view read the Agent-owned store.
   const projectLayer = useFixtureProjectShell(search);
   const projectBinding = useSessionProjectBinding();
   const { createOpen, setCreateOpen, attachIntent, setAttachIntent, ready: operationsReady } = useFixtureAppOperations(search);
-  // A capability projection has to be reachable from a fixture to be captured,
-  // and until #838 the capsule did not render here at all. This stub is what
-  // lets a Peek draw real content offline; installed for the route's lifetime
-  // and released on unmount. Nothing emerges by default, so the canonical
-  // screenshots are unaffected unless a case opens one. The scenario is the
-  // route's input, so it is read here too: this install is the last one for
-  // the route and therefore the surface the Git capability actually talks to
-  // (#2787's controlled overlap needs it).
-  useFixtureGitSurfaces(search);
-  // The conversation stub, one layer down and for the same reason (#1128).
-  // Claude Code's Workspace draws a conversation, and the fixture advertised no
-  // wire that could serve one — so no conversation surface was reachable from
-  // here, and therefore none could be in a golden. Installed for the route's
-  // lifetime like the git stub above; the scenario is the route's input, so it
-  // is read once at mount rather than tracked, because a fixture route does not
-  // change its query without a reload.
-  useEffect(() => claudeCodeApi.install(fixtureTranscriptsSurface(search)), [search]);
-
-  // The Environment stub, for the same reachability reason (#1202): the App's
-  // Environment navigator/pushed detail can only be captured if the route can
-  // open the capability at all. No mount-time gate is needed — the App reaches
-  // the capability through the tool strip after mount, not in the first frame.
-  useEffect(() => envApi.install(fixtureEnvSurface(search)), [search]);
-
-  // The saved-command stub (#2710): the Commands view reads the same
-  // `server.commands.list` owner the product does, so the fixture answers that
-  // wire rather than injecting a list into the component.
-  useEffect(() => commandsApi.install(fixtureCommandsSurface(search)), [search]);  // The directory answer stub (#4869): Project Existing Locations verify and
-  // browse through the same `server.agent.directory.list` owner the product
-  // uses, so the fixture answers that wire rather than injecting candidates.
-  useFixtureAgentDirectory(search);
-
-  // The Sandbox and Agent Workspace Agent stubs (#3124, #3407): the App
-  // reaches both capabilities through the tool strip after mount.
-  useFixtureAppSurfaces(search);
+  useFixtureAppStubs(search);
 
   const [surface, setSurface] = useState<Surface>('terminal');
   const [tool, setTool] = useState<CapabilityId>('files');
+  const { searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive } = useDashboardFilter();
 
-  const {
-    searchQuery, setSearchQuery,
-    statusFilter, setStatusFilter,
-    sortField, sortDirection, toggleSort,
-    isSearchActive,
-  } = useDashboardFilter();
-
-  // The route's inputs. Each names what the *server* answered rather than a
-  // rendering, so the surface below decides what to draw — see
-  // `fixtureStaleAgents`, `fixtureSessions`, `fixtureAgents`.
   const staleAgents = fixtureStaleAgents(search);
-  // The delivery-unknown notice (#1307 SC-09). Same shape as `staleAgents`
-  // above: the route names an input the fixture cannot otherwise be given, and
-  // the surface decides what to draw. It has to be reachable from here or it is
-  // in no golden image at all — producing a live one needs an Agent to restart
-  // mid-session, which no fixture route can do.
-  // The other three status inputs (#2621), on the same rule: the route names
-  // what the runtime answered and the surface decides what to draw.
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
   const sessions = useFixtureSessions(search);
   const agents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
-  // The shipped details/edit owner (#2875), against the deterministic stub.
   const sessionDetails = useFixtureSessionDetails(agents, staleAgents);
   const connectionStatus = fixtureConnection(search);
   const { refreshingSessions, onRefresh: handleFixtureRefresh } = useFixtureRefresh();
@@ -464,67 +423,44 @@ export function FixtureApp() {
     [sessions, agents, statusFilter, searchQuery, sortField, sortDirection],
   );
 
-  const selectedId = fixtureSelectedId(search);
-  // The reported foreground command: `?pane=claude.exe` is the canonical
-  // screen as if the agent had reported Claude Code in the pane.
+  const [selectedId, setSelectedId] = useState(() => fixtureSelectedId(search));
+  useEffect(() => {
+    setSelectedId(fixtureSelectedId(search));
+  }, [search]);
   const paneCommand = fixturePaneCommand(search);
   const { selectedSession, selectedAgent, domain } = fixtureAppSelection({
-    sessions,
-    agents,
-    selectedId,
-    paneCommand,
-    staleAgents,
+    sessions, agents, selectedId, paneCommand, staleAgents,
   });
-
-  const sessionProject = fixtureSessionProject(
-    selectedSession,
-    sessions,
-    projectLayer.projectShell,
-  );
-
+  const sessionProject = fixtureSessionProject(selectedSession, sessions, projectLayer.projectShell);
   const sidebarProps = fixtureSidebarProps({
-    agents,
-    filteredSessions,
-    sessions,
-    staleAgents,
-    selectedId,
-    searchQuery,
-    setSearchQuery,
-    statusFilter,
-    setStatusFilter,
-    sortField,
-    sortDirection,
-    toggleSort,
-    isSearchActive,
-    connectionStatus, domain,
-    sessionDetails, onRefresh: handleFixtureRefresh, refreshingSessions,
+    agents, filteredSessions, sessions, staleAgents, selectedId, searchQuery, setSearchQuery,
+    statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive,
+    connectionStatus, domain, sessionDetails, onRefresh: handleFixtureRefresh, refreshingSessions,
     projectShell: projectLayer.projectShell,
     onAssociateProject: (session) => projectBinding.open(session),
     onCreate: () => setCreateOpen(true),
     onConfigure: () => setAttachIntent('configure'),
   });
-
-
   const mainShared = fixtureAppMainShared({
     selectedSession, selectedAgent, agents, domain, tool, setSurface, setTool, sessionProject,
     onCreate: () => setCreateOpen(true),
   });
-
   const { layer, onLayerChange, onLayerSelect, workspaceAvailable } = useAppLayer({
-    selectedId,
-    surface,
-    active: true,
-    onSurfaceChange: setSurface,
-    onSelect: () => {},
+    selectedId, surface, active: true, onSurfaceChange: setSurface,
+    onSelect: (session) => {
+      projectLayer.projectShell.onClose();
+      setSelectedId(session.session_id);
+    },
   });
 
   return (
-    <div
-      data-testid="shell"
-      data-sf-design="polish"
-      data-experience="app"
-      className="shell flex h-dvh flex-col bg-background"
-    >
+    <FixtureSessionAttentionProvider search={search}>
+      <div
+        data-testid="shell"
+        data-sf-design="polish"
+        data-experience="app"
+        className="shell flex h-dvh flex-col bg-background"
+      >
       <AppLayout
         layer={layer}
         onLayerChange={onLayerChange}
@@ -559,7 +495,8 @@ export function FixtureApp() {
         createOpen={operationsReady && createOpen}
         onCreateClose={() => setCreateOpen(false)}
       />
-    </div>
+      </div>
+    </FixtureSessionAttentionProvider>
   );
 }
 

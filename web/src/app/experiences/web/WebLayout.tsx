@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { PanelLeftOpen } from 'lucide-react';
+import { useSessionAttention } from '@/product/session/hooks/sessionAttentionState';
+import { computeProjectAttentionCounts } from '@/product/session/model/sessionAttention';
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import { cn } from '@/shared/lib/utils';
@@ -87,14 +89,15 @@ function useSidebarFocus(
   setSidebarCollapsed: (collapsed: boolean) => void,
 ) {
   const [searchOpen, setSearchOpen] = useState(false);
+  const [attentionCollapsed, setAttentionCollapsed] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const collapseButtonRef = useRef<HTMLButtonElement>(null);
+  const attentionToggleRef = useRef<HTMLButtonElement>(null);
   const railExpandRef = useRef<HTMLButtonElement>(null);
-  const pendingFocus = useRef<'collapse' | 'search' | null>(null);
+  const pendingFocus = useRef<'collapse' | 'search' | 'attention' | null>(null);
 
   // The collapsed rail moves focus to its own Expand; expanding moves focus to
-  // the action the user chose (the column's collapse toggle, or Search). The
-  // sidebar is never unmounted, so there is no restoration problem beyond this.
+  // the action the user chose (the column's collapse toggle, Search, or Needs attention).
   useEffect(() => {
     if (sidebarCollapsed) {
       railExpandRef.current?.focus();
@@ -104,17 +107,22 @@ function useSidebarFocus(
       collapseButtonRef.current?.focus();
     } else if (pendingFocus.current === 'search') {
       searchInputRef.current?.focus();
+    } else if (pendingFocus.current === 'attention') {
+      attentionToggleRef.current?.focus();
     }
     pendingFocus.current = null;
   }, [sidebarCollapsed]);
 
   return {
     searchInputRef, searchOpen, setSearchOpen,
+    attentionCollapsed, setAttentionCollapsed,
+    attentionToggleRef,
     collapseButtonRef,
     railExpandRef,
-    expand: (focus: 'collapse' | 'search') => {
+    expand: (focus: 'collapse' | 'search' | 'attention') => {
       pendingFocus.current = focus;
       if (focus === 'search') {setSearchOpen(true);}
+      if (focus === 'attention') {setAttentionCollapsed(false);}
       setSidebarCollapsed(false);
     },
   };
@@ -185,6 +193,84 @@ function CompactSidebar({
  * selection, the top Close action, Escape or the scrim, and keeps its own
  * floating opening control; it never reserves a rail.
  */
+function WideSidebarColumn({
+  sidebarCollapsed,
+  setSidebarCollapsed,
+  sidebarProps,
+  onSelect,
+  selectedName,
+  projectShell,
+  createDisabled,
+  focus,
+  attentionCount,
+  projectAttentionById,
+}: {
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  sidebarProps: WebLayoutProps['sidebarProps'];
+  onSelect: (session: Session) => void;
+  selectedName: string | undefined;
+  projectShell: ReturnType<typeof emptyProjectShell>;
+  createDisabled: boolean;
+  focus: ReturnType<typeof useSidebarFocus>;
+  attentionCount: number;
+  projectAttentionById: ReadonlyMap<string, number>;
+}) {
+  return (
+    <div
+      data-testid="sidebar-column"
+      data-collapsed={sidebarCollapsed ? 'true' : undefined}
+      className={cn(
+        'relative flex min-h-0 shrink-0 overflow-hidden',
+        shellWidthTransition,
+        sidebarCollapsed ? railColumnWidth : sidebarColumnWidth,
+      )}
+    >
+      <div
+        data-testid="sidebar-full"
+        inert={sidebarCollapsed ? true : undefined}
+        className={cn(
+          'flex min-h-0',
+          sidebarCollapsed
+            ? cn('pointer-events-none invisible absolute inset-y-0 left-0', sidebarColumnWidth)
+            : 'w-full',
+        )}
+      >
+        <Sidebar
+          {...sidebarProps}
+          className="w-full"
+          collapsed={sidebarCollapsed}
+          onCollapsedChange={setSidebarCollapsed}
+          onSelect={onSelect}
+          searchInputRef={focus.searchInputRef}
+          searchDisclosure={{ open: focus.searchOpen, onOpenChange: focus.setSearchOpen }}
+          attentionDisclosure={{
+            collapsed: focus.attentionCollapsed,
+            onCollapsedChange: focus.setAttentionCollapsed,
+          }}
+          attentionToggleRef={focus.attentionToggleRef}
+          collapseButtonRef={focus.collapseButtonRef}
+        />
+      </div>
+      {sidebarCollapsed ? (
+        <SidebarRail
+          expandRef={focus.railExpandRef}
+          selectedName={selectedName}
+          onExpand={() => focus.expand('collapse')}
+          onCreate={() => sidebarProps.onCreate()}
+          createDisabled={createDisabled}
+          onSearch={() => focus.expand('search')}
+          connectionStatus={sidebarProps.connectionStatus}
+          projectShell={projectShell}
+          attentionCount={attentionCount}
+          onOpenAttention={() => focus.expand('attention')}
+          projectAttentionById={projectAttentionById}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 export function WebLayout(props: WebLayoutProps) {
   const {
     isWide,
@@ -203,72 +289,59 @@ export function WebLayout(props: WebLayoutProps) {
   const workRef = useRef<HTMLElement>(null);
   const selected = mainShared.selectedSession;
   const selectedMetadata = useSessionMetadata(selected?.session_id ?? null);
-  const selectedName = selected ? metadataDisplayTitle(selectedMetadata.metadata, selected.session_name) : undefined;
+  const selectedName = selected
+    ? metadataDisplayTitle(selectedMetadata.metadata, selected.session_name)
+    : undefined;
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const { searchInputRef, searchOpen, setSearchOpen, collapseButtonRef, railExpandRef, expand } =
-    useSidebarFocus(sidebarCollapsed, setSidebarCollapsed);
-  const searchDisclosure = { open: searchOpen, onOpenChange: setSearchOpen };
-
-  // Terminal → Files navigation (#3187); Files resolves the reference against
-  // the Session CWD and source, so this layout owns only the handoff.
-  const filesNavigation = useWebFilesNavigation(mainShared.onToolChange, mainShared.onSurfaceChange);
+  const focus = useSidebarFocus(sidebarCollapsed, setSidebarCollapsed);
+  const searchDisclosure = {
+    open: focus.searchOpen,
+    onOpenChange: focus.setSearchOpen,
+  };
+  const { openAttentionBySession, projectAttentionCounts } = useSessionAttention();
+  const allSessions = sidebarProps.sessions ?? sidebarProps.filteredSessions;
+  const projectCounts = useMemo(
+    () =>
+      computeProjectAttentionCounts({
+        sessions: allSessions,
+        openAttentionBySession,
+        serverReportedCounts: projectAttentionCounts,
+      }),
+    [allSessions, openAttentionBySession, projectAttentionCounts],
+  );
+  const filesNavigation = useWebFilesNavigation(
+    mainShared.onToolChange,
+    mainShared.onSurfaceChange,
+  );
   const projectShell = sidebarProps.projectShell ?? emptyProjectShell();
-  const createDisabled = sidebarProps.agents.every((agent) => agent.status !== 'online');
+  const createDisabled = sidebarProps.agents.every(
+    (agent) => agent.status !== 'online',
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1">
       {isWide ? (
-        <div
-          data-testid="sidebar-column"
-          data-collapsed={sidebarCollapsed ? 'true' : undefined}
-          className={cn(
-            'relative flex min-h-0 shrink-0 overflow-hidden',
-            shellWidthTransition,
-            sidebarCollapsed ? railColumnWidth : sidebarColumnWidth,
-          )}
-        >
-          {/* The expanded column stays mounted while collapsed: `inert` and
-              `invisible` remove it from focus and the accessibility tree
-              without discarding its search, selection or list scroll. */}
-          <div
-            data-testid="sidebar-full"
-            inert={sidebarCollapsed ? true : undefined}
-            className={cn(
-              'flex min-h-0',
-              sidebarCollapsed
-                ? cn('pointer-events-none invisible absolute inset-y-0 left-0', sidebarColumnWidth)
-                : 'w-full',
-            )}
-          >
-            <Sidebar
-              {...sidebarProps}
-              className="w-full"
-              collapsed={sidebarCollapsed}
-              onCollapsedChange={setSidebarCollapsed}
-              onSelect={onSelect}
-              searchInputRef={searchInputRef}
-              searchDisclosure={searchDisclosure}
-              collapseButtonRef={collapseButtonRef}
-            />
-          </div>
-          {sidebarCollapsed ? (
-            <SidebarRail
-              expandRef={railExpandRef}
-              selectedName={selectedName}
-              onExpand={() => expand('collapse')}
-              onCreate={() => sidebarProps.onCreate()}
-              createDisabled={createDisabled}
-              onSearch={() => expand('search')}
-              connectionStatus={sidebarProps.connectionStatus}
-              projectShell={projectShell}
-            />
-          ) : null}
-        </div>
+        <WideSidebarColumn
+          sidebarCollapsed={sidebarCollapsed}
+          setSidebarCollapsed={setSidebarCollapsed}
+          sidebarProps={sidebarProps}
+          onSelect={onSelect}
+          selectedName={selectedName}
+          projectShell={projectShell}
+          createDisabled={createDisabled}
+          focus={focus}
+          attentionCount={projectCounts.totalDistinctSessions}
+          projectAttentionById={projectCounts.byProjectId}
+        />
       ) : (
         <CompactSidebar
           showList={showList}
           onCloseDrawer={onCloseDrawer}
-          sidebarProps={{ ...sidebarProps, searchInputRef, searchDisclosure }}
+          sidebarProps={{
+            ...sidebarProps,
+            searchInputRef: focus.searchInputRef,
+            searchDisclosure,
+          }}
           projectShell={projectShell}
           onSelect={onSelect}
           onConfigure={onConfigure}
@@ -276,11 +349,11 @@ export function WebLayout(props: WebLayoutProps) {
           workRef={workRef}
         />
       )}
-      {/* `min-w-0` is load-bearing. As a flex item this column defaults to
-          `min-width: auto`, which floors it at the Terminal's fixed grid width;
-          collapsing was fine, but expanding could leave the row wider than the
-          viewport. Keep it explicit. */}
-      <main ref={workRef} tabIndex={-1} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <main
+        ref={workRef}
+        tabIndex={-1}
+        className="relative flex min-h-0 min-w-0 flex-1 flex-col"
+      >
         {!isWide && !showList && onBackToSessions ? (
           <FloatingDrawerOpen
             testId="session-drawer-open"
@@ -289,10 +362,6 @@ export function WebLayout(props: WebLayoutProps) {
             onClick={onBackToSessions}
           />
         ) : null}
-        {/* The Terminal stays mounted at its real size behind a standalone
-            Project destination (#3025/#3075). Replacing ShellMain would
-            unmount xterm and the attach state, turning "return to the same
-            Session" into a reconnect. */}
         <ShellMain
           {...mainShared}
           surface={surface}

@@ -144,7 +144,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
   });
 
   const sidebarProps = {
-    agents, filteredSessions, totalSessionCount, staleAgents, selectedId, clientSessionId, connectionStatus, domain,
+    agents, filteredSessions, sessions, serverScope: props.serverScope, totalSessionCount, staleAgents, selectedId, clientSessionId, connectionStatus, domain,
     loadingSessions, searchQuery, setSearchQuery, statusFilter, setStatusFilter,
     sortField, sortDirection, toggleSort, isSearchActive, onCreate, onRefresh, refreshingSessions, refreshingAgents, onRefreshAgents,
     onConfigure, onKill, onViewDetails: onViewSessionDetails, onEditDetails: onEditSessionDetails,

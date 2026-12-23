@@ -64,10 +64,14 @@ A persistent left column may still be appropriate on some desktop compositions, 
 Where the placement is a collapsible sidebar, the collapsed form is a **reserved
 navigation rail**, not a miniature SessionList and not a floating overlay (#3075,
 superseding #2851's 0px tuck-away and #1196's static rail): the column keeps its
-canonical rail width in flow and exposes only purposeful shortcuts. The full
-list, its search, its history grouping and its filters exist only in the
-expanded placement; selection, search and scroll survive the round trip because
-the column stays mounted and `inert` while collapsed.
+canonical rail width in flow and exposes only purposeful shortcuts. When one or
+more Sessions in the active Project scope have open attention requests (#5658),
+the rail surfaces a compact `! <count>` attention shortcut that expands the
+sidebar and focuses the `Needs attention` queue in one action; when zero
+Sessions need attention, no idle placeholder badge is rendered. The full list,
+its search, its history grouping and its filters exist only in the expanded
+placement; selection, search, per-Project filters and scroll survive the round
+trip because the column stays mounted and `inert` while collapsed.
 
 ### App
 
@@ -120,14 +124,51 @@ collapses its rows in place. Projects and Agents below the list are independent
 resource sections.
 
 Search matches every query term across Session name, Project name, and Agent
-name, hostname or ID. The optional Project, Agent and Agent status facets
-intersect with query matches; sorting and the Session result count apply
-before grouping. Search opens from the sidebar toolbar, and the visible count
-appears when a query or facet is active. Search and active facets expand result groups without
-changing their normal collapse preferences. The same controls preserve the
-current Session. When its row is hidden or scrolled out in the expanded list,
-Current session identifies it and locates the row on demand. The reserved rail
-includes the current name in its Expand control description.
+name, hostname or ID. The Sessions header filter trigger opens a unified
+**anchored non-modal Filters Popover** (`280px` width, `360px` max-height,
+clamped to the viewport across Web and App; see
+[overlay-surfaces.md](overlay-surfaces.md)) with multi-select facets for
+**Session status** (`Needs attention`, `Running`, `Idle`, `Completed`, `Failed`,
+`Offline`, `Unknown`), **Provider**, **Agent**, and **Agent status** (`Online`,
+`Offline`). Selections apply immediately using **OR within a facet** and **AND
+across facets**, persist per Project scope (`All projects` vs each selected
+Project), and intersect with query matches; sorting and the Session result count
+apply before grouping. Search opens from the sidebar toolbar, and the visible
+count plus active filter badge appear when a query or facet is active (`Clear
+all` resets the active Project scope's facets in one action). Search and active
+facets expand result groups without changing their normal collapse preferences.
+The same controls preserve the current Session. When its row is hidden or
+scrolled out in the expanded list, Current session identifies it and locates the
+row on demand. The reserved rail includes the current name in its Expand control
+description.
+
+## Persistent `Needs attention` queue (#5658)
+
+Above the ordinary `Sessions` list (and inside the App `Sessions` layer),
+SessionList renders a collapsible **`Needs attention`** queue whenever at least
+one Session in the active Project scope has an open authoritative
+`SessionAttentionRequest` (see
+[`docs/architecture/session-events-and-attention.md`](../../../architecture/session-events-and-attention.md)):
+
+- **Zero-noise when empty.** When zero Sessions in the active Project scope have
+  open attention requests, the section omits itself rather than rendering an
+  empty placeholder box (unless an active search query is hiding open items in
+  that Project scope, in which case a compact `N hidden by search` notice keeps
+  them discoverable).
+- **Independent of ordinary list status filters.** Selecting `Idle`, `Completed`,
+  or any other facet in the Filters Popover narrows only the ordinary `Sessions`
+  list below; open items remain pinned in `Needs attention` until authoritatively
+  resolved, acknowledged, or scoped out by Project selection.
+- **Distinct-Session aggregation.** Multiple open attention requests on one
+  Session aggregate into a single row ordered by highest severity
+  (`urgent > high > normal`) and latest request timestamp, displaying the
+  distinct-Session count in the `Needs attention` header and on Project rows in
+  the `Projects` section.
+- **Direct return and non-blocking acknowledgement.** Activating a row selects
+  and attaches that Session immediately without losing sidebar scroll or filter
+  state; above the mounted Terminal, a non-blocking attention banner lets the
+  user inspect the sanitized blocker summary and explicitly `Acknowledge` stale
+  or out-of-band requests.
 
 ## Optional relationship mode (#4729)
 

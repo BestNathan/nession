@@ -2,6 +2,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+pub use super::events_v1::*;
 use crate::contracts::agent::v1::ProbedAddress;
 use crate::contracts::env::v1::{
     ActiveEnvFile, EnvFileRef, EnvSnapshot, SessionEnvBindingState, SessionEnvEffectiveObservation,

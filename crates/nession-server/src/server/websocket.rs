@@ -442,6 +442,29 @@ impl WebSocketServer {
             });
         }
 
+        // Background sweep: bounded Session Event log & 7-day dedup receipt
+        // retention pruning (#5581 SC-05, #5658 SC-04). Open attention requests
+        // live in `session_attention_requests` and are never pruned here.
+        {
+            let db = Arc::clone(&self.db);
+            let stop = drain.stop.clone();
+            background.spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(300));
+                ticker.tick().await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = ticker.tick() => {}
+                    }
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    if let Err(error) = db.events().prune_retained_events(now_ms, 500).await {
+                        warn!("Session Event retention sweep failed and will retry: {error:#}");
+                    }
+                }
+            });
+        }
+
         let heartbeat_interval_secs = self.config.heartbeat_interval_secs;
 
         // Background sweeper: periodically mark agents that have missed their
@@ -454,6 +477,7 @@ impl WebSocketServer {
             let command_broker = Arc::clone(&self.command_broker);
             let env_service = Arc::clone(&self.env_service);
             let web_client_registry = Arc::clone(&self.web_client_registry);
+            let db = Arc::clone(&self.db);
             // Sweep at the heartbeat cadence (min 1s) so detection latency stays
             // close to the configured timeout.
             let sweep_period = std::time::Duration::from_secs(heartbeat_interval_secs.max(1));
@@ -472,6 +496,22 @@ impl WebSocketServer {
                     for transition in offline {
                         let agent_id = transition.agent_id;
                         info!("Agent {} marked offline (heartbeat timeout)", agent_id);
+                        // Record canonical connectivity.disconnected observation without
+                        // resolving any open attention requests (#5658 SC-02, SC-04).
+                        let episode_tag = format!("offline-gen-{}", transition.offline_generation);
+                        if let Err(error) = db
+                            .events()
+                            .record_agent_connectivity_for_sessions(
+                                &agent_id,
+                                nession_protocol::contracts::session::v1::SessionConnectivityState::Offline,
+                                &episode_tag,
+                                &session_registry,
+                                chrono::Utc::now().timestamp_millis(),
+                            )
+                            .await
+                        {
+                            warn!("Failed to record offline connectivity event for {agent_id}: {error:#}");
+                        }
                         // A liveness verdict, not a disconnect: nobody is
                         // heartbeating for this agent, so there is no owner to
                         // compare against — see `CommandBroker::evict_agent`.
@@ -1011,6 +1051,15 @@ fn http_router(
     if legacy_blob_route {
         router = router.route(&crate::image::http::blob_route(), get(image_blob));
     }
+    router = router
+        .route(
+            crate::events::EVENTS_QUERY_PATH,
+            get(events_http_list).options(events_http_preflight),
+        )
+        .route(
+            crate::events::EVENTS_STREAM_PATH,
+            get(events_http_stream).options(events_http_preflight),
+        );
     if let Some(path) = mcp_path.as_deref() {
         router = router.route(path, any(mcp_http));
     }
@@ -1170,6 +1219,82 @@ async fn image_blob(
         .ctx
         .image_http
         .respond(&method, &digest, &headers)
+        .await
+}
+
+/// OPTIONS preflight for `/api/v1/events` and `/api/v1/events/stream` (#5581).
+async fn events_http_preflight(State(state): State<HttpState>, headers: HeaderMap) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    state.slot.release();
+    crate::events::preflight_cors_response(approved_origin)
+}
+
+/// Canonical historical Session Event query + snapshot (`GET /api/v1/events`).
+async fn events_http_list(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    state.slot.release();
+    crate::events::handle_http_events_list(
+        state.ctx.db.events(),
+        &state.ctx.server_auth,
+        &state.ctx.allowed_origins,
+        &headers,
+        uri.query(),
+        &state.ctx.agent_registry,
+    )
+    .await
+}
+
+/// Canonical isolated HTTP/SSE Session Event stream (`GET /api/v1/events/stream`).
+async fn events_http_stream(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    let events = state.ctx.db.events();
+    let (acl, revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    let params = match crate::events::HttpEventsQueryParams::parse_query(uri.query()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return crate::events::json_response(
+                StatusCode::BAD_REQUEST,
+                approved_origin,
+                &serde_json::json!({
+                    "ok": false,
+                    "error_code": "invalid_payload",
+                    "error": format!("invalid query parameters: {error}"),
+                }),
+            );
+        }
+    };
+    state.slot.release();
+    let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
+    let payload = params.into_payload(true);
+    events
+        .open_sse_stream(
+            acl,
+            revocation,
+            payload,
+            last_event_id,
+            Arc::clone(&state.ctx.agent_registry),
+            state.ctx.drain.stop.clone(),
+            approved_origin,
+        )
         .await
 }
 

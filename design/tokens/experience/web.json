@@ -680,6 +680,14 @@
       "$description": "The intentional growth ceiling for a resource-rich anchored choice list (#3164). The list is never narrower than its trigger and wraps its content rather than clipping; Base UI's available width remains the final viewport clamp.",
       "value": "30rem"
     },
+    "filterPopoverWidth": {
+      "$description": "Anchored non-modal Session Filters popover width (#5658): 280px across Web and App, clamped to the viewport.",
+      "value": "min(280px, calc(100vw - 1rem))"
+    },
+    "filterPopoverMaxHeight": {
+      "$description": "Anchored non-modal Session Filters popover height ceiling (#5658): 360px with internal body scroll, clamped to the viewport.",
+      "value": "min(360px, calc(100dvh - 1rem))"
+    },
     "dialogZ": {
       "value": 50
     },

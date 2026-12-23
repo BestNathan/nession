@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
@@ -111,6 +111,10 @@ function props(
 }
 
 describe('App Sessions surface (#1050 stage 1)', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it('renders the Session list, and no service foot while connected', () => {
     // #1083 §8 / criterion 10. The foot is not hidden — it is not rendered, so
     // there is no empty strip where it was (which is what the last attempt at
@@ -408,11 +412,9 @@ describe('App Sessions surface (#1050 stage 1)', () => {
     await userEvent.click(screen.getByTestId('session-list-filters'));
 
     // An accessible name is exact here, badge text included — so these resolve
-    // only while the chips are their bare labels. They used to read "Online 1"
-    // / "Offline 1" from Agent counts while filtering Sessions; a count is part
-    // of the name, which is why this is the assertion that fails if it returns
-    // (see `SessionsFilters` for why it is gone rather than corrected).
-    expect(screen.getByRole('button', { name: 'All' })).toBeInTheDocument();
+    // only while the multi-select facet chips are their bare labels without
+    // misleading Agent counts (#1050, #5658).
+    expect(screen.getByRole('button', { name: 'Clear all' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Online' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Offline' })).toBeInTheDocument();
   });

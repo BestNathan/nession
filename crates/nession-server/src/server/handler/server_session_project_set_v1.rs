@@ -167,6 +167,7 @@ impl ConnectionHandler {
             }
         }
 
+        let incarnation_for_events = incarnation_id.clone().unwrap_or_default();
         let now = chrono::Utc::now().timestamp();
         match payload.project_id {
             Some(project_id) => {
@@ -184,6 +185,21 @@ impl ConnectionHandler {
                     .await
                 {
                     Ok(SessionProjectBindingSetOutcome::Applied(binding)) => {
+                        if let Err(error) = self
+                            .db
+                            .events()
+                            .sync_instance_project_membership(
+                                &payload.session_id,
+                                &incarnation_for_events,
+                                Some(&binding.project_id),
+                            )
+                            .await
+                        {
+                            tracing::warn!(
+                                "Failed to sync project binding onto session events for {}: {error:#}",
+                                payload.session_id
+                            );
+                        }
                         self.broadcast_sessions().await;
                         Ok(reply(
                             &msg.id,
@@ -221,6 +237,21 @@ impl ConnectionHandler {
                 .await
             {
                 Ok(SessionProjectBindingRemoveOutcome::Removed) => {
+                    if let Err(error) = self
+                        .db
+                        .events()
+                        .sync_instance_project_membership(
+                            &payload.session_id,
+                            &incarnation_for_events,
+                            None,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            "Failed to clear project binding on session events for {}: {error:#}",
+                            payload.session_id
+                        );
+                    }
                     self.broadcast_sessions().await;
                     Ok(reply(
                         &msg.id,
