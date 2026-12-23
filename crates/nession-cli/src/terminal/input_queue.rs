@@ -127,15 +127,35 @@ impl PendingInputQueue {
     }
 
     /// Update the active `control_generation` (e.g. after `acquire`).
+    ///
+    /// When the lease generation advances, any unacknowledged chunks stamped
+    /// with an older generation can never be admitted by the Agent (stale
+    /// `control_generation` is rejected as `not_controller`), so drop them and
+    /// realign `next_seq` with `applied_through + 1` when no pending entries
+    /// remain.
     pub fn set_control_generation(&mut self, generation: Option<u64>) {
+        if let (Some(new_gen), Some(old_gen)) = (generation, self.control_generation) {
+            if new_gen > old_gen {
+                self.entries
+                    .retain(|chunk| chunk.control_generation == Some(new_gen));
+                self.total_bytes = self.entries.iter().map(|chunk| chunk.bytes.len()).sum();
+                if self.entries.is_empty() {
+                    self.next_seq = self.applied_through.saturating_add(1);
+                }
+            }
+        }
         self.control_generation = generation;
     }
 
     /// Invalidate and drop all pending input on a lease handoff away from us.
+    ///
+    /// Realigns `next_seq` to `applied_through + 1` so inputs sent after a
+    /// future takeover continue the Agent's input cursor without a gap.
     pub fn invalidate_on_handoff(&mut self) -> usize {
         let dropped = self.entries.len();
         self.entries.clear();
         self.total_bytes = 0;
+        self.next_seq = self.applied_through.saturating_add(1);
         dropped
     }
 
@@ -196,6 +216,9 @@ impl PendingInputQueue {
         }
         if let (Some(ack_gen), Some(our_gen)) = (ack.control_generation, self.control_generation) {
             if ack_gen > our_gen {
+                if ack.applied_through > self.applied_through {
+                    self.applied_through = ack.applied_through;
+                }
                 let dropped = self.invalidate_on_handoff();
                 self.control_generation = Some(ack_gen);
                 if dropped > 0 {
@@ -240,6 +263,9 @@ impl PendingInputQueue {
             } else {
                 break;
             }
+        }
+        if self.next_seq <= self.applied_through {
+            self.next_seq = self.applied_through.saturating_add(1);
         }
         InputAckOutcome::Advanced {
             applied_through: self.applied_through,
@@ -440,5 +466,62 @@ mod tests {
         );
         assert_eq!(q.pending_chunks(), 0);
         q.enqueue_frame(b"90", now).unwrap();
+    }
+
+    #[test]
+    fn handoff_and_generation_advance_realign_next_seq_to_prevent_input_gap() {
+        let now = Instant::now();
+        // CLI holds gen 2, sends seq 1 right as another peer took gen 3 on the Agent
+        // (so Agent rejected seq 1 as `not_controller` and applied_through stays 0).
+        let mut q = PendingInputQueue::new("work".into(), Some(1), Some(0), Some(2));
+        let stale_frame = q.enqueue_frame(b"\r", now).unwrap();
+        let v_stale: serde_json::Value = serde_json::from_str(&stale_frame).unwrap();
+        assert_eq!(v_stale["payload"]["seq_start"], 1);
+        assert_eq!(q.pending_chunks(), 1);
+
+        // LostControl invalidates pending entries and MUST reset next_seq to 1.
+        assert_eq!(q.invalidate_on_handoff(), 1);
+        q.set_control_generation(Some(4));
+        let after_takeover = q.enqueue_frame(b"echo SC04_CLI_CTRL_OK\r", now).unwrap();
+        let v_after: serde_json::Value = serde_json::from_str(&after_takeover).unwrap();
+        assert_eq!(v_after["payload"]["control_generation"], 4);
+        assert_eq!(v_after["payload"]["seq_start"], 1);
+        assert_eq!(v_after["payload"]["seq_end"], 1);
+
+        // Even if control_generation advances directly without an explicit LostControl
+        // callback, stale-generation entries are dropped and next_seq realigns.
+        let mut q2 = PendingInputQueue::new("work".into(), Some(1), Some(0), Some(2));
+        q2.enqueue_frame(b"\r", now).unwrap();
+        q2.set_control_generation(Some(4));
+        assert_eq!(q2.pending_chunks(), 0);
+        let resumed = q2.enqueue_frame(b"ok\r", now).unwrap();
+        let v_resumed: serde_json::Value = serde_json::from_str(&resumed).unwrap();
+        assert_eq!(v_resumed["payload"]["seq_start"], 1);
+        assert_eq!(v_resumed["payload"]["seq_end"], 1);
+    }
+
+    #[test]
+    fn observer_input_ack_from_other_peer_advances_next_seq() {
+        let now = Instant::now();
+        let mut q = PendingInputQueue::new("work".into(), Some(1), Some(0), Some(2));
+
+        // Another peer takes gen 3 and applies seq 1..=5.
+        let ack = TerminalInputAckPayload {
+            session_name: "work".into(),
+            input_epoch: 1,
+            applied_through: 5,
+            control_generation: Some(3),
+        };
+        assert_eq!(
+            q.on_ack(&ack),
+            InputAckOutcome::Advanced { applied_through: 5 }
+        );
+
+        // CLI reacquires gen 4 and sends input -> must continue at seq 6, not 1.
+        q.set_control_generation(Some(4));
+        let next = q.enqueue_frame(b"cmd\r", now).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&next).unwrap();
+        assert_eq!(v["payload"]["seq_start"], 6);
+        assert_eq!(v["payload"]["seq_end"], 6);
     }
 }

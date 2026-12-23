@@ -31,7 +31,10 @@ use tokio_tungstenite::{
 };
 use tracing::{debug, trace, warn};
 
-use crate::terminal::attach::{AttachReceipt, ControlRole};
+use crate::terminal::attach::{
+    AttachReceipt, ControlRole, P2P_ATTACH_RECEIPT_TIMEOUT, PRE_RECEIPT_MAX_BYTES,
+    PRE_RECEIPT_MAX_FRAMES,
+};
 use crate::terminal::control::{ControlChangeOutcome, ControlState, GeometryPolicy};
 use crate::terminal::escape::{InputFilter, LocalEscapeAction};
 use crate::terminal::input_queue::{InputAckOutcome, PendingInputQueue};
@@ -374,8 +377,26 @@ impl<T: TerminalTransport> TerminalSession<T> {
         let mut pending_acquire_id: Option<(String, bool)> = None;
         let mut pending_resume_id: Option<String> = None;
         let mut geometry_paused = false;
+        let mut deferred_frames: VecDeque<String> = VecDeque::new();
+
+        #[cfg(unix)]
+        let mut sigwinch =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
+                .context("install SIGWINCH handler")?;
+        #[cfg(unix)]
+        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .context("install SIGTERM handler")?;
+        #[cfg(unix)]
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .context("install SIGHUP handler")?;
+        #[cfg(unix)]
+        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+            .context("install SIGINT handler")?;
 
         // Phase 3: Explicit foreground acquire on initial attach (NEVER on passive reconnect).
+        // Settle the acquire reply before flushing pre-receipt bootstrap frames and accepting
+        // interactive input so live keystrokes immediately after bootstrap are never dropped
+        // while `agent.terminal.control.acquire` is still in flight (e.g. over Relay).
         if control.should_acquire_on_attach(cfg.is_reconnect) {
             let req_id = format!("cli-acq-{}", uuid::Uuid::new_v4());
             let frame = ControlState::build_acquire_frame(&self.session_name, &req_id);
@@ -384,7 +405,107 @@ impl<T: TerminalTransport> TerminalSession<T> {
                     "control acquire send failed: {err}"
                 )));
             }
-            pending_acquire_id = Some((req_id, false));
+
+            let deadline = tokio::time::Instant::now() + P2P_ATTACH_RECEIPT_TIMEOUT;
+            let mut buffered_bytes: usize = 0;
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    warn!(
+                        "initial foreground control.acquire for '{}' timed out; continuing as observer",
+                        self.session_name
+                    );
+                    pending_acquire_id = Some((req_id, false));
+                    break;
+                }
+
+                #[cfg(unix)]
+                let next_msg = tokio::select! {
+                    biased;
+                    changed = self.cancel.changed() => {
+                        if changed.is_err() || *self.cancel.borrow() {
+                            return Ok(ExitReason::Cancelled);
+                        }
+                        continue;
+                    }
+                    _ = sigterm.recv() => return Ok(ExitReason::Signal("SIGTERM")),
+                    _ = sighup.recv() => return Ok(ExitReason::Signal("SIGHUP")),
+                    _ = sigint.recv() => return Ok(ExitReason::Signal("SIGINT")),
+                    res = tokio::time::timeout(remaining, self.transport.recv_text()) => res,
+                };
+
+                #[cfg(not(unix))]
+                let next_msg = tokio::select! {
+                    biased;
+                    changed = self.cancel.changed() => {
+                        if changed.is_err() || *self.cancel.borrow() {
+                            return Ok(ExitReason::Cancelled);
+                        }
+                        continue;
+                    }
+                    res = tokio::time::timeout(remaining, self.transport.recv_text()) => res,
+                };
+
+                let text = match next_msg {
+                    Err(_) => {
+                        warn!(
+                            "initial foreground control.acquire for '{}' timed out; continuing as observer",
+                            self.session_name
+                        );
+                        pending_acquire_id = Some((req_id, false));
+                        break;
+                    }
+                    Ok(Ok(Some(text))) => text,
+                    Ok(Ok(None)) => {
+                        return Ok(ExitReason::TransportLost(
+                            "remote transport closed".to_string(),
+                        ));
+                    }
+                    Ok(Err(err)) => {
+                        return Ok(ExitReason::TransportLost(format!(
+                            "transport recv failed: {err}"
+                        )));
+                    }
+                };
+
+                if let Ok(envelope) = serde_json::from_str::<Message<Value>>(&text) {
+                    if envelope.id == req_id {
+                        match envelope.msg_type.as_str() {
+                            "ok" => {
+                                if let Ok(resp) = serde_json::from_value::<
+                                    TerminalControlAcquireResponse,
+                                >(envelope.payload)
+                                {
+                                    control.apply_acquire_response(&resp);
+                                    input_queue.set_control_generation(control.control_generation);
+                                }
+                            }
+                            "error" => {
+                                warn!(
+                                    "initial foreground control.acquire for '{}' refused: {}",
+                                    self.session_name, envelope.payload
+                                );
+                            }
+                            other => {
+                                warn!(
+                                    "unexpected reply type '{other}' to initial control.acquire for '{}'",
+                                    self.session_name
+                                );
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                buffered_bytes += text.len();
+                deferred_frames.push_back(text);
+                if deferred_frames.len() >= PRE_RECEIPT_MAX_FRAMES
+                    || buffered_bytes >= PRE_RECEIPT_MAX_BYTES
+                {
+                    pending_acquire_id = Some((req_id, false));
+                    break;
+                }
+            }
         }
 
         // Check initial geometry compatibility and announce rows if Controller & compatible.
@@ -400,26 +521,32 @@ impl<T: TerminalTransport> TerminalSession<T> {
             let _ = self.transport.send_text(resize_frame).await;
         }
 
+        // Replay frames received while settling initial foreground acquire in exact arrival order.
+        while let Some(frame) = deferred_frames.pop_front() {
+            if let Some(reason) = self
+                .handle_transport_frame(
+                    Ok(Some(frame)),
+                    &mut control,
+                    &mut geometry,
+                    &mut geometry_paused,
+                    &mut stream,
+                    input_queue,
+                    &mut pending_acquire_id,
+                    &mut pending_resume_id,
+                    stdout,
+                )
+                .await?
+            {
+                return Ok(reason);
+            }
+        }
+
         let mut heartbeat = tokio::time::interval_at(
             tokio::time::Instant::now() + cfg.reconnect_policy.heartbeat_interval,
             cfg.reconnect_policy.heartbeat_interval,
         );
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_remote_activity = Instant::now();
-
-        #[cfg(unix)]
-        let mut sigwinch =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())
-                .context("install SIGWINCH handler")?;
-        #[cfg(unix)]
-        let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .context("install SIGTERM handler")?;
-        #[cfg(unix)]
-        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-            .context("install SIGHUP handler")?;
-        #[cfg(unix)]
-        let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
-            .context("install SIGINT handler")?;
 
         loop {
             if *self.cancel.borrow() {
@@ -499,20 +626,6 @@ impl<T: TerminalTransport> TerminalSession<T> {
                         }
                     }
 
-                    event = input.recv() => {
-                        if let Some(reason) = self.handle_input_event(
-                            event,
-                            &mut filter,
-                            &control,
-                            geometry_paused,
-                            input_queue,
-                            &mut pending_acquire_id,
-                            stdout,
-                        ).await? {
-                            return Ok(reason);
-                        }
-                    }
-
                     msg = self.transport.recv_text() => {
                         last_remote_activity = Instant::now();
                         if let Some(reason) = self.handle_transport_frame(
@@ -524,6 +637,20 @@ impl<T: TerminalTransport> TerminalSession<T> {
                             input_queue,
                             &mut pending_acquire_id,
                             &mut pending_resume_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
+                        }
+                    }
+
+                    event = input.recv() => {
+                        if let Some(reason) = self.handle_input_event(
+                            event,
+                            &mut filter,
+                            &control,
+                            geometry_paused,
+                            input_queue,
+                            &mut pending_acquire_id,
                             stdout,
                         ).await? {
                             return Ok(reason);
@@ -557,20 +684,6 @@ impl<T: TerminalTransport> TerminalSession<T> {
                         }
                     }
 
-                    event = input.recv() => {
-                        if let Some(reason) = self.handle_input_event(
-                            event,
-                            &mut filter,
-                            &control,
-                            geometry_paused,
-                            input_queue,
-                            &mut pending_acquire_id,
-                            stdout,
-                        ).await? {
-                            return Ok(reason);
-                        }
-                    }
-
                     msg = self.transport.recv_text() => {
                         last_remote_activity = Instant::now();
                         if let Some(reason) = self.handle_transport_frame(
@@ -582,6 +695,20 @@ impl<T: TerminalTransport> TerminalSession<T> {
                             input_queue,
                             &mut pending_acquire_id,
                             &mut pending_resume_id,
+                            stdout,
+                        ).await? {
+                            return Ok(reason);
+                        }
+                    }
+
+                    event = input.recv() => {
+                        if let Some(reason) = self.handle_input_event(
+                            event,
+                            &mut filter,
+                            &control,
+                            geometry_paused,
+                            input_queue,
+                            &mut pending_acquire_id,
                             stdout,
                         ).await? {
                             return Ok(reason);
@@ -1006,5 +1133,225 @@ mod tests {
         assert_eq!(v["msg_type"], "agent.terminal.input");
         assert_eq!(v["payload"]["session_name"], "foo");
         assert_eq!(v["payload"]["data"], "aGVsbG8=");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initial_foreground_acquire_settles_before_bootstrap_flush_and_live_input() {
+        use base64::Engine as _;
+        use std::io::Write;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use tokio::sync::mpsc;
+
+        struct ChannelTransport {
+            sent: mpsc::UnboundedSender<String>,
+            recv: mpsc::UnboundedReceiver<String>,
+        }
+
+        #[async_trait::async_trait]
+        impl TerminalTransport for ChannelTransport {
+            async fn send_text(&mut self, text: String) -> Result<()> {
+                self.sent
+                    .send(text)
+                    .map_err(|_| anyhow::anyhow!("sent channel closed"))
+            }
+            async fn recv_text(&mut self) -> Result<Option<String>> {
+                Ok(self.recv.recv().await)
+            }
+        }
+
+        struct SharedBufSink(Arc<Mutex<Vec<u8>>>);
+        impl Write for SharedBufSink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (sent_tx, mut sent_rx) = mpsc::unbounded_channel::<String>();
+        let (recv_tx, recv_rx) = mpsc::unbounded_channel::<String>();
+        let _keep_recv_open = recv_tx.clone();
+
+        // Pre-queue a bootstrap frame ahead of the delayed `control.acquire` reply
+        // (reproducing the exact Relay attach race from #5604 / SC-05).
+        let bootstrap = Message::new(
+            wire::AGENT_TERMINAL_OUTPUT,
+            "boot-1",
+            0,
+            serde_json::json!({
+                "session_name": "work",
+                "data": base64::engine::general_purpose::STANDARD.encode(b"SC05_BEFORE_CLI\r\n"),
+                "bootstrap": {
+                    "requested_lines": 200,
+                    "truncated": false,
+                    "cut_consistency": "atomic",
+                    "fidelity": "full-vt",
+                    "stream_epoch": 1,
+                    "through_seq": 3,
+                    "pane_cols": 80,
+                    "pane_rows": 24
+                }
+            }),
+        );
+        recv_tx
+            .send(serde_json::to_string(&bootstrap).unwrap())
+            .unwrap();
+
+        let agent = tokio::spawn(async move {
+            // 1. CLI must request foreground control acquire first.
+            let acq_raw = sent_rx.recv().await.expect("control.acquire frame");
+            let acq: Message<Value> = serde_json::from_str(&acq_raw).unwrap();
+            assert_eq!(acq.msg_type, wire::AGENT_TERMINAL_CONTROL_ACQUIRE);
+
+            // Simulate CI / Relay round-trip latency before replying.
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let ok = Message::new(
+                "ok",
+                acq.id,
+                0,
+                serde_json::json!({
+                    "session_name": "work",
+                    "generation": 2,
+                    "role": "controller",
+                    "controller_client_id": "cli",
+                    "controller_subscription_id": "sub-cli"
+                }),
+            );
+            recv_tx.send(serde_json::to_string(&ok).unwrap()).unwrap();
+
+            // 2. CLI must forward live input stamped with the newly acquired gen=2.
+            loop {
+                let raw = sent_rx.recv().await.expect("expected terminal.input");
+                let msg: Message<Value> = serde_json::from_str(&raw).unwrap();
+                if msg.msg_type == wire::AGENT_TERMINAL_INPUT {
+                    assert_eq!(msg.payload["control_generation"], 2);
+                    let decoded = base64::engine::general_purpose::STANDARD
+                        .decode(msg.payload["data"].as_str().unwrap())
+                        .unwrap();
+                    assert_eq!(decoded, b"echo SC05_LIVE_OK\r");
+                    let live = Message::new(
+                        wire::AGENT_TERMINAL_OUTPUT,
+                        "live-1",
+                        0,
+                        serde_json::json!({
+                            "session_name": "work",
+                            "data": base64::engine::general_purpose::STANDARD.encode(b"SC05_LIVE_OK\r\n"),
+                            "stream_epoch": 1,
+                            "stream_seq": 4
+                        }),
+                    );
+                    recv_tx.send(serde_json::to_string(&live).unwrap()).unwrap();
+                    break;
+                }
+            }
+        });
+
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let (rfd, wfd) = (fds[0], fds[1]);
+
+        let mut input = RawInputReader::start_unix_fd(rfd).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut stdout = BoundedStdoutWriter::start_with_sink(
+            SharedBufSink(Arc::clone(&captured)),
+            64,
+            1024 * 1024,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+
+        let receipt = AttachReceipt {
+            session_name: "work".into(),
+            subscriber_generation: Some(2),
+            stream_epoch: Some(1),
+            stream_cursor: Some(3),
+            control_role: Some(ControlRole::Observer),
+            control_generation: Some(1),
+            controller_client_id: Some("peer-a".into()),
+            controller_subscription_id: Some("sub-peer-a".into()),
+            input_epoch: Some(1),
+            input_applied_through: Some(0),
+            terminal_cols: Some(80),
+            terminal_capabilities: Vec::new(),
+        };
+        let mut input_queue = PendingInputQueue::new("work".into(), Some(1), Some(0), Some(1));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let mut session = TerminalSession::new(
+            "work".into(),
+            ChannelTransport {
+                sent: sent_tx,
+                recv: recv_rx,
+            },
+            cancel_rx,
+        );
+
+        let captured_for_driver = Arc::clone(&captured);
+        let driver = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline {
+                if String::from_utf8_lossy(&captured_for_driver.lock().unwrap())
+                    .contains("SC05_BEFORE_CLI")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(
+                String::from_utf8_lossy(&captured_for_driver.lock().unwrap())
+                    .contains("SC05_BEFORE_CLI"),
+                "bootstrap output never arrived"
+            );
+
+            // Immediately write live command as soon as bootstrap appears.
+            let cmd = b"echo SC05_LIVE_OK\r";
+            let n = unsafe { libc::write(wfd, cmd.as_ptr().cast(), cmd.len()) };
+            assert_eq!(n.cast_unsigned(), cmd.len());
+
+            while tokio::time::Instant::now() < deadline {
+                if String::from_utf8_lossy(&captured_for_driver.lock().unwrap())
+                    .contains("SC05_LIVE_OK")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(
+                String::from_utf8_lossy(&captured_for_driver.lock().unwrap())
+                    .contains("SC05_LIVE_OK"),
+                "live output never arrived"
+            );
+            let _ = cancel_tx.send(true);
+        });
+
+        let exit = session
+            .run_leg(
+                &mut input,
+                &mut stdout,
+                &mut input_queue,
+                SessionLegConfig {
+                    subscription_id: "sub-cli".into(),
+                    receipt,
+                    local_cols: 80,
+                    local_rows: 24,
+                    is_reconnect: false,
+                    reconnect_policy: ReconnectPolicy::default(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(exit, ExitReason::Cancelled);
+
+        driver.await.unwrap();
+        agent.await.unwrap();
+        input.shutdown();
+        stdout.shutdown();
+        unsafe {
+            libc::close(rfd);
+            libc::close(wfd);
+        }
     }
 }

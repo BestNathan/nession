@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2218,
-    "references": 1417,
+    "references": 1419,
     "unresolved": 0
   },
   "crates": [
@@ -1249,7 +1249,7 @@
       "file": "crates/nession-cli/src/terminal/input_queue.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 343
+      "line": 369
     },
     {
       "file": "crates/nession-cli/src/terminal/io.rs",
@@ -1261,7 +1261,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 965
+      "line": 1092
     },
     {
       "file": "crates/nession-cli/src/terminal/reconnect.rs",
@@ -14203,6 +14203,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/raw.rs",
+      "line": 1204,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let agent = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/raw.rs",
+      "line": 1293,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let driver = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
