@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "d281cc02347ab53f0f7efe15682e3ebc29288eb1",
+  "run_id": 51286051050,
+  "run_attempt": 1,
+  "plan_digest": "5107ea937d217d2d5bac61d7f1ce702b3431be11b0b10f20010f8c44e5754469",
+  "artifact_digest": "sha256:cc316608b86a1f75ab44755cd094c49470cb9a4876523af7a742b26f08cf96a0",
+  "results": [
+    {
+      "id": "mcp-apps-readonly-workspace",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 86
+    }
+  ]
+}
