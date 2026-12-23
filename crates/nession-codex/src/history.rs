@@ -375,6 +375,34 @@ pub(crate) fn messages(
     })
 }
 
+pub(crate) fn empty_live_messages(
+    conversation: &ConversationRef,
+    cwd: Option<String>,
+) -> Result<MessageSnapshot, Refusal> {
+    let id = &conversation.provider_conversation_id;
+    if !Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) {
+        return Err(Refusal::InvalidArgument);
+    }
+    let summary = ConversationSummary {
+        conversation_ref: conversation.clone(),
+        title: None,
+        cwd: cwd.filter(|value| value.len() <= 4096),
+        created_at: None,
+        last_activity_at: None,
+        last_message_preview: None,
+        activity: Activity::Unknown,
+    };
+    let items = Vec::new();
+    let completeness = Completeness::Complete;
+    let generation = fingerprint(&(&summary, 0usize, completeness, &items))?;
+    Ok(MessageSnapshot {
+        generation,
+        conversation: summary,
+        items,
+        completeness,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

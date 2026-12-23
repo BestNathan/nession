@@ -367,6 +367,37 @@ impl CodexProvider {
         .await
         .map_err(|_| Refusal::Unavailable)?
     }
+
+    async fn verified_live_conversation_cwd(
+        &self,
+        conversation: &ConversationRef,
+    ) -> Result<Option<String>, Refusal> {
+        let candidates: Vec<Arc<Runtime>> = self
+            .runtimes
+            .lock()
+            .await
+            .values()
+            .filter(|runtime| runtime.context.scope == conversation.scope)
+            .cloned()
+            .collect();
+        for runtime in candidates {
+            if !self.server_exists(&runtime).await? {
+                continue;
+            }
+            if self.tui_window(&runtime).await?.is_none() {
+                continue;
+            }
+            let Ok(mut client) = runtime.client().await else {
+                continue;
+            };
+            if let Ok(Some(thread)) = self.native_thread(&runtime, &mut client).await {
+                if thread.id == conversation.provider_conversation_id {
+                    return Ok(Some(runtime.context.cwd.clone()));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 async fn read_thread(client: &mut Client, id: &str) -> Result<Thread, Refusal> {
@@ -813,12 +844,24 @@ impl Provider for CodexProvider {
             .try_acquire_owned()
             .map_err(|_| Refusal::Unavailable)?;
         let root = self.host.history_root(&conversation.scope).await?;
-        let conversation = conversation.clone();
-        tokio::task::spawn_blocking(move || {
+        let conv_for_scan = conversation.clone();
+        let disk_result = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            history::messages(&root, &conversation)
+            history::messages(&root, &conv_for_scan)
         })
         .await
-        .map_err(|_| Refusal::Unavailable)?
+        .map_err(|_| Refusal::Unavailable)?;
+
+        match disk_result {
+            Ok(snapshot) => Ok(snapshot),
+            Err(Refusal::NotFound) => {
+                if let Some(cwd) = self.verified_live_conversation_cwd(conversation).await? {
+                    history::empty_live_messages(conversation, Some(cwd))
+                } else {
+                    Err(Refusal::NotFound)
+                }
+            }
+            Err(other) => Err(other),
+        }
     }
 }

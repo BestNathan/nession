@@ -186,3 +186,310 @@ async fn manual_codex_tui_refuses_unsupported_while_mismatched_refuses_conflict(
         Err(Refusal::Conflict)
     );
 }
+
+#[tokio::test]
+async fn newly_entered_empty_live_conversation_returns_empty_baseline_and_preserves_fail_closed_not_found(
+) {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    use async_trait::async_trait;
+    use futures_util::{SinkExt, StreamExt};
+    use nession_codex::{CodexProvider, Host, LaunchContext, Window};
+    use nession_coding_agent::{
+        Completeness, ConversationRef, EnterMode, EnterOutcome, EnterTarget, HistoryScope,
+        MessageBlock, MessageKind, Provider, RuntimeRef, SessionRef,
+    };
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    const LIVE_THREAD_ID: &str = "01a2a1ec-fb78-77f0-bd87-9173eade338c";
+    const UNKNOWN_THREAD_ID: &str = "01a2a1ec-fb78-77f0-bd87-9173eade338d";
+
+    struct LiveCodexHost {
+        scope: HistoryScope,
+        history_root: PathBuf,
+        server_alive: AtomicBool,
+        tui_alive: AtomicBool,
+    }
+
+    #[async_trait]
+    impl Host for LiveCodexHost {
+        async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal> {
+            Ok(LaunchContext {
+                session: target.session.clone(),
+                instance: target.expected_session_instance_id.clone(),
+                native_session_id: "$1".into(),
+                anchor: Window {
+                    id: "@0".into(),
+                    pane: "%0".into(),
+                    pid: 100,
+                    start: (1, 1),
+                },
+                cwd: "/workspace".into(),
+                binary: PathBuf::from("codex"),
+                scope: self.scope.clone(),
+            })
+        }
+
+        async fn discover(&self, _: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal> {
+            Ok(Vec::new())
+        }
+
+        async fn history_root(&self, _: &HistoryScope) -> Result<PathBuf, Refusal> {
+            Ok(self.history_root.clone())
+        }
+
+        async fn verify_unowned(&self, _: &ConversationRef) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn verify_writer(
+            &self,
+            _: &LaunchContext,
+            _: &Window,
+            _: &ConversationRef,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn claim_thread(
+            &self,
+            _: &LaunchContext,
+            _: &Window,
+            _: &ConversationRef,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn launch(
+            &self,
+            _: &LaunchContext,
+            name: &str,
+            args: Vec<String>,
+        ) -> Result<Window, Refusal> {
+            if name == "nession-codex-runtime" {
+                let listen = args
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("unix://"))
+                    .expect("app-server unix socket arg")
+                    .to_string();
+                let listener = UnixListener::bind(&listen).expect("bind mock app-server socket");
+                tokio::spawn(async move {
+                    while let Ok((stream, _)) = listener.accept().await {
+                        tokio::spawn(async move {
+                            let Ok(mut ws) = accept_async(stream).await else {
+                                return;
+                            };
+                            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                                let Ok(req) = serde_json::from_str::<serde_json::Value>(&text)
+                                else {
+                                    continue;
+                                };
+                                let Some(id) = req.get("id").and_then(serde_json::Value::as_u64)
+                                else {
+                                    continue;
+                                };
+                                let method = req.get("method").and_then(serde_json::Value::as_str);
+                                let result = match method {
+                                    Some("initialize") => json!({"serverInfo": {"name": "mock"}}),
+                                    Some("thread/loaded/list") => {
+                                        json!({"data": [LIVE_THREAD_ID], "nextCursor": null})
+                                    }
+                                    Some("thread/read") => json!({
+                                        "thread": {
+                                            "id": LIVE_THREAD_ID,
+                                            "ephemeral": false,
+                                            "status": {"type": "idle"}
+                                        }
+                                    }),
+                                    _ => json!({}),
+                                };
+                                let _ = ws
+                                    .send(Message::Text(
+                                        json!({"id": id, "result": result}).to_string(),
+                                    ))
+                                    .await;
+                            }
+                        });
+                    }
+                });
+                self.server_alive.store(true, Ordering::Release);
+                Ok(Window {
+                    id: "@1".into(),
+                    pane: "%1".into(),
+                    pid: 201,
+                    start: (10, 1),
+                })
+            } else {
+                self.tui_alive.store(true, Ordering::Release);
+                Ok(Window {
+                    id: "@2".into(),
+                    pane: "%2".into(),
+                    pid: 202,
+                    start: (10, 2),
+                })
+            }
+        }
+
+        async fn exists(&self, _: &LaunchContext, window: &Window) -> Result<bool, Refusal> {
+            Ok(match window.id.as_str() {
+                "@1" => self.server_alive.load(Ordering::Acquire),
+                "@2" => self.tui_alive.load(Ordering::Acquire),
+                _ => false,
+            })
+        }
+
+        async fn startup_screen(&self, _: &LaunchContext, _: &Window) -> Result<String, Refusal> {
+            Ok(String::new())
+        }
+
+        async fn focus(&self, _: &LaunchContext, _: &Window) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn close(&self, _: &LaunchContext, window: &Window) -> Result<(), Refusal> {
+            match window.id.as_str() {
+                "@1" => self.server_alive.store(false, Ordering::Release),
+                "@2" => self.tui_alive.store(false, Ordering::Release),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let history_root = tmp.path().canonicalize().unwrap();
+    let scope = HistoryScope {
+        agent_id: "agent-1".into(),
+        provider_id: "codex".into(),
+        storage_scope_id: "scope-live".into(),
+    };
+    let host = Arc::new(LiveCodexHost {
+        scope: scope.clone(),
+        history_root: history_root.clone(),
+        server_alive: AtomicBool::new(false),
+        tui_alive: AtomicBool::new(false),
+    });
+    let provider = CodexProvider::new(host.clone());
+    let session = SessionRef {
+        agent_id: "agent-1".into(),
+        session: "live-empty".into(),
+    };
+
+    let outcome = provider
+        .enter(&EnterTarget {
+            session,
+            expected_session_instance_id: "inst-1".into(),
+            provider_id: "codex".into(),
+            mode: EnterMode::New,
+        })
+        .await
+        .unwrap();
+    let conv = match outcome {
+        EnterOutcome::Entered {
+            conversation_ref: Some(conv),
+            ..
+        } => conv,
+        other => panic!("expected Entered with conversation_ref, got {other:?}"),
+    };
+    assert_eq!(conv.provider_conversation_id, LIVE_THREAD_ID);
+
+    // SC-01: Verified live conversation with no rollout file on disk yet returns empty baseline.
+    let baseline = provider
+        .messages(&conv)
+        .await
+        .unwrap_or_else(|err| panic!("expected empty baseline snapshot, got {err:?}"));
+    assert!(baseline.items.is_empty());
+    assert_eq!(baseline.completeness, Completeness::Complete);
+    assert_eq!(baseline.conversation.conversation_ref, conv);
+    assert_eq!(baseline.conversation.cwd.as_deref(), Some("/workspace"));
+
+    // SC-02: Unknown UUID, cross-scope ref, and malformed ID still fail closed.
+    let unknown_conv = ConversationRef {
+        scope: scope.clone(),
+        provider_conversation_id: UNKNOWN_THREAD_ID.into(),
+    };
+    assert_eq!(
+        provider.messages(&unknown_conv).await.err(),
+        Some(Refusal::NotFound)
+    );
+
+    let cross_scope_conv = ConversationRef {
+        scope: HistoryScope {
+            agent_id: "agent-1".into(),
+            provider_id: "codex".into(),
+            storage_scope_id: "other-scope".into(),
+        },
+        provider_conversation_id: LIVE_THREAD_ID.into(),
+    };
+    assert_eq!(
+        provider.messages(&cross_scope_conv).await.err(),
+        Some(Refusal::NotFound)
+    );
+
+    let invalid_conv = ConversationRef {
+        scope: scope.clone(),
+        provider_conversation_id: "not-a-uuid".into(),
+    };
+    assert_eq!(
+        provider.messages(&invalid_conv).await.err(),
+        Some(Refusal::InvalidArgument)
+    );
+
+    // SC-01: Once the first turn is persisted to disk, messages() transitions seamlessly to full history.
+    let sessions_dir = history_root.join("sessions/2026/12/23");
+    fs::create_dir_all(&sessions_dir).unwrap();
+    let rollout = [
+        json!({"type":"session_meta","payload":{"id":LIVE_THREAD_ID,"cwd":"/workspace","timestamp":"2026-12-23T08:00:00Z"}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply with OK"}]}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}}),
+    ]
+    .iter()
+    .map(|row| format!("{row}\n"))
+    .collect::<String>();
+    fs::write(
+        sessions_dir.join(format!(
+            "rollout-2026-12-23T08-00-00-{LIVE_THREAD_ID}.jsonl"
+        )),
+        rollout,
+    )
+    .unwrap();
+
+    let persisted = provider
+        .messages(&conv)
+        .await
+        .unwrap_or_else(|err| panic!("expected persisted snapshot, got {err:?}"));
+    assert_eq!(persisted.completeness, Completeness::Complete);
+    assert_ne!(persisted.generation, baseline.generation);
+    assert_eq!(persisted.items.len(), 2);
+    assert_eq!(persisted.items[0].kind, MessageKind::User);
+    assert_eq!(
+        persisted.items[0].blocks,
+        vec![MessageBlock::Text {
+            text: "Reply with OK".into()
+        }]
+    );
+    assert_eq!(persisted.items[1].kind, MessageKind::Assistant);
+    assert_eq!(
+        persisted.items[1].blocks,
+        vec![MessageBlock::Text { text: "OK".into() }]
+    );
+
+    // SC-02: Once live runtime is gone and rollout file is absent, fails closed with NotFound.
+    fs::remove_file(sessions_dir.join(format!(
+        "rollout-2026-12-23T08-00-00-{LIVE_THREAD_ID}.jsonl"
+    )))
+    .unwrap();
+    host.server_alive.store(false, Ordering::Release);
+    host.tui_alive.store(false, Ordering::Release);
+    assert_eq!(
+        provider.messages(&conv).await.err(),
+        Some(Refusal::NotFound)
+    );
+}
