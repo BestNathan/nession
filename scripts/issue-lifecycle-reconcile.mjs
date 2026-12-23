@@ -1155,7 +1155,10 @@ async function qualifyIssueE2EClosure(repository, issue, prs, token, request) {
   const selected = selectIssueClosureE2E(issue.body);
   if (selected.kind === 'not-required') return {qualified: true};
   if (selected.kind === 'pending') return {qualified: false, reason: selected.reason};
-  const sources = prs.filter(pr => pr.merged_at && pr.head?.sha === selected.source.sha);
+  const sources = prs.filter(pr => pr.merged_at && (
+    pr.head?.sha === selected.source.sha ||
+    (pr.base?.ref === 'main' && pr.merge_commit_sha === selected.source.sha)
+  ));
   if (sources.length !== 1)
     return {qualified: false, reason: 'selected E2E lacks one exact merged implementing PR head'};
   try {
