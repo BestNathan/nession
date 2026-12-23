@@ -13,3 +13,18 @@ export function deriveServerSocketUrl(protocol: string, host: string): string {
   const scheme = protocol === 'https:' ? 'wss' : 'ws';
   return `${scheme}://${host}/ws`;
 }
+
+/**
+ * Derive the Server HTTP(S) origin from the configured WebSocket URL (#5581).
+ */
+export function deriveServerHttpOrigin(serverSocketUrl: string): string {
+  try {
+    const parsed = new URL(serverSocketUrl);
+    const httpProtocol = parsed.protocol === 'wss:' || parsed.protocol === 'https:' ? 'https:' : 'http:';
+    return `${httpProtocol}//${parsed.host}`;
+  } catch {
+    const protocol = typeof window !== 'undefined' ? window.location.protocol : 'http:';
+    const host = typeof window !== 'undefined' ? window.location.host : '127.0.0.1:8080';
+    return `${protocol === 'https:' ? 'https' : 'http'}://${host}`;
+  }
+}

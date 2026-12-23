@@ -13,8 +13,13 @@ async function choose(page: Page, field: string, value: string) {
     await expect(item).toBeHidden();
     return;
   }
-  await page.getByRole('combobox', { name: field, exact: true }).click();
-  await page.getByRole('option', { name: value, exact: true }).click();
+  const panel = page.getByTestId('session-list-filters-panel');
+  if (field === 'Sort by' || field === 'Project') {
+    await panel.getByRole('combobox', { name: field, exact: true }).click();
+    await page.getByRole('option', { name: value, exact: true }).click();
+    return;
+  }
+  await panel.getByRole('button', { name: value, exact: true }).click();
 }
 
 function rowIds(page: Page) {
@@ -82,7 +87,9 @@ for (const width of [1180, 1024]) {
     await page.getByRole('button', { name: 'Clear search and filters' }).click();
     await expect(page.getByTestId('sidebar-session-count')).toHaveText('7');
     await choose(page, 'Session view', 'List');
+    await page.getByRole('button', { name: 'Filters' }).click();
     await page.getByRole('checkbox', { name: 'Show session relationships' }).check();
+    await page.getByTestId('session-filters-done').click();
     await expect(page.getByRole('button', { name: /Expand children/ }).first()).toBeVisible();
   });
 }

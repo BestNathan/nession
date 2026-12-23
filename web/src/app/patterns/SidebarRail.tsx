@@ -1,6 +1,7 @@
 import type { ReactNode, RefObject } from 'react';
-import { Check, FolderOpen, PanelLeftOpen, Plus, Search } from 'lucide-react';
+import { Check, CircleAlert, FolderOpen, PanelLeftOpen, Plus, Search } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
+import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,6 +72,9 @@ export function SidebarRail({
   projectShell,
   expandRef,
   selectedName,
+  attentionCount = 0,
+  onOpenAttention,
+  projectAttentionById,
 }: {
   onExpand: () => void;
   onCreate: () => void;
@@ -80,6 +84,9 @@ export function SidebarRail({
   projectShell: ProjectShellProps;
   expandRef?: RefObject<HTMLButtonElement | null>;
   selectedName?: string;
+  attentionCount?: number;
+  onOpenAttention?: () => void;
+  projectAttentionById?: ReadonlyMap<string, number>;
 }) {
   const projects = projectShell.projects;
   return (
@@ -94,6 +101,18 @@ export function SidebarRail({
       <RailButton testId="sidebar-rail-expand" label="Expand sidebar" description={selectedName ? `Current session: ${selectedName}` : undefined} onClick={onExpand} buttonRef={expandRef}>
         <PanelLeftOpen className="size-[length:var(--nession-icon-md)]" aria-hidden />
       </RailButton>
+      {attentionCount > 0 ? (
+        <RailButton
+          testId="sidebar-rail-attention"
+          label={`Needs attention (${attentionCount})`}
+          onClick={() => (onOpenAttention ?? onExpand)()}
+        >
+          <span className="inline-flex items-center gap-[var(--nession-shell-space-1)] text-warning">
+            <CircleAlert className="size-[length:var(--nession-icon-sm)]" aria-hidden />
+            <span className={cn('tabular-nums', chromeSansRole('caption'))}>{attentionCount}</span>
+          </span>
+        </RailButton>
+      ) : null}
       <div className="my-[var(--nession-shell-space-1)] border-t border-border w-[calc(var(--nession-shell-icon-button-size)-var(--nession-shell-space-4))]" aria-hidden />
       <RailButton
         testId="sidebar-rail-new-session"
@@ -117,18 +136,26 @@ export function SidebarRail({
             <FolderOpen className="size-[length:var(--nession-icon-md)]" aria-hidden />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="right" align="start" className="w-[length:var(--nession-shell-sidebar-width)]">
-            {projects.map((project) => (
-              <DropdownMenuItem
-                key={project.project_id}
-                data-testid={`sidebar-rail-project-${project.project_id}`}
-                onClick={() => projectShell.onSelect(project)}
-              >
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                {project.project_id === projectShell.selectedProjectId ? (
-                  <Check className="size-[length:var(--nession-icon-md)] shrink-0" aria-hidden />
-                ) : null}
-              </DropdownMenuItem>
-            ))}
+            {projects.map((project) => {
+              const projAttn = projectAttentionById?.get(project.project_id) ?? 0;
+              return (
+                <DropdownMenuItem
+                  key={project.project_id}
+                  data-testid={`sidebar-rail-project-${project.project_id}`}
+                  onClick={() => projectShell.onSelect(project)}
+                >
+                  <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                  {projAttn > 0 ? (
+                    <span className={cn('tabular-nums text-warning', chromeSansRole('caption'))}>
+                      ! {projAttn}
+                    </span>
+                  ) : null}
+                  {project.project_id === projectShell.selectedProjectId ? (
+                    <Check className="size-[length:var(--nession-icon-md)] shrink-0" aria-hidden />
+                  ) : null}
+                </DropdownMenuItem>
+              );
+            })}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

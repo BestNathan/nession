@@ -233,6 +233,24 @@ fn workspace_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     ]
 }
 
+fn session_event_core_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::session::v1 as session;
+    vec![
+        decl_of::<session::SessionEventType>(cfg),
+        decl_of::<session::SessionLifecycleState>(cfg),
+        decl_of::<session::SessionConnectivityState>(cfg),
+        decl_of::<session::SessionExecutionState>(cfg),
+        decl_of::<session::SessionAttentionReason>(cfg),
+        decl_of::<session::SessionAttentionSeverity>(cfg),
+        decl_of::<session::SessionAttentionStatus>(cfg),
+        decl_of::<session::SessionEventSourceKind>(cfg),
+        decl_of::<session::SessionEventProvenance>(cfg),
+        decl_of::<session::SessionEventSource>(cfg),
+        decl_of::<session::SessionEventDetail>(cfg),
+        decl_of::<session::SessionEventErrorCode>(cfg),
+    ]
+}
+
 fn coding_agent_unit<Request, Reply>(
     cfg: &ts_rs::Config,
     version: u32,
@@ -2070,6 +2088,98 @@ wires: &["client.auth"],
                 "SessionListReply",
                 nession_protocol::contracts::session::v1::ServerSessionListReply::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ServerSessionListReply>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.event.publish",
+            version: 1,
+            wires: &["server.session.event.publish"],
+            decls: {
+                let mut decls = session_event_core_decls(cfg);
+                decls.push(decl_of::<
+                    nession_protocol::contracts::session::v1::AgentSessionEventPublishPayload,
+                >(cfg));
+                decls.push(decl_of::<
+                    nession_protocol::contracts::session::v1::SessionEventPublishReceipt,
+                >(cfg));
+                decls
+            },
+            request: Some((
+                "SessionEventPublishCall",
+                nession_protocol::contracts::session::v1::AgentSessionEventPublishPayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::AgentSessionEventPublishPayload,
+                >,
+            )),
+            response: Some((
+                "SessionEventPublishReply",
+                nession_protocol::contracts::session::v1::SessionEventPublishReceipt::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionEventPublishReceipt>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.event.list",
+            version: 1,
+            wires: &["server.session.event.list"],
+            decls: {
+                let mut decls = session_event_core_decls(cfg);
+                decls.extend([
+                    decl_of::<nession_protocol::contracts::session::v1::SessionEventRecord>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::SessionAttentionRequest>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::SessionExecutionProjection>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::ProjectAttentionCount>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::SessionEventStreamFrame>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventListResponse>(cfg),
+                ]);
+                decls
+            },
+            request: Some((
+                "SessionEventListCall",
+                nession_protocol::contracts::session::v1::ClientSessionEventListPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionEventListPayload>,
+            )),
+            response: Some((
+                "SessionEventListReply",
+                nession_protocol::contracts::session::v1::ClientSessionEventListResponse::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEventListResponse,
+                >,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.attention.act",
+            version: 1,
+            wires: &["server.session.attention.act"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionAttentionReason>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionAttentionSeverity>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionAttentionStatus>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventSourceKind>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventProvenance>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventErrorCode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionAttentionRequest>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionAttentionAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionAttentionActPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionAttentionActResponse>(cfg),
+            ],
+            request: Some((
+                "SessionAttentionActCall",
+                nession_protocol::contracts::session::v1::ClientSessionAttentionActPayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionAttentionActPayload,
+                >,
+            )),
+            response: Some((
+                "SessionAttentionActReply",
+                nession_protocol::contracts::session::v1::ClientSessionAttentionActResponse::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionAttentionActResponse,
+                >,
             )),
         },
         Unit {

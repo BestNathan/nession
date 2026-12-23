@@ -1,15 +1,22 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
-  Filter,
   Plus,
   SearchX,
   X,
 } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
+import { agentDisplayName } from '@/shared/lib/format';
 import { Button } from '@/components/ui/button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { RefreshButton } from '@/components/ui/RefreshButton';
 import { HostPullIndicator } from './HostPullIndicator';
 import { useHostPullRefresh } from './useHostPullRefresh';
@@ -19,6 +26,27 @@ import {
   CollapsibleTrigger,
 } from '@/components/ui/collapsible';
 import { SearchBar } from '@/product/session/components/SearchBar';
+import { NeedsAttentionSection } from '@/app/patterns/NeedsAttentionSection';
+import {
+  SessionFiltersPopover,
+  type SessionFilterFacetOption,
+} from '@/app/patterns/SessionFiltersPopover';
+import { useSessionAttention } from '@/product/session/hooks/sessionAttentionState';
+import {
+  buildActiveFilterChips,
+  buildNeedsAttentionQueue,
+  computeProjectAttentionCounts,
+  EMPTY_SESSION_MULTI_FILTERS,
+  filterOrdinarySessions,
+  hasActiveSessionFilters,
+  loadPersistedProjectFilters,
+  savePersistedProjectFilters,
+  toggleMultiFilterValue,
+  type ActiveFilterChipDescriptor,
+  type SessionMultiSelectFilters,
+  type SessionProjectScope,
+} from '@/product/session/model/sessionAttention';
+import { sortSessions } from '@/product/session/model/sortSessions';
 import { SessionList } from '@/product/session/patterns/SessionList';
 import {
   SessionListViewToggle,
@@ -29,6 +57,7 @@ import { SidebarAgents } from '@/app/patterns/SidebarAgents';
 import { SidebarFooter } from '@/app/SidebarFooter';
 import { ProjectNavSection } from '@/app/patterns/ProjectsSection';
 import { emptyProjectShell } from '@/product/project/types';
+import type { Agent, Session } from '@/types';
 import { appHeaderBandClass } from '@/app/patterns/SessionHeader';
 import {
   shellIconButtonClass,
@@ -77,12 +106,6 @@ export type AppSessionsSurfaceProps = Omit<
  */
 const sessionsListFloorAppClass =
   'min-h-[length:var(--nession-shell-sessions-list-min-height)]';
-
-const STATUS_FILTERS: { key: StatusFilter; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'online', label: 'Online' },
-  { key: 'offline', label: 'Offline' },
-];
 
 function SortButton({
   label,
@@ -231,43 +254,8 @@ function AgentsDisclosure({
  * untouched: its chips are `SearchBar`'s own, and this surface renders none of
  * them (`showStatusFilters={false}`).
  */
-function SessionsFilterTrigger({
-  open,
-  onToggle,
-}: {
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      className={cn(
-        shellIconButtonClass,
-        'text-muted-foreground hover:text-foreground',
-        shellMotionClass,
-      )}
-      aria-label="Filters"
-      aria-expanded={open}
-      data-testid="session-list-filters"
-      onClick={() => onToggle()}
-    >
-      <Filter className="size-[length:var(--nession-icon-sm)]" />
-    </Button>
-  );
-}
-
 /**
- * The status filter, once chosen, as one removable indicator under the field.
- *
- * This is the half of #1083's progressive disclosure that keeps the state
- * *visible*: a filter that has been applied must not be something the user has
- * to open a panel to rediscover, and `session-list.md` asks for exactly this
- * ("search result/state chip only while a filter is active"). The panel holds
- * the choice; the chip holds the fact.
- *
- * It carries no count, for the reason the panel does not — see `SessionsFilterPanel`.
+ * One active filter indicator rendered under the App search field.
  */
 function SessionsActiveFilter({
   label,
@@ -290,63 +278,8 @@ function SessionsActiveFilter({
     >
       {label}
       <X aria-hidden className="size-[length:var(--nession-icon-sm)]" />
-      <span className="sr-only">Clear filter</span>
+      <span className="sr-only">Clear {label} filter</span>
     </button>
-  );
-}
-
-function SessionsFilterPanel({
-  statusFilter,
-  setStatusFilter,
-  sortField,
-  sortDirection,
-  toggleSort,
-}: {
-  statusFilter: StatusFilter;
-  setStatusFilter: (f: StatusFilter) => void;
-  sortField: SortField;
-  sortDirection: SortDirection;
-  toggleSort: (field: SortField) => void;
-}) {
-  return (
-    <div
-      data-testid="session-list-filters-panel"
-      className="flex flex-col gap-[var(--nession-shell-space-2)]"
-    >
-      <div className="flex flex-wrap items-center gap-[var(--nession-shell-space-1)]">
-        {STATUS_FILTERS.map((filter) => {
-          const isActive = statusFilter === filter.key;
-          return (
-            <Button
-              key={filter.key}
-              variant={isActive ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setStatusFilter(filter.key)}
-              aria-pressed={isActive}
-              className={cn(shellRowControlMinClass, 'flex-shrink-0', bodyAppClass)}
-            >
-              {filter.label}
-            </Button>
-          );
-        })}
-      </div>
-      <div className={cn('flex items-center gap-[var(--nession-shell-space-2)] text-muted-foreground', bodyAppClass)}>
-        <SortButton
-          label="Name"
-          field="name"
-          activeField={sortField}
-          direction={sortDirection}
-          onToggle={toggleSort}
-        />
-        <SortButton
-          label="Activity"
-          field="activity"
-          activeField={sortField}
-          direction={sortDirection}
-          onToggle={toggleSort}
-        />
-      </div>
-    </div>
   );
 }
 
@@ -390,7 +323,8 @@ function SessionsListRegion({
   createDisabled,
   onCreate,
   searchQuery,
-  setSearchQuery,
+  hasFilters,
+  onClearConditions,
   relationshipMode,
   expandedSessionIds,
   onToggleSessionExpanded,
@@ -414,7 +348,8 @@ function SessionsListRegion({
   createDisabled: boolean;
   onCreate: () => void;
   searchQuery: string;
-  setSearchQuery: (q: string) => void;
+  hasFilters: boolean;
+  onClearConditions: () => void;
   relationshipMode: boolean;
   expandedSessionIds: Iterable<string>;
   onToggleSessionExpanded: (sessionId: string) => void;
@@ -472,7 +407,8 @@ function SessionsListRegion({
         searchMissState={
           <SessionsSearchMiss
             searchQuery={searchQuery}
-            onClearSearch={() => setSearchQuery('')}
+            hasFilters={hasFilters}
+            onClear={onClearConditions}
           />
         }
       />
@@ -547,25 +483,34 @@ function SessionsEmptyState({
  */
 function SessionsSearchMiss({
   searchQuery,
-  onClearSearch,
+  hasFilters,
+  onClear,
 }: {
   searchQuery: string;
-  onClearSearch: () => void;
+  hasFilters: boolean;
+  onClear: () => void;
 }) {
+  const searching = searchQuery.trim().length > 0;
   return (
     <div
       data-testid="app-sessions-search-miss"
       className="flex flex-1 flex-col items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-4)] text-center text-muted-foreground"
     >
       <SearchX aria-hidden className="size-[length:var(--nession-control-md)]" />
-      <p className={secondaryAppClass}>No sessions match "{searchQuery}"</p>
+      <p className={secondaryAppClass}>
+        {searching ? `No sessions match "${searchQuery}"` : 'No sessions match these filters'}
+      </p>
       <Button
         type="button"
         variant="ghost"
-        onClick={() => onClearSearch()}
+        onClick={() => onClear()}
         data-testid="app-sessions-clear-search"
       >
-        Clear search
+        {searching && hasFilters
+          ? 'Clear search and filters'
+          : searching
+            ? 'Clear search'
+            : 'Clear filters'}
       </Button>
     </div>
   );
@@ -648,19 +593,117 @@ function SessionsHeader({
  * The blocks are the same ones `Sidebar` and `SessionListHeader` compose; this
  * arrangement is App-specific and neither of those files moved for it.
  */
-function SessionsChrome({
-  searchQuery,
-  setSearchQuery,
-  statusFilter,
-  setStatusFilter,
-  onlineCount,
-  offlineCount,
+function SessionsPopoverExtraControls({
+  projectScope,
+  projectScopeOptions,
+  onProjectScopeChange,
   sortField,
   sortDirection,
   toggleSort,
-  sessionListView,
-  setSessionListView,
 }: {
+  projectScope: SessionProjectScope;
+  projectScopeOptions: readonly { value: string; label: string }[];
+  onProjectScopeChange: (scope: SessionProjectScope) => void;
+  sortField: SortField;
+  sortDirection: SortDirection;
+  toggleSort: (field: SortField) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
+      {projectScopeOptions.length > 1 ? (
+        <Select
+          value={projectScope}
+          items={[...projectScopeOptions]}
+          onValueChange={(next) => {
+            if (next) {
+              onProjectScopeChange(next as SessionProjectScope);
+            }
+          }}
+        >
+          <SelectTrigger aria-label="Project" className="w-full">
+            <SelectValue>
+              {projectScopeOptions.find((opt) => opt.value === projectScope)
+                ?.label ?? 'All projects'}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectContent align="end">
+            {projectScopeOptions.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : null}
+      <div
+        className={cn(
+          'flex items-center gap-[var(--nession-shell-space-3)] text-muted-foreground',
+          bodyAppClass,
+        )}
+      >
+        <SortButton
+          label="Name"
+          field="name"
+          activeField={sortField}
+          direction={sortDirection}
+          onToggle={toggleSort}
+        />
+        <SortButton
+          label="Activity"
+          field="activity"
+          activeField={sortField}
+          direction={sortDirection}
+          onToggle={toggleSort}
+        />
+      </div>
+    </div>
+  );
+}
+
+function AppProjectScopeBar({
+  visible,
+  projectScope,
+  projectScopeOptions,
+  onProjectScopeChange,
+}: {
+  visible: boolean;
+  projectScope: SessionProjectScope;
+  projectScopeOptions: readonly { value: string; label: string }[];
+  onProjectScopeChange: (scope: SessionProjectScope) => void;
+}) {
+  if (!visible) {
+    return null;
+  }
+  return (
+    <div data-testid="app-project-scope">
+      <Select
+        value={projectScope}
+        items={[...projectScopeOptions]}
+        onValueChange={(next) => {
+          if (next) {
+            onProjectScopeChange(next as SessionProjectScope);
+          }
+        }}
+      >
+        <SelectTrigger aria-label="Project scope" className="w-full">
+          <SelectValue>
+            {projectScopeOptions.find((opt) => opt.value === projectScope)
+              ?.label ?? 'All projects'}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent align="start">
+          {projectScopeOptions.map((opt) => (
+            <SelectItem key={opt.value} value={opt.value}>
+              {opt.label}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+}
+
+interface SessionsChromeProps {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   statusFilter: StatusFilter;
@@ -672,74 +715,89 @@ function SessionsChrome({
   toggleSort: (field: SortField) => void;
   sessionListView: SessionListView;
   setSessionListView: (view: SessionListView) => void;
-}) {
+  multiFilters: SessionMultiSelectFilters;
+  onMultiFiltersChange: (next: SessionMultiSelectFilters) => void;
+  onClearAllFilters: () => void;
+  activeChips: readonly ActiveFilterChipDescriptor[];
+  onRemoveChip: (chip: ActiveFilterChipDescriptor) => void;
+  agentOptions: readonly SessionFilterFacetOption[];
+  matchingCount: number;
+  projectScope: SessionProjectScope;
+  projectScopeOptions: readonly { value: string; label: string }[];
+  onProjectScopeChange: (scope: SessionProjectScope) => void;
+  showProjectScope: boolean;
+  scrollRootRef: RefObject<HTMLElement | null>;
+}
+
+function SessionsChrome(props: SessionsChromeProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
 
-  // Named once, so the chip and the panel cannot disagree about what is active.
-  const activeFilter = STATUS_FILTERS.find(
-    (filter) => filter.key === statusFilter && filter.key !== 'all',
-  );
-
   return (
-    /* The yielding region. `min-h-0` lets it shrink below its content and
-       `overflow-y-auto` keeps what no longer fits reachable rather than
-       clipped. It is the only child of the column that shrinks, so the deficit
-       lands here instead of on the list. */
     <div
       data-testid="app-sessions-chrome"
       className="flex min-h-0 shrink flex-col overflow-y-auto"
     >
       <div className="flex flex-col gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] pb-[var(--nession-shell-space-2)] max-lg:gap-[var(--nession-shell-space-3)]">
+        <AppProjectScopeBar
+          visible={props.showProjectScope}
+          projectScope={props.projectScope}
+          projectScopeOptions={props.projectScopeOptions}
+          onProjectScopeChange={props.onProjectScopeChange}
+        />
         <SearchBar
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          statusFilter={statusFilter}
-          setStatusFilter={setStatusFilter}
-          /* Carried because `SearchBar` requires them, not because this surface
-             shows them: it renders its own chips (`showStatusFilters={false}`),
-             and those carry no counts. They are still the real Agent counts, so
-             they are not falsified to satisfy the type. */
-          onlineCount={onlineCount}
-          offlineCount={offlineCount}
+          searchQuery={props.searchQuery}
+          setSearchQuery={props.setSearchQuery}
+          statusFilter={props.statusFilter}
+          setStatusFilter={props.setStatusFilter}
+          onlineCount={props.onlineCount}
+          offlineCount={props.offlineCount}
           showStatusFilters={false}
-          /* The App's own copy. `SearchBar`'s default advertises Agents, which
-             this surface demotes to a disclosure and never filters; what it
-             does filter — by name, and by Agent id through `filterSessions` —
-             is the Session list below. The two experiences disagree about what
-             this field promises, so neither is the other's default (#1050
-             stage 3). */
           placeholder="Search sessions..."
-          /* #1083 §5: the filter entry lives in the field rather than in a row
-             of its own, which is what makes search the only persistent control
-             above history. The testid is the one the standing row had — the ids
-             name the controls, not the layout, and this is the same control. */
           fieldAction={
-            <SessionsFilterTrigger
+            <SessionFiltersPopover
               open={filtersOpen}
-              onToggle={() => setFiltersOpen((open) => !open)}
+              onOpenChange={setFiltersOpen}
+              experience="app"
+              filters={props.multiFilters}
+              onFiltersChange={props.onMultiFiltersChange}
+              onClearAll={props.onClearAllFilters}
+              agentOptions={props.agentOptions}
+              matchingCount={props.matchingCount}
+              scrollRootRef={props.scrollRootRef}
+              triggerClassName={cn(
+                shellIconButtonClass,
+                'text-muted-foreground hover:text-foreground',
+                shellMotionClass,
+              )}
+              extraControls={
+                <SessionsPopoverExtraControls
+                  projectScope={props.projectScope}
+                  projectScopeOptions={props.projectScopeOptions}
+                  onProjectScopeChange={props.onProjectScopeChange}
+                  sortField={props.sortField}
+                  sortDirection={props.sortDirection}
+                  toggleSort={props.toggleSort}
+                />
+              }
             />
           }
         />
         <div className="flex justify-end">
           <SessionListViewToggle
-            view={sessionListView}
-            onChange={setSessionListView}
+            view={props.sessionListView}
+            onChange={props.setSessionListView}
           />
         </div>
-        {activeFilter ? (
-          <SessionsActiveFilter
-            label={activeFilter.label}
-            onClear={() => setStatusFilter('all')}
-          />
-        ) : null}
-        {filtersOpen ? (
-          <SessionsFilterPanel
-            statusFilter={statusFilter}
-            setStatusFilter={setStatusFilter}
-            sortField={sortField}
-            sortDirection={sortDirection}
-            toggleSort={toggleSort}
-          />
+        {props.activeChips.length > 0 ? (
+          <div className="flex flex-wrap gap-[var(--nession-shell-space-1)]">
+            {props.activeChips.map((chip) => (
+              <SessionsActiveFilter
+                key={chip.key}
+                label={chip.label}
+                onClear={() => props.onRemoveChip(chip)}
+              />
+            ))}
+          </div>
         ) : null}
       </div>
     </div>
@@ -871,136 +929,297 @@ function SessionsPullRegion({
   );
 }
 
-export function AppSessionsSurface({
-  agents,
-  filteredSessions,
-  staleAgents,
-  selectedId,
-  clientSessionId,
-  loadingSessions,
-  refreshingSessions = false,
-  refreshingAgents = false,
-  onRefreshAgents,
-  searchQuery,
-  setSearchQuery,
+function buildAppAgentOptions(
+  agents: Agent[],
+  allSessions: Session[],
+): SessionFilterFacetOption[] {
+  const map = new Map<string, SessionFilterFacetOption>();
+  for (const agent of agents) {
+    map.set(agent.agent_id, {
+      value: agent.agent_id,
+      label: agentDisplayName(agent),
+    });
+  }
+  for (const session of allSessions) {
+    if (!map.has(session.agent_id)) {
+      map.set(session.agent_id, {
+        value: session.agent_id,
+        label: session.agent_id,
+      });
+    }
+  }
+  return [...map.values()];
+}
+
+function buildAppProjectScopeOptions(
+  projects: readonly { project_id: string; name: string }[],
+  allSessions: Session[],
+): { value: string; label: string }[] {
+  const opts: { value: string; label: string }[] = [
+    { value: 'all', label: 'All projects' },
+    ...projects.map((p) => ({
+      value: `project:${p.project_id}`,
+      label: p.name,
+    })),
+  ];
+  if (allSessions.some((s) => !s.project_id)) {
+    opts.push({ value: 'unbound', label: 'No project' });
+  }
+  return opts;
+}
+
+function syncLegacyStatusFilter(
+  nextReach: readonly string[],
+  currentStatusFilter: StatusFilter,
+  setStatusFilter: (filter: StatusFilter) => void,
+) {
+  const mapped: StatusFilter =
+    nextReach.length === 1 && (nextReach[0] === 'online' || nextReach[0] === 'offline')
+      ? nextReach[0]
+      : 'all';
+  if (mapped !== currentStatusFilter) {
+    setStatusFilter(mapped);
+  }
+}
+
+function useAppFilterPersistence({
+  serverScope,
   statusFilter,
   setStatusFilter,
-  sortField,
-  sortDirection,
-  toggleSort,
-  isSearchActive,
-  connectionStatus,
-  domain,
-  onCreate,
-  onRefresh,
-  onSelect,
-  onConfigure,
-  onKill,
-  onViewDetails,
-  onEditDetails,
-  onAssociateProject,
-  projectShell = emptyProjectShell(),
-}: AppSessionsSurfaceProps) {
-  const onlineCount = agents.filter((agent) => agent.status === 'online').length;
-
-  const {
-    view: sessionListView,
-    setView: setSessionListView,
-    expandedSessionIds,
-    toggleSessionExpanded,
-    relationshipMode,
-  } = useSessionListViewState();
-
-  const activeAgentId =
-    filteredSessions.find((s) => s.session_id === selectedId)?.agent_id ?? null;
-
-  // `Date.now()` is read when the *list* changes, not on every render: the
-  // buckets are derived from it, and re-reading it per render would re-bucket
-  // mid-scroll for no reason. `filteredSessions` is memoised by both callers
-  // (`useDashboard`, `FixtureApp`), so this recomputes exactly when the data or
-  // the filters do — which is also the only time the buckets could move.
-  const buckets = useMemo(
-    () => bucketSessions(filteredSessions, Date.now()),
-    [filteredSessions],
+  setSearchQuery,
+}: {
+  serverScope: string;
+  statusFilter: StatusFilter;
+  setStatusFilter: (f: StatusFilter) => void;
+  setSearchQuery: (q: string) => void;
+}) {
+  const [projectScope, setProjectScope] = useState<SessionProjectScope>('all');
+  const [multiFilters, setMultiFilters] = useState<SessionMultiSelectFilters>(() =>
+    loadPersistedProjectFilters(serverScope, 'all'),
   );
-  // One bucket means grouping has nothing to say — one label over the whole
-  // list is noise, and the issue allows the flat fallback. Derived once, then
-  // driving both the labels *and* the per-row recency, so "never both" is a
-  // property of this line rather than of two props agreeing.
-  const grouped = buckets.length > 1;
+  const handleProjectScopeChange = useCallback(
+    (nextScope: SessionProjectScope) => {
+      setProjectScope(nextScope);
+      setMultiFilters(loadPersistedProjectFilters(serverScope, nextScope));
+    },
+    [serverScope],
+  );
+  const handleMultiFiltersChange = useCallback(
+    (next: SessionMultiSelectFilters) => {
+      syncLegacyStatusFilter(next.reach, statusFilter, setStatusFilter);
+      setMultiFilters(next);
+      savePersistedProjectFilters(serverScope, projectScope, next);
+    },
+    [serverScope, projectScope, statusFilter, setStatusFilter],
+  );
+  const effectiveFilters = useMemo<SessionMultiSelectFilters>(() => {
+    if (statusFilter !== 'all' && multiFilters.reach.length === 0) {
+      return { ...multiFilters, reach: [statusFilter] };
+    }
+    return multiFilters;
+  }, [multiFilters, statusFilter]);
+  const handleRemoveChip = useCallback(
+    (chip: ActiveFilterChipDescriptor) => {
+      if (chip.key.startsWith('project-scope:')) {
+        handleProjectScopeChange('all');
+        return;
+      }
+      handleMultiFiltersChange(
+        toggleMultiFilterValue(effectiveFilters, chip.dimension, chip.value as never),
+      );
+    },
+    [effectiveFilters, handleMultiFiltersChange, handleProjectScopeChange],
+  );
+  const handleClearConditions = useCallback(() => {
+    setSearchQuery('');
+    handleMultiFiltersChange(EMPTY_SESSION_MULTI_FILTERS);
+    if (projectScope !== 'all') {
+      setProjectScope('all');
+    }
+  }, [handleMultiFiltersChange, projectScope, setSearchQuery]);
+
+  return {
+    projectScope,
+    effectiveFilters,
+    handleProjectScopeChange,
+    handleMultiFiltersChange,
+    handleRemoveChip,
+    handleClearConditions,
+  };
+}
+
+function useAppSessionFiltering(props: AppSessionsSurfaceProps) {
+  const {
+    agents,
+    filteredSessions,
+    sessions,
+    serverScope = 'fixture',
+    staleAgents,
+    connectionStatus,
+    searchQuery,
+    setSearchQuery,
+    statusFilter,
+    setStatusFilter,
+    sortField,
+    sortDirection,
+    projectShell = emptyProjectShell(),
+  } = props;
+  const allSessions = sessions ?? filteredSessions;
+  const persisted = useAppFilterPersistence({
+    serverScope,
+    statusFilter,
+    setStatusFilter,
+    setSearchQuery,
+  });
+  const attention = useSessionAttention();
+  const serverConnected = connectionStatus === 'connected' && !attention.streamStale;
+  const agentOptions = useMemo(
+    () => buildAppAgentOptions(agents, allSessions),
+    [agents, allSessions],
+  );
+  const projectScopeOptions = useMemo(
+    () => buildAppProjectScopeOptions(projectShell.projects, allSessions),
+    [projectShell.projects, allSessions],
+  );
+  const attentionQueue = useMemo(
+    () =>
+      buildNeedsAttentionQueue({
+        sessions: allSessions, agents, projects: projectShell.projects,
+        staleAgentIds: staleAgents, serverConnected, projectScope: persisted.projectScope,
+        openAttentionBySession: attention.openAttentionBySession,
+        executionBySession: attention.executionBySession,
+        acknowledgedRefs: attention.acknowledgedRefs,
+      }),
+    [allSessions, agents, projectShell.projects, staleAgents, serverConnected, persisted.projectScope, attention],
+  );
+  const projectCounts = useMemo(
+    () =>
+      computeProjectAttentionCounts({
+        sessions: allSessions,
+        openAttentionBySession: attention.openAttentionBySession,
+        serverReportedCounts: attention.projectAttentionCounts,
+      }),
+    [allSessions, attention.openAttentionBySession, attention.projectAttentionCounts],
+  );
+  const { matching: filteredOrdinary } = useMemo(
+    () =>
+      filterOrdinarySessions({
+        sessions: allSessions, agents, projects: projectShell.projects,
+        staleAgentIds: staleAgents, serverConnected, projectScope: persisted.projectScope,
+        searchQuery, filters: persisted.effectiveFilters,
+        openAttentionBySession: attention.openAttentionBySession,
+        executionBySession: attention.executionBySession,
+        deduplicateAttention: attention.attentionSectionActive,
+      }),
+    [allSessions, agents, projectShell.projects, staleAgents, serverConnected, persisted.projectScope, searchQuery, persisted.effectiveFilters, attention],
+  );
+  const resolvedSessions = useMemo(
+    () => (sessions ? sortSessions(filteredOrdinary, sortField, sortDirection) : filteredOrdinary),
+    [sessions, filteredOrdinary, sortField, sortDirection],
+  );
+  const activeChips = useMemo(() => {
+    const chips = buildActiveFilterChips(persisted.effectiveFilters, agentOptions);
+    if (persisted.projectScope !== 'all') {
+      const scopeLabel =
+        projectScopeOptions.find((opt) => opt.value === persisted.projectScope)?.label ??
+        persisted.projectScope;
+      chips.unshift({
+        key: `project-scope:${persisted.projectScope}`,
+        dimension: 'agent',
+        value: persisted.projectScope,
+        label: scopeLabel,
+      });
+    }
+    return chips;
+  }, [persisted.effectiveFilters, agentOptions, persisted.projectScope, projectScopeOptions]);
+
+  return {
+    allSessions, projectShell, attention, ...persisted,
+    agentOptions, projectScopeOptions, attentionQueue,
+    projectCounts, resolvedSessions, activeChips,
+  };
+}
+
+export function AppSessionsSurface(props: AppSessionsSurfaceProps) {
+  const surfaceRootRef = useRef<HTMLDivElement>(null);
+  const onlineCount = props.agents.filter((agent) => agent.status === 'online').length;
+  const [attentionCollapsed, setAttentionCollapsed] = useState(false);
+  const filterState = useAppSessionFiltering(props);
+
+  const hasFacetFilters =
+    hasActiveSessionFilters(filterState.effectiveFilters) ||
+    filterState.projectScope !== 'all';
+  const effectiveSearchActive =
+    props.isSearchActive || Boolean(props.searchQuery.trim()) || hasFacetFilters;
+  const listView = useSessionListViewState();
+  const activeAgentId =
+    filterState.allSessions.find((s) => s.session_id === props.selectedId)?.agent_id ?? null;
+  const buckets = useMemo(
+    () => bucketSessions(filterState.resolvedSessions, Date.now()),
+    [filterState.resolvedSessions],
+  );
 
   return (
-    <div
-      data-testid="app-sessions-surface"
-      className="bg-sidebar flex h-full min-h-0 w-full flex-col"
-    >
+    <div ref={surfaceRootRef} data-testid="app-sessions-surface" className="bg-sidebar flex h-full min-h-0 w-full flex-col">
       <SessionsHeader
         createDisabled={onlineCount === 0}
-        onCreate={onCreate}
-        onRefresh={onRefresh}
-        refreshing={refreshingSessions}
+        onCreate={props.onCreate}
+        onRefresh={props.onRefresh}
+        refreshing={props.refreshingSessions ?? false}
       />
       <SessionsChrome
-        searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
-        statusFilter={statusFilter}
-        setStatusFilter={setStatusFilter}
-        onlineCount={onlineCount}
-        offlineCount={agents.length - onlineCount}
-        sortField={sortField}
-        sortDirection={sortDirection}
-        toggleSort={toggleSort}
-        sessionListView={sessionListView}
-        setSessionListView={setSessionListView}
+        searchQuery={props.searchQuery} setSearchQuery={props.setSearchQuery}
+        statusFilter={props.statusFilter} setStatusFilter={props.setStatusFilter}
+        onlineCount={onlineCount} offlineCount={props.agents.length - onlineCount}
+        sortField={props.sortField} sortDirection={props.sortDirection} toggleSort={props.toggleSort}
+        sessionListView={listView.view} setSessionListView={listView.setView}
+        multiFilters={filterState.effectiveFilters}
+        onMultiFiltersChange={filterState.handleMultiFiltersChange}
+        onClearAllFilters={() => filterState.handleMultiFiltersChange(EMPTY_SESSION_MULTI_FILTERS)}
+        activeChips={filterState.activeChips} onRemoveChip={filterState.handleRemoveChip}
+        agentOptions={filterState.agentOptions} matchingCount={filterState.resolvedSessions.length}
+        projectScope={filterState.projectScope} projectScopeOptions={filterState.projectScopeOptions}
+        onProjectScopeChange={filterState.handleProjectScopeChange}
+        showProjectScope={filterState.attention.attentionSectionActive && filterState.projectShell.projects.length > 0}
+        scrollRootRef={surfaceRootRef}
+      />
+      <NeedsAttentionSection
+        visible={filterState.attention.attentionSectionActive}
+        items={filterState.attentionQueue}
+        selectedId={props.selectedId}
+        collapsed={attentionCollapsed}
+        onToggleCollapsed={() => setAttentionCollapsed((prev) => !prev)}
+        stale={filterState.attention.streamStale || props.connectionStatus !== 'connected'}
+        experience="app"
+        onSelect={props.onSelect}
       />
       <SessionsPullRegion
-        connectionStatus={connectionStatus}
-        refreshing={refreshingSessions}
-        onRefresh={onRefresh}
-        buckets={buckets}
-        grouped={grouped}
-        filteredSessions={filteredSessions}
-        agents={agents}
-        staleAgents={staleAgents}
-        selectedId={selectedId}
-        clientSessionId={clientSessionId}
-        loadingSessions={loadingSessions}
-        isSearchActive={isSearchActive}
-        onSelect={onSelect}
-        onConfigure={onConfigure}
-        onKill={onKill}
-        onViewDetails={onViewDetails}
-        onAssociateProject={onAssociateProject}
-        onEditDetails={onEditDetails}
-        createDisabled={onlineCount === 0}
-        onCreate={onCreate}
-        searchQuery={searchQuery}
-        setSearchQuery={setSearchQuery}
-        relationshipMode={relationshipMode}
-        expandedSessionIds={expandedSessionIds}
-        onToggleSessionExpanded={toggleSessionExpanded}
+        connectionStatus={props.connectionStatus} refreshing={props.refreshingSessions ?? false}
+        onRefresh={props.onRefresh} buckets={buckets} grouped={buckets.length > 1}
+        filteredSessions={filterState.resolvedSessions} agents={props.agents}
+        staleAgents={props.staleAgents} selectedId={props.selectedId}
+        clientSessionId={props.clientSessionId} loadingSessions={props.loadingSessions}
+        isSearchActive={effectiveSearchActive} onSelect={props.onSelect}
+        onConfigure={props.onConfigure} onKill={props.onKill}
+        onViewDetails={props.onViewDetails} onAssociateProject={props.onAssociateProject}
+        onEditDetails={props.onEditDetails} createDisabled={onlineCount === 0}
+        onCreate={props.onCreate} searchQuery={props.searchQuery}
+        hasFilters={hasFacetFilters} onClearConditions={filterState.handleClearConditions}
+        relationshipMode={listView.relationshipMode} expandedSessionIds={listView.expandedSessionIds}
+        onToggleSessionExpanded={listView.toggleSessionExpanded}
         footer={
           <>
-            {/* #3025: independent destinations remain after history and are
-                reachable with zero Sessions. #4938: they must scroll rather
-                than consume fixed height outside the list on a short screen. */}
-            <ProjectNavSection shell={projectShell} variant="app" />
+            <ProjectNavSection shell={filterState.projectShell} variant="app" attentionCounts={filterState.projectCounts} />
             <AgentsDisclosure
-              agents={agents}
-              activeAgentId={activeAgentId}
-              onlineCount={onlineCount}
-              onRefreshAgents={onRefreshAgents}
-              refreshingAgents={refreshingAgents}
+              agents={props.agents} activeAgentId={activeAgentId} onlineCount={onlineCount}
+              onRefreshAgents={props.onRefreshAgents} refreshingAgents={props.refreshingAgents ?? false}
             />
           </>
         }
       />
       <SessionsProblemStrip
-        connectionStatus={connectionStatus}
-        domain={domain}
-        nodeCount={agents.length}
-        onRefresh={onRefresh}
-        loading={loadingSessions}
+        connectionStatus={props.connectionStatus} domain={props.domain}
+        nodeCount={props.agents.length} onRefresh={props.onRefresh} loading={props.loadingSessions}
       />
     </div>
   );

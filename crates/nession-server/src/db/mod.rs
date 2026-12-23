@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 
 pub struct Database {
     conn: DatabaseConnection,
+    events: std::sync::OnceLock<std::sync::Arc<crate::events::EventService>>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,7 +285,19 @@ impl Database {
             .await
             .context("failed to run image catalog migrations")?;
 
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            events: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The Server's single canonical Session Event & Attention service (#5581, #5658).
+    pub fn events(self: &std::sync::Arc<Self>) -> &std::sync::Arc<crate::events::EventService> {
+        self.events.get_or_init(|| {
+            std::sync::Arc::new(crate::events::EventService::new_lazy(
+                std::sync::Arc::clone(self),
+            ))
+        })
     }
 
     pub async fn insert_agent(&self, agent: AgentInsert<'_>) -> Result<()> {

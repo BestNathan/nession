@@ -9,6 +9,9 @@ import { currentExperienceMode, resolveExperienceMode } from '@/app/experienceMo
 import { SessionDetailsDialog } from '@/app/patterns/SessionDetailsDialog';
 import { useSessionDetails } from '@/app/useSessionDetails';
 import { useProjectShell } from '@/app/useProjectShell';
+import { getToken } from '@/app/auth';
+import { LiveSessionAttentionProvider } from '@/product/session/hooks/useSessionAttention';
+import { deriveServerSocketUrl } from '@/shared/lib/serverSocketUrl';
 import type { ConnectionState } from '@/platform/socket';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -67,24 +70,23 @@ function ShellNotices({
   );
 }
 
+function resolveShellServerUrl(): string {
+  return (
+    localStorage.getItem('nession_server_url') ||
+    deriveServerSocketUrl(window.location.protocol, window.location.host)
+  );
+}
+
 export function Shell({ connectionStatus, onRetry }: ShellProps) {
   const state = useShellState();
   const { data } = state;
   const experienceOverride = currentExperienceMode();
-  // One Experience decision for the whole shell: the composition and the
-  // operation surfaces it opens must not disagree about web vs app (#3089).
   const experience = resolveExperienceMode(state.isWide, experienceOverride);
   const sessionDetails = useSessionDetails({
     agents: data.agents,
     staleAgentIds: data.staleAgents,
     clientSessionId: state.clientSessionId,
   });
-  // Creating and selecting are two hooks' jobs, so they are composed here
-  // rather than one reaching into the other's state (#1082): the dashboard
-  // refreshes its lists, and the shell state makes the created Session current
-  // from the dialog's own id — `#1430` removed the wait for that refresh, so
-  // the two now run beside each other rather than in sequence. The refresh
-  // stays: it is what reconciles the row with the server's own.
   const handleSessionCreated = useCallback(
     (sessionId?: string) => {
       data.handleSessionCreated();
@@ -92,38 +94,16 @@ export function Shell({ connectionStatus, onRetry }: ShellProps) {
     },
     [data, state],
   );
-
   const { projectShell, projectDialogs } = useProjectShell(state, handleSessionCreated, experience);
-
-  const dialogs = (
-    <>
-      <SessionDetailsDialog
-        session={sessionDetails.target?.session ?? null}
-        state={sessionDetails.domain}
-        editing={sessionDetails.target?.editing ?? false}
-        onClose={sessionDetails.close}
-      />
-      <ShellDialogs
-        experience={experience}
-        showCreateModal={data.showCreateModal}
-        setShowCreateModal={data.setShowCreateModal}
-        agents={data.agents}
-        handleSessionCreated={handleSessionCreated}
-        sessionToKill={data.sessionToKill}
-        setSessionToKill={data.setSessionToKill}
-        onKilled={state.onKilled}
-        attachDialogSession={state.attachDialogSession}
-        attachDialogIntent={state.attachDialogIntent}
-        onAttachConfirm={state.confirmAttach}
-        onConfigureConfirm={state.saveAttachSettings}
-        onAttachClose={state.cancelAttach}
-      />
-      {projectDialogs}
-    </>
-  );
+  const serverUrl = resolveShellServerUrl();
 
   return (
-    <>
+    <LiveSessionAttentionProvider
+      serverScope={state.serverScope}
+      connectionStatus={connectionStatus}
+      serverUrl={serverUrl}
+      authToken={getToken()}
+    >
       <div
         data-testid="shell"
         data-sf-design="polish"
@@ -189,7 +169,28 @@ export function Shell({ connectionStatus, onRetry }: ShellProps) {
           />
         )}
       </div>
-      {dialogs}
-    </>
+      <SessionDetailsDialog
+        session={sessionDetails.target?.session ?? null}
+        state={sessionDetails.domain}
+        editing={sessionDetails.target?.editing ?? false}
+        onClose={sessionDetails.close}
+      />
+      <ShellDialogs
+        experience={experience}
+        showCreateModal={data.showCreateModal}
+        setShowCreateModal={data.setShowCreateModal}
+        agents={data.agents}
+        handleSessionCreated={handleSessionCreated}
+        sessionToKill={data.sessionToKill}
+        setSessionToKill={data.setSessionToKill}
+        onKilled={state.onKilled}
+        attachDialogSession={state.attachDialogSession}
+        attachDialogIntent={state.attachDialogIntent}
+        onAttachConfirm={state.confirmAttach}
+        onConfigureConfirm={state.saveAttachSettings}
+        onAttachClose={state.cancelAttach}
+      />
+      {projectDialogs}
+    </LiveSessionAttentionProvider>
   );
 }

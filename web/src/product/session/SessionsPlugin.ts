@@ -17,6 +17,16 @@ import {
 } from '@/generated/protocol/core/server-session-metadata-get/v1';
 import { WIRE as SESSION_METADATA_UPDATE_WIRE } from '@/generated/protocol/core/server-session-metadata-update/v1';
 import { WIRE as SESSION_PROJECT_SET_WIRE } from '@/generated/protocol/core/server-session-project-set/v1';
+import {
+  WIRE as SESSION_EVENT_LIST_WIRE,
+  type ClientSessionEventListPayload,
+  type ClientSessionEventListResponse,
+} from '@/generated/protocol/core/server-session-event-list/v1';
+import {
+  WIRE as SESSION_ATTENTION_ACT_WIRE,
+  type ClientSessionAttentionActPayload,
+  type ClientSessionAttentionActResponse,
+} from '@/generated/protocol/core/server-session-attention-act/v1';
 import type { TransportPlugin, PluginSurface } from '@/platform/socket/types';
 import type {
   AttachInfo,
@@ -360,6 +370,32 @@ export class SessionsPlugin implements TransportPlugin {
       return response.snapshot;
     }
     throw new Error(response.message || 'Process snapshot unavailable');
+  }
+
+  /**
+   * Bounded historical Session Event query and consistent open-attention /
+   * execution snapshot (`server.session.event.list`, #5581 & #5658).
+   */
+  async listSessionEvents(
+    payload: ClientSessionEventListPayload = { include_snapshot: true },
+  ): Promise<ClientSessionEventListResponse> {
+    return this.requireConnection().request<ClientSessionEventListResponse>(
+      SESSION_EVENT_LIST_WIRE,
+      payload,
+    );
+  }
+
+  /**
+   * Revision- and instance-fenced attention lifecycle action
+   * (`server.session.attention.act`, #5658 SC-03 & SC-06).
+   */
+  async actOnSessionAttention(
+    payload: ClientSessionAttentionActPayload,
+  ): Promise<ClientSessionAttentionActResponse> {
+    return this.requireConnection().request<ClientSessionAttentionActResponse>(
+      SESSION_ATTENTION_ACT_WIRE,
+      payload,
+    );
   }
 
   /** Subscribe to session list changes (server push or list response). */

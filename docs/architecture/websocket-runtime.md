@@ -527,6 +527,7 @@ manifest, descriptors and version resolution remain the Protocol Kernel's.
 | `server.project.list` | `Query` |
 | `server.project.update` | `Key(project_by_id(payload))` |
 | `server.session.attach` | `Ordered` |
+| `server.session.attention.act` | `Key(session_by_id(payload))` |
 | `server.session.capture-preview` | `Query` |
 | `server.session.create` | `Key(session_by_parts(payload))` |
 | `server.session.env.active` | `Query` |
@@ -536,6 +537,8 @@ manifest, descriptors and version resolution remain the Protocol Kernel's.
 | `server.session.env.binding.set` | `Key(session_by_id(payload))` |
 | `server.session.env.query` | `Query` |
 | `server.session.env.unset` | `Key(session_by_id(payload))` |
+| `server.session.event.list` | `Query` |
+| `server.session.event.publish` | `Inline` |
 | `server.session.kill` | `Key(session_by_id(payload))` |
 | `server.session.list` | `Query` |
 | `server.session.metadata.get` | `Key(session_by_id(payload))` |

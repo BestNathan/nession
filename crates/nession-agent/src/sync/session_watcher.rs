@@ -5,6 +5,7 @@ use crate::session::activity::{
     contexts_from_tmux, ActivityState, AttentionState, SessionActivityCoordinator,
     SessionActivitySnapshot,
 };
+use crate::session::events::SessionEventProducer;
 #[cfg(unix)]
 use crate::tmux::discovery::TmuxServerRegistry;
 use crate::tmux::manager::{SessionInfo, SessionManager};
@@ -134,6 +135,8 @@ pub struct SessionWatcher {
     published_activity: HashMap<String, PublishedActivity>,
     /// Monotonic per-Session Activity generation, never reused in this process.
     activity_generations: HashMap<String, u64>,
+    /// Canonical durable Session Event producer (#5581, #5658).
+    event_producer: SessionEventProducer,
     /// Read-only server registry for per-server inventory (#4601). Absent on a
     /// build without discovery or when discovery is disabled.
     #[cfg(unix)]
@@ -222,6 +225,7 @@ impl SessionWatcher {
         poll_interval_secs: u64,
     ) -> Self {
         let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
+        let event_producer = SessionEventProducer::new(Arc::clone(handle.event_outbox()));
         Self {
             handle,
             tmux,
@@ -231,6 +235,7 @@ impl SessionWatcher {
             activity_epoch: uuid::Uuid::new_v4().to_string(),
             published_activity: HashMap::new(),
             activity_generations: HashMap::new(),
+            event_producer,
             #[cfg(unix)]
             discovery: None,
             #[cfg(unix)]
@@ -554,6 +559,9 @@ impl SessionWatcher {
             // restates every level even when it is unchanged. A refused publish
             // keeps the reconnect intent owed just like the inventory above.
             if let Some(activity) = activity {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                self.event_producer
+                    .reconcile_activity_snapshots(&activity, now_ms);
                 if let Err(e) = self.publish_activity(&activity, true) {
                     warn!(
                         "Session Activity publication failed during full re-sync; keeping the \
@@ -619,14 +627,44 @@ impl SessionWatcher {
         }
 
         // Detect new sessions and changed sessions.
+        let now_ms = chrono::Utc::now().timestamp_millis();
         for (name, current) in &current_map {
             match self.prev_sessions.get(name) {
                 None => {
                     // New session detected.
                     debug!("New session detected: {}", name);
+                    if let Some(inst) = current.instance_id.as_deref() {
+                        self.event_producer.observe_session_started(
+                            name,
+                            inst,
+                            current.server_instance_id.as_deref(),
+                            current.native_session_id.as_deref(),
+                            now_ms,
+                        );
+                    }
                     self.send_update(current).await?;
                 }
                 Some(prev) => {
+                    if prev.instance_id != current.instance_id {
+                        if let Some(old_inst) = prev.instance_id.as_deref() {
+                            self.event_producer.observe_session_terminated(
+                                name,
+                                old_inst,
+                                prev.server_instance_id.as_deref(),
+                                prev.native_session_id.as_deref(),
+                                now_ms,
+                            );
+                        }
+                        if let Some(new_inst) = current.instance_id.as_deref() {
+                            self.event_producer.observe_session_started(
+                                name,
+                                new_inst,
+                                current.server_instance_id.as_deref(),
+                                current.native_session_id.as_deref(),
+                                now_ms,
+                            );
+                        }
+                    }
                     // Check if anything changed.
                     if session_changed(prev, current) {
                         debug!("Session changed: {}", name);
@@ -637,9 +675,18 @@ impl SessionWatcher {
         }
 
         // Detect removed sessions.
-        for name in self.prev_sessions.keys() {
+        for (name, prev) in &self.prev_sessions {
             if !current_map.contains_key(name) {
                 debug!("Session removed: {}", name);
+                if let Some(old_inst) = prev.instance_id.as_deref() {
+                    self.event_producer.observe_session_terminated(
+                        name,
+                        old_inst,
+                        prev.server_instance_id.as_deref(),
+                        prev.native_session_id.as_deref(),
+                        now_ms,
+                    );
+                }
                 // Send a "removed" update with status "gone".
                 self.handle.send_session_update(
                     name,
@@ -669,6 +716,8 @@ impl SessionWatcher {
         // enqueue returned above, so this level is not remembered and the next
         // poll retries both.
         if let Some(activity) = self.reconcile_activity(&current_sessions).await {
+            self.event_producer
+                .reconcile_activity_snapshots(&activity, now_ms);
             if let Err(e) = self.publish_activity(&activity, false) {
                 // Not recorded as sent, so the next poll retries this level.
                 warn!(

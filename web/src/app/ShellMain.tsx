@@ -27,6 +27,7 @@ import { useCapsuleMorph } from '@/product/terminal/capsule/useCapsuleMorph';
 import { useWorkSignals } from '@/app/useWorkSignals';
 import { Button } from '@/components/ui/button';
 import { PROJECT_CAPABILITY_ID } from '@/capabilities/project';
+import { SessionAttentionBanner } from '@/app/patterns/SessionAttentionBanner';
 import type { SessionProjectContext } from '@/product/project/types';
 import type { Agent, Session } from '@/types';
 
@@ -490,33 +491,34 @@ function TerminalSessionHeader({
   );
 }
 
-export function ShellMain({
-  selectedSession,
-  selectedAgent,
-  agents,
-  domain,
-  surface,
-  tool,
-  fileOps,
-  onSurfaceChange,
-  onToolChange,
-  onOpenDrawer,
-  onOpenWorkspace,
-  onCreate,
-  onWorkspaceDepthChange,
-  onWorkspaceStackChange,
-  showTerminal = true,
-  showWorkspace = true,
-  terminal,
-  experience = 'web',
-  onOpenWorktreeSession,
-  incomingFocus,
-  onIncomingFocusApplied,
-  onWorkspaceFocus,
-  onOpenWorkspaceFile,
-  sessionProject,
-  keyboardAvoidanceActive = true,
-}: ShellMainProps) {
+export function ShellMain(props: ShellMainProps) {
+  const {
+    selectedSession,
+    selectedAgent,
+    agents,
+    domain,
+    surface,
+    tool,
+    fileOps,
+    onSurfaceChange,
+    onToolChange,
+    onOpenDrawer,
+    onOpenWorkspace,
+    onCreate,
+    onWorkspaceDepthChange,
+    onWorkspaceStackChange,
+    showTerminal = true,
+    showWorkspace = true,
+    terminal,
+    experience = 'web',
+    onOpenWorktreeSession,
+    incomingFocus,
+    onIncomingFocusApplied,
+    onWorkspaceFocus,
+    onOpenWorkspaceFile,
+    sessionProject,
+    keyboardAvoidanceActive = true,
+  } = props;
   const hasSession = selectedSession !== null && domain !== null;
   const { focus, setFocus, consumeFocus } = useIncomingCapabilityFocus(incomingFocus, onIncomingFocusApplied);
   const { openTool, openWorkspaceFromCapsule } = useShellMainFocusTooling(setFocus, onToolChange, onSurfaceChange, onWorkspaceFocus);
@@ -530,73 +532,36 @@ export function ShellMain({
   useCapsuleMorph(surface, capsuleZoneRef);
   return (
     <>
-      <TerminalSessionHeader
-        surface={surface}
-        session={selectedSession}
-        domain={domain}
-        experience={experience}
-        onOpenDrawer={onOpenDrawer}
-        onOpenWorkspace={onOpenWorkspace}
-      />
-      <div
-        ref={capsuleZoneRef}
-        data-testid="main-content"
-        className="relative flex min-h-0 flex-1 flex-col gap-0">
+      <TerminalSessionHeader surface={surface} session={selectedSession} domain={domain} experience={experience} onOpenDrawer={onOpenDrawer} onOpenWorkspace={onOpenWorkspace} />
+      <div ref={capsuleZoneRef} data-testid="main-content" className="relative flex min-h-0 flex-1 flex-col gap-0">
         {!hasSession ? (
           <NoSessionWorkArea
-            surface={surface}
-            showWorkspace={showWorkspace}
-            agents={agents}
-            tool={tool}
-            fileOps={fileOps}
-            experience={experience}
-            facts={facts}
-            onSurfaceChange={onSurfaceChange}
-            onToolChange={openTool}
-            onWorkspaceDepthChange={onWorkspaceDepthChange}
-            focus={focus}
-            onFocusConsumed={consumeFocus}
-            openWorktreeSession={onOpenWorktreeSession}
-            sessionProject={sessionProject}
-            onCreate={() => onCreate?.()}
-            onOpenDrawer={onOpenDrawer}
+            surface={surface} showWorkspace={showWorkspace} agents={agents} tool={tool} fileOps={fileOps}
+            experience={experience} facts={facts} onSurfaceChange={onSurfaceChange} onToolChange={openTool}
+            onWorkspaceDepthChange={onWorkspaceDepthChange} focus={focus} onFocusConsumed={consumeFocus}
+            openWorktreeSession={onOpenWorktreeSession} sessionProject={sessionProject}
+            onCreate={() => onCreate?.()} onOpenDrawer={onOpenDrawer}
           />
         ) : (
           <>
+            {showTerminal && surface === 'terminal' ? (
+              <SessionAttentionBanner session={selectedSession} agent={selectedAgent} experience={experience} />
+            ) : null}
             {showTerminal ? (
               <ShellTerminal
-                surface={surface}
-                selectedSession={selectedSession}
-                terminal={terminal}
-                experience={experience}
-                capsuleCapabilities={capsuleCapabilities}
-                capsuleProjection={projection}
-                surfaceAction={surfaceAction}
-                sessionContextAction={sessionContextAction}
-                onOpenWorkspaceFile={onOpenWorkspaceFile}
-                workContext={workContext}
-                keyboardAvoidanceActive={keyboardAvoidanceActive}
+                surface={surface} selectedSession={selectedSession} terminal={terminal} experience={experience}
+                capsuleCapabilities={capsuleCapabilities} capsuleProjection={projection} surfaceAction={surfaceAction}
+                sessionContextAction={sessionContextAction} onOpenWorkspaceFile={onOpenWorkspaceFile}
+                workContext={workContext} keyboardAvoidanceActive={keyboardAvoidanceActive}
               />
             ) : null}
-            {showWorkspace && hasSession ? (
+            {showWorkspace ? (
               <WorkspacePanel
-                selectedSession={selectedSession}
-                selectedAgent={selectedAgent}
-                agents={agents}
-                domain={domain}
-                surface={surface}
-                tool={tool}
-                fileOps={fileOps}
-                experience={experience}
-                facts={facts}
-                onSurfaceChange={onSurfaceChange}
-                onToolChange={openTool}
-                onDepthChange={onWorkspaceDepthChange}
-                onStackChange={onWorkspaceStackChange}
-                focus={focus}
-                onFocusConsumed={consumeFocus}
-                openWorktreeSession={onOpenWorktreeSession}
-                focusedProject={sessionProject?.focusedProject}
+                selectedSession={selectedSession} selectedAgent={selectedAgent} agents={agents} domain={domain}
+                surface={surface} tool={tool} fileOps={fileOps} experience={experience} facts={facts}
+                onSurfaceChange={onSurfaceChange} onToolChange={openTool} onDepthChange={onWorkspaceDepthChange}
+                onStackChange={onWorkspaceStackChange} focus={focus} onFocusConsumed={consumeFocus}
+                openWorktreeSession={onOpenWorktreeSession} focusedProject={sessionProject?.focusedProject}
                 sessionProject={sessionProject}
               />
             ) : null}

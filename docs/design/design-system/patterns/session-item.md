@@ -93,35 +93,38 @@ Location/Agent metadata may be:
 
 ## Independent state dimensions
 
-Do not collapse infrastructure connectivity, Session lifecycle, this-client attachment, and Session activity into one colored dot.
+Do not collapse infrastructure connectivity, Session lifecycle, this-client
+attachment, workload execution, and human-blocking attention into one colored
+dot. Authoritative event projection and precedence rules live in
+[`docs/architecture/session-events-and-attention.md`](../../../architecture/session-events-and-attention.md).
 
-### Session activity (#3804)
+### Execution state and attention precedence (#3804, #5658)
 
-Activity is what the Session's work is doing **now**, reported by the
-capability that owns the workload and projected by the Agent. It is a fourth
-independent dimension: it changes no lifecycle, connectivity, attachment or
-recency value, and none of those can stand in for it.
+Execution (`running`, `idle`, `completed`, `failed`, `unknown`) and human
+attention (`open` vs `none`) are orthogonal dimensions reported by authoritative
+Session events rather than heuristic terminal silence timers:
 
 | State | Presentation |
 |-------|--------------|
-| Working | Monochrome arc in the fixed glyph slot; the shape reads without motion, and any spin is reduced-motion safe |
-| Idle | Quiet weak-outline glyph; no text and no colour claim |
-| Unknown | Explicit `?`; absent or unverifiable evidence is never rendered as idle |
-| Needs input | Activity stays `working`. A warning glyph and spoken label carry the attention signal. Summary rows also show a short `Needs input` line. |
+| Needs attention (`attention: open`) | Highest visual precedence (`attention > offline > execution`). Warning glyph and spoken reason (`Approval required`, `Input required`, `Auth required`, `Decision required`, `Intervention required`). Multiple open requests on one Session aggregate onto the single Session row. Survives Agent disconnect with explicit stale-connectivity context (`Offline · last known need`). |
+| Running (`execution: running`) | Monochrome arc in the fixed glyph slot; the shape reads without motion, and any spin is reduced-motion safe |
+| Idle / Completed (`execution: idle` / `completed`) | Quiet weak-outline / check glyph; no alarm colour claim |
+| Failed (`execution: failed`) | Explicit failure glyph and accessible label without fabricating an open attention blocker unless human intervention was requested |
+| Unknown (`execution: unknown`) | Explicit `?`; absent, unsupported, or offline-clamped evidence is never rendered as `idle` or `running` |
 
 - The glyph slot is one fixed size for every state, so the title and row
   geometry do not move when the level changes.
-- The row's accessible name includes the activity reading; the glyph itself is
-  decorative.
-- A glyph is monochrome (warning colour only for needs-input). It is not a
-  status dot and never encodes connectivity, lifecycle or attachment.
-- An offline or stale Agent renders `unknown` plus a separate reachability
-  warning. The compact Web row places the warning beside the title and
-  exposes the reason in its description. Summary rows show the reachability
-  copy beneath the metadata.
-- Activity does not open a Capability Peek, add a permanent Capsule spinner,
-  or change recency. Sorting/filtering by activity is out of scope until the
-  basic list proves useful.
+- The row's accessible name includes the resolved status reading; the glyph
+  itself is decorative.
+- A glyph is monochrome (warning/destructive semantic token only for
+  needs-attention or failed state). It is not a generic chromatic status dot
+  and never conflates connectivity, lifecycle, or attachment.
+- An offline, reconnecting, or stale Agent clamps `execution` to `unknown` plus
+  a separate reachability warning, while preserving any already-open attention
+  request as stale/unverified rather than falsely resolved.
+- Activity/attention does not open a Capability Peek, add a permanent Capsule
+  spinner, or mutate recency timestamps. Multi-select status filtering is owned
+  by the SessionList Filters Popover ([session-list.md](session-list.md)).
 
 ### Infrastructure / location reachability
 

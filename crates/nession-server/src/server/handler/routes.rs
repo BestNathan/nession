@@ -118,6 +118,10 @@ server_routes!(handler, msg, payload;
     "server.auth" => "server.auth" => 1 => Ordered => handler.handle_client_auth(msg).await,
     "server.agent.list" => "server.agent.list" => 1 => Query => handler.handle_client_agents_list(msg).await,
     "server.session.list" => "server.session.list" => 1 => Query => handler.handle_client_sessions_list(msg).await,
+    // Canonical Session Event System & Attention Projection (#5581, #5658).
+    "server.session.event.publish" => "server.session.event.publish" => 1 => Inline => handler.handle_agent_session_event_publish(msg).await,
+    "server.session.event.list" => "server.session.event.list" => 1 => Query => handler.handle_client_session_event_list(msg).await,
+    "server.session.attention.act" => "server.session.attention.act" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_attention_act(msg).await,
     // Explicit-Agent, read-only directory navigation (#4869). It addresses
     // one Agent by id and never resolves a Session, the Server host or a
     // fallback Agent. The result is immediate child directories only and

@@ -165,7 +165,11 @@ impl ConnectionHandler {
 
         // Keep an existing display_name if it was manually set via Web UI
         // (survives agent restart). Otherwise use the agent's config value.
-        let display_name = match self.agent_registry.get(&payload.agent_id).await {
+        let prev_agent = self.agent_registry.get(&payload.agent_id).await;
+        let was_offline = prev_agent
+            .as_ref()
+            .is_some_and(|existing| existing.status != AgentStatus::Online);
+        let display_name = match prev_agent {
             Some(existing) if existing.display_name.is_some() => {
                 info!(
                     "Agent {} keeping existing display_name: {:?}",
@@ -228,6 +232,26 @@ impl ConnectionHandler {
             }
         }
         self.agent_registry.register(agent_info).await;
+        if was_offline {
+            let episode_tag = format!("online-gen-{}", self.connection_generation);
+            if let Err(error) = self
+                .db
+                .events()
+                .record_agent_connectivity_for_sessions(
+                    &payload.agent_id,
+                    nession_protocol::contracts::session::v1::SessionConnectivityState::Online,
+                    &episode_tag,
+                    &self.session_registry,
+                    chrono::Utc::now().timestamp_millis(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    agent = %payload.agent_id,
+                    "Failed to record reconnected connectivity event: {error:#}"
+                );
+            }
+        }
         // Binding *this connection* to the agent: from here on it is the
         // authority for every agent-originated message it carries, whatever
         // those payloads name (`authorized_agent_id`). The other half of

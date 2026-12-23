@@ -35,6 +35,7 @@ import { fixtureOperation } from './fixtureOperations';
 import { fixtureSelectedSession } from './fixtureSelectedSession';
 import { AttachDialog } from '@/product/session/components/AttachDialog';
 import { CreateSessionDialog } from '@/product/session/components/CreateSessionDialog';
+import { FixtureSessionAttentionProvider } from './fixtureSessionAttention';
 
 /**
  * Canonical Active Terminal screen (#561 Phase 2A): the real shell composition
@@ -156,29 +157,18 @@ function toggleFixtureSort(
   }
 }
 
-export function FixtureShell() {
-  // FixtureShell is also mounted directly by component tests without a Router.
-  // Canonical browser routes use HashRouter (`/#/fixture?pane=...`), so read
-  // only the hash query here instead of coupling this deterministic fixture to
-  // router context.
-  const search = window.location.hash.replace(/^[^?]*/, '');
-  // The Session metadata stub (#2789), installed for the route's lifetime so
-  // the sidebar's Session rows resolve their display titles through the same
-  // product path the shipped app uses. Absent `?sessionMetadata=` is legacy.
-  const projectLayer = useFixtureProjectShell(search);
-
-  // The same stub `FixtureApp` installs, for the same reason (#838): a
-  // capability has to be *reachable* from a fixture to be captured, and the
-  // App route had this while the Web route did not — so the Web screen could
-  // show the capability entry but not a Peek behind it, which is why #1046's
-  // second depth had no Web baseline at all (#1102).
+function useFixtureWebStubs(search: string): void {
   useEffect(() => gitApi.install(fixtureGitSurface(search)), [search]);
   useEffect(() => githubApi.install(fixtureGithubSurface(search)), [search]);
-  // Project Session defaults (#3649) need the same ENV catalog the shipped
-  // shell reads, so the Web fixture can show availability and offer choices.
   useEffect(() => envApi.install(fixtureEnvSurface(search)), [search]);
   useFixtureAgentDirectory(search);
   useFixtureImages(search);
+}
+
+export function FixtureShell() {
+  const search = window.location.hash.replace(/^[^?]*/, '');
+  const projectLayer = useFixtureProjectShell(search);
+  useFixtureWebStubs(search);
 
   const {
     agents,
@@ -226,11 +216,12 @@ export function FixtureShell() {
   const domain = fixtureDomain(selectedSession, selectedAgent);
 
   return (
-    <div
-      data-testid="shell"
-      data-sf-design="polish"
-      className="shell flex h-dvh flex-col bg-background"
-    >
+    <FixtureSessionAttentionProvider search={search}>
+      <div
+        data-testid="shell"
+        data-sf-design="polish"
+        className="shell flex h-dvh flex-col bg-background"
+      >
       <div className="relative flex min-h-0 flex-1 flex-col">
         <WorkspaceRegion
           agents={agents}
@@ -291,7 +282,8 @@ export function FixtureShell() {
         isWide={isWide}
         experienceOverride={experienceOverride}
       />
-    </div>
+      </div>
+    </FixtureSessionAttentionProvider>
   );
 }
 

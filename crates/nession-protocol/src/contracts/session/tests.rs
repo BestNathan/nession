@@ -1945,3 +1945,74 @@ fn a_new_peer_omitting_the_fields_keeps_the_legacy_meaning_on_the_wire() {
     assert!(json.get("native_session_id").is_none());
     assert!(json.get("parent").is_none());
 }
+
+#[test]
+fn session_event_and_attention_contracts_round_trip_snake_case_and_redact_secrets() {
+    let raw_detail = SessionEventDetail::AttentionRequired {
+        attention_ref: "req-1".to_string(),
+        reason: SessionAttentionReason::Approval,
+        severity: SessionAttentionSeverity::Urgent,
+        title: "\u{1b}[31mPermission required\u{1b}[0m Bearer super-secret-bearer-token-12345"
+            .to_string(),
+        summary: format!(
+            "Run deploy with api_key=secret123456 and sk-abcdefghijklmnopqrstuvwxyz1234 {}",
+            "x".repeat(400)
+        ),
+        reference: Some("token=hidden-value ref://turn/7".to_string()),
+    }
+    .sanitized();
+
+    if let SessionEventDetail::AttentionRequired {
+        title,
+        summary,
+        reference,
+        ..
+    } = &raw_detail
+    {
+        assert!(!title.contains("\u{1b}"));
+        assert!(!title.contains("super-secret-bearer-token"));
+        assert!(title.contains("[REDACTED]"));
+        assert!(!summary.contains("secret123456"));
+        assert!(!summary.contains("sk-abcdef"));
+        assert!(summary.chars().count() <= ATTENTION_SUMMARY_MAX_CHARS);
+        assert_eq!(reference.as_deref(), Some("token=[REDACTED] ref://turn/7"));
+    } else {
+        panic!("expected sanitized AttentionRequired");
+    }
+
+    let publish = AgentSessionEventPublishPayload {
+        event_id: "018f0000-0000-7000-8000-000000000001".to_string(),
+        agent_id: "devbox-01".to_string(),
+        session_name: "agy-5308".to_string(),
+        instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        server_instance_id: None,
+        native_session_id: None,
+        event_type: SessionEventType::AttentionRequired,
+        source: SessionEventSource {
+            kind: SessionEventSourceKind::Provider,
+            provider_id: Some("agy".to_string()),
+            provenance: SessionEventProvenance::Native,
+        },
+        source_epoch: Some("epoch-1".to_string()),
+        source_sequence: Some(3),
+        execution_ref: Some("turn-7".to_string()),
+        correlation_id: None,
+        causation_id: None,
+        occurred_at_ms: 1_766_480_000_000,
+        detail: raw_detail,
+        source_gap_before: false,
+    };
+
+    let encoded = serde_json::to_value(&publish).expect("encode publish");
+    assert_eq!(encoded["event_type"], "attention.required");
+    assert_eq!(encoded["detail"]["kind"], "attention_required");
+    let decoded: AgentSessionEventPublishPayload =
+        serde_json::from_value(encoded).expect("decode publish");
+    assert_eq!(decoded, publish);
+
+    // Unknown future event_type degrades safely to SessionEventType::Unknown.
+    let future_type: SessionEventType =
+        serde_json::from_value(serde_json::json!("future.capability.signal"))
+            .expect("unknown future event type");
+    assert_eq!(future_type, SessionEventType::Unknown);
+}
