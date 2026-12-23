@@ -79,6 +79,7 @@ import {collectToolchain4241,shouldCollectToolchain4241,selfTestToolchain4241} f
 import {collectKnowledgeProposalCleanup,shouldCollectProposalCleanup,selfTestKnowledgeProposalCleanup} from './acceptance-knowledge-proposal-cleanup-evidence.mjs';
 import {collectKnowledgeWriter2358,shouldCollectKnowledgeWriter2358,selfTestKnowledgeWriter2358} from './acceptance-knowledge-writer-2358.mjs';
 import {selfTestExternalRuntime} from './acceptance-external-runtime-5095-5096.mjs';
+import {selfTestExternalRuntime5554} from './acceptance-external-runtime-5554.mjs';
 import {collectSandbox3145,shouldCollectSandbox3145,selfTestSandbox3145} from './acceptance-knowledge-sandbox-3145.mjs';
 import {collectPublicPagesE2E,selfTestPublicPagesE2E,shouldCollectPublicPagesE2E} from './acceptance-pages-e2e-readback.mjs';
 import {collectPublicPagesLineage,selfTestPublicPagesLineage,shouldCollectPublicPagesLineage} from './acceptance-pages-lineage-readback.mjs';
@@ -1923,6 +1924,7 @@ async function selfTest() {
   selfTestKnowledgeProposalCleanup();
   selfTestKnowledgeWriter2358();
   await selfTestExternalRuntime();
+  await selfTestExternalRuntime5554();
   selfTestSandbox3145();
   await selfTestIssueAuditReadback();
   selfTestStagingAcrEvidence();
