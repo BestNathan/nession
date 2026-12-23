@@ -23,7 +23,8 @@ export function selectExactAttemptIssueArtifact(run, jobs, artifacts) {
   assert.ok(positive(run?.id) && positive(run?.run_attempt));
   assert.match(run?.head_sha ?? '', SHA);
   assert.equal(run?.repository?.full_name, REPO);
-  assert.equal(run?.event, 'pull_request');
+  assert.ok(run?.event === 'pull_request' || (run?.event === 'push' && run?.head_branch === 'main'),
+    'unsupported E2E source event');
   assert.equal(run?.path, '.github/workflows/e2e-tests.yml');
   assert.equal(run?.status, 'completed');
   assert.ok(['success', 'failure'].includes(run?.conclusion), 'not a settled E2E source');
@@ -85,7 +86,11 @@ function selfTest() {
     { ...arts, artifacts: [artifact, old] }).id, 32);
   assert.equal(selectExactAttemptIssueArtifact(run, jobs,
     { total_count: 1, artifacts: [artifact] }).id, 32);
+  assert.equal(selectExactAttemptIssueArtifact(
+    { ...run, event: 'push', head_branch: 'main' }, jobs, arts).id, 32);
   const bad = [
+    [{ ...run, event: 'push', head_branch: 'staging' }, jobs, arts],
+    [{ ...run, event: 'workflow_dispatch', head_branch: 'main' }, jobs, arts],
     [{ ...run, run_attempt: 1 }, jobs, arts],
     [{ ...run, head_sha: 'c'.repeat(40) }, jobs, arts],
     [{ ...run, conclusion: 'failure' }, jobs, arts],

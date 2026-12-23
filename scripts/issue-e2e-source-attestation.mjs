@@ -74,11 +74,15 @@ export function resolveSourceTrigger(event,read) {
   return {...source,replay:true};
 }
 
-function verifyRun(run) {
+function verifyRun(run,{allowProtectedPush=false}={}) {
   assert.equal(run.repository?.full_name,REPO);
   assert.equal(run.head_repository?.full_name,REPO);
   assert.equal(run.path,'.github/workflows/e2e-tests.yml');
-  assert.equal(run.event,'pull_request');
+  if(allowProtectedPush && run.event==='push') {
+    assert.equal(run.head_branch,'main','protected push E2E replay requires main branch');
+  } else {
+    assert.equal(run.event,'pull_request');
+  }
   assert.equal(run.status,'completed');
   assert.ok(['success','failure'].includes(run.conclusion));
   assert.ok(positive(run.id)&&positive(run.run_attempt)&&positive(run.workflow_id));
@@ -89,14 +93,14 @@ export function resolveAuthenticatedAttempt(event,read) {
   const {id,attempt,replay}=resolveSourceTrigger(event,read);
   const run=read('actions/runs/'+id);
   const exact=read('actions/runs/'+id+'/attempts/'+attempt);
-  verifyRun(exact);
+  verifyRun(exact,{allowProtectedPush:replay});
   assert.equal(exact.id,id);
   assert.equal(exact.run_attempt,attempt);
   assert.equal(run.id,id);
   assert.equal(run.repository?.full_name,REPO);
   assert.equal(run.head_repository?.full_name,REPO);
   assert.equal(run.path,'.github/workflows/e2e-tests.yml');
-  assert.equal(run.event,'pull_request');
+  assert.equal(run.event,exact.event,'Run/Attempt event mismatch');
   assert.ok(positive(run.run_attempt),'invalid Run attempt count');
   assert.ok(attempt<=run.run_attempt,'requested attempt exceeds Run attempt count');
   for(const field of ['head_sha','head_branch','workflow_id'])
@@ -125,7 +129,46 @@ function verifySourcePullIdentity(pr,run) {
 }
 
 export function resolveSourcePull(run,read,{replay=false}={}) {
-  verifyRun(run);
+  verifyRun(run,{allowProtectedPush:replay});
+  if(replay && run.event==='push') {
+    assert.equal(run.head_branch,'main','protected push E2E replay requires main branch');
+    const associated=read('commits/'+run.head_sha+'/pulls?per_page=100');
+    assert.ok(Array.isArray(associated)&&associated.length<100,'incomplete merged push commit PR mappings');
+    const candidates=associated.filter(pr=>pr.state==='closed'&&pr.merged_at&&
+      pr.merge_commit_sha===run.head_sha&&
+      pr.head?.repo?.full_name===REPO&&pr.base?.repo?.full_name===REPO&&
+      pr.base?.ref==='main');
+    assert.ok(candidates.length===1,'missing or ambiguous merged push source PR');
+    const [candidate]=candidates;
+    assert.ok(positive(candidate.number));
+    const pr=read('pulls/'+candidate.number);
+    assert.equal(pr.number,candidate.number);
+    assert.equal(pr.base.repo.full_name,REPO);
+    assert.equal(pr.head.repo.full_name,REPO);
+    assert.equal(pr.base.ref,'main');
+    assert.equal(pr.base.sha,candidate.base.sha,'source PR base differs');
+    assert.equal(pr.state,'closed');
+    assert.equal(pr.merged_at,candidate.merged_at);
+    assert.equal(pr.merge_commit_sha,run.head_sha,'merged push commit differs from PR merge_commit_sha');
+    const started=Date.parse(run.created_at);
+    assert.ok(Number.isFinite(started)&&Date.parse(pr.merged_at)<=started,
+      'merged push E2E Run predates PR merge');
+    for(const revision of [pr.base.sha,pr.head.sha,pr.merge_commit_sha]) assert.match(revision,SHA);
+    const merge=read('git/commits/'+pr.merge_commit_sha);
+    assert.equal(merge.sha,run.head_sha);
+    const parents=merge.parents.map(parent=>parent.sha);
+    const validParents=(parents.length===1 || (parents.length===2 && parents[1]===pr.head.sha)) &&
+      SHA.test(parents[0]) && parents[0]!==merge.sha &&
+      (parents[0]===pr.base.sha || safeMergeBase(read,pr.base.sha,parents[0]));
+    assert.ok(validParents,'merged push commit parents differ');
+    const branch=read('branches/main');
+    assert.equal(branch.name,'main');
+    assert.equal(branch.protected,true,'historical source PR target is unprotected');
+    assert.match(branch.commit.sha,SHA);
+    assert.ok(merge.sha===branch.commit.sha||hasExactMergeBase(read,merge.sha,branch.commit.sha),
+      'historical source PR merge is outside the protected target');
+    return pr;
+  }
   assert.ok(Array.isArray(run.pull_requests),'invalid source PR mappings');
   assert.ok(run.pull_requests.length<=1,'ambiguous source PR mappings');
   if(run.pull_requests.length&&!replay) {
@@ -192,8 +235,20 @@ export function verifySource(event,run,pr,plan,results,artifact) {
   const {id,attempt}=sourceIdentity(event);
   assert.equal(run.id,id);
   assert.equal(run.run_attempt,attempt);
-  verifyRun(run);
-  verifySourcePullIdentity(pr,run);
+  const isProtectedPush=run.event==='push'&&run.head_branch==='main';
+  verifyRun(run,{allowProtectedPush:isProtectedPush});
+  if(isProtectedPush) {
+    assert.equal(pr.base?.repo?.full_name,REPO);
+    assert.equal(pr.head?.repo?.full_name,REPO);
+    assert.equal(pr.base?.ref,'main');
+    assert.equal(pr.state,'closed');
+    assert.ok(Boolean(pr.merged_at),'unmerged PR cannot use push E2E evidence');
+    assert.equal(pr.merge_commit_sha,run.head_sha,'merged push commit differs from PR merge_commit_sha');
+    assert.equal(plan.source_event,'push','merged push plan source_event mismatch');
+    assert.equal(plan.merge_sha,run.head_sha,'merged push plan merge_sha mismatch');
+  } else {
+    verifySourcePullIdentity(pr,run);
+  }
   assert.equal(pr.number,plan.pr_number);
   assert.equal(plan.target_sha,run.head_sha);
   // The independent source-tree plan checker recomputes the git merge-base;
@@ -245,11 +300,31 @@ export function assertSourcePlanBase(pr,claimed) {
     'target branch advanced after source run; rerun E2E for the new base');
   return pr.base.sha;
 }
-export function verifyPlanFromSource(sourceRoot, issues, pr, claimed) {
+export function verifyPlanFromSource(sourceRoot, issues, pr, claimed, run = null) {
   const nativeSync=isNativeConvergencePr(pr);
   const nativePromotion=isNativePromotionPr(pr);
   const native=nativeSync||nativePromotion;
   if(native&&issues.length)throw Error('PR-native convergence/promotion has unexpected Issue contracts');
+  if(run?.event==='push') {
+    assert.equal(run.head_branch,'main','protected push E2E replay requires main branch');
+    assert.ok(!native,'PR-native convergence/promotion cannot use protected push Issue replay');
+    assert.equal(pr.state,'closed');
+    assert.equal(pr.merge_commit_sha,run.head_sha,'merged push commit differs from PR merge_commit_sha');
+    assert.match(claimed?.base_sha??'',SHA);
+    const parents=execFileSync('git',['rev-list','--parents','-n','1',pr.merge_commit_sha],{
+      cwd:sourceRoot,encoding:'utf8',stdio:['ignore','pipe','ignore'],
+    }).trim().split(/\s+/).slice(1);
+    assert.ok((parents.length===1||parents.length===2)&&SHA.test(parents[0]),
+      'merged push commit has invalid Git parents');
+    assert.equal(claimed.base_sha,parents[0],
+      'merged push plan base_sha must equal exact merge commit first parent');
+    const rebuilt=buildGitPlan(sourceRoot,issues,parents[0],pr.merge_commit_sha);
+    assert.equal(claimed.mode,rebuilt.mode);
+    assert.equal(claimed.plan_digest,rebuilt.plan_digest,'plan changed from current Issue/source');
+    assert.deepEqual(claimed.issues,rebuilt.issues,'Issue contract differs from captured plan');
+    assert.deepEqual(claimed.selected,rebuilt.selected,'test selection differs from trusted source');
+    return rebuilt;
+  }
   if(native){
     const effectiveBase=assertSourcePlanBase(pr,claimed);
     const rebuilt = nativeSync
@@ -541,6 +616,61 @@ function selfTest(){
     const nativePr={number:99,base:{sha:base1,ref:'staging',repo:{full_name:REPO}},
       head:{sha:featHead,ref:'main',repo:{full_name:REPO}}};
     assert.throws(()=>verifyPlanFromSource(driftTmp,[],nativePr,planAtBase2),/target branch advanced/);
+
+    // Protected-main push replay (#5652): exact merge_commit_sha + merge parent base_sha.
+    git('checkout','-q','main');
+    git('reset','--hard','-q',base2);
+    fs.writeFileSync(path.join(driftTmp,'e2e','tests','browser','agy-account-manager.spec.ts'),'// squashed merge\n');
+    git('add','.'); git('commit','-qm','squash merge #5634');
+    const squashMergeSha=git('rev-parse','HEAD');
+    git('checkout','-q','--detach',squashMergeSha);
+    const pushRun={...attempt1,id:900,run_attempt:1,event:'push',head_branch:'main',
+      head_sha:squashMergeSha,created_at:'2026-12-22T14:16:41Z',pull_requests:[]};
+    const pushPr={...prAtBase1,state:'closed',merged_at:'2026-12-22T14:16:21Z',
+      merge_commit_sha:squashMergeSha};
+    const pushPlan={...buildGitPlan(driftTmp,[issue5624],base2,squashMergeSha),
+      pr_number:5634,source_event:'push',merge_sha:squashMergeSha};
+    const pushEvent={repository:event.repository,workflow_run:pushRun};
+    const pushResults={target_sha:squashMergeSha,plan_digest:pushPlan.plan_digest,
+      run_id:900,run_attempt:1,results:[]};
+    const pushReplayReq={...request,name:'E2E / Test Replay Request 900/1',
+      display_title:'E2E / Test Replay Request 900/1'};
+    const pushReplayEvent={repository:event.repository,action:'completed',workflow_run:pushReplayReq};
+    const readPushReplay=resource=>{
+      if(resource==='actions/runs/65/attempts/1') return pushReplayReq;
+      if(resource==='actions/runs/900'||resource==='actions/runs/900/attempts/1') return pushRun;
+      if(resource==='commits/'+squashMergeSha+'/pulls?per_page=100') return [pushPr];
+      if(resource==='pulls/5634') return pushPr;
+      if(resource==='git/commits/'+squashMergeSha) return {sha:squashMergeSha,parents:[{sha:base2}]};
+      if(resource==='compare/'+base1+'...'+base2+'?per_page=1&page=2') return {merge_base_commit:{sha:base1}};
+      if(resource==='compare/'+sha+'...'+squashMergeSha+'?per_page=1&page=2') return {merge_base_commit:{sha}};
+      if(resource==='branches/main') return {name:'main',protected:true,commit:{sha:squashMergeSha}};
+      return readRequest(resource);
+    };
+    const resolvedPush=resolveAuthenticatedAttempt(pushReplayEvent,readPushReplay);
+    assert.equal(resolvedPush.replay,true);
+    assert.equal(resolvedPush.run.event,'push');
+    assert.equal(resolveSourcePull(resolvedPush.run,readPushReplay,{replay:true}),pushPr);
+    assert.equal(verifySource(pushEvent,pushRun,pushPr,pushPlan,pushResults,artifact).workflow_verified,true);
+    assert.equal(verifyPlanFromSource(driftTmp,[issue5624],pushPr,pushPlan,pushRun).plan_digest,pushPlan.plan_digest);
+    // Negative: non-main push replay rejected.
+    assert.throws(()=>resolveAuthenticatedAttempt(pushReplayEvent,resource=>
+      resource==='actions/runs/900'||resource==='actions/runs/900/attempts/1'
+        ? {...pushRun,head_branch:'staging'} : readPushReplay(resource)),/main branch/);
+    // Negative: non-replay push rejected.
+    assert.throws(()=>resolveSourcePull(pushRun,readPushReplay,{replay:false}));
+    // Negative: push run predating PR merge rejected.
+    assert.throws(()=>resolveSourcePull({...pushRun,created_at:'2026-12-22T14:16:00Z'},readPushReplay,{replay:true}),/predates PR merge/);
+    // Negative: unprotected main rejected.
+    assert.throws(()=>resolveSourcePull(pushRun,resource=>
+      resource==='branches/main'?{name:'main',protected:false,commit:{sha:squashMergeSha}}:readPushReplay(resource),
+      {replay:true}),/unprotected/);
+    // Negative: mismatched merge_commit_sha in verifySource rejected.
+    assert.throws(()=>verifySource(pushEvent,pushRun,{...pushPr,merge_commit_sha:base2},pushPlan,pushResults,artifact),
+      /merge_commit_sha/);
+    // Negative: claimed base_sha !== merge parent in verifyPlanFromSource rejected.
+    assert.throws(()=>verifyPlanFromSource(driftTmp,[issue5624],pushPr,{...pushPlan,base_sha:base1},pushRun),
+      /exact merge commit first parent/);
   } finally {
     fs.rmSync(driftTmp,{recursive:true,force:true});
   }
@@ -595,7 +725,7 @@ else if(process.argv[2]==='project') {
   const plan=read(planFile),results=read(resultFile),artifact=read(artifactFile);
   const issues=read(issueFile);
   const attested=verifySource(event,run,pr,plan,results,artifact);
-  verifyPlanFromSource(sourceRoot,issues,pr,plan);
+  verifyPlanFromSource(sourceRoot,issues,pr,plan,run);
   let playwright=null;
   if(playwrightFile && fs.existsSync(playwrightFile))
     playwright=JSON.parse(fs.readFileSync(playwrightFile,'utf8'));
