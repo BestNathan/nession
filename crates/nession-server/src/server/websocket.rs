@@ -1059,6 +1059,26 @@ fn http_router(
         .route(
             crate::events::EVENTS_STREAM_PATH,
             get(events_http_stream).options(events_http_preflight),
+        )
+        .route(
+            crate::events::EVENTS_SUBSCRIPTIONS_PATH,
+            get(events_http_subscriptions_list)
+                .post(events_http_subscriptions_create)
+                .options(events_http_preflight),
+        )
+        .route(
+            crate::events::EVENTS_SUBSCRIPTION_PATH,
+            get(events_http_subscription_get)
+                .delete(events_http_subscription_delete)
+                .options(events_http_preflight),
+        )
+        .route(
+            crate::events::EVENTS_SUBSCRIPTION_ACK_PATH,
+            axum::routing::post(events_http_subscription_ack).options(events_http_preflight),
+        )
+        .route(
+            crate::events::EVENTS_SUBSCRIPTION_RESET_PATH,
+            axum::routing::post(events_http_subscription_reset).options(events_http_preflight),
         );
     if let Some(path) = mcp_path.as_deref() {
         router = router.route(path, any(mcp_http));
@@ -1284,18 +1304,335 @@ async fn events_http_stream(
     };
     state.slot.release();
     let last_event_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
+    let stream_options = params.stream_options();
     let payload = params.into_payload(true);
     events
-        .open_sse_stream(
+        .open_sse_stream_with_options(
             acl,
             revocation,
             payload,
             last_event_id,
+            stream_options,
             Arc::clone(&state.ctx.agent_registry),
             state.ctx.drain.stop.clone(),
             approved_origin,
         )
         .await
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpCreateSubscriptionBody {
+    name: String,
+    #[serde(default)]
+    filter: nession_protocol::contracts::session::v1::SessionEventFilter,
+    #[serde(default)]
+    start_position: nession_protocol::contracts::session::v1::SessionEventStartPosition,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HttpResetSubscriptionBody {
+    #[serde(default)]
+    filter: Option<nession_protocol::contracts::session::v1::SessionEventFilter>,
+    #[serde(default)]
+    expected_filter_revision: Option<u64>,
+    #[serde(default)]
+    start_position: nession_protocol::contracts::session::v1::SessionEventStartPosition,
+}
+
+/// `POST /api/v1/events/subscriptions` — create a durable owner-scoped subscription (#5581).
+async fn events_http_subscriptions_create(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    if let Err(status) = crate::events::verify_mutation_csrf(&state.ctx.allowed_origins, &headers) {
+        return status.into_response();
+    }
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    let parsed: HttpCreateSubscriptionBody = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(error) => {
+            return crate::events::json_response(
+                StatusCode::BAD_REQUEST,
+                approved_origin,
+                &serde_json::json!({
+                    "ok": false,
+                    "error_code": "invalid_payload",
+                    "error": format!("invalid create subscription body: {error}"),
+                }),
+            );
+        }
+    };
+    state.slot.release();
+    match events
+        .create_subscription(
+            &acl,
+            &parsed.name,
+            parsed.filter,
+            parsed.start_position,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    {
+        Ok(resp) => crate::events::subscribe_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `GET /api/v1/events/subscriptions` — list caller-owned durable subscriptions (#5581).
+async fn events_http_subscriptions_list(
+    State(state): State<HttpState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    state.slot.release();
+    match events.list_subscriptions(&acl).await {
+        Ok(resp) => crate::events::subscribe_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `GET /api/v1/events/subscriptions/{id}` (#5581).
+async fn events_http_subscription_get(
+    State(state): State<HttpState>,
+    Path(subscription_id): Path<String>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    state.slot.release();
+    match events.get_subscription(&acl, &subscription_id).await {
+        Ok(resp) => crate::events::subscribe_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `DELETE /api/v1/events/subscriptions/{id}` (#5581).
+async fn events_http_subscription_delete(
+    State(state): State<HttpState>,
+    Path(subscription_id): Path<String>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    if let Err(status) = crate::events::verify_mutation_csrf(&state.ctx.allowed_origins, &headers) {
+        return status.into_response();
+    }
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    state.slot.release();
+    match events.delete_subscription(&acl, &subscription_id).await {
+        Ok(resp) => crate::events::subscribe_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `POST /api/v1/events/subscriptions/{id}/ack` (#5581 SC-04).
+async fn events_http_subscription_ack(
+    State(state): State<HttpState>,
+    Path(subscription_id): Path<String>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    if let Err(status) = crate::events::verify_mutation_csrf(&state.ctx.allowed_origins, &headers) {
+        return status.into_response();
+    }
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    let mut payload: nession_protocol::contracts::session::v1::ClientSessionEventAckPayload =
+        match serde_json::from_slice(&body) {
+            Ok(val) => val,
+            Err(error) => {
+                return crate::events::json_response(
+                    StatusCode::BAD_REQUEST,
+                    approved_origin,
+                    &serde_json::json!({
+                        "ok": false,
+                        "subscription_id": subscription_id,
+                        "idempotent": false,
+                        "error_code": "invalid_payload",
+                        "error": format!("invalid ack body: {error}"),
+                    }),
+                );
+            }
+        };
+    if !payload.subscription_id.is_empty() && payload.subscription_id != subscription_id {
+        return crate::events::json_response(
+            StatusCode::BAD_REQUEST,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "subscription_id": subscription_id,
+                "idempotent": false,
+                "error_code": "invalid_payload",
+                "error": "subscription_id in body does not match path parameter",
+            }),
+        );
+    }
+    payload.subscription_id = subscription_id;
+    state.slot.release();
+    match events
+        .ack_subscription(&acl, payload, chrono::Utc::now().timestamp_millis())
+        .await
+    {
+        Ok(resp) => crate::events::ack_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "subscription_id": "",
+                "idempotent": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
+}
+
+/// `POST /api/v1/events/subscriptions/{id}/reset` (#5581 SC-05).
+async fn events_http_subscription_reset(
+    State(state): State<HttpState>,
+    Path(subscription_id): Path<String>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let approved_origin =
+        match crate::events::approved_cors_origin(&state.ctx.allowed_origins, &headers) {
+            Ok(origin) => origin,
+            Err(status) => return status.into_response(),
+        };
+    if let Err(status) = crate::events::verify_mutation_csrf(&state.ctx.allowed_origins, &headers) {
+        return status.into_response();
+    }
+    let events = state.ctx.db.events();
+    let (acl, _revocation) =
+        match events.authenticate_http(&state.ctx.server_auth, &headers, uri.query()) {
+            Ok(ok) => ok,
+            Err(status) => return status.into_response(),
+        };
+    let parsed: HttpResetSubscriptionBody = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(error) => {
+            return crate::events::json_response(
+                StatusCode::BAD_REQUEST,
+                approved_origin,
+                &serde_json::json!({
+                    "ok": false,
+                    "error_code": "invalid_payload",
+                    "error": format!("invalid reset subscription body: {error}"),
+                }),
+            );
+        }
+    };
+    state.slot.release();
+    match events
+        .reset_subscription(
+            &acl,
+            &subscription_id,
+            parsed.filter,
+            parsed.expected_filter_revision,
+            parsed.start_position,
+            chrono::Utc::now().timestamp_millis(),
+        )
+        .await
+    {
+        Ok(resp) => crate::events::subscribe_http_response(approved_origin, &resp),
+        Err(error) => crate::events::json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            approved_origin,
+            &serde_json::json!({
+                "ok": false,
+                "error_code": "storage_unavailable",
+                "error": error.to_string(),
+            }),
+        ),
+    }
 }
 
 /// The MCP endpoint, mounted only when configured.

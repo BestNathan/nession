@@ -1,4 +1,13 @@
+import type {
+  ClientSessionEventAckPayload,
+  ClientSessionEventAckResponse,
+} from '@/generated/protocol/core/server-session-event-ack/v1';
 import type { SessionEventStreamFrame } from '@/generated/protocol/core/server-session-event-list/v1';
+import type {
+  ClientSessionEventSubscribeResponse,
+  SessionEventFilter,
+  SessionEventStartPosition,
+} from '@/generated/protocol/core/server-session-event-subscribe/v1';
 import { deriveServerHttpOrigin } from '@/shared/lib/serverSocketUrl';
 
 export interface ParsedSseMessage {
@@ -83,6 +92,8 @@ export function consumeSseBlocks(buffer: string): {
 export interface SessionEventStreamOptions {
   serverUrl: string;
   authToken?: string | null;
+  subscriptionId?: string | null;
+  start?: 'latest' | 'earliest' | null;
   initialStoreEpoch?: string | null;
   initialOffset?: string | null;
   onFrame: (frame: SessionEventStreamFrame) => void;
@@ -103,11 +114,18 @@ function buildStreamUrlAndHeaders(
   const origin = deriveServerHttpOrigin(options.serverUrl);
   const params = new URLSearchParams();
   params.set('include_snapshot', cursor.includeSnapshot ? 'true' : 'false');
-  if (cursor.cursorOffset !== null) {
-    params.set('after_offset', cursor.cursorOffset);
-  }
-  if (cursor.storeEpoch !== null) {
-    params.set('expected_store_epoch', cursor.storeEpoch);
+  if (options.subscriptionId) {
+    params.set('subscription_id', options.subscriptionId);
+  } else {
+    if (options.start) {
+      params.set('start', options.start);
+    }
+    if (cursor.cursorOffset !== null) {
+      params.set('after_offset', cursor.cursorOffset);
+    }
+    if (cursor.storeEpoch !== null) {
+      params.set('expected_store_epoch', cursor.storeEpoch);
+    }
   }
 
   const headers: Record<string, string> = {
@@ -117,7 +135,7 @@ function buildStreamUrlAndHeaders(
   if (trimmedToken.length > 0) {
     headers.Authorization = `Bearer ${trimmedToken}`;
   }
-  if (cursor.cursorOffset !== null) {
+  if (!options.subscriptionId && cursor.cursorOffset !== null) {
     headers['Last-Event-ID'] = cursor.cursorOffset;
   }
 
@@ -297,4 +315,108 @@ export function connectSessionEventStream(options: SessionEventStreamOptions): (
     activeAbort?.abort();
     activeAbort = null;
   };
+}
+
+export interface SessionEventHttpOptions {
+  serverUrl: string;
+  authToken?: string | null;
+  fetchImpl?: typeof fetch;
+}
+
+function buildJsonHeaders(authToken?: string | null): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  const trimmedToken = authToken?.trim() ?? '';
+  if (trimmedToken.length > 0) {
+    headers.Authorization = `Bearer ${trimmedToken}`;
+  }
+  return headers;
+}
+
+export async function createSessionEventSubscription(
+  options: SessionEventHttpOptions,
+  input: {
+    name: string;
+    filter?: SessionEventFilter;
+    start_position?: SessionEventStartPosition;
+  },
+): Promise<ClientSessionEventSubscribeResponse> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const origin = deriveServerHttpOrigin(options.serverUrl);
+  const response = await fetchFn(`${origin}/api/v1/events/subscriptions`, {
+    method: 'POST',
+    headers: buildJsonHeaders(options.authToken),
+    body: JSON.stringify(input),
+  });
+  return (await response.json()) as ClientSessionEventSubscribeResponse;
+}
+
+export async function listSessionEventSubscriptions(
+  options: SessionEventHttpOptions,
+): Promise<ClientSessionEventSubscribeResponse> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const origin = deriveServerHttpOrigin(options.serverUrl);
+  const response = await fetchFn(`${origin}/api/v1/events/subscriptions`, {
+    method: 'GET',
+    headers: buildJsonHeaders(options.authToken),
+  });
+  return (await response.json()) as ClientSessionEventSubscribeResponse;
+}
+
+export async function deleteSessionEventSubscription(
+  options: SessionEventHttpOptions,
+  subscriptionId: string,
+): Promise<ClientSessionEventSubscribeResponse> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const origin = deriveServerHttpOrigin(options.serverUrl);
+  const response = await fetchFn(
+    `${origin}/api/v1/events/subscriptions/${encodeURIComponent(subscriptionId)}`,
+    {
+      method: 'DELETE',
+      headers: buildJsonHeaders(options.authToken),
+    },
+  );
+  return (await response.json()) as ClientSessionEventSubscribeResponse;
+}
+
+export async function resetSessionEventSubscription(
+  options: SessionEventHttpOptions,
+  subscriptionId: string,
+  input: {
+    filter?: SessionEventFilter;
+    expected_filter_revision?: number;
+    start_position?: SessionEventStartPosition;
+  },
+): Promise<ClientSessionEventSubscribeResponse> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const origin = deriveServerHttpOrigin(options.serverUrl);
+  const response = await fetchFn(
+    `${origin}/api/v1/events/subscriptions/${encodeURIComponent(subscriptionId)}/reset`,
+    {
+      method: 'POST',
+      headers: buildJsonHeaders(options.authToken),
+      body: JSON.stringify(input),
+    },
+  );
+  return (await response.json()) as ClientSessionEventSubscribeResponse;
+}
+
+export async function ackSessionEventSubscription(
+  options: SessionEventHttpOptions,
+  payload: ClientSessionEventAckPayload,
+): Promise<ClientSessionEventAckResponse> {
+  const fetchFn = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  const origin = deriveServerHttpOrigin(options.serverUrl);
+  const response = await fetchFn(
+    `${origin}/api/v1/events/subscriptions/${encodeURIComponent(payload.subscription_id)}/ack`,
+    {
+      method: 'POST',
+      headers: buildJsonHeaders(options.authToken),
+      body: JSON.stringify(payload),
+    },
+  );
+  return (await response.json()) as ClientSessionEventAckResponse;
 }

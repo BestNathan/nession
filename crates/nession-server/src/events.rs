@@ -14,6 +14,7 @@
 //!   transaction held across network writes and no shared WebSocket queue.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -25,13 +26,17 @@ use futures_util::stream;
 use nession_protocol::contracts::session::v1::{
     decode_session_id, encode_session_id, redact_and_bound_text, AgentSessionEventPublishPayload,
     ClientSessionAttentionActPayload, ClientSessionAttentionActResponse,
-    ClientSessionEventListPayload, ClientSessionEventListResponse, DecodedSessionId,
+    ClientSessionEventAckPayload, ClientSessionEventAckResponse, ClientSessionEventListPayload,
+    ClientSessionEventListResponse, ClientSessionEventSubscribeResponse, DecodedSessionId,
     ProjectAttentionCount, SessionAttentionAction, SessionAttentionReason, SessionAttentionRequest,
     SessionAttentionSeverity, SessionAttentionStatus, SessionConnectivityState, SessionEventDetail,
-    SessionEventErrorCode, SessionEventProvenance, SessionEventPublishReceipt, SessionEventRecord,
-    SessionEventSource, SessionEventSourceKind, SessionEventStreamFrame, SessionEventType,
-    SessionExecutionProjection, SessionExecutionState, SessionLifecycleState, SessionRoute,
-    ATTENTION_REFERENCE_MAX_CHARS,
+    SessionEventErrorCode, SessionEventFilter, SessionEventProvenance, SessionEventPublishReceipt,
+    SessionEventRecord, SessionEventSource, SessionEventSourceKind, SessionEventStartPosition,
+    SessionEventStreamFrame, SessionEventSubscription, SessionEventSubscriptionAction,
+    SessionEventType, SessionExecutionProjection, SessionExecutionState, SessionLifecycleState,
+    SessionRoute, ATTENTION_REFERENCE_MAX_CHARS, SESSION_EVENT_SSE_CHECKPOINT_TYPE,
+    SESSION_EVENT_SSE_RESET_REQUIRED_TYPE, SESSION_EVENT_SSE_SNAPSHOT_TYPE,
+    SUBSCRIPTION_NAME_MAX_CHARS,
 };
 use nession_protocol::{ProtocolMessage, TokenVerifier};
 use sea_orm::{ConnectionTrait, DbBackend, Statement, TransactionTrait, Value as SeaValue};
@@ -56,24 +61,34 @@ pub const DEFAULT_EVENT_QUERY_LIMIT: u32 = 100;
 pub const MAX_EVENT_QUERY_LIMIT: u32 = 500;
 /// Per-principal active SSE stream quota.
 pub const MAX_SSE_STREAMS_PER_PRINCIPAL: usize = 16;
+/// Per-principal durable subscription quota.
+pub const MAX_SUBSCRIPTIONS_PER_PRINCIPAL: usize = 64;
 /// Bounded outbound SSE frame queue per consumer stream.
 pub const SSE_STREAM_QUEUE_CAPACITY: usize = 32;
+/// Bounded wait when writing a frame into a consumer's SSE channel before
+/// classifying the reader as stalled/slow and disconnecting it (#5581 SC-06).
+pub const DEFAULT_SSE_SLOW_CONSUMER_TIMEOUT: Duration = Duration::from_secs(5);
 /// SSE heartbeat comment cadence.
 pub const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 pub const EVENTS_QUERY_PATH: &str = "/api/v1/events";
 pub const EVENTS_STREAM_PATH: &str = "/api/v1/events/stream";
+pub const EVENTS_SUBSCRIPTIONS_PATH: &str = "/api/v1/events/subscriptions";
+pub const EVENTS_SUBSCRIPTION_PATH: &str = "/api/v1/events/subscriptions/{id}";
+pub const EVENTS_SUBSCRIPTION_ACK_PATH: &str = "/api/v1/events/subscriptions/{id}/ack";
+pub const EVENTS_SUBSCRIPTION_RESET_PATH: &str = "/api/v1/events/subscriptions/{id}/reset";
 
-/// Authorized project visibility and action scope for an Event/Attention caller (#5658 SC-06).
+/// Authorized project and agent visibility/action scope for an Event/Attention caller (#5581, #5658).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EventAclScope {
-    /// Owner/full-server principal authorized across all Projects and unassigned Sessions.
+    /// Owner/full-server principal authorized across all Projects, Agents and unassigned Sessions.
     FullAccess { principal_id: String },
-    /// Project-scoped principal restricted to an explicit Project set.
+    /// Scoped principal restricted to an explicit Project set (and optional Agent set).
     ScopedProjects {
         principal_id: String,
         allowed_projects: BTreeSet<String>,
         allow_unassigned: bool,
+        allowed_agents: Option<BTreeSet<String>>,
     },
 }
 
@@ -106,6 +121,20 @@ impl EventAclScope {
         }
     }
 
+    pub fn permits_agent(&self, agent_id: &str) -> bool {
+        match self {
+            Self::FullAccess { .. } => true,
+            Self::ScopedProjects {
+                allowed_agents: None,
+                ..
+            } => true,
+            Self::ScopedProjects {
+                allowed_agents: Some(allowed),
+                ..
+            } => allowed.contains(agent_id),
+        }
+    }
+
     /// Verify every explicitly requested project filter lies within the caller's ACL.
     pub fn validate_requested_projects(&self, requested: &[String]) -> bool {
         match self {
@@ -124,6 +153,56 @@ impl EventAclScope {
             }),
         }
     }
+
+    /// Verify every explicitly requested agent filter lies within the caller's ACL.
+    pub fn validate_requested_agents(&self, requested: &[String]) -> bool {
+        match self {
+            Self::FullAccess { .. } => true,
+            Self::ScopedProjects {
+                allowed_agents: None,
+                ..
+            } => true,
+            Self::ScopedProjects {
+                allowed_agents: Some(allowed),
+                ..
+            } => requested.iter().all(|entry| allowed.contains(entry)),
+        }
+    }
+}
+
+/// Snapshot of Server-side Session Event operational metrics (#5581).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct EventServiceMetricsSnapshot {
+    pub events_ingested: u64,
+    pub ingestion_duplicates: u64,
+    pub ingestion_conflicts: u64,
+    pub ingestion_failures: u64,
+    pub active_sse_streams: usize,
+    pub slow_consumer_disconnects: u64,
+    pub expired_cursor_rejections: u64,
+    pub retention_runs: u64,
+    pub retention_pruned_events: u64,
+    pub durable_subscriptions_active: u64,
+    pub max_consumer_lag_offsets: u64,
+}
+
+#[derive(Default)]
+struct EventServiceMetrics {
+    events_ingested: AtomicU64,
+    ingestion_duplicates: AtomicU64,
+    ingestion_conflicts: AtomicU64,
+    ingestion_failures: AtomicU64,
+    slow_consumer_disconnects: AtomicU64,
+    expired_cursor_rejections: AtomicU64,
+    retention_runs: AtomicU64,
+    retention_pruned_events: AtomicU64,
+}
+
+/// Options controlling one SSE stream attachment (`GET /api/v1/events/stream`).
+#[derive(Debug, Clone, Default)]
+pub struct SseStreamOptions {
+    pub subscription_id: Option<String>,
+    pub start: Option<String>,
 }
 
 #[derive(Clone)]
@@ -139,6 +218,7 @@ struct StoreMeta {
     pruned_through_offset: i64,
     high_watermark_offset: i64,
     retention_hours: i32,
+    dedup_pruned_before_ms: i64,
 }
 
 /// Canonical Server Event & Attention service (#5581, #5658).
@@ -148,6 +228,9 @@ pub struct EventService {
     notify: Notify,
     scoped_grants: RwLock<HashMap<String, ScopedGrant>>,
     active_streams: RwLock<HashMap<String, usize>>,
+    active_leases: RwLock<HashMap<String, (u64, CancellationToken)>>,
+    slow_consumer_timeout: RwLock<Duration>,
+    metrics: EventServiceMetrics,
 }
 
 impl EventService {
@@ -158,7 +241,87 @@ impl EventService {
             notify: Notify::new(),
             scoped_grants: RwLock::new(HashMap::new()),
             active_streams: RwLock::new(HashMap::new()),
+            active_leases: RwLock::new(HashMap::new()),
+            slow_consumer_timeout: RwLock::new(DEFAULT_SSE_SLOW_CONSUMER_TIMEOUT),
+            metrics: EventServiceMetrics::default(),
         }
+    }
+
+    /// Override the bounded wait before disconnecting a stalled SSE consumer.
+    pub fn set_slow_consumer_timeout(&self, timeout: Duration) {
+        let mut guard = self
+            .slow_consumer_timeout
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = timeout.max(Duration::from_millis(20));
+    }
+
+    fn slow_consumer_timeout(&self) -> Duration {
+        *self
+            .slow_consumer_timeout
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Observe Server-side Session Event operational metrics (#5581).
+    pub async fn metrics_snapshot(&self) -> Result<EventServiceMetricsSnapshot> {
+        self.ensure_ready().await?;
+        let conn = self.db.connection();
+        let meta = Self::read_meta_on(conn).await?;
+        let sub_row = conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT COUNT(*) AS cnt, COALESCE(MIN(o.committed_offset), ?1) AS min_committed \
+                 FROM event_subscriptions s \
+                 JOIN event_consumer_offsets o ON o.subscription_id = s.subscription_id \
+                 WHERE s.enabled = 1",
+                [SeaValue::from(meta.high_watermark_offset)],
+            ))
+            .await
+            .context("query subscription lag metrics")?;
+        let (durable_active, min_committed) = match sub_row {
+            Some(row) => (
+                u64::try_from(row.try_get::<i64>("", "cnt").unwrap_or(0).max(0)).unwrap_or(0),
+                row.try_get::<i64>("", "min_committed")
+                    .unwrap_or(meta.high_watermark_offset),
+            ),
+            None => (0, meta.high_watermark_offset),
+        };
+        let lag = if durable_active == 0 {
+            0
+        } else {
+            u64::try_from(
+                meta.high_watermark_offset
+                    .saturating_sub(min_committed)
+                    .max(0),
+            )
+            .unwrap_or(0)
+        };
+        let active_sse_streams: usize = self
+            .active_streams
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .sum();
+        Ok(EventServiceMetricsSnapshot {
+            events_ingested: self.metrics.events_ingested.load(Ordering::Relaxed),
+            ingestion_duplicates: self.metrics.ingestion_duplicates.load(Ordering::Relaxed),
+            ingestion_conflicts: self.metrics.ingestion_conflicts.load(Ordering::Relaxed),
+            ingestion_failures: self.metrics.ingestion_failures.load(Ordering::Relaxed),
+            active_sse_streams,
+            slow_consumer_disconnects: self
+                .metrics
+                .slow_consumer_disconnects
+                .load(Ordering::Relaxed),
+            expired_cursor_rejections: self
+                .metrics
+                .expired_cursor_rejections
+                .load(Ordering::Relaxed),
+            retention_runs: self.metrics.retention_runs.load(Ordering::Relaxed),
+            retention_pruned_events: self.metrics.retention_pruned_events.load(Ordering::Relaxed),
+            durable_subscriptions_active: durable_active,
+            max_consumer_lag_offsets: lag,
+        })
     }
 
     pub async fn new(db: Arc<Database>) -> Result<Self> {
@@ -200,7 +363,8 @@ impl EventService {
         let row = conn
             .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,
-                "SELECT store_epoch, pruned_through_offset, high_watermark_offset, retention_hours \
+                "SELECT store_epoch, pruned_through_offset, high_watermark_offset, retention_hours, \
+                        dedup_pruned_before_ms \
                  FROM session_event_store_meta WHERE singleton_key = 'store'"
                     .to_string(),
             ))
@@ -212,6 +376,7 @@ impl EventService {
             pruned_through_offset: row.try_get("", "pruned_through_offset")?,
             high_watermark_offset: row.try_get("", "high_watermark_offset")?,
             retention_hours: row.try_get("", "retention_hours")?,
+            dedup_pruned_before_ms: row.try_get("", "dedup_pruned_before_ms").unwrap_or(0),
         })
     }
 
@@ -265,6 +430,24 @@ impl EventService {
         allowed_projects: BTreeSet<String>,
         allow_unassigned: bool,
     ) -> CancellationToken {
+        self.register_scoped_grant_with_agents(
+            principal_id,
+            token,
+            allowed_projects,
+            allow_unassigned,
+            None,
+        )
+    }
+
+    /// Register a principal token restricted by Project and optional Agent sets (#5581 SC-05).
+    pub fn register_scoped_grant_with_agents(
+        &self,
+        principal_id: impl Into<String>,
+        token: impl Into<String>,
+        allowed_projects: BTreeSet<String>,
+        allow_unassigned: bool,
+        allowed_agents: Option<BTreeSet<String>>,
+    ) -> CancellationToken {
         let principal_id = principal_id.into();
         let revoked = CancellationToken::new();
         let grant = ScopedGrant {
@@ -273,6 +456,7 @@ impl EventService {
                 principal_id: principal_id.clone(),
                 allowed_projects,
                 allow_unassigned,
+                allowed_agents,
             },
             revoked: revoked.clone(),
         };
@@ -491,6 +675,9 @@ impl EventService {
             let stored_recorded_at: i64 = existing.try_get("", "recorded_at_ms")?;
             txn.rollback().await.ok();
             if stored_hash == content_hash {
+                self.metrics
+                    .ingestion_duplicates
+                    .fetch_add(1, Ordering::Relaxed);
                 return Ok(SessionEventPublishReceipt {
                     accepted: true,
                     event_id: payload.event_id,
@@ -501,11 +688,42 @@ impl EventService {
                     error: None,
                 });
             }
+            self.metrics
+                .ingestion_conflicts
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(refused_receipt(
                 &payload.event_id,
                 SessionEventErrorCode::ConflictingDuplicate,
                 "event_id already committed with different immutable payload",
             ));
+        }
+
+        // 1b. Validate instance ownership even for delayed historical events (#5581 SC-03):
+        //     an authenticated Agent cannot publish events for an instance owned by another Agent.
+        let owner_row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT agent_id FROM session_execution_projections WHERE instance_id = ?1 \
+                 UNION ALL \
+                 SELECT agent_id FROM session_events WHERE instance_id = ?1 \
+                 LIMIT 1",
+                [SeaValue::from(payload.instance_id.clone())],
+            ))
+            .await
+            .context("verify instance ownership")?;
+        if let Some(row) = owner_row {
+            let existing_owner: String = row.try_get("", "agent_id")?;
+            if existing_owner != authorized_agent_id {
+                txn.rollback().await.ok();
+                self.metrics
+                    .ingestion_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                return Ok(refused_receipt(
+                    &payload.event_id,
+                    SessionEventErrorCode::Unauthorized,
+                    "instance_id is owned by a different authenticated agent",
+                ));
+            }
         }
 
         // 2. Check whether this instance is already marked terminated in DB.
@@ -523,8 +741,19 @@ impl EventService {
         let is_stale_or_terminated_instance =
             replaced_by_newer_live_instance || instance_terminated;
 
-        // 3. Allocate monotonic offset from singleton watermark.
+        // 3. Allocate monotonic offset from singleton watermark and guard dedup expiry horizon.
         let meta = Self::read_meta_on(&txn).await?;
+        if meta.dedup_pruned_before_ms > 0 && payload.occurred_at_ms < meta.dedup_pruned_before_ms {
+            txn.rollback().await.ok();
+            self.metrics
+                .ingestion_failures
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(refused_receipt(
+                &payload.event_id,
+                SessionEventErrorCode::InvalidPayload,
+                "event predates the 7-day dedup retention horizon; refusing expired duplicate reinsertion",
+            ));
+        }
         let next_offset = meta.high_watermark_offset + 1;
         txn.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
@@ -609,6 +838,7 @@ impl EventService {
         txn.commit()
             .await
             .context("commit session event publish transaction")?;
+        self.metrics.events_ingested.fetch_add(1, Ordering::Relaxed);
         self.notify.notify_waiters();
 
         Ok(SessionEventPublishReceipt {
@@ -823,6 +1053,11 @@ impl EventService {
                     occurred_at_ms,
                 )
                 .await?;
+            }
+            (SessionEventType::SessionCreationFailed | SessionEventType::SessionTerminating, _) => {
+                // `session.creation_failed` refers to a reserved attempt ID and
+                // must never invent an active session projection (#5581 SC-02).
+                // `session.terminating` keeps existing state until confirmed terminated.
             }
             (SessionEventType::SessionCreated | SessionEventType::SessionStarted, _) => {
                 Self::upsert_execution_on(
@@ -1136,16 +1371,21 @@ impl EventService {
         self.ensure_ready().await?;
         let meta = Self::read_meta_on(self.db.connection()).await?;
 
-        if !acl.validate_requested_projects(&query.project_ids) {
+        if !acl.validate_requested_projects(&query.project_ids)
+            || !acl.validate_requested_agents(&query.agent_ids)
+        {
             return Ok(error_list_response(
                 &meta,
                 SessionEventErrorCode::Unauthorized,
-                "requested project filter exceeds caller authorization",
+                "requested filter exceeds caller authorization",
             ));
         }
 
         if let Some(expected_epoch) = query.expected_store_epoch.as_deref() {
             if !expected_epoch.is_empty() && expected_epoch != meta.store_epoch {
+                self.metrics
+                    .expired_cursor_rejections
+                    .fetch_add(1, Ordering::Relaxed);
                 return Ok(error_list_response(
                     &meta,
                     SessionEventErrorCode::StoreEpochMismatch,
@@ -1169,6 +1409,9 @@ impl EventService {
         };
 
         if after_offset > 0 && after_offset < meta.pruned_through_offset {
+            self.metrics
+                .expired_cursor_rejections
+                .fetch_add(1, Ordering::Relaxed);
             return Ok(error_list_response(
                 &meta,
                 SessionEventErrorCode::OffsetExpired,
@@ -1304,7 +1547,8 @@ impl EventService {
         let mut filtered_open = Vec::new();
         for row in attention_rows {
             let req = parse_attention_row(&row)?;
-            if !acl.permits_project(req.project_id.as_deref()) {
+            if !acl.permits_project(req.project_id.as_deref()) || !acl.permits_agent(&req.agent_id)
+            {
                 continue;
             }
             all_authorized_open.push(req.clone());
@@ -1353,7 +1597,9 @@ impl EventService {
         let mut executions = Vec::new();
         for row in exec_rows {
             let mut proj = parse_execution_row(&row)?;
-            if !acl.permits_project(proj.project_id.as_deref()) {
+            if !acl.permits_project(proj.project_id.as_deref())
+                || !acl.permits_agent(&proj.agent_id)
+            {
                 continue;
             }
             if !execution_matches_filters(&proj, query) {
@@ -1415,13 +1661,15 @@ impl EventService {
 
         let existing = parse_attention_row(&row)?;
 
-        // Enforce ACL before revealing instance/revision mismatches across projects!
-        if !acl.permits_project(existing.project_id.as_deref()) {
+        // Enforce ACL before revealing instance/revision mismatches across projects or agents!
+        if !acl.permits_project(existing.project_id.as_deref())
+            || !acl.permits_agent(&existing.agent_id)
+        {
             txn.rollback().await.ok();
             return Ok(refused_act(
                 None,
                 SessionEventErrorCode::Unauthorized,
-                "caller is not authorized for this Session's Project",
+                "caller is not authorized for this Session's Project or Agent",
             ));
         }
         if let Some(expected_proj) = payload.expected_project_id.as_deref() {
@@ -1689,13 +1937,25 @@ impl EventService {
             }
         }
 
-        txn.execute_raw(Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "DELETE FROM session_event_dedup_receipts WHERE recorded_at_ms < ?1",
-            [SeaValue::from(dedup_cutoff_ms)],
-        ))
-        .await
-        .context("prune expired dedup receipts")?;
+        let res_dedup = txn
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "DELETE FROM session_event_dedup_receipts WHERE recorded_at_ms < ?1",
+                [SeaValue::from(dedup_cutoff_ms)],
+            ))
+            .await
+            .context("prune expired dedup receipts")?;
+        if res_dedup.rows_affected() > 0 || meta.dedup_pruned_before_ms > 0 {
+            let next_dedup_horizon = meta.dedup_pruned_before_ms.max(dedup_cutoff_ms);
+            txn.execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE session_event_store_meta SET dedup_pruned_before_ms = ?1 \
+                 WHERE singleton_key = 'store'",
+                [SeaValue::from(next_dedup_horizon)],
+            ))
+            .await
+            .context("advance dedup_pruned_before_ms")?;
+        }
 
         // Terminal resolved/cancelled attention rows older than retention can be pruned,
         // while open ('pending', 'acknowledged') requests are NEVER pruned by retention!
@@ -1709,10 +1969,788 @@ impl EventService {
         .context("prune old terminal attention receipts")?;
 
         txn.commit().await.context("commit retention cleanup")?;
+        self.metrics.retention_runs.fetch_add(1, Ordering::Relaxed);
+        self.metrics
+            .retention_pruned_events
+            .fetch_add(deleted_events, Ordering::Relaxed);
         if deleted_events > 0 {
             self.notify.notify_waiters();
         }
         Ok(deleted_events)
+    }
+
+    // ── Durable Subscriptions, Exclusive Lease Fencing & Cumulative ACK (#5581 SC-04) ──
+
+    /// Dispatch a typed `server.session.event.subscribe` action against SQLite.
+    pub async fn handle_subscription_action(
+        &self,
+        acl: &EventAclScope,
+        action: SessionEventSubscriptionAction,
+        now_ms: i64,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        match action {
+            SessionEventSubscriptionAction::Create {
+                name,
+                filter,
+                start_position,
+            } => {
+                self.create_subscription(acl, &name, filter, start_position, now_ms)
+                    .await
+            }
+            SessionEventSubscriptionAction::Get { subscription_id } => {
+                self.get_subscription(acl, &subscription_id).await
+            }
+            SessionEventSubscriptionAction::List => self.list_subscriptions(acl).await,
+            SessionEventSubscriptionAction::Delete { subscription_id } => {
+                self.delete_subscription(acl, &subscription_id).await
+            }
+            SessionEventSubscriptionAction::Reset {
+                subscription_id,
+                filter,
+                expected_filter_revision,
+                start_position,
+            } => {
+                self.reset_subscription(
+                    acl,
+                    &subscription_id,
+                    filter,
+                    expected_filter_revision,
+                    start_position,
+                    now_ms,
+                )
+                .await
+            }
+        }
+    }
+
+    fn resolve_start_cursor(
+        meta: &StoreMeta,
+        start_position: &SessionEventStartPosition,
+    ) -> std::result::Result<i64, (SessionEventErrorCode, &'static str)> {
+        match start_position {
+            SessionEventStartPosition::Latest => Ok(meta.high_watermark_offset),
+            SessionEventStartPosition::Earliest => Ok(meta.pruned_through_offset),
+            SessionEventStartPosition::AfterOffset { after_offset } => {
+                let parsed = after_offset.parse::<i64>().map_err(|_| {
+                    (
+                        SessionEventErrorCode::InvalidCursor,
+                        "after_offset must be a non-negative decimal integer",
+                    )
+                })?;
+                if parsed < 0 {
+                    return Err((
+                        SessionEventErrorCode::InvalidCursor,
+                        "after_offset must be a non-negative decimal integer",
+                    ));
+                }
+                if parsed > 0 && parsed < meta.pruned_through_offset {
+                    return Err((
+                        SessionEventErrorCode::OffsetExpired,
+                        "after_offset precedes retention floor",
+                    ));
+                }
+                Ok(parsed)
+            }
+        }
+    }
+
+    /// Create an owner-scoped durable subscription backed by `event_subscriptions`
+    /// and `event_consumer_offsets` (#5581 SC-04).
+    pub async fn create_subscription(
+        &self,
+        acl: &EventAclScope,
+        name: &str,
+        filter: SessionEventFilter,
+        start_position: SessionEventStartPosition,
+        now_ms: i64,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        let trimmed_name = redact_and_bound_text(name, SUBSCRIPTION_NAME_MAX_CHARS);
+        let txn = self
+            .db
+            .connection()
+            .begin()
+            .await
+            .context("begin create subscription")?;
+        let meta = Self::read_meta_on(&txn).await?;
+
+        if trimmed_name.is_empty() {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::InvalidPayload,
+                "subscription name is required",
+            ));
+        }
+        if !acl.validate_requested_projects(&filter.project_ids)
+            || !acl.validate_requested_agents(&filter.agent_ids)
+        {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::Unauthorized,
+                "subscription filter exceeds caller authorization",
+            ));
+        }
+
+        let count_row = txn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT COUNT(*) AS cnt FROM event_subscriptions WHERE owner_principal_id = ?1",
+                [SeaValue::from(acl.principal_id().to_string())],
+            ))
+            .await
+            .context("count principal subscriptions")?;
+        let existing_count = usize::try_from(
+            count_row
+                .and_then(|r| r.try_get::<i64>("", "cnt").ok())
+                .unwrap_or(0)
+                .max(0),
+        )
+        .unwrap_or(usize::MAX);
+        if existing_count >= MAX_SUBSCRIPTIONS_PER_PRINCIPAL {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::QuotaExceeded,
+                "per-principal durable subscription quota exceeded",
+            ));
+        }
+
+        let initial_cursor = match Self::resolve_start_cursor(&meta, &start_position) {
+            Ok(c) => c,
+            Err((code, msg)) => {
+                if code == SessionEventErrorCode::OffsetExpired {
+                    self.metrics
+                        .expired_cursor_rejections
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                txn.rollback().await.ok();
+                return Ok(error_subscribe_response(&meta, code, msg));
+            }
+        };
+
+        let subscription_id = uuid::Uuid::new_v4().to_string();
+        let filter_json = serde_json::to_string(&filter)?;
+        let start_json = serde_json::to_string(&start_position)?;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO event_subscriptions \
+             (subscription_id, owner_principal_id, name, filter_revision, filter_json, enabled, \
+              start_position_json, store_epoch, created_at_ms, updated_at_ms) \
+             VALUES (?1, ?2, ?3, 1, ?4, 1, ?5, ?6, ?7, ?7)",
+            [
+                SeaValue::from(subscription_id.clone()),
+                SeaValue::from(acl.principal_id().to_string()),
+                SeaValue::from(trimmed_name.clone()),
+                SeaValue::from(filter_json),
+                SeaValue::from(start_json),
+                SeaValue::from(meta.store_epoch.clone()),
+                SeaValue::from(now_ms),
+            ],
+        ))
+        .await
+        .context("insert event_subscriptions row")?;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "INSERT INTO event_consumer_offsets \
+             (subscription_id, committed_offset, delivered_offset, lease_generation, updated_at_ms) \
+             VALUES (?1, ?2, ?2, 0, ?3)",
+            [
+                SeaValue::from(subscription_id.clone()),
+                SeaValue::from(initial_cursor),
+                SeaValue::from(now_ms),
+            ],
+        ))
+        .await
+        .context("insert event_consumer_offsets row")?;
+
+        txn.commit().await.context("commit create subscription")?;
+
+        Ok(ClientSessionEventSubscribeResponse {
+            ok: true,
+            subscription: Some(SessionEventSubscription {
+                subscription_id,
+                owner_principal_id: acl.principal_id().to_string(),
+                name: trimmed_name,
+                filter_revision: 1,
+                filter,
+                enabled: true,
+                start_position,
+                committed_offset: initial_cursor.to_string(),
+                delivered_offset: initial_cursor.to_string(),
+                lease_generation: 0,
+                store_epoch: meta.store_epoch.clone(),
+                created_at_ms: now_ms,
+                updated_at_ms: now_ms,
+            }),
+            subscriptions: Vec::new(),
+            store_epoch: meta.store_epoch,
+            retention_floor_offset: meta.pruned_through_offset.to_string(),
+            high_watermark_offset: meta.high_watermark_offset.to_string(),
+            error_code: None,
+            error: None,
+        })
+    }
+
+    pub async fn get_subscription(
+        &self,
+        acl: &EventAclScope,
+        subscription_id: &str,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        let conn = self.db.connection();
+        let meta = Self::read_meta_on(conn).await?;
+        let Some(sub) = Self::load_subscription_on(conn, subscription_id).await? else {
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::SubscriptionNotFound,
+                "subscription not found",
+            ));
+        };
+        if sub.owner_principal_id != acl.principal_id() {
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::Unauthorized,
+                "caller does not own this subscription",
+            ));
+        }
+        Ok(ClientSessionEventSubscribeResponse {
+            ok: true,
+            subscription: Some(sub),
+            subscriptions: Vec::new(),
+            store_epoch: meta.store_epoch,
+            retention_floor_offset: meta.pruned_through_offset.to_string(),
+            high_watermark_offset: meta.high_watermark_offset.to_string(),
+            error_code: None,
+            error: None,
+        })
+    }
+
+    pub async fn list_subscriptions(
+        &self,
+        acl: &EventAclScope,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        let conn = self.db.connection();
+        let meta = Self::read_meta_on(conn).await?;
+        let rows = conn
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT s.subscription_id, s.owner_principal_id, s.name, s.filter_revision, \
+                        s.filter_json, s.enabled, s.start_position_json, s.store_epoch, \
+                        s.created_at_ms, s.updated_at_ms, \
+                        o.committed_offset, o.delivered_offset, o.lease_generation \
+                 FROM event_subscriptions s \
+                 JOIN event_consumer_offsets o ON o.subscription_id = s.subscription_id \
+                 WHERE s.owner_principal_id = ?1 \
+                 ORDER BY s.created_at_ms ASC, s.subscription_id ASC",
+                [SeaValue::from(acl.principal_id().to_string())],
+            ))
+            .await
+            .context("list event subscriptions")?;
+        let mut subscriptions = Vec::with_capacity(rows.len());
+        for row in rows {
+            subscriptions.push(parse_subscription_row(&row)?);
+        }
+        Ok(ClientSessionEventSubscribeResponse {
+            ok: true,
+            subscription: None,
+            subscriptions,
+            store_epoch: meta.store_epoch,
+            retention_floor_offset: meta.pruned_through_offset.to_string(),
+            high_watermark_offset: meta.high_watermark_offset.to_string(),
+            error_code: None,
+            error: None,
+        })
+    }
+
+    pub async fn delete_subscription(
+        &self,
+        acl: &EventAclScope,
+        subscription_id: &str,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        let txn = self
+            .db
+            .connection()
+            .begin()
+            .await
+            .context("begin delete subscription")?;
+        let meta = Self::read_meta_on(&txn).await?;
+        let Some(sub) = Self::load_subscription_on(&txn, subscription_id).await? else {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::SubscriptionNotFound,
+                "subscription not found",
+            ));
+        };
+        if sub.owner_principal_id != acl.principal_id() {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::Unauthorized,
+                "caller does not own this subscription",
+            ));
+        }
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "DELETE FROM event_consumer_offsets WHERE subscription_id = ?1",
+            [SeaValue::from(subscription_id.to_string())],
+        ))
+        .await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "DELETE FROM event_subscriptions WHERE subscription_id = ?1",
+            [SeaValue::from(subscription_id.to_string())],
+        ))
+        .await?;
+        txn.commit().await.context("commit delete subscription")?;
+        if let Some((_, tok)) = self
+            .active_leases
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(subscription_id)
+        {
+            tok.cancel();
+        }
+        Ok(ClientSessionEventSubscribeResponse {
+            ok: true,
+            subscription: Some(sub),
+            subscriptions: Vec::new(),
+            store_epoch: meta.store_epoch,
+            retention_floor_offset: meta.pruned_through_offset.to_string(),
+            high_watermark_offset: meta.high_watermark_offset.to_string(),
+            error_code: None,
+            error: None,
+        })
+    }
+
+    /// Explicitly reset a durable subscription's cursor, store epoch, and
+    /// optionally its filter revision after `OFFSET_EXPIRED` or `STORE_EPOCH_MISMATCH`.
+    pub async fn reset_subscription(
+        &self,
+        acl: &EventAclScope,
+        subscription_id: &str,
+        next_filter: Option<SessionEventFilter>,
+        expected_filter_revision: Option<u64>,
+        start_position: SessionEventStartPosition,
+        now_ms: i64,
+    ) -> Result<ClientSessionEventSubscribeResponse> {
+        self.ensure_ready().await?;
+        let txn = self
+            .db
+            .connection()
+            .begin()
+            .await
+            .context("begin reset subscription")?;
+        let meta = Self::read_meta_on(&txn).await?;
+        let Some(mut sub) = Self::load_subscription_on(&txn, subscription_id).await? else {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::SubscriptionNotFound,
+                "subscription not found",
+            ));
+        };
+        if sub.owner_principal_id != acl.principal_id() {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::Unauthorized,
+                "caller does not own this subscription",
+            ));
+        }
+        if let Some(expected_rev) = expected_filter_revision {
+            if sub.filter_revision != expected_rev {
+                txn.rollback().await.ok();
+                return Ok(error_subscribe_response(
+                    &meta,
+                    SessionEventErrorCode::FilterRevisionMismatch,
+                    "expected_filter_revision does not match current subscription revision",
+                ));
+            }
+        }
+        let effective_filter = next_filter.unwrap_or_else(|| sub.filter.clone());
+        if !acl.validate_requested_projects(&effective_filter.project_ids)
+            || !acl.validate_requested_agents(&effective_filter.agent_ids)
+        {
+            txn.rollback().await.ok();
+            return Ok(error_subscribe_response(
+                &meta,
+                SessionEventErrorCode::Unauthorized,
+                "subscription filter exceeds caller authorization",
+            ));
+        }
+        let new_cursor = match Self::resolve_start_cursor(&meta, &start_position) {
+            Ok(c) => c,
+            Err((code, msg)) => {
+                if code == SessionEventErrorCode::OffsetExpired {
+                    self.metrics
+                        .expired_cursor_rejections
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                txn.rollback().await.ok();
+                return Ok(error_subscribe_response(&meta, code, msg));
+            }
+        };
+        let next_rev = if effective_filter != sub.filter {
+            sub.filter_revision + 1
+        } else {
+            sub.filter_revision
+        };
+        let filter_json = serde_json::to_string(&effective_filter)?;
+        let start_json = serde_json::to_string(&start_position)?;
+        let next_lease = sub.lease_generation + 1;
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "UPDATE event_subscriptions \
+             SET filter_revision = ?1, filter_json = ?2, start_position_json = ?3, \
+                 store_epoch = ?4, updated_at_ms = ?5 \
+             WHERE subscription_id = ?6",
+            [
+                SeaValue::from(i64::try_from(next_rev).unwrap_or(1)),
+                SeaValue::from(filter_json),
+                SeaValue::from(start_json),
+                SeaValue::from(meta.store_epoch.clone()),
+                SeaValue::from(now_ms),
+                SeaValue::from(subscription_id.to_string()),
+            ],
+        ))
+        .await?;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "UPDATE event_consumer_offsets \
+             SET committed_offset = ?1, delivered_offset = ?1, lease_generation = ?2, updated_at_ms = ?3 \
+             WHERE subscription_id = ?4",
+            [
+                SeaValue::from(new_cursor),
+                SeaValue::from(i64::try_from(next_lease).unwrap_or(1)),
+                SeaValue::from(now_ms),
+                SeaValue::from(subscription_id.to_string()),
+            ],
+        ))
+        .await?;
+        txn.commit().await.context("commit reset subscription")?;
+
+        if let Some((_, tok)) = self
+            .active_leases
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(subscription_id)
+        {
+            tok.cancel();
+        }
+
+        sub.filter_revision = next_rev;
+        sub.filter = effective_filter;
+        sub.start_position = start_position;
+        sub.store_epoch = meta.store_epoch.clone();
+        sub.committed_offset = new_cursor.to_string();
+        sub.delivered_offset = new_cursor.to_string();
+        sub.lease_generation = next_lease;
+        sub.updated_at_ms = now_ms;
+
+        Ok(ClientSessionEventSubscribeResponse {
+            ok: true,
+            subscription: Some(sub),
+            subscriptions: Vec::new(),
+            store_epoch: meta.store_epoch,
+            retention_floor_offset: meta.pruned_through_offset.to_string(),
+            high_watermark_offset: meta.high_watermark_offset.to_string(),
+            error_code: None,
+            error: None,
+        })
+    }
+
+    /// Commit a cumulative, lease-fenced consumer ACK (`POST /api/v1/events/subscriptions/{id}/ack`).
+    pub async fn ack_subscription(
+        &self,
+        acl: &EventAclScope,
+        payload: ClientSessionEventAckPayload,
+        now_ms: i64,
+    ) -> Result<ClientSessionEventAckResponse> {
+        self.ensure_ready().await?;
+        let ack_offset = match payload.scanned_through_offset.parse::<i64>() {
+            Ok(val) if val >= 0 => val,
+            _ => {
+                return Ok(refused_ack(
+                    &payload.subscription_id,
+                    SessionEventErrorCode::InvalidAck,
+                    "scanned_through_offset must be a non-negative decimal integer",
+                ));
+            }
+        };
+
+        let txn = self
+            .db
+            .connection()
+            .begin()
+            .await
+            .context("begin ack subscription")?;
+        let meta = Self::read_meta_on(&txn).await?;
+        let Some(sub) = Self::load_subscription_on(&txn, &payload.subscription_id).await? else {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::SubscriptionNotFound,
+                "subscription not found",
+            ));
+        };
+        if sub.owner_principal_id != acl.principal_id() {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::Unauthorized,
+                "caller does not own this subscription",
+            ));
+        }
+        if !acl.validate_requested_projects(&sub.filter.project_ids)
+            || !acl.validate_requested_agents(&sub.filter.agent_ids)
+        {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::Unauthorized,
+                "subscription filter exceeds caller authorization",
+            ));
+        }
+        if payload.store_epoch != meta.store_epoch || sub.store_epoch != meta.store_epoch {
+            txn.rollback().await.ok();
+            self.metrics
+                .expired_cursor_rejections
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::StoreEpochMismatch,
+                "store_epoch mismatch; reset subscription from snapshot",
+            ));
+        }
+        if payload.lease_generation == 0 || payload.lease_generation != sub.lease_generation {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::StaleLease,
+                "lease_generation is stale or inactive",
+            ));
+        }
+        let committed = sub.committed_offset.parse::<i64>().unwrap_or(0);
+        let delivered = sub.delivered_offset.parse::<i64>().unwrap_or(0);
+        if ack_offset > delivered {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::InvalidAck,
+                "cannot ACK beyond server-delivered watermark",
+            ));
+        }
+        if ack_offset < committed {
+            txn.rollback().await.ok();
+            return Ok(refused_ack(
+                &payload.subscription_id,
+                SessionEventErrorCode::InvalidAck,
+                "cannot regress committed subscription cursor",
+            ));
+        }
+        if ack_offset == committed {
+            txn.rollback().await.ok();
+            return Ok(ClientSessionEventAckResponse {
+                ok: true,
+                subscription_id: payload.subscription_id,
+                committed_offset: Some(committed.to_string()),
+                lease_generation: Some(sub.lease_generation),
+                idempotent: true,
+                error_code: None,
+                error: None,
+            });
+        }
+
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "UPDATE event_consumer_offsets SET committed_offset = ?1, updated_at_ms = ?2 \
+             WHERE subscription_id = ?3 AND lease_generation = ?4",
+            [
+                SeaValue::from(ack_offset),
+                SeaValue::from(now_ms),
+                SeaValue::from(payload.subscription_id.clone()),
+                SeaValue::from(i64::try_from(sub.lease_generation).unwrap_or(0)),
+            ],
+        ))
+        .await
+        .context("advance committed_offset")?;
+        txn.commit().await.context("commit ack")?;
+
+        Ok(ClientSessionEventAckResponse {
+            ok: true,
+            subscription_id: payload.subscription_id,
+            committed_offset: Some(ack_offset.to_string()),
+            lease_generation: Some(sub.lease_generation),
+            idempotent: false,
+            error_code: None,
+            error: None,
+        })
+    }
+
+    async fn acquire_subscription_lease(
+        &self,
+        acl: &EventAclScope,
+        subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<
+        std::result::Result<
+            (SessionEventSubscription, CancellationToken, StoreMeta),
+            (StatusCode, ClientSessionEventListResponse),
+        >,
+    > {
+        self.ensure_ready().await?;
+        let txn = self
+            .db
+            .connection()
+            .begin()
+            .await
+            .context("begin acquire subscription lease")?;
+        let meta = Self::read_meta_on(&txn).await?;
+        let Some(mut sub) = Self::load_subscription_on(&txn, subscription_id).await? else {
+            txn.rollback().await.ok();
+            return Ok(Err((
+                StatusCode::NOT_FOUND,
+                error_list_response(
+                    &meta,
+                    SessionEventErrorCode::SubscriptionNotFound,
+                    "subscription not found",
+                ),
+            )));
+        };
+        if sub.owner_principal_id != acl.principal_id()
+            || !acl.validate_requested_projects(&sub.filter.project_ids)
+            || !acl.validate_requested_agents(&sub.filter.agent_ids)
+        {
+            txn.rollback().await.ok();
+            return Ok(Err((
+                StatusCode::FORBIDDEN,
+                error_list_response(
+                    &meta,
+                    SessionEventErrorCode::Unauthorized,
+                    "caller is not authorized for this subscription",
+                ),
+            )));
+        }
+        if sub.store_epoch != meta.store_epoch {
+            txn.rollback().await.ok();
+            self.metrics
+                .expired_cursor_rejections
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(Err((
+                StatusCode::GONE,
+                error_list_response(
+                    &meta,
+                    SessionEventErrorCode::StoreEpochMismatch,
+                    "event store epoch changed; reset subscription from snapshot",
+                ),
+            )));
+        }
+        let committed = sub.committed_offset.parse::<i64>().unwrap_or(0);
+        if committed > 0 && committed < meta.pruned_through_offset {
+            txn.rollback().await.ok();
+            self.metrics
+                .expired_cursor_rejections
+                .fetch_add(1, Ordering::Relaxed);
+            return Ok(Err((
+                StatusCode::GONE,
+                error_list_response(
+                    &meta,
+                    SessionEventErrorCode::OffsetExpired,
+                    "subscription cursor precedes retention floor; reset from snapshot",
+                ),
+            )));
+        }
+
+        let next_lease = sub.lease_generation + 1;
+        txn.execute_raw(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "UPDATE event_consumer_offsets \
+             SET lease_generation = ?1, delivered_offset = ?2, updated_at_ms = ?3 \
+             WHERE subscription_id = ?4",
+            [
+                SeaValue::from(i64::try_from(next_lease).unwrap_or(1)),
+                SeaValue::from(committed),
+                SeaValue::from(now_ms),
+                SeaValue::from(subscription_id.to_string()),
+            ],
+        ))
+        .await
+        .context("advance subscription lease_generation")?;
+        txn.commit().await.context("commit subscription lease")?;
+
+        let lease_token = CancellationToken::new();
+        {
+            let mut leases = self
+                .active_leases
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, prev_token)) = leases.insert(
+                subscription_id.to_string(),
+                (next_lease, lease_token.clone()),
+            ) {
+                // Fence previous active connection for this subscription immediately!
+                prev_token.cancel();
+            }
+        }
+        sub.lease_generation = next_lease;
+        sub.delivered_offset = committed.to_string();
+        Ok(Ok((sub, lease_token, meta)))
+    }
+
+    async fn record_subscription_delivered(
+        &self,
+        subscription_id: &str,
+        lease_generation: u64,
+        delivered_offset: i64,
+        now_ms: i64,
+    ) -> Result<()> {
+        self.db
+            .connection()
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE event_consumer_offsets \
+                 SET delivered_offset = MAX(delivered_offset, ?1), updated_at_ms = ?2 \
+                 WHERE subscription_id = ?3 AND lease_generation = ?4",
+                [
+                    SeaValue::from(delivered_offset),
+                    SeaValue::from(now_ms),
+                    SeaValue::from(subscription_id.to_string()),
+                    SeaValue::from(i64::try_from(lease_generation).unwrap_or(0)),
+                ],
+            ))
+            .await
+            .context("update subscription delivered_offset")?;
+        Ok(())
+    }
+
+    async fn load_subscription_on(
+        conn: &impl ConnectionTrait,
+        subscription_id: &str,
+    ) -> Result<Option<SessionEventSubscription>> {
+        let row = conn
+            .query_one_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "SELECT s.subscription_id, s.owner_principal_id, s.name, s.filter_revision, \
+                        s.filter_json, s.enabled, s.start_position_json, s.store_epoch, \
+                        s.created_at_ms, s.updated_at_ms, \
+                        o.committed_offset, o.delivered_offset, o.lease_generation \
+                 FROM event_subscriptions s \
+                 JOIN event_consumer_offsets o ON o.subscription_id = s.subscription_id \
+                 WHERE s.subscription_id = ?1",
+                [SeaValue::from(subscription_id.to_string())],
+            ))
+            .await
+            .context("load event subscription")?;
+        row.map(|r| parse_subscription_row(&r)).transpose()
     }
 
     async fn lookup_attention_for_event(
@@ -1787,12 +2825,97 @@ impl EventService {
         shutdown: CancellationToken,
         approved_origin: Option<HeaderValue>,
     ) -> Response {
-        let mut effective_query = query;
-        if effective_query.after_offset.is_none() {
-            if let Some(last_id) = last_event_id.filter(|v| !v.trim().is_empty()) {
-                effective_query.after_offset = Some(last_id.trim().to_string());
+        self.open_sse_stream_with_options(
+            acl,
+            revocation,
+            query,
+            last_event_id,
+            SseStreamOptions::default(),
+            agent_registry,
+            shutdown,
+            approved_origin,
+        )
+        .await
+    }
+
+    /// Build a bounded, isolated HTTP/SSE stream for either an ephemeral
+    /// filter stream (`start=latest|earliest`, `after_offset` / `Last-Event-ID`)
+    /// or a durable owner-scoped subscription (`subscription_id`, #5581 SC-04).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_sse_stream_with_options(
+        self: &Arc<Self>,
+        acl: EventAclScope,
+        revocation: Option<CancellationToken>,
+        query: ClientSessionEventListPayload,
+        last_event_id: Option<&str>,
+        options: SseStreamOptions,
+        agent_registry: Arc<AgentRegistry>,
+        shutdown: CancellationToken,
+        approved_origin: Option<HeaderValue>,
+    ) -> Response {
+        let durable_lease = if let Some(ref sub_id) = options.subscription_id {
+            match self
+                .acquire_subscription_lease(&acl, sub_id, chrono::Utc::now().timestamp_millis())
+                .await
+            {
+                Ok(Ok(lease)) => Some(lease),
+                Ok(Err((status, refused))) => {
+                    return json_response(status, approved_origin, &refused);
+                }
+                Err(error) => {
+                    return json_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        approved_origin,
+                        &serde_json::json!({
+                            "ok": false,
+                            "error_code": "storage_unavailable",
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
             }
-        }
+        } else {
+            None
+        };
+
+        let mut effective_query = query;
+        let (subscription_id, lease_generation, filter_revision, lease_token) =
+            if let Some((ref sub, ref token, _)) = durable_lease {
+                // Durable resume ALWAYS uses SQLite committed_offset regardless
+                // of browser Last-Event-ID (#5581 SC-04).
+                effective_query.after_offset = Some(sub.committed_offset.clone());
+                effective_query.expected_store_epoch = Some(sub.store_epoch.clone());
+                effective_query.project_ids = sub.filter.project_ids.clone();
+                effective_query.agent_ids = sub.filter.agent_ids.clone();
+                effective_query.instance_ids = sub.filter.instance_ids.clone();
+                effective_query.event_types = sub.filter.event_types.clone();
+                effective_query.limit = Some(DEFAULT_EVENT_QUERY_LIMIT);
+                (
+                    Some(sub.subscription_id.clone()),
+                    Some(sub.lease_generation),
+                    Some(sub.filter_revision),
+                    Some(token.clone()),
+                )
+            } else {
+                if effective_query.after_offset.is_none() {
+                    if let Some(last_id) = last_event_id.filter(|v| !v.trim().is_empty()) {
+                        effective_query.after_offset = Some(last_id.trim().to_string());
+                    } else if let Some(start) = options.start.as_deref() {
+                        if start.eq_ignore_ascii_case("latest") {
+                            if let Ok(meta) = self.ensure_initialized().await {
+                                effective_query.after_offset =
+                                    Some(meta.high_watermark_offset.to_string());
+                            }
+                        } else if start.eq_ignore_ascii_case("earliest") {
+                            if let Ok(meta) = self.ensure_initialized().await {
+                                effective_query.after_offset =
+                                    Some(meta.pruned_through_offset.to_string());
+                            }
+                        }
+                    }
+                }
+                (None, None, None, None)
+            };
 
         // Preflight ACL, store_epoch and cursor BEFORE sending 200 SSE headers (#5581).
         let initial = match self
@@ -1831,7 +2954,7 @@ impl EventService {
                 approved_origin,
                 &serde_json::json!({
                     "ok": false,
-                    "error_code": "storage_unavailable",
+                    "error_code": "quota_exceeded",
                     "error": "per-principal SSE stream quota exceeded",
                 }),
             );
@@ -1839,9 +2962,19 @@ impl EventService {
 
         let (tx, rx) = mpsc::channel::<Bytes>(SSE_STREAM_QUEUE_CAPACITY);
         let service = Arc::clone(self);
+        let send_timeout = self.slow_consumer_timeout();
 
-        // Enqueue initial snapshot + first replay batch before live loop.
-        let mut cursor = initial.scanned_through_offset.parse::<i64>().unwrap_or(0);
+        // Advance cursor from initial scan (distinct from starting cursor so
+        // skipped non-matching offsets emit a Checkpoint frame!).
+        let start_cursor = effective_query
+            .after_offset
+            .as_deref()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        let mut cursor = initial
+            .scanned_through_offset
+            .parse::<i64>()
+            .unwrap_or(start_cursor);
         let expected_epoch = initial.store_epoch.clone();
 
         tokio::spawn(async move {
@@ -1855,13 +2988,37 @@ impl EventService {
                     open_attention: initial.open_attention,
                     execution_states: initial.execution_states,
                     project_attention_counts: initial.project_attention_counts,
+                    subscription_id: subscription_id.clone(),
+                    lease_generation,
+                    filter_revision,
                 };
-                if !send_sse_frame(&tx, None, "session.event.snapshot", &snapshot_frame) {
+                if !send_sse_frame_bounded(
+                    &tx,
+                    None,
+                    SESSION_EVENT_SSE_SNAPSHOT_TYPE,
+                    &snapshot_frame,
+                    send_timeout,
+                    &service.metrics,
+                )
+                .await
+                {
                     return;
                 }
             }
 
+            let mut last_sent_offset = start_cursor;
             for event in initial.events {
+                let offset_val = event.offset.parse::<i64>().unwrap_or(last_sent_offset);
+                if let (Some(ref sub_id), Some(lease_gen)) = (&subscription_id, lease_generation) {
+                    let _ = service
+                        .record_subscription_delivered(
+                            sub_id,
+                            lease_gen,
+                            offset_val,
+                            chrono::Utc::now().timestamp_millis(),
+                        )
+                        .await;
+                }
                 let attention = service
                     .lookup_attention_for_event(&event.instance_id, &event.detail)
                     .await
@@ -1880,8 +3037,54 @@ impl EventService {
                     event: Box::new(event),
                     attention: attention.map(Box::new),
                     execution: execution.map(Box::new),
+                    subscription_id: subscription_id.clone(),
+                    lease_generation,
+                    filter_revision,
                 };
-                if !send_sse_frame(&tx, Some(&offset_id), wire_name, &frame) {
+                if !send_sse_frame_bounded(
+                    &tx,
+                    Some(&offset_id),
+                    wire_name,
+                    &frame,
+                    send_timeout,
+                    &service.metrics,
+                )
+                .await
+                {
+                    return;
+                }
+                last_sent_offset = offset_val;
+            }
+
+            if cursor > last_sent_offset {
+                if let (Some(ref sub_id), Some(lease_gen)) = (&subscription_id, lease_generation) {
+                    let _ = service
+                        .record_subscription_delivered(
+                            sub_id,
+                            lease_gen,
+                            cursor,
+                            chrono::Utc::now().timestamp_millis(),
+                        )
+                        .await;
+                }
+                let checkpoint = SessionEventStreamFrame::Checkpoint {
+                    store_epoch: expected_epoch.clone(),
+                    scanned_through_offset: cursor.to_string(),
+                    subscription_id: subscription_id.clone(),
+                    lease_generation,
+                    filter_revision,
+                };
+                let cursor_str = cursor.to_string();
+                if !send_sse_frame_bounded(
+                    &tx,
+                    Some(&cursor_str),
+                    SESSION_EVENT_SSE_CHECKPOINT_TYPE,
+                    &checkpoint,
+                    send_timeout,
+                    &service.metrics,
+                )
+                .await
+                {
                     return;
                 }
             }
@@ -1895,8 +3098,10 @@ impl EventService {
                 if revocation
                     .as_ref()
                     .is_some_and(CancellationToken::is_cancelled)
+                    || lease_token
+                        .as_ref()
+                        .is_some_and(CancellationToken::is_cancelled)
                 {
-                    // Immediate silent termination on permission revocation (#5581 SC-05).
                     break;
                 }
 
@@ -1924,13 +3129,29 @@ impl EventService {
                             .scanned_through_offset
                             .parse::<i64>()
                             .unwrap_or(cursor);
-                        let has_events = !batch.events.is_empty();
+                        let mut loop_last_sent = cursor;
                         for event in batch.events {
                             if revocation
                                 .as_ref()
                                 .is_some_and(CancellationToken::is_cancelled)
+                                || lease_token
+                                    .as_ref()
+                                    .is_some_and(CancellationToken::is_cancelled)
                             {
                                 return;
+                            }
+                            let offset_val = event.offset.parse::<i64>().unwrap_or(loop_last_sent);
+                            if let (Some(ref sub_id), Some(lease_gen)) =
+                                (&subscription_id, lease_generation)
+                            {
+                                let _ = service
+                                    .record_subscription_delivered(
+                                        sub_id,
+                                        lease_gen,
+                                        offset_val,
+                                        chrono::Utc::now().timestamp_millis(),
+                                    )
+                                    .await;
                             }
                             let attention = service
                                 .lookup_attention_for_event(&event.instance_id, &event.detail)
@@ -1950,23 +3171,55 @@ impl EventService {
                                 event: Box::new(event),
                                 attention: attention.map(Box::new),
                                 execution: execution.map(Box::new),
+                                subscription_id: subscription_id.clone(),
+                                lease_generation,
+                                filter_revision,
                             };
-                            if !send_sse_frame(&tx, Some(&offset_id), wire_name, &frame) {
+                            if !send_sse_frame_bounded(
+                                &tx,
+                                Some(&offset_id),
+                                wire_name,
+                                &frame,
+                                send_timeout,
+                                &service.metrics,
+                            )
+                            .await
+                            {
                                 return;
                             }
+                            loop_last_sent = offset_val;
                         }
-                        if !has_events && next_cursor > cursor {
+                        if next_cursor > loop_last_sent {
+                            if let (Some(ref sub_id), Some(lease_gen)) =
+                                (&subscription_id, lease_generation)
+                            {
+                                let _ = service
+                                    .record_subscription_delivered(
+                                        sub_id,
+                                        lease_gen,
+                                        next_cursor,
+                                        chrono::Utc::now().timestamp_millis(),
+                                    )
+                                    .await;
+                            }
                             let checkpoint = SessionEventStreamFrame::Checkpoint {
                                 store_epoch: batch.store_epoch,
                                 scanned_through_offset: next_cursor.to_string(),
+                                subscription_id: subscription_id.clone(),
+                                lease_generation,
+                                filter_revision,
                             };
                             let cursor_str = next_cursor.to_string();
-                            if !send_sse_frame(
+                            if !send_sse_frame_bounded(
                                 &tx,
                                 Some(&cursor_str),
-                                "session.event.checkpoint",
+                                SESSION_EVENT_SSE_CHECKPOINT_TYPE,
                                 &checkpoint,
-                            ) {
+                                send_timeout,
+                                &service.metrics,
+                            )
+                            .await
+                            {
                                 return;
                             }
                         }
@@ -1986,8 +3239,19 @@ impl EventService {
                             reason: refused
                                 .error
                                 .unwrap_or_else(|| "cursor reset required".to_string()),
+                            subscription_id: subscription_id.clone(),
+                            lease_generation,
+                            irrecoverable_history_gap: true,
                         };
-                        let _ = send_sse_frame(&tx, None, "session.event.reset_required", &reset);
+                        let _ = send_sse_frame_bounded(
+                            &tx,
+                            None,
+                            SESSION_EVENT_SSE_RESET_REQUIRED_TYPE,
+                            &reset,
+                            send_timeout,
+                            &service.metrics,
+                        )
+                        .await;
                         break;
                     }
                     Err(_) => break,
@@ -2002,12 +3266,27 @@ impl EventService {
                             None => std::future::pending::<()>().await,
                         }
                     } => break,
+                    () = async {
+                        match &lease_token {
+                            Some(token) => token.cancelled().await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    } => break,
                     () = tx.closed() => break,
                     () = &mut notified => {}
                     _ = catchup.tick() => {}
                     _ = heartbeat.tick() => {
-                        if tx.try_send(Bytes::from_static(b": heartbeat\n\n")).is_err() {
-                            // Slow/stalled SSE reader disconnects without blocking Server (#5581 SC-06).
+                        if tokio::time::timeout(
+                            send_timeout,
+                            tx.send(Bytes::from_static(b": heartbeat\n\n")),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            service
+                                .metrics
+                                .slow_consumer_disconnects
+                                .fetch_add(1, Ordering::Relaxed);
                             break;
                         }
                     }
@@ -2055,15 +3334,19 @@ impl Drop for StreamQuotaGuard {
     }
 }
 
-/// Format and enqueue one SSE frame using non-blocking `try_send`.
+/// Format and enqueue one SSE frame with a bounded wait.
 ///
-/// A stalled reader whose bounded 32-frame channel fills is disconnected
-/// immediately rather than parking any worker or holding a DB lock (#5581 SC-06).
-fn send_sse_frame(
+/// Healthy replay batches pace naturally across the bounded 32-frame channel,
+/// while a stalled reader that stops draining times out, increments
+/// `slow_consumer_disconnects`, and disconnects cleanly without holding any DB
+/// transaction or blocking other subscribers or WebSocket traffic (#5581 SC-06).
+async fn send_sse_frame_bounded(
     tx: &mpsc::Sender<Bytes>,
     id: Option<&str>,
     event_name: &str,
     frame: &SessionEventStreamFrame,
+    timeout: Duration,
+    metrics: &EventServiceMetrics,
 ) -> bool {
     let envelope = ProtocolMessage {
         msg_type: event_name.to_string(),
@@ -2086,12 +3369,23 @@ fn send_sse_frame(
     out.push_str("data: ");
     out.push_str(&json);
     out.push_str("\n\n");
-    tx.try_send(Bytes::from(out)).is_ok()
+    match tokio::time::timeout(timeout, tx.send(Bytes::from(out))).await {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => false,
+        Err(_) => {
+            metrics
+                .slow_consumer_disconnects
+                .fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
 }
 
 /// Query string parameters accepted by `GET /api/v1/events` and `GET /api/v1/events/stream`.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct HttpEventsQueryParams {
+    pub subscription_id: Option<String>,
+    pub start: Option<String>,
     pub after_offset: Option<String>,
     pub expected_store_epoch: Option<String>,
     pub limit: Option<u32>,
@@ -2114,6 +3408,8 @@ impl HttpEventsQueryParams {
         };
         for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
             match key.as_ref() {
+                "subscription_id" => params.subscription_id = Some(value.into_owned()),
+                "start" => params.start = Some(value.into_owned()),
                 "after_offset" => params.after_offset = Some(value.into_owned()),
                 "expected_store_epoch" => params.expected_store_epoch = Some(value.into_owned()),
                 "limit" => {
@@ -2138,6 +3434,23 @@ impl HttpEventsQueryParams {
             }
         }
         Ok(params)
+    }
+
+    pub fn stream_options(&self) -> SseStreamOptions {
+        SseStreamOptions {
+            subscription_id: self
+                .subscription_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            start: self
+                .start
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+        }
     }
 
     pub fn into_payload(self, default_include_snapshot: bool) -> ClientSessionEventListPayload {
@@ -2192,15 +3505,47 @@ pub fn preflight_cors_response(approved_origin: Option<HeaderValue>) -> Response
     attach_cors_headers(response.headers_mut(), approved_origin);
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("GET, OPTIONS"),
+        HeaderValue::from_static("GET, POST, DELETE, OPTIONS"),
     );
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         HeaderValue::from_static(
-            "Authorization, Content-Type, Last-Event-ID, X-Nession-Project-Scope",
+            "Authorization, Content-Type, Last-Event-ID, X-Nession-Project-Scope, X-Nession-Agent-Scope, X-Requested-With",
         ),
     );
     response
+}
+
+/// Reject cookie-authenticated mutating requests that lack an approved Origin
+/// or custom request header (CSRF protection, #5581).
+pub fn verify_mutation_csrf(
+    allowed_origins: &[String],
+    headers: &HeaderMap,
+) -> std::result::Result<(), StatusCode> {
+    let has_bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Bearer ") || v.starts_with("bearer "));
+    if has_bearer {
+        return Ok(());
+    }
+    let has_cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|c| c.contains("nession_token="));
+    if !has_cookie {
+        return Ok(());
+    }
+    let has_approved_origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|origin| allowed_origins.iter().any(|allowed| allowed == origin));
+    let has_csrf_header = headers.contains_key("x-requested-with");
+    if has_approved_origin || has_csrf_header {
+        Ok(())
+    } else {
+        Err(StatusCode::FORBIDDEN)
+    }
 }
 
 pub fn json_response<T: serde::Serialize>(
@@ -2258,29 +3603,42 @@ fn extract_bearer_or_cookie(headers: &HeaderMap) -> Option<String> {
 }
 
 fn apply_header_project_restriction(headers: &HeaderMap, default_principal: &str) -> EventAclScope {
-    let Some(scope_header) = headers
+    let scope_header = headers
         .get("x-nession-project-scope")
-        .and_then(|v| v.to_str().ok())
-    else {
+        .and_then(|v| v.to_str().ok());
+    let agent_header = headers
+        .get("x-nession-agent-scope")
+        .and_then(|v| v.to_str().ok());
+    if scope_header.is_none() && agent_header.is_none() {
         return EventAclScope::full(default_principal);
-    };
-    let mut allowed_projects = BTreeSet::new();
-    let mut allow_unassigned = false;
-    for part in scope_header
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if part == "unbound" || part == "unassigned" {
-            allow_unassigned = true;
-        } else {
-            allowed_projects.insert(part.strip_prefix("project:").unwrap_or(part).to_string());
-        }
     }
+    let (allowed_projects, allow_unassigned) = match scope_header {
+        Some(raw) => {
+            let mut allowed = BTreeSet::new();
+            let mut unassigned = false;
+            for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if part == "unbound" || part == "unassigned" {
+                    unassigned = true;
+                } else {
+                    allowed.insert(part.strip_prefix("project:").unwrap_or(part).to_string());
+                }
+            }
+            (allowed, unassigned)
+        }
+        None => (BTreeSet::new(), true),
+    };
+    let allowed_agents = agent_header.map(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>()
+    });
     EventAclScope::ScopedProjects {
         principal_id: format!("{default_principal}:scoped"),
         allowed_projects,
         allow_unassigned,
+        allowed_agents,
     }
 }
 
@@ -2421,6 +3779,7 @@ fn event_matches_filters(
     query: &ClientSessionEventListPayload,
 ) -> bool {
     acl.permits_project(event.project_id.as_deref())
+        && acl.permits_agent(&event.agent_id)
         && project_filter_matches(&query.project_ids, event.project_id.as_deref())
         && (query.agent_ids.is_empty() || query.agent_ids.iter().any(|a| a == &event.agent_id))
         && (query.instance_ids.is_empty()
@@ -2484,6 +3843,85 @@ fn error_list_response(
     }
 }
 
+fn parse_subscription_row(row: &sea_orm::QueryResult) -> Result<SessionEventSubscription> {
+    let filter_raw: String = row.try_get("", "filter_json")?;
+    let start_raw: String = row.try_get("", "start_position_json")?;
+    let filter_rev: i64 = row.try_get("", "filter_revision")?;
+    let committed: i64 = row.try_get("", "committed_offset")?;
+    let delivered: i64 = row.try_get("", "delivered_offset")?;
+    let lease_gen: i64 = row.try_get("", "lease_generation")?;
+    Ok(SessionEventSubscription {
+        subscription_id: row.try_get("", "subscription_id")?,
+        owner_principal_id: row.try_get("", "owner_principal_id")?,
+        name: row.try_get("", "name")?,
+        filter_revision: u64::try_from(filter_rev).unwrap_or(1),
+        filter: serde_json::from_str(&filter_raw)?,
+        enabled: row.try_get("", "enabled")?,
+        start_position: serde_json::from_str(&start_raw)?,
+        committed_offset: committed.to_string(),
+        delivered_offset: delivered.to_string(),
+        lease_generation: u64::try_from(lease_gen).unwrap_or(0),
+        store_epoch: row.try_get("", "store_epoch")?,
+        created_at_ms: row.try_get("", "created_at_ms")?,
+        updated_at_ms: row.try_get("", "updated_at_ms")?,
+    })
+}
+
+fn error_subscribe_response(
+    meta: &StoreMeta,
+    code: SessionEventErrorCode,
+    message: &str,
+) -> ClientSessionEventSubscribeResponse {
+    ClientSessionEventSubscribeResponse {
+        ok: false,
+        subscription: None,
+        subscriptions: Vec::new(),
+        store_epoch: meta.store_epoch.clone(),
+        retention_floor_offset: meta.pruned_through_offset.to_string(),
+        high_watermark_offset: meta.high_watermark_offset.to_string(),
+        error_code: Some(code),
+        error: Some(message.to_string()),
+    }
+}
+
+fn refused_ack(
+    subscription_id: &str,
+    code: SessionEventErrorCode,
+    message: &str,
+) -> ClientSessionEventAckResponse {
+    ClientSessionEventAckResponse {
+        ok: false,
+        subscription_id: subscription_id.to_string(),
+        committed_offset: None,
+        lease_generation: None,
+        idempotent: false,
+        error_code: Some(code),
+        error: Some(message.to_string()),
+    }
+}
+
+fn status_for_event_error(code: Option<SessionEventErrorCode>) -> StatusCode {
+    match code {
+        Some(SessionEventErrorCode::Unauthorized) => StatusCode::FORBIDDEN,
+        Some(SessionEventErrorCode::NotFound | SessionEventErrorCode::SubscriptionNotFound) => {
+            StatusCode::NOT_FOUND
+        }
+        Some(SessionEventErrorCode::OffsetExpired | SessionEventErrorCode::StoreEpochMismatch) => {
+            StatusCode::GONE
+        }
+        Some(
+            SessionEventErrorCode::StaleLease
+            | SessionEventErrorCode::StaleRevision
+            | SessionEventErrorCode::StaleInstance
+            | SessionEventErrorCode::FilterRevisionMismatch
+            | SessionEventErrorCode::ConflictingDuplicate,
+        ) => StatusCode::CONFLICT,
+        Some(SessionEventErrorCode::QuotaExceeded) => StatusCode::TOO_MANY_REQUESTS,
+        Some(SessionEventErrorCode::StorageUnavailable) => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+
 fn refused_act(
     current_revision: Option<u64>,
     code: SessionEventErrorCode,
@@ -2496,6 +3934,32 @@ fn refused_act(
         error_code: Some(code),
         error: Some(message.to_string()),
     }
+}
+
+/// Convert a [`ClientSessionEventSubscribeResponse`] into a consistent HTTP JSON response.
+pub fn subscribe_http_response(
+    approved_origin: Option<HeaderValue>,
+    resp: &ClientSessionEventSubscribeResponse,
+) -> Response {
+    let status = if resp.ok {
+        StatusCode::OK
+    } else {
+        status_for_event_error(resp.error_code)
+    };
+    json_response(status, approved_origin, resp)
+}
+
+/// Convert a [`ClientSessionEventAckResponse`] into a consistent HTTP JSON response.
+pub fn ack_http_response(
+    approved_origin: Option<HeaderValue>,
+    resp: &ClientSessionEventAckResponse,
+) -> Response {
+    let status = if resp.ok {
+        StatusCode::OK
+    } else {
+        status_for_event_error(resp.error_code)
+    };
+    json_response(status, approved_origin, resp)
 }
 
 /// Helper for Axum HTTP `GET /api/v1/events` handler.

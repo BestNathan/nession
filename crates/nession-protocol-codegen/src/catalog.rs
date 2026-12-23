@@ -2151,6 +2151,61 @@ wires: &["client.auth"],
         },
         Unit {
             owner: "core",
+            id: "server.session.event.subscribe",
+            version: 1,
+            wires: &["server.session.event.subscribe"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventType>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventErrorCode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventFilter>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventStartPosition>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventSubscription>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventSubscriptionAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventSubscribePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventSubscribeResponse>(cfg),
+            ],
+            request: Some((
+                "SessionEventSubscribeCall",
+                nession_protocol::contracts::session::v1::ClientSessionEventSubscribePayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEventSubscribePayload,
+                >,
+            )),
+            response: Some((
+                "SessionEventSubscribeReply",
+                nession_protocol::contracts::session::v1::ClientSessionEventSubscribeResponse::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEventSubscribeResponse,
+                >,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.event.ack",
+            version: 1,
+            wires: &["server.session.event.ack"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionEventErrorCode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventAckPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionEventAckResponse>(cfg),
+            ],
+            request: Some((
+                "SessionEventAckCall",
+                nession_protocol::contracts::session::v1::ClientSessionEventAckPayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEventAckPayload,
+                >,
+            )),
+            response: Some((
+                "SessionEventAckReply",
+                nession_protocol::contracts::session::v1::ClientSessionEventAckResponse::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEventAckResponse,
+                >,
+            )),
+        },
+        Unit {
+            owner: "core",
             id: "server.session.attention.act",
             version: 1,
             wires: &["server.session.attention.act"],

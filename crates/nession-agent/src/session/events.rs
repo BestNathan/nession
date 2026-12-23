@@ -38,6 +38,8 @@ pub const DEFAULT_IN_FLIGHT_RETRY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum frames flushed per writer pass so heartbeats and command responses
 /// remain responsive.
 pub const MAX_OUTBOX_FLUSH_BATCH: usize = 16;
+/// Maximum retry age matching the Server's 7-day dedup receipt window (#5581 SC-03).
+pub const DEFAULT_MAX_RETRY_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Authoritative input to [`SessionEventOutbox::enqueue`], prior to
 /// `event_id` / `(source_epoch, source_sequence)` assignment.
@@ -61,14 +63,23 @@ pub struct SessionEventDraft {
 pub struct SessionEventOutboxHealth {
     pub pending_events: usize,
     pub pending_bytes: usize,
+    pub oldest_pending_age_ms: i64,
     pub degraded_drops: u64,
+    pub expired_drops: u64,
     pub persistence_errors: u64,
+    pub acked_events: u64,
+    pub retried_events: u64,
     pub next_gap_pending: bool,
+    pub peer_unsupported: bool,
 }
 
 impl SessionEventOutboxHealth {
     pub fn is_degraded(&self) -> bool {
-        self.degraded_drops > 0 || self.persistence_errors > 0 || self.next_gap_pending
+        self.degraded_drops > 0
+            || self.expired_drops > 0
+            || self.persistence_errors > 0
+            || self.next_gap_pending
+            || self.peer_unsupported
     }
 }
 
@@ -80,6 +91,8 @@ struct PersistedOutboxFile {
     next_gap_pending: bool,
     #[serde(default)]
     degraded_drops: u64,
+    #[serde(default)]
+    expired_drops: u64,
     events: Vec<AgentSessionEventPublishPayload>,
 }
 
@@ -87,6 +100,8 @@ struct QueuedEvent {
     payload: AgentSessionEventPublishPayload,
     approx_bytes: usize,
     last_sent_at: Option<Instant>,
+    send_attempts: u32,
+    enqueued_at_ms: i64,
 }
 
 struct OutboxInner {
@@ -95,11 +110,16 @@ struct OutboxInner {
     max_events: usize,
     max_bytes: usize,
     retry_timeout: Duration,
+    max_retry_age_ms: i64,
     source_epoch: String,
     next_sequence: u64,
     next_gap_pending: bool,
     degraded_drops: u64,
+    expired_drops: u64,
     persistence_errors: u64,
+    acked_events: u64,
+    retried_events: u64,
+    peer_unsupported: bool,
     pending_bytes: usize,
     queue: VecDeque<QueuedEvent>,
 }
@@ -150,6 +170,7 @@ impl SessionEventOutbox {
         let mut next_sequence = 1_u64;
         let mut next_gap_pending = false;
         let mut degraded_drops = 0_u64;
+        let mut expired_drops = 0_u64;
         let mut persistence_errors = 0_u64;
         let mut pending_bytes = 0_usize;
         let mut queue = VecDeque::new();
@@ -164,6 +185,7 @@ impl SessionEventOutbox {
                         next_sequence = saved.next_sequence.max(1);
                         next_gap_pending = saved.next_gap_pending;
                         degraded_drops = saved.degraded_drops;
+                        expired_drops = saved.expired_drops;
                         for mut event in saved.events {
                             if event.agent_id != agent_id {
                                 event.agent_id = agent_id.clone();
@@ -178,6 +200,8 @@ impl SessionEventOutbox {
                                     payload: event,
                                     approx_bytes,
                                     last_sent_at: None,
+                                    send_attempts: 0,
+                                    enqueued_at_ms: chrono::Utc::now().timestamp_millis(),
                                 });
                             } else {
                                 next_gap_pending = true;
@@ -213,11 +237,16 @@ impl SessionEventOutbox {
                 max_events: max_events.max(1),
                 max_bytes: max_bytes.max(512),
                 retry_timeout,
+                max_retry_age_ms: DEFAULT_MAX_RETRY_AGE_MS,
                 source_epoch,
                 next_sequence,
                 next_gap_pending,
                 degraded_drops,
+                expired_drops,
                 persistence_errors,
+                acked_events: 0,
+                retried_events: 0,
+                peer_unsupported: false,
                 pending_bytes,
                 queue,
             }),
@@ -225,21 +254,68 @@ impl SessionEventOutbox {
         })
     }
 
+    pub fn set_max_retry_age_ms(&self, max_retry_age_ms: i64) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.max_retry_age_ms = max_retry_age_ms.max(1);
+    }
+
+    pub fn mark_peer_unsupported(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !guard.peer_unsupported {
+            guard.peer_unsupported = true;
+            warn!("Server does not advertise server.session.event.publish; pausing event delivery on this connection");
+        }
+    }
+
+    pub fn clear_peer_unsupported(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.peer_unsupported = false;
+    }
+
+    pub fn is_peer_unsupported(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .peer_unsupported
+    }
+
     pub fn notified(&self) -> tokio::sync::futures::Notified<'_> {
         self.notify.notified()
     }
 
     pub fn health(&self) -> SessionEventOutboxHealth {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        self.health_at(now_ms)
+    }
+
+    pub fn health_at(&self, now_ms: i64) -> SessionEventOutboxHealth {
         let guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let oldest_pending_age_ms = guard.queue.front().map_or(0, |entry| {
+            now_ms.saturating_sub(entry.enqueued_at_ms).max(0)
+        });
         SessionEventOutboxHealth {
             pending_events: guard.queue.len(),
             pending_bytes: guard.pending_bytes,
+            oldest_pending_age_ms,
             degraded_drops: guard.degraded_drops,
+            expired_drops: guard.expired_drops,
             persistence_errors: guard.persistence_errors,
+            acked_events: guard.acked_events,
+            retried_events: guard.retried_events,
             next_gap_pending: guard.next_gap_pending,
+            peer_unsupported: guard.peer_unsupported,
         }
     }
 
@@ -300,6 +376,8 @@ impl SessionEventOutbox {
             payload,
             approx_bytes,
             last_sent_at: None,
+            send_attempts: 0,
+            enqueued_at_ms: chrono::Utc::now().timestamp_millis(),
         });
         Self::persist_locked(&mut guard);
         drop(guard);
@@ -314,6 +392,7 @@ impl SessionEventOutbox {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.peer_unsupported = false;
         let mut any = false;
         for entry in &mut guard.queue {
             entry.last_sent_at = None;
@@ -325,24 +404,77 @@ impl SessionEventOutbox {
         }
     }
 
+    /// Retire unacknowledged events older than `max_retry_age_ms` so expired
+    /// events are never reinserted beyond the Server's 7-day dedup window (#5581 SC-03).
+    pub fn expire_aged_events(&self, now_ms: i64) -> u64 {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::expire_aged_locked(&mut guard, now_ms)
+    }
+
+    fn expire_aged_locked(inner: &mut OutboxInner, now_ms: i64) -> u64 {
+        let cutoff = now_ms.saturating_sub(inner.max_retry_age_ms);
+        let mut expired = 0_u64;
+        let mut retained = VecDeque::with_capacity(inner.queue.len());
+        while let Some(entry) = inner.queue.pop_front() {
+            if entry.enqueued_at_ms < cutoff {
+                inner.pending_bytes = inner.pending_bytes.saturating_sub(entry.approx_bytes);
+                inner.expired_drops += 1;
+                inner.next_gap_pending = true;
+                expired += 1;
+            } else {
+                retained.push_back(entry);
+            }
+        }
+        inner.queue = retained;
+        if expired > 0 {
+            Self::persist_locked(inner);
+            warn!(
+                expired,
+                total_expired = inner.expired_drops,
+                "Retired expired Session Events past 7-day retry window; gap flag armed"
+            );
+        }
+        expired
+    }
+
     /// Claim up to `max_batch` events eligible for immediate transmission or
     /// dropped-ACK retry. Events remain durable in the outbox until
     /// [`Self::acknowledge_receipt`] runs.
     pub fn next_ready_batch(&self, max_batch: usize) -> Vec<AgentSessionEventPublishPayload> {
+        self.next_ready_batch_at(max_batch, chrono::Utc::now().timestamp_millis())
+    }
+
+    pub fn next_ready_batch_at(
+        &self,
+        max_batch: usize,
+        now_ms: i64,
+    ) -> Vec<AgentSessionEventPublishPayload> {
         let now = Instant::now();
         let mut guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.peer_unsupported {
+            return Vec::new();
+        }
+        Self::expire_aged_locked(&mut guard, now_ms);
         let retry_timeout = guard.retry_timeout;
         let cap = max_batch.clamp(1, MAX_OUTBOX_FLUSH_BATCH);
         let mut batch = Vec::new();
+        let mut retried = 0_u64;
         for entry in &mut guard.queue {
             let due = match entry.last_sent_at {
                 None => true,
                 Some(sent_at) => now.duration_since(sent_at) >= retry_timeout,
             };
             if due {
+                if entry.send_attempts > 0 {
+                    retried += 1;
+                }
+                entry.send_attempts = entry.send_attempts.saturating_add(1);
                 entry.last_sent_at = Some(now);
                 batch.push(entry.payload.clone());
                 if batch.len() >= cap {
@@ -350,6 +482,7 @@ impl SessionEventOutbox {
                 }
             }
         }
+        guard.retried_events += retried;
         batch
     }
 
@@ -399,6 +532,8 @@ impl SessionEventOutbox {
             );
             guard.degraded_drops += 1;
             guard.next_gap_pending = true;
+        } else {
+            guard.acked_events += 1;
         }
 
         if let Some(removed) = guard.queue.remove(pos) {
@@ -422,6 +557,7 @@ impl SessionEventOutbox {
             next_sequence: inner.next_sequence,
             next_gap_pending: inner.next_gap_pending,
             degraded_drops: inner.degraded_drops,
+            expired_drops: inner.expired_drops,
             events: inner.queue.iter().map(|e| e.payload.clone()).collect(),
         };
         if let Err(error) = write_atomic_0600(&path, &doc) {
@@ -499,6 +635,14 @@ pub enum NativeWorkloadObservation {
         execution_ref: Option<String>,
         summary: String,
     },
+    /// Workload execution was explicitly interrupted/cancelled by caller or
+    /// provider signal (#5581 SC-02).
+    Interrupted {
+        source_kind: SessionEventSourceKind,
+        provider_id: Option<String>,
+        execution_ref: Option<String>,
+        summary: Option<String>,
+    },
     /// Unsupported, unbound, or unreadable capability state — projected as
     /// `Unknown`, never fabricated `Idle`, `Running`, or `Needs attention`.
     Unknown { provider_id: Option<String> },
@@ -541,7 +685,88 @@ impl SessionEventProducer {
         &self.outbox
     }
 
-    /// Record a Session creation/discovery transition (`session.created`).
+    /// Record an authoritative Session creation transition (`session.created`).
+    pub fn observe_session_created(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        server_instance_id: Option<&str>,
+        native_session_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        if instance_id.trim().is_empty() {
+            return None;
+        }
+        {
+            let mut map = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.entry(instance_id.to_string())
+                .or_insert_with(|| TrackedInstanceState {
+                    session_name: session_name.to_string(),
+                    execution: None,
+                    provider_id: None,
+                    open_blockers: HashMap::new(),
+                });
+        }
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: server_instance_id.map(str::to_string),
+            native_session_id: native_session_id.map(str::to_string),
+            event_type: SessionEventType::SessionCreated,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Runtime,
+                provider_id: None,
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Lifecycle {
+                status: SessionLifecycleState::Starting,
+                reason: None,
+            },
+        })
+    }
+
+    /// Record a failed Session creation attempt using a reserved attempt/instance
+    /// identity without inventing an active Session (#5581 SC-02).
+    pub fn observe_session_creation_failed(
+        &self,
+        session_name: &str,
+        attempt_instance_id: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> Option<String> {
+        if session_name.trim().is_empty() || attempt_instance_id.trim().is_empty() {
+            return None;
+        }
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: attempt_instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::SessionCreationFailed,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Runtime,
+                provider_id: None,
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Lifecycle {
+                status: SessionLifecycleState::CreationFailed,
+                reason: Some(reason.to_string()),
+            },
+        })
+    }
+
+    /// Record a Session entering active runtime (`session.started`).
     pub fn observe_session_started(
         &self,
         session_name: &str,
@@ -579,7 +804,7 @@ impl SessionEventProducer {
                 instance_id: instance_id.to_string(),
                 server_instance_id: server_instance_id.map(str::to_string),
                 native_session_id: native_session_id.map(str::to_string),
-                event_type: SessionEventType::SessionCreated,
+                event_type: SessionEventType::SessionStarted,
                 source: SessionEventSource {
                     kind: SessionEventSourceKind::Runtime,
                     provider_id: None,
@@ -595,6 +820,332 @@ impl SessionEventProducer {
                 },
             });
         }
+    }
+
+    /// Explicitly record `session.started` with optional causation reference to
+    /// `session.created` (`#5581 SC-02`).
+    pub fn emit_session_started(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        server_instance_id: Option<&str>,
+        native_session_id: Option<&str>,
+        causation_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        if instance_id.trim().is_empty() {
+            return None;
+        }
+        {
+            let mut map = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.entry(instance_id.to_string())
+                .or_insert_with(|| TrackedInstanceState {
+                    session_name: session_name.to_string(),
+                    execution: None,
+                    provider_id: None,
+                    open_blockers: HashMap::new(),
+                });
+        }
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: server_instance_id.map(str::to_string),
+            native_session_id: native_session_id.map(str::to_string),
+            event_type: SessionEventType::SessionStarted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Runtime,
+                provider_id: None,
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: causation_id.map(str::to_string),
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Lifecycle {
+                status: SessionLifecycleState::Active,
+                reason: None,
+            },
+        })
+    }
+
+    /// Record an authoritative Session termination start (`session.terminating`).
+    pub fn observe_session_terminating(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        server_instance_id: Option<&str>,
+        native_session_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        if session_name.trim().is_empty() || instance_id.trim().is_empty() {
+            return None;
+        }
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: server_instance_id.map(str::to_string),
+            native_session_id: native_session_id.map(str::to_string),
+            event_type: SessionEventType::SessionTerminating,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Runtime,
+                provider_id: None,
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Lifecycle {
+                status: SessionLifecycleState::Terminating,
+                reason: reason.map(str::to_string),
+            },
+        })
+    }
+
+    /// Record an explicit execution submission (`execution.submitted`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_execution_submitted(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        execution_ref: &str,
+        correlation_id: Option<&str>,
+        causation_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::ExecutionSubmitted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: Some(execution_ref.to_string()),
+            correlation_id: correlation_id.map(str::to_string),
+            causation_id: causation_id.map(str::to_string),
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Execution {
+                status: SessionExecutionState::Waiting,
+                reason: None,
+                recoverable: false,
+            },
+        })
+    }
+
+    /// Record an explicit execution start (`execution.started`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_execution_started(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        execution_ref: &str,
+        correlation_id: Option<&str>,
+        causation_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::ExecutionStarted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: Some(execution_ref.to_string()),
+            correlation_id: correlation_id.map(str::to_string),
+            causation_id: causation_id.map(str::to_string),
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Execution {
+                status: SessionExecutionState::Running,
+                reason: None,
+                recoverable: false,
+            },
+        })
+    }
+
+    /// Record an explicit execution completion (`execution.completed` — turn end,
+    /// never inferred from quiet terminal output).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_execution_completed(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        execution_ref: &str,
+        correlation_id: Option<&str>,
+        causation_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::ExecutionCompleted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: Some(execution_ref.to_string()),
+            correlation_id: correlation_id.map(str::to_string),
+            causation_id: causation_id.map(str::to_string),
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Execution {
+                status: SessionExecutionState::Completed,
+                reason: None,
+                recoverable: false,
+            },
+        })
+    }
+
+    /// Record an explicit execution interruption/cancellation (`execution.interrupted`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_execution_interrupted(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        execution_ref: &str,
+        reason: Option<&str>,
+        correlation_id: Option<&str>,
+        causation_id: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::ExecutionInterrupted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: Some(execution_ref.to_string()),
+            correlation_id: correlation_id.map(str::to_string),
+            causation_id: causation_id.map(str::to_string),
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Execution {
+                status: SessionExecutionState::Idle,
+                reason: reason.map(str::to_string),
+                recoverable: false,
+            },
+        })
+    }
+
+    /// Record a coding-agent conversation binding establishment (`binding.established`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_binding_established(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        conversation_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.emit_binding_event(
+            SessionEventType::BindingEstablished,
+            session_name,
+            instance_id,
+            provider_id,
+            conversation_id,
+            reason,
+            now_ms,
+        )
+    }
+
+    /// Record a coding-agent conversation binding invalidation (`binding.invalidated`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_binding_invalidated(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        conversation_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.emit_binding_event(
+            SessionEventType::BindingInvalidated,
+            session_name,
+            instance_id,
+            provider_id,
+            conversation_id,
+            reason,
+            now_ms,
+        )
+    }
+
+    /// Record a coding-agent conversation binding restoration (`binding.restored`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_binding_restored(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        conversation_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.emit_binding_event(
+            SessionEventType::BindingRestored,
+            session_name,
+            instance_id,
+            provider_id,
+            conversation_id,
+            reason,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_binding_event(
+        &self,
+        event_type: SessionEventType,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        conversation_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        self.outbox.enqueue(SessionEventDraft {
+            session_name: session_name.to_string(),
+            instance_id: instance_id.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Provider,
+                provider_id: Some(provider_id.to_string()),
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: now_ms,
+            detail: SessionEventDetail::Binding {
+                provider_id: provider_id.to_string(),
+                conversation_id: conversation_id.map(str::to_string),
+                reason: reason.map(str::to_string),
+            },
+        })
     }
 
     /// Record an authoritative Session termination (`session.terminated`).
@@ -823,29 +1374,75 @@ impl SessionEventProducer {
                     } else {
                         SessionExecutionState::Idle
                     };
-                    let target_event = SessionEventType::ExecutionCompleted;
                     if tracked.execution != Some(target_state) || tracked.provider_id != provider_id
                     {
                         tracked.execution = Some(target_state);
                         tracked.provider_id = provider_id;
-                        drafts.push(SessionEventDraft {
-                            session_name: session_name.to_string(),
-                            instance_id: instance_id.to_string(),
-                            server_instance_id: None,
-                            native_session_id: None,
-                            event_type: target_event,
-                            source,
-                            execution_ref,
-                            correlation_id: None,
-                            causation_id: None,
-                            occurred_at_ms: now_ms,
-                            detail: SessionEventDetail::Execution {
-                                status: target_state,
-                                reason: None,
-                                recoverable: false,
-                            },
-                        });
+                        // Never infer `execution.completed` from quiet terminal or
+                        // generic idle polling (#5581 SC-02). Only an explicit
+                        // provider turn-end signal emits `ExecutionCompleted`.
+                        if completed_turn {
+                            drafts.push(SessionEventDraft {
+                                session_name: session_name.to_string(),
+                                instance_id: instance_id.to_string(),
+                                server_instance_id: None,
+                                native_session_id: None,
+                                event_type: SessionEventType::ExecutionCompleted,
+                                source,
+                                execution_ref,
+                                correlation_id: None,
+                                causation_id: None,
+                                occurred_at_ms: now_ms,
+                                detail: SessionEventDetail::Execution {
+                                    status: SessionExecutionState::Completed,
+                                    reason: None,
+                                    recoverable: false,
+                                },
+                            });
+                        }
                     }
+                }
+                NativeWorkloadObservation::Interrupted {
+                    source_kind,
+                    provider_id,
+                    execution_ref,
+                    summary,
+                } => {
+                    let source = SessionEventSource {
+                        kind: source_kind,
+                        provider_id: provider_id.clone(),
+                        provenance: SessionEventProvenance::Native,
+                    };
+                    Self::resolve_matching_blockers(
+                        tracked,
+                        session_name,
+                        instance_id,
+                        &source,
+                        execution_ref.as_deref(),
+                        SessionAttentionStatus::Cancelled,
+                        "execution_interrupted",
+                        now_ms,
+                        &mut drafts,
+                    );
+                    tracked.execution = Some(SessionExecutionState::Idle);
+                    tracked.provider_id = provider_id;
+                    drafts.push(SessionEventDraft {
+                        session_name: session_name.to_string(),
+                        instance_id: instance_id.to_string(),
+                        server_instance_id: None,
+                        native_session_id: None,
+                        event_type: SessionEventType::ExecutionInterrupted,
+                        source,
+                        execution_ref,
+                        correlation_id: None,
+                        causation_id: None,
+                        occurred_at_ms: now_ms,
+                        detail: SessionEventDetail::Execution {
+                            status: SessionExecutionState::Idle,
+                            reason: summary,
+                            recoverable: false,
+                        },
+                    });
                 }
                 NativeWorkloadObservation::Failed {
                     source_kind,
@@ -1306,5 +1903,223 @@ mod tests {
         assert!(resolved_batch
             .iter()
             .any(|e| e.event_type == SessionEventType::AttentionResolved));
+    }
+
+    #[test]
+    fn lifecycle_execution_binding_transitions_and_no_false_completion_from_idle_quiet_output() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = SessionEventProducer::new(Arc::clone(&outbox));
+
+        let created_id = producer
+            .observe_session_created("worker", INST_1, None, None, 1_000)
+            .expect("created");
+        producer.emit_session_started("worker", INST_1, None, None, Some(&created_id), 1_050);
+
+        // Plain idle without explicit turn completion must NEVER emit ExecutionCompleted.
+        producer.observe_native_workload(
+            "worker",
+            INST_1,
+            NativeWorkloadObservation::Idle {
+                source_kind: SessionEventSourceKind::Runtime,
+                provider_id: Some("shell".to_string()),
+                execution_ref: None,
+                completed_turn: false,
+            },
+            1_100,
+        );
+
+        let _ = producer.observe_binding_established(
+            "worker",
+            INST_1,
+            "codex",
+            Some("conv-1"),
+            Some("enter_new"),
+            1_200,
+        );
+        let sub1 = producer
+            .observe_execution_submitted(
+                "worker",
+                INST_1,
+                "codex",
+                "turn-1",
+                Some("op-1"),
+                None,
+                1_300,
+            )
+            .expect("submitted 1");
+        let _ = producer.observe_execution_started(
+            "worker",
+            INST_1,
+            "codex",
+            "turn-1",
+            Some("op-1"),
+            Some(&sub1),
+            1_350,
+        );
+        let _ = producer.observe_execution_interrupted(
+            "worker",
+            INST_1,
+            "codex",
+            "turn-1",
+            Some("cancel_confirmed"),
+            Some("op-1"),
+            Some(&sub1),
+            1_400,
+        );
+
+        let sub2 = producer
+            .observe_execution_submitted(
+                "worker",
+                INST_1,
+                "codex",
+                "turn-2",
+                Some("op-2"),
+                None,
+                1_500,
+            )
+            .expect("submitted 2");
+        let _ = producer.observe_execution_started(
+            "worker",
+            INST_1,
+            "codex",
+            "turn-2",
+            Some("op-2"),
+            Some(&sub2),
+            1_550,
+        );
+        let _ = producer.observe_execution_completed(
+            "worker",
+            INST_1,
+            "codex",
+            "turn-2",
+            Some("op-2"),
+            Some(&sub2),
+            1_600,
+        );
+
+        let _ = producer.observe_binding_invalidated(
+            "worker",
+            INST_1,
+            "codex",
+            Some("conv-1"),
+            Some("provider_exit"),
+            1_700,
+        );
+        let _ = producer.observe_binding_restored(
+            "worker",
+            INST_1,
+            "codex",
+            Some("conv-1"),
+            Some("enter_resume"),
+            1_800,
+        );
+        let _ =
+            producer.observe_session_terminating("worker", INST_1, None, None, Some("kill"), 1_900);
+        producer.observe_session_terminated("worker", INST_1, None, None, 2_000);
+        let _ = producer.observe_session_creation_failed(
+            "bad-sess",
+            "99999999-9999-4999-8999-999999999999",
+            "tmux refused",
+            2_100,
+        );
+
+        let mut types = Vec::new();
+        let mut completed_refs = Vec::new();
+        loop {
+            let batch = outbox.next_ready_batch(16);
+            if batch.is_empty() {
+                break;
+            }
+            for evt in batch {
+                if evt.event_type == SessionEventType::ExecutionCompleted {
+                    completed_refs.push(evt.execution_ref.clone());
+                }
+                types.push(evt.event_type);
+                outbox.acknowledge_receipt(&SessionEventPublishReceipt {
+                    accepted: true,
+                    event_id: evt.event_id,
+                    offset: Some("1".to_string()),
+                    recorded_at_ms: Some(evt.occurred_at_ms),
+                    deduplicated: false,
+                    error_code: None,
+                    error: None,
+                });
+            }
+        }
+
+        assert_eq!(
+            types,
+            vec![
+                SessionEventType::SessionCreated,
+                SessionEventType::SessionStarted,
+                SessionEventType::BindingEstablished,
+                SessionEventType::ExecutionSubmitted,
+                SessionEventType::ExecutionStarted,
+                SessionEventType::ExecutionInterrupted,
+                SessionEventType::ExecutionSubmitted,
+                SessionEventType::ExecutionStarted,
+                SessionEventType::ExecutionCompleted,
+                SessionEventType::BindingInvalidated,
+                SessionEventType::BindingRestored,
+                SessionEventType::SessionTerminating,
+                SessionEventType::SessionTerminated,
+                SessionEventType::SessionCreationFailed,
+            ]
+        );
+        assert_eq!(completed_refs, vec![Some("turn-2".to_string())]);
+    }
+
+    #[test]
+    fn outbox_expires_aged_unacked_events_records_disk_errors_and_handles_unsupported_peer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // Use a directory path as file path to trigger deterministic write failure.
+        let unwritable_path = dir.path().join("is-a-directory");
+        std::fs::create_dir_all(&unwritable_path).expect("mkdir");
+
+        let outbox = SessionEventOutbox::with_options(
+            "agent-1",
+            Some(unwritable_path),
+            16,
+            MAX_DURABLE_OUTBOX_BYTES,
+            Duration::from_millis(50),
+        );
+        outbox.set_max_retry_age_ms(1_000);
+
+        let _ = outbox.enqueue(SessionEventDraft {
+            session_name: "w".to_string(),
+            instance_id: INST_1.to_string(),
+            server_instance_id: None,
+            native_session_id: None,
+            event_type: SessionEventType::SessionStarted,
+            source: SessionEventSource {
+                kind: SessionEventSourceKind::Runtime,
+                provider_id: None,
+                provenance: SessionEventProvenance::Native,
+            },
+            execution_ref: None,
+            correlation_id: None,
+            causation_id: None,
+            occurred_at_ms: 100,
+            detail: SessionEventDetail::Lifecycle {
+                status: SessionLifecycleState::Active,
+                reason: None,
+            },
+        });
+        assert!(outbox.health_at(200).persistence_errors >= 1);
+        assert!(outbox.health_at(200).is_degraded());
+
+        // Unsupported peer pauses flushing without dropping or blocking.
+        outbox.mark_peer_unsupported();
+        assert!(outbox.is_peer_unsupported());
+        assert!(outbox.next_ready_batch_at(16, 200).is_empty());
+        outbox.reset_in_flight_for_reconnect();
+        assert!(!outbox.is_peer_unsupported());
+
+        // After max_retry_age_ms, event expires instead of retrying past 7d dedup horizon.
+        let future_ms = chrono::Utc::now().timestamp_millis() + 5_000;
+        assert!(outbox.next_ready_batch_at(16, future_ms).is_empty());
+        let health = outbox.health_at(future_ms);
+        assert_eq!(health.expired_drops, 1);
+        assert!(health.next_gap_pending);
     }
 }

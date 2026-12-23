@@ -27,6 +27,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     execution::{MutationLane, ResourceKey},
+    session::events::SessionEventProducer,
     tmux::manager::SessionManager,
 };
 
@@ -35,6 +36,7 @@ pub struct CodingAgentEndpoint {
     tmux: Arc<SessionManager>,
     lane: MutationLane,
     service: Arc<CodingAgentService>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 }
 
 impl CodingAgentEndpoint {
@@ -54,7 +56,15 @@ impl CodingAgentEndpoint {
                 providers,
                 history_scopes,
             )?),
+            event_producer: None,
         })
+    }
+
+    /// Attach the shared Agent [`SessionEventProducer`] so coding-agent
+    /// binding and execution transitions emit canonical durable events (#5581 SC-02).
+    pub fn with_event_producer(mut self, producer: Arc<SessionEventProducer>) -> Self {
+        self.event_producer = Some(producer);
+        self
     }
 
     fn verify_owner(&self, agent_id: &str) -> Result<(), Refusal> {
@@ -88,6 +98,7 @@ impl CodingAgentEndpoint {
         let (reply, wait) = oneshot::channel();
         let tmux = Arc::clone(&self.tmux);
         let service = Arc::clone(&self.service);
+        let event_producer = self.event_producer.clone();
         let key = ResourceKey::Session(target.session.clone());
         self.lane
             .try_enqueue(
@@ -103,6 +114,7 @@ impl CodingAgentEndpoint {
                                 target,
                                 instance,
                                 service,
+                                event_producer,
                             })
                             .await
                         }
@@ -137,6 +149,7 @@ struct AdmittedMutation {
     target: SessionRef,
     instance: String,
     service: Arc<CodingAgentService>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 }
 
 impl AdmittedMutation {
@@ -215,10 +228,43 @@ impl Endpoint for CodingAgentEndpoint {
             mode,
         };
         self.mutate(session, move |admitted| async move {
-            admitted
+            let is_resume = matches!(request.mode, EnterMode::Resume { .. });
+            let outcome = admitted
                 .service
                 .enter(&admitted.authority(), &request, &args.operation_request_id)
-                .await
+                .await?;
+            if let Some(producer) = admitted.event_producer.as_ref() {
+                if let EnterOutcome::Entered {
+                    ref conversation_ref,
+                    ..
+                } = outcome
+                {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    let conv_id = conversation_ref
+                        .as_ref()
+                        .map(|c| c.provider_conversation_id.as_str());
+                    if is_resume {
+                        let _ = producer.observe_binding_restored(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &request.provider_id,
+                            conv_id,
+                            Some("enter_resume"),
+                            now_ms,
+                        );
+                    } else {
+                        let _ = producer.observe_binding_established(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &request.provider_id,
+                            conv_id,
+                            Some("enter_new"),
+                            now_ms,
+                        );
+                    }
+                }
+            }
+            Ok(outcome)
         })
         .await
     }
@@ -235,7 +281,7 @@ impl Endpoint for CodingAgentEndpoint {
             expected_conversation_ref: args.expected_conversation_ref,
         };
         self.mutate(session, move |admitted| async move {
-            admitted
+            let outcome = admitted
                 .service
                 .submit(
                     &admitted.authority(),
@@ -243,7 +289,50 @@ impl Endpoint for CodingAgentEndpoint {
                     &args.operation_request_id,
                     &args.prompt,
                 )
-                .await
+                .await?;
+            if let Some(producer) = admitted.event_producer.as_ref() {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                match &outcome {
+                    SubmitOutcome::Accepted {
+                        native_turn_ref, ..
+                    } => {
+                        let exec_ref = native_turn_ref
+                            .as_deref()
+                            .unwrap_or(&args.operation_request_id);
+                        let submitted_id = producer.observe_execution_submitted(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &target.runtime_ref.provider_id,
+                            exec_ref,
+                            Some(&args.operation_request_id),
+                            None,
+                            now_ms,
+                        );
+                        let _ = producer.observe_execution_started(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &target.runtime_ref.provider_id,
+                            exec_ref,
+                            Some(&args.operation_request_id),
+                            submitted_id.as_deref(),
+                            now_ms,
+                        );
+                    }
+                    SubmitOutcome::InputDispatched => {
+                        let _ = producer.observe_execution_submitted(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &target.runtime_ref.provider_id,
+                            &args.operation_request_id,
+                            Some(&args.operation_request_id),
+                            None,
+                            now_ms,
+                        );
+                    }
+                    SubmitOutcome::RefusedBeforeSend { .. } | SubmitOutcome::Indeterminate => {}
+                }
+            }
+            Ok(outcome)
         })
         .await
     }
@@ -263,10 +352,34 @@ impl Endpoint for CodingAgentEndpoint {
             expected_native_turn_ref: args.expected_native_turn_ref,
         };
         self.mutate(session, move |admitted| async move {
-            admitted
+            let outcome = admitted
                 .service
                 .cancel(&admitted.authority(), &target, &args.operation_request_id)
-                .await
+                .await?;
+            if let Some(producer) = admitted.event_producer.as_ref() {
+                if matches!(outcome, CancelOutcome::Requested | CancelOutcome::Confirmed) {
+                    let exec_ref = target
+                        .expected_native_turn_ref
+                        .as_deref()
+                        .unwrap_or(&args.operation_request_id);
+                    let reason = if matches!(outcome, CancelOutcome::Confirmed) {
+                        "cancel_confirmed"
+                    } else {
+                        "cancel_requested"
+                    };
+                    let _ = producer.observe_execution_interrupted(
+                        &admitted.target.session,
+                        &admitted.instance,
+                        &target.target.runtime_ref.provider_id,
+                        exec_ref,
+                        Some(reason),
+                        Some(&args.operation_request_id),
+                        None,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
+            }
+            Ok(outcome)
         })
         .await
     }
@@ -283,10 +396,27 @@ impl Endpoint for CodingAgentEndpoint {
             expected_conversation_ref: args.expected_conversation_ref,
         };
         self.mutate(session, move |admitted| async move {
-            admitted
+            let outcome = admitted
                 .service
                 .exit(&admitted.authority(), &target, &args.operation_request_id)
-                .await
+                .await?;
+            if let Some(producer) = admitted.event_producer.as_ref() {
+                if matches!(outcome, ExitOutcome::Exited) {
+                    let conv_id = target
+                        .expected_conversation_ref
+                        .as_ref()
+                        .map(|c| c.provider_conversation_id.as_str());
+                    let _ = producer.observe_binding_invalidated(
+                        &admitted.target.session,
+                        &admitted.instance,
+                        &target.runtime_ref.provider_id,
+                        conv_id,
+                        Some("provider_exit"),
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
+            }
+            Ok(outcome)
         })
         .await
     }

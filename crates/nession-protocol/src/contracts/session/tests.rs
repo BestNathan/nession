@@ -2016,3 +2016,137 @@ fn session_event_and_attention_contracts_round_trip_snake_case_and_redact_secret
             .expect("unknown future event type");
     assert_eq!(future_type, SessionEventType::Unknown);
 }
+
+#[test]
+fn session_event_subscription_ack_and_sse_frames_round_trip_and_reject_server_owned_fields() {
+    // 1. All canonical lifecycle/connectivity/execution/attention/binding event types round-trip.
+    let all_types = [
+        (SessionEventType::SessionCreated, "session.created"),
+        (SessionEventType::SessionStarted, "session.started"),
+        (SessionEventType::SessionTerminating, "session.terminating"),
+        (SessionEventType::SessionTerminated, "session.terminated"),
+        (
+            SessionEventType::SessionCreationFailed,
+            "session.creation_failed",
+        ),
+        (
+            SessionEventType::ConnectivityDisconnected,
+            "connectivity.disconnected",
+        ),
+        (
+            SessionEventType::ConnectivityReconnected,
+            "connectivity.reconnected",
+        ),
+        (
+            SessionEventType::ConnectivityUnreachable,
+            "connectivity.unreachable",
+        ),
+        (SessionEventType::ExecutionSubmitted, "execution.submitted"),
+        (SessionEventType::ExecutionStarted, "execution.started"),
+        (SessionEventType::ExecutionCompleted, "execution.completed"),
+        (SessionEventType::ExecutionFailed, "execution.failed"),
+        (
+            SessionEventType::ExecutionInterrupted,
+            "execution.interrupted",
+        ),
+        (SessionEventType::AttentionRequired, "attention.required"),
+        (SessionEventType::AttentionResolved, "attention.resolved"),
+        (SessionEventType::BindingEstablished, "binding.established"),
+        (SessionEventType::BindingInvalidated, "binding.invalidated"),
+        (SessionEventType::BindingRestored, "binding.restored"),
+    ];
+    for (variant, wire) in all_types {
+        assert_eq!(variant.as_str(), wire);
+        let encoded = serde_json::to_value(variant).expect("encode event type");
+        assert_eq!(encoded, serde_json::json!(wire));
+        let decoded: SessionEventType = serde_json::from_value(encoded).expect("decode event type");
+        assert_eq!(decoded, variant);
+    }
+
+    // 2. Publish input rejects server-owned fields (offset, recorded_at_ms, project_id).
+    for forbidden in ["offset", "recorded_at_ms", "project_id"] {
+        let mut raw = serde_json::json!({
+            "event_id": "018f0000-0000-7000-8000-000000000010",
+            "agent_id": "agent-1",
+            "session_name": "work",
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "event_type": "session.created",
+            "source": { "kind": "runtime", "provenance": "native" },
+            "occurred_at_ms": 1_766_480_000_000_i64,
+            "detail": { "kind": "lifecycle", "status": "starting" }
+        });
+        raw[forbidden] = serde_json::json!("forged");
+        assert!(
+            serde_json::from_value::<AgentSessionEventPublishPayload>(raw).is_err(),
+            "publish payload must reject server-owned field `{forbidden}`"
+        );
+    }
+
+    // 3. Lossless decimal offset cursor > 2^53 survives JSON round-trip in subscribe, ack, and SSE frames.
+    let huge_offset = "9007199254740993123456".to_string();
+    let subscribe = ClientSessionEventSubscribePayload {
+        action: SessionEventSubscriptionAction::Create {
+            name: "audit-consumer".to_string(),
+            filter: SessionEventFilter {
+                project_ids: vec!["proj-1".to_string()],
+                agent_ids: vec!["agent-1".to_string()],
+                instance_ids: Vec::new(),
+                event_types: vec![
+                    SessionEventType::ExecutionCompleted,
+                    SessionEventType::BindingEstablished,
+                ],
+            },
+            start_position: SessionEventStartPosition::AfterOffset {
+                after_offset: huge_offset.clone(),
+            },
+        },
+    };
+    let sub_json = serde_json::to_value(&subscribe).expect("encode subscribe");
+    assert_eq!(sub_json["action"]["kind"], "create");
+    assert_eq!(
+        sub_json["action"]["start_position"]["after_offset"],
+        huge_offset
+    );
+    let sub_decoded: ClientSessionEventSubscribePayload =
+        serde_json::from_value(sub_json).expect("decode subscribe");
+    assert_eq!(sub_decoded, subscribe);
+
+    let ack = ClientSessionEventAckPayload {
+        subscription_id: "sub-123".to_string(),
+        lease_generation: 7,
+        store_epoch: "epoch-abc".to_string(),
+        scanned_through_offset: huge_offset.clone(),
+    };
+    let ack_json = serde_json::to_value(&ack).expect("encode ack");
+    assert_eq!(ack_json["scanned_through_offset"], huge_offset);
+    let ack_decoded: ClientSessionEventAckPayload =
+        serde_json::from_value(ack_json).expect("decode ack");
+    assert_eq!(ack_decoded, ack);
+
+    let reset_frame = SessionEventStreamFrame::ResetRequired {
+        error_code: SessionEventErrorCode::OffsetExpired,
+        store_epoch: "epoch-abc".to_string(),
+        retention_floor_offset: huge_offset,
+        high_watermark_offset: "9007199254740993999999".to_string(),
+        reason: "cursor precedes retention floor".to_string(),
+        subscription_id: Some("sub-123".to_string()),
+        lease_generation: Some(7),
+        irrecoverable_history_gap: true,
+    };
+    let envelope = crate::ProtocolMessage {
+        msg_type: SESSION_EVENT_SSE_RESET_REQUIRED_TYPE.to_string(),
+        id: "msg-1".to_string(),
+        timestamp: 1_766_480_000,
+        payload: reset_frame.clone(),
+    };
+    let env_json = serde_json::to_string(&envelope).expect("encode SSE envelope");
+    let env_decoded: crate::ProtocolMessage<SessionEventStreamFrame> =
+        serde_json::from_str(&env_json).expect("decode SSE envelope");
+    assert_eq!(env_decoded.msg_type, "session.event.reset_required");
+    assert_eq!(env_decoded.payload, reset_frame);
+    assert_eq!(SESSION_EVENT_SSE_SNAPSHOT_TYPE, "session.event.snapshot");
+    assert_eq!(
+        SESSION_EVENT_SSE_CHECKPOINT_TYPE,
+        "session.event.checkpoint"
+    );
+}

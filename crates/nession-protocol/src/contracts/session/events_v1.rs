@@ -18,6 +18,15 @@ pub const ATTENTION_TITLE_MAX_CHARS: usize = 160;
 pub const ATTENTION_SUMMARY_MAX_CHARS: usize = 280;
 /// Maximum characters retained in an external/context reference handle.
 pub const ATTENTION_REFERENCE_MAX_CHARS: usize = 256;
+/// Maximum characters retained in a durable subscription name.
+pub const SUBSCRIPTION_NAME_MAX_CHARS: usize = 128;
+
+/// Canonical SSE `msg_type` for initial snapshot frames (`#5581`, `#5658`).
+pub const SESSION_EVENT_SSE_SNAPSHOT_TYPE: &str = "session.event.snapshot";
+/// Canonical SSE `msg_type` for watermark checkpoint frames (`#5581`).
+pub const SESSION_EVENT_SSE_CHECKPOINT_TYPE: &str = "session.event.checkpoint";
+/// Canonical SSE `msg_type` for reset-required frames (`#5581`).
+pub const SESSION_EVENT_SSE_RESET_REQUIRED_TYPE: &str = "session.event.reset_required";
 
 /// Canonical Session Event discriminator (#5581).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -90,14 +99,17 @@ impl SessionEventType {
     }
 }
 
-/// Session lifecycle axis (#5658).
+/// Session lifecycle axis (#5581, #5658).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionLifecycleState {
+    Starting,
     Active,
+    Terminating,
     Terminated,
+    CreationFailed,
 }
 
 /// Infrastructure connectivity axis (#5658), independent of Session lifecycle.
@@ -345,6 +357,12 @@ pub enum SessionEventErrorCode {
     AgentOffline,
     SourceConfirmationRequired,
     StorageUnavailable,
+    StaleLease,
+    InvalidAck,
+    FilterRevisionMismatch,
+    QuotaExceeded,
+    SlowConsumer,
+    SubscriptionNotFound,
 }
 
 /// `server.session.event.publish` — Agent -> Server ingestion payload (#5581).
@@ -577,6 +595,12 @@ pub enum SessionEventStreamFrame {
         open_attention: Vec<SessionAttentionRequest>,
         execution_states: Vec<SessionExecutionProjection>,
         project_attention_counts: Vec<ProjectAttentionCount>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subscription_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease_generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_revision: Option<u64>,
     },
     Event {
         store_epoch: String,
@@ -586,10 +610,22 @@ pub enum SessionEventStreamFrame {
         attention: Option<Box<SessionAttentionRequest>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         execution: Option<Box<SessionExecutionProjection>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subscription_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease_generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_revision: Option<u64>,
     },
     Checkpoint {
         store_epoch: String,
         scanned_through_offset: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subscription_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease_generation: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter_revision: Option<u64>,
     },
     ResetRequired {
         error_code: SessionEventErrorCode,
@@ -597,7 +633,165 @@ pub enum SessionEventStreamFrame {
         retention_floor_offset: String,
         high_watermark_offset: String,
         reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subscription_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lease_generation: Option<u64>,
+        #[serde(default)]
+        irrecoverable_history_gap: bool,
     },
+}
+
+/// Filter predicates for ephemeral queries and durable subscriptions (#5581).
+///
+/// OR within each dimension, AND across dimensions. Empty dimensions are
+/// unrestricted within the caller's authorized scope.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionEventFilter {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instance_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_types: Vec<SessionEventType>,
+}
+
+/// Starting cursor policy for a durable subscription or ephemeral stream (#5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SessionEventStartPosition {
+    /// Atomically capture the current high watermark and deliver only new events.
+    #[default]
+    Latest,
+    /// Start from the earliest retained event offset.
+    Earliest,
+    /// Start strictly after the provided lossless decimal offset.
+    AfterOffset { after_offset: String },
+}
+
+/// Durable, owner-scoped Session Event subscription record (#5581 SC-04).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionEventSubscription {
+    pub subscription_id: String,
+    pub owner_principal_id: String,
+    pub name: String,
+    pub filter_revision: u64,
+    pub filter: SessionEventFilter,
+    pub enabled: bool,
+    pub start_position: SessionEventStartPosition,
+    /// Lossless decimal offset of the last cumulatively ACKed scan watermark.
+    pub committed_offset: String,
+    /// Lossless decimal offset of the highest watermark delivered to the active lease.
+    pub delivered_offset: String,
+    pub lease_generation: u64,
+    pub store_epoch: String,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Durable subscription management action (`server.session.event.subscribe`, #5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionEventSubscriptionAction {
+    Create {
+        name: String,
+        #[serde(default)]
+        filter: SessionEventFilter,
+        #[serde(default)]
+        start_position: SessionEventStartPosition,
+    },
+    Get {
+        subscription_id: String,
+    },
+    List,
+    Delete {
+        subscription_id: String,
+    },
+    /// Reset a subscription's cursor (and optionally update its immutable filter
+    /// revision) after `OFFSET_EXPIRED` or `STORE_EPOCH_MISMATCH`.
+    Reset {
+        subscription_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<SessionEventFilter>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_filter_revision: Option<u64>,
+        #[serde(default)]
+        start_position: SessionEventStartPosition,
+    },
+}
+
+/// `server.session.event.subscribe` request (#5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionEventSubscribePayload {
+    pub action: SessionEventSubscriptionAction,
+}
+
+/// `server.session.event.subscribe` reply (#5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionEventSubscribeResponse {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<SessionEventSubscription>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subscriptions: Vec<SessionEventSubscription>,
+    pub store_epoch: String,
+    pub retention_floor_offset: String,
+    pub high_watermark_offset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<SessionEventErrorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `server.session.event.ack` request — cumulative, lease-fenced consumer ACK (#5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionEventAckPayload {
+    pub subscription_id: String,
+    pub lease_generation: u64,
+    pub store_epoch: String,
+    /// Lossless decimal watermark previously delivered to this lease.
+    pub scanned_through_offset: String,
+}
+
+/// `server.session.event.ack` reply (#5581).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionEventAckResponse {
+    pub ok: bool,
+    pub subscription_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_offset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_generation: Option<u64>,
+    #[serde(default)]
+    pub idempotent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<SessionEventErrorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Mutation requested on one open attention request (#5658 SC-03, SC-06).
