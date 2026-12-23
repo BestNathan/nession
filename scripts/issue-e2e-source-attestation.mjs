@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildGitPlan } from './issue-e2e-plan.mjs';
 import {isNativeConvergencePr,convergenceE2ESelection,isNativePromotionPr,promotionE2ESelection} from './staging-convergence-pr.mjs';
@@ -84,6 +85,39 @@ function verifyRun(run) {
   assert.match(run.head_sha,SHA);
 }
 
+export function resolveAuthenticatedAttempt(event,read) {
+  const {id,attempt,replay}=resolveSourceTrigger(event,read);
+  const run=read('actions/runs/'+id);
+  const exact=read('actions/runs/'+id+'/attempts/'+attempt);
+  verifyRun(exact);
+  assert.equal(exact.id,id);
+  assert.equal(exact.run_attempt,attempt);
+  assert.equal(run.id,id);
+  assert.equal(run.repository?.full_name,REPO);
+  assert.equal(run.head_repository?.full_name,REPO);
+  assert.equal(run.path,'.github/workflows/e2e-tests.yml');
+  assert.equal(run.event,'pull_request');
+  assert.ok(positive(run.run_attempt),'invalid Run attempt count');
+  assert.ok(attempt<=run.run_attempt,'requested attempt exceeds Run attempt count');
+  for(const field of ['head_sha','head_branch','workflow_id'])
+    assert.equal(exact[field],run[field],'Run/Attempt '+field+' mismatch');
+  if(!replay) {
+    verifyRun(run);
+    assert.equal(run.run_attempt,attempt,'source attempt was superseded');
+    for(const field of ['created_at','conclusion'])
+      assert.equal(exact[field],run[field],'Run/Attempt '+field+' mismatch');
+  }
+  const authenticated=Array.isArray(exact.pull_requests)
+    ? exact
+    : {...exact,pull_requests:Array.isArray(run.pull_requests)?run.pull_requests:exact.pull_requests};
+  return {run:authenticated,replay};
+}
+
+function safeMergeBase(read,ancestor,descendant) {
+  try { return Boolean(hasExactMergeBase(read,ancestor,descendant)); }
+  catch { return false; }
+}
+
 function verifySourcePullIdentity(pr,run) {
   assert.equal(pr.base.repo.full_name,REPO);
   assert.equal(pr.head.repo.full_name,REPO);
@@ -130,13 +164,18 @@ export function resolveSourcePull(run,read,{replay=false}={}) {
   assert.equal(merge.sha,pr.merge_commit_sha);
   const parents=merge.parents.map(parent=>parent.sha);
   const merged=parents.length===2 && parents[0]===pr.base.sha && parents[1]===run.head_sha;
-  const squashed=parents.length===1 && parents[0]===pr.base.sha;
-  assert.ok(merged||squashed,'historical source PR merge parents differ');
-  if (squashed) {
+  const exactSquashed=parents.length===1 && parents[0]===pr.base.sha;
+  const looseSquashed=parents.length===1 && parents[0]!==pr.base.sha &&
+    SHA.test(parents[0]) && parents[0]!==merge.sha &&
+    safeMergeBase(read,pr.base.sha,parents[0]);
+  assert.ok(merged||exactSquashed||looseSquashed,'historical source PR merge parents differ');
+  if (exactSquashed||looseSquashed) {
     const source=read('git/commits/'+run.head_sha);
     assert.equal(source.sha,run.head_sha);
     assert.match(source.tree.sha,SHA);
-    assert.equal(merge.tree.sha,source.tree.sha,'historical source PR merge tree differs');
+    if (exactSquashed) {
+      assert.equal(merge.tree.sha,source.tree.sha,'historical source PR merge tree differs');
+    }
     assert.ok(hasExactMergeBase(read,pr.base.sha,run.head_sha),
       'historical source PR head is outside the original target base');
   }
@@ -176,6 +215,29 @@ export function verifySource(event,run,pr,plan,results,artifact) {
 // (issue-e2e-selection-entry.mjs currentBaseSha), not Git's merge-base.
 // Recomputing from merge-base on a divergent main->staging PR incorrectly
 // changes the plan digest after a legitimately passing selected run.
+function isGitAncestor(repo,ancestor,descendant) {
+  try {
+    execFileSync('git',['merge-base','--is-ancestor',ancestor,descendant],{
+      cwd:repo,stdio:'ignore',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveTargetBranchTip(repo,baseRef) {
+  if (typeof baseRef!=='string'||!['main','staging'].includes(baseRef)) return null;
+  try {
+    const tip=execFileSync('git',['rev-parse','--verify','refs/remotes/origin/'+baseRef+'^{commit}'],{
+      cwd:repo,encoding:'utf8',stdio:['ignore','pipe','ignore'],
+    }).trim();
+    return SHA.test(tip)?tip:null;
+  } catch {
+    return null;
+  }
+}
+
 export function assertSourcePlanBase(pr,claimed) {
   assert.match(pr?.base?.sha??'',SHA);
   assert.match(claimed?.base_sha??'',SHA);
@@ -184,22 +246,48 @@ export function assertSourcePlanBase(pr,claimed) {
   return pr.base.sha;
 }
 export function verifyPlanFromSource(sourceRoot, issues, pr, claimed) {
-  const effectiveBase=assertSourcePlanBase(pr,claimed);
   const nativeSync=isNativeConvergencePr(pr);
   const nativePromotion=isNativePromotionPr(pr);
   const native=nativeSync||nativePromotion;
   if(native&&issues.length)throw Error('PR-native convergence/promotion has unexpected Issue contracts');
-  const rebuilt = nativeSync
-    ? convergenceE2ESelection(pr,sourceRoot,effectiveBase)
-    : nativePromotion
-      ? promotionE2ESelection(pr,sourceRoot,effectiveBase)
-      : buildGitPlan(sourceRoot,issues,effectiveBase,pr.head.sha);
+  if(native){
+    const effectiveBase=assertSourcePlanBase(pr,claimed);
+    const rebuilt = nativeSync
+      ? convergenceE2ESelection(pr,sourceRoot,effectiveBase)
+      : promotionE2ESelection(pr,sourceRoot,effectiveBase);
+    assert.equal(claimed.mode,rebuilt.mode);
+    assert.equal(claimed.plan_digest,rebuilt.plan_digest,'plan changed from current Issue/source');
+    assert.deepEqual(claimed.issues,rebuilt.issues,'Issue contract differs from captured plan');
+    assert.deepEqual(claimed.convergence,rebuilt.convergence,
+      'convergence source identity differs from authenticated Git');
+    assert.deepEqual(claimed.selected,rebuilt.selected,'test selection differs from trusted source');
+    return rebuilt;
+  }
+  assert.match(pr?.base?.sha??'',SHA);
+  assert.match(claimed?.base_sha??'',SHA);
+  if(claimed.base_sha!==pr.base.sha){
+    const claimedPrecedesPrBase=isGitAncestor(sourceRoot,claimed.base_sha,pr.base.sha);
+    const targetTip=resolveTargetBranchTip(sourceRoot,pr?.base?.ref);
+    const claimedWithinTargetLineage=Boolean(targetTip)&&
+      isGitAncestor(sourceRoot,pr.base.sha,claimed.base_sha)&&
+      isGitAncestor(sourceRoot,claimed.base_sha,targetTip);
+    assert.ok(claimedPrecedesPrBase||claimedWithinTargetLineage,
+      'target branch advanced after source run; claimed base is outside target branch lineage');
+  }
+  const rebuilt=buildGitPlan(sourceRoot,issues,claimed.base_sha,pr.head.sha);
   assert.equal(claimed.mode,rebuilt.mode);
   assert.equal(claimed.plan_digest,rebuilt.plan_digest,'plan changed from current Issue/source');
   assert.deepEqual(claimed.issues,rebuilt.issues,'Issue contract differs from captured plan');
-  if(native)assert.deepEqual(claimed.convergence,rebuilt.convergence,
-    'convergence source identity differs from authenticated Git');
   assert.deepEqual(claimed.selected,rebuilt.selected,'test selection differs from trusted source');
+  if(claimed.base_sha!==pr.base.sha){
+    const currentBasePlan=buildGitPlan(sourceRoot,issues,pr.base.sha,pr.head.sha);
+    assert.equal(currentBasePlan.mode,rebuilt.mode,
+      'target branch drift changed E2E selection mode; rerun E2E for the new base');
+    assert.deepEqual(currentBasePlan.issues,rebuilt.issues,
+      'target branch drift changed Issue E2E contracts; rerun E2E for the new base');
+    assert.deepEqual(currentBasePlan.selected,rebuilt.selected,
+      'target branch drift changed selected E2E tests; rerun E2E for the new base');
+  }
   return rebuilt;
 }
 
@@ -341,6 +429,121 @@ function selfTest(){
     {merge_base_commit:{sha:tip}})),/head is outside the original target base/);
   assert.throws(()=>resolveSourcePull({...completed,pull_requests:[{number:3}]},
     squashOverride('git/commits/'+merge,{...squashCommit,tree:{sha:tip}})),/merge tree differs/);
+
+  // SC-01: Authentic historical replay uses exact attempt record even after a
+  // later failed rerun changes top-level Run conclusion/run_attempt/created_at.
+  const attempt1={...completed,id:77,run_attempt:1,conclusion:'success',created_at:'2026-12-22T14:02:57Z'};
+  const runAfterRerun={...attempt1,run_attempt:2,conclusion:'failure',created_at:'2026-12-22T14:51:45Z'};
+  const readReplayAttempt=resource=>{
+    if(resource==='actions/runs/77') return runAfterRerun;
+    if(resource==='actions/runs/77/attempts/1') return attempt1;
+    return readRequest(resource);
+  };
+  const replayed=resolveAuthenticatedAttempt(replayEvent,readReplayAttempt);
+  assert.equal(replayed.replay,true);
+  assert.equal(replayed.run.run_attempt,1);
+  assert.equal(replayed.run.conclusion,'success');
+  assert.equal(replayed.run.created_at,'2026-12-22T14:02:57Z');
+  // Live pull_request event matches latest attempt, but rejects superseded attempts.
+  const liveEvent={repository:event.repository,action:'completed',workflow_run:attempt1};
+  const liveRead=resource=>resource==='actions/runs/77'||resource==='actions/runs/77/attempts/1'?attempt1:undefined;
+  assert.equal(resolveAuthenticatedAttempt(liveEvent,liveRead).replay,false);
+  assert.throws(()=>resolveAuthenticatedAttempt(liveEvent,readReplayAttempt),/source attempt was superseded/);
+  assert.throws(()=>resolveAuthenticatedAttempt(replayEvent,resource=>
+    resource==='actions/runs/77/attempts/1'?{...attempt1,head_sha:'f'.repeat(40)}:readReplayAttempt(resource)),
+    /Run\/Attempt head_sha mismatch/);
+  assert.throws(()=>resolveAuthenticatedAttempt(replayEvent,resource=>
+    resource==='actions/runs/77/attempts/1'?{...attempt1,workflow_id:999}:readReplayAttempt(resource)),
+    /Run\/Attempt workflow_id mismatch/);
+  assert.throws(()=>resolveAuthenticatedAttempt(replayEvent,resource=>
+    resource==='actions/runs/77'?{...runAfterRerun,run_attempt:0}:readReplayAttempt(resource)),
+    /invalid Run attempt count/);
+  assert.throws(()=>resolveAuthenticatedAttempt(
+    {...replayEvent,workflow_run:{...request,name:'E2E / Test Replay Request 77/3',display_title:'E2E / Test Replay Request 77/3'}},
+    resource=>{
+      if(resource==='actions/runs/65/attempts/1') return {...request,name:'E2E / Test Replay Request 77/3',display_title:'E2E / Test Replay Request 77/3'};
+      if(resource==='actions/runs/77/attempts/3') return {...attempt1,run_attempt:3};
+      return readReplayAttempt(resource);
+    }),/requested attempt exceeds Run attempt count/);
+
+  // SC-02: Loose-mode squash merge lineage (base <= merge.parents[0] < merge <= tip).
+  const advancedBase='1'.repeat(40);
+  const looseSquashCommit={sha:merge,parents:[{sha:advancedBase}],tree:{sha:tip}};
+  const looseInputs=new Map(squashInputs);
+  looseInputs.set('git/commits/'+merge,looseSquashCommit);
+  looseInputs.set('compare/'+base+'...'+advancedBase+'?per_page=1&page=2',{merge_base_commit:{sha:base}});
+  const readLoose=resource=>looseInputs.get(resource);
+  assert.equal(resolveSourcePull(completed,readLoose,{replay:true}),mainPr);
+  assert.throws(()=>resolveSourcePull(completed,resource=>
+    resource==='compare/'+base+'...'+advancedBase+'?per_page=1&page=2'
+      ? {merge_base_commit:{sha:tip}} : readLoose(resource),{replay:true}),/merge parents/);
+  assert.throws(()=>resolveSourcePull(completed,resource=>
+    resource==='compare/'+base+'...'+sha+'?per_page=1&page=2'
+      ? {merge_base_commit:{sha:tip}} : readLoose(resource),{replay:true}),/head is outside the original target base/);
+
+  // SC-03: Fail-closed base-drift equivalence for ordinary Issue PRs in real Git.
+  const driftTmp=fs.mkdtempSync(path.join(tmpdir(),'nession-e2e-attestation-'));
+  try {
+    const git=(...args)=>execFileSync('git',args,{
+      cwd:driftTmp,encoding:'utf8',stdio:['ignore','pipe','ignore'],
+    }).trim();
+    git('init','-q','-b','main');
+    git('config','user.name','CI Fixture');
+    git('config','user.email','ci@example.invalid');
+    fs.mkdirSync(path.join(driftTmp,'e2e','tests','browser'),{recursive:true});
+    fs.writeFileSync(path.join(driftTmp,'e2e','tests','browser','login.spec.ts'),'// baseline\n');
+    git('add','.'); git('commit','-qm','base1');
+    const base1=git('rev-parse','HEAD');
+    git('checkout','-qb','feat');
+    fs.writeFileSync(path.join(driftTmp,'e2e','tests','browser','agy-account-manager.spec.ts'),'// new\n');
+    git('add','.'); git('commit','-qm','feature adds new e2e');
+    const featHead=git('rev-parse','HEAD');
+    fs.writeFileSync(path.join(driftTmp,'README.md'),'branch extra\n');
+    git('add','.'); git('commit','-qm','untrusted branch commit');
+    const branchCommit=git('rev-parse','HEAD');
+    git('checkout','-q','main');
+    fs.writeFileSync(path.join(driftTmp,'README.md'),'unrelated main update\n');
+    git('add','.'); git('commit','-qm','base2 unrelated');
+    const base2=git('rev-parse','HEAD');
+    git('update-ref','refs/remotes/origin/main',base2);
+    git('checkout','-q','--detach',featHead);
+
+    const issue5624={number:5624,body:['## E2E Verification','### New','- agy-account-manager',
+      '### Regression','- none: none','## E2E Report',
+      '| ID | Type | Result | Evidence |','|---|---|---|---|',
+      '| agy-account-manager | New | Pending | - |'].join('\n')};
+    const prAtBase1={number:5634,base:{sha:base1,ref:'main',repo:{full_name:REPO}},
+      head:{sha:featHead,ref:'feat',repo:{full_name:REPO}}};
+    const prAtBase2={...prAtBase1,base:{...prAtBase1.base,sha:base2}};
+    const planAtBase2=buildGitPlan(driftTmp,[issue5624],base2,featHead);
+    const planAtBase1=buildGitPlan(driftTmp,[issue5624],base1,featHead);
+
+    // Direction A: pr.base.sha lagged behind origin/main (base1 <= base2 <= origin/main).
+    assert.equal(verifyPlanFromSource(driftTmp,[issue5624],prAtBase1,planAtBase2).plan_digest,planAtBase2.plan_digest);
+    // Direction B: target advanced after plan (base1 <= base2).
+    assert.equal(verifyPlanFromSource(driftTmp,[issue5624],prAtBase2,planAtBase1).plan_digest,planAtBase1.plan_digest);
+    // Negative: forged plan digest on drifted base fails closed.
+    assert.throws(()=>verifyPlanFromSource(driftTmp,[issue5624],prAtBase1,
+      {...planAtBase2,plan_digest:'0'.repeat(64)}),/plan changed/);
+    // Negative: attacker-chosen branch commit outside target lineage fails closed.
+    assert.throws(()=>verifyPlanFromSource(driftTmp,[issue5624],prAtBase1,
+      {...planAtBase2,base_sha:branchCommit}),/outside target branch lineage/);
+    // Negative: target branch drift that alters E2E obligations fails closed.
+    git('checkout','-q','main');
+    fs.writeFileSync(path.join(driftTmp,'e2e','tests','browser','agy-account-manager.spec.ts'),'// collides with New\n');
+    git('add','.'); git('commit','-qm','base3 collides with New spec');
+    const base3=git('rev-parse','HEAD');
+    git('update-ref','refs/remotes/origin/main',base3);
+    git('checkout','-q','--detach',featHead);
+    const prAtBase3={...prAtBase1,base:{...prAtBase1.base,sha:base3}};
+    assert.throws(()=>verifyPlanFromSource(driftTmp,[issue5624],prAtBase3,planAtBase1));
+    // Negative: native convergence PR still enforces exact base match.
+    const nativePr={number:99,base:{sha:base1,ref:'staging',repo:{full_name:REPO}},
+      head:{sha:featHead,ref:'main',repo:{full_name:REPO}}};
+    assert.throws(()=>verifyPlanFromSource(driftTmp,[],nativePr,planAtBase2),/target branch advanced/);
+  } finally {
+    fs.rmSync(driftTmp,{recursive:true,force:true});
+  }
   const requiredBody=['## E2E Verification','### New','- none: none',
     '### Regression','- login','## E2E Report',
     '| ID | Type | Result | Evidence |','|---|---|---|---|',
@@ -378,17 +581,7 @@ else if(process.argv[2]==='resolve') {
   const read=resource=>JSON.parse(execFileSync('gh',['api','repos/'+REPO+'/'+resource],{
     encoding:'utf8',maxBuffer:8*1024*1024,timeout:30_000,
   }));
-  const {id,attempt,replay}=resolveSourceTrigger(event,read);
-  const run=read('actions/runs/'+id);
-  const exact=read('actions/runs/'+id+'/attempts/'+attempt);
-  verifyRun(run);
-  verifyRun(exact);
-  for(const field of ['head_sha','head_branch','workflow_id','created_at','conclusion'])
-    assert.equal(exact[field],run[field],'Run/Attempt '+field+' mismatch');
-  assert.equal(exact.id,id);
-  assert.equal(run.id,id);
-  assert.equal(exact.run_attempt,attempt);
-  assert.equal(run.run_attempt,attempt,'source attempt was superseded');
+  const {run,replay}=resolveAuthenticatedAttempt(event,read);
   const pr=resolveSourcePull(run,read,{replay});
   fs.mkdirSync(metadataDir,{recursive:true});
   for(const [name,value] of [['run',run],['pr',pr],['source-event',{repository:event.repository,workflow_run:run}]])
