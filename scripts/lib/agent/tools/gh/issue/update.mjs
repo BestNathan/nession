@@ -1,9 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { auditIssue, KIND_LABELS, AREA_LABELS } from '../../../../../issue-contract.mjs';
 import { parseIssueE2E } from '../../../../../issue-e2e-contract.mjs';
+import { extractSection, parseSuccessCriteria, parseAcceptanceReport } from '../../../../../requirement-acceptance.mjs';
+import { semanticIssueBody } from '../../../../../issue-audit-admission.mjs';
 import { fetchGitHubIssue } from './read.mjs';
 
 const CONTRACT_LABELS = new Set([...KIND_LABELS, ...AREA_LABELS]);
+const DEFAULT_MAX_WRITE_ATTEMPTS = 3;
 
 // Typed errors identify rejected, non-mutating Audit proposals. Error text
 // alone must not grant a retry to an unrelated GitHub/tooling failure.
@@ -180,7 +183,267 @@ export function enforceE2EReadOnly(currentBody, candidateBody) {
   }
 }
 
-export function createIssueUpdateTool(issue, repository = process.env.GITHUB_REPOSITORY) {
+export function enforceAcceptanceReadOnly(currentBody, candidateBody) {
+  const beforeScSection = extractSection(currentBody, 'Success Criteria');
+  const afterScSection = extractSection(candidateBody, 'Success Criteria');
+  const beforeReportSection = extractSection(currentBody, 'Acceptance Report');
+  const afterReportSection = extractSection(candidateBody, 'Acceptance Report');
+
+  const beforeSC = beforeScSection == null ? null : parseSuccessCriteria(beforeScSection);
+  const afterSC = afterScSection == null ? null : parseSuccessCriteria(afterScSection);
+  const beforeReport = beforeReportSection == null ? null : parseAcceptanceReport(beforeReportSection);
+  const afterReport = afterReportSection == null ? null : parseAcceptanceReport(afterReportSection);
+
+  const denied = (detail = '') => {
+    throw rejectedAuditProposal('ISSUE_AUDIT_ACCEPTANCE_PROTECTED',
+      'Unauthorized Acceptance Report / Success Criteria mutation by Issue Agent; trusted Acceptance projector owns SC checkboxes and verdicts' +
+      (detail ? ' (' + detail + ')' : ''));
+  };
+
+  // Checked SC boxes are owned by trusted Acceptance; Audit may neither
+  // uncheck/delete a checked SC nor check an unchecked or newly added SC.
+  for (const [id, criterion] of beforeSC?.criteria ?? []) {
+    const next = afterSC?.criteria?.get(id);
+    if (criterion.checked) {
+      if (!next || !next.checked) denied('cannot uncheck or remove checked ' + id);
+    } else if (next?.checked) {
+      denied('cannot check ' + id);
+    }
+  }
+  for (const [id, criterion] of afterSC?.criteria ?? []) {
+    if (!beforeSC?.criteria?.has(id) && criterion.checked) {
+      denied('cannot add checked ' + id);
+    }
+  }
+
+  const isPending = (result) => String(result ?? '').trim().toLowerCase() === 'pending';
+  const sameRow = (a, b) => Boolean(
+    a && b &&
+    a.id === b.id &&
+    a.stage === b.stage &&
+    a.explicitStage === b.explicitStage &&
+    a.result === b.result &&
+    a.evidence === b.evidence,
+  );
+
+  if (beforeReport && beforeReport.errors.length === 0) {
+    // Once the Acceptance Report table is valid, all existing rows (verdicts,
+    // evidence, stages) are immutable to Issue Audit; any added row must stay Pending.
+    if (!afterReport || afterReport.errors.length > 0) {
+      denied('cannot break or remove valid Acceptance Report');
+    }
+    for (const [id, beforeRow] of beforeReport.rows) {
+      if (!sameRow(beforeRow, afterReport.rows.get(id))) {
+        denied('cannot alter Acceptance Report row ' + id);
+      }
+    }
+    for (const [id, afterRow] of afterReport.rows) {
+      if (!beforeReport.rows.has(id) && !isPending(afterRow.result)) {
+        denied('cannot mint non-Pending Acceptance Report row ' + id);
+      }
+    }
+    return;
+  }
+
+  // Malformed or absent source Acceptance Report: preserve any already-parseable
+  // non-Pending row identically and forbid minting new Pass/Fail/N/A verdicts.
+  if (beforeReport && beforeReport.rows.size > 0 && !afterReport) {
+    denied('cannot remove existing Acceptance Report');
+  }
+  for (const [id, beforeRow] of beforeReport?.rows ?? []) {
+    if (!isPending(beforeRow.result) && !sameRow(beforeRow, afterReport?.rows?.get(id))) {
+      denied('cannot alter completed Acceptance Report row ' + id);
+    }
+  }
+  for (const [id, afterRow] of afterReport?.rows ?? []) {
+    if (!isPending(afterRow.result) && !sameRow(beforeReport?.rows?.get(id), afterRow)) {
+      denied('cannot mint non-Pending Acceptance Report row ' + id);
+    }
+  }
+}
+
+function findMarkdownSectionSpan(lines, headingName, { stopAtAnyHeading = false } = {}) {
+  const wanted = headingName.trim().toLowerCase();
+  let fence = null;
+  let start = -1;
+  let level = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const boundary = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (boundary) {
+      if (!fence) fence = { char: boundary[1][0], length: boundary[1].length };
+      else if (boundary[1][0] === fence.char && boundary[1].length >= fence.length &&
+               line.slice(boundary[0].length).trim() === '') fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const match = line.match(/^(#{2,6})\s+(.+?)\s*$/);
+    if (!match) continue;
+    const headingLevel = match[1].length;
+    const title = match[2].trim().toLowerCase();
+    if (start < 0) {
+      if (title === wanted) {
+        start = i;
+        level = headingLevel;
+      }
+    } else if (stopAtAnyHeading || headingLevel <= level) {
+      return { start, end: i };
+    }
+  }
+  return start < 0 ? null : { start, end: lines.length };
+}
+
+function replaceMarkdownSection(body, headingName, replacementLines, options = {}) {
+  const lines = String(body ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const span = findMarkdownSectionSpan(lines, headingName, options);
+  if (!span) return null;
+  const before = lines.slice(0, span.start);
+  const after = lines.slice(span.end);
+  const trimmedReplacement = [...replacementLines];
+  while (trimmedReplacement.length && trimmedReplacement[trimmedReplacement.length - 1] === '') {
+    trimmedReplacement.pop();
+  }
+  const suffix = after.length && trimmedReplacement.length ? ['', ...after] : after;
+  return [...before, ...trimmedReplacement, ...suffix].join('\n');
+}
+
+function rebaseSuccessCriteriaCheckboxes(currentBody, candidateBody) {
+  const currentScSection = extractSection(currentBody, 'Success Criteria');
+  if (currentScSection == null) return candidateBody;
+  const currentSC = parseSuccessCriteria(currentScSection);
+  if (currentSC.criteria.size === 0) return candidateBody;
+
+  const lines = String(candidateBody ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const span = findMarkdownSectionSpan(lines, 'Success Criteria');
+  if (!span) return candidateBody;
+
+  let fence = null;
+  for (let i = span.start + 1; i < span.end; i += 1) {
+    const line = lines[i];
+    const boundary = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (boundary) {
+      if (!fence) fence = { char: boundary[1][0], length: boundary[1].length };
+      else if (boundary[1][0] === fence.char && boundary[1].length >= fence.length &&
+               line.slice(boundary[0].length).trim() === '') fence = null;
+      continue;
+    }
+    if (fence) continue;
+    const match = line.match(/^(\s*-\s+\[)([ xX])(\]\s+(SC-\d{2,})\b.*)$/i);
+    if (!match) continue;
+    const id = match[4].toUpperCase();
+    const authoritative = currentSC.criteria.get(id);
+    if (!authoritative) continue;
+    const mark = authoritative.checked ? 'x' : ' ';
+    lines[i] = match[1] + mark + match[3];
+  }
+  return lines.join('\n');
+}
+
+// Project live trusted sections (SC checkboxes, Acceptance Report, E2E Report)
+// onto a candidate body when only trusted projections drifted since base.
+export function rebaseProtectedSections(currentBody, candidateBody) {
+  let rebased = rebaseSuccessCriteriaCheckboxes(currentBody, candidateBody);
+  const currentLines = String(currentBody ?? '').replace(/\r\n?/g, '\n').split('\n');
+
+  const acceptanceSpan = findMarkdownSectionSpan(currentLines, 'Acceptance Report', { stopAtAnyHeading: true });
+  if (acceptanceSpan) {
+    const replaced = replaceMarkdownSection(
+      rebased,
+      'Acceptance Report',
+      currentLines.slice(acceptanceSpan.start, acceptanceSpan.end),
+      { stopAtAnyHeading: true },
+    );
+    if (replaced == null) {
+      throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+        'Cannot rebase live Acceptance Report onto candidate Issue body');
+    }
+    rebased = replaced;
+  }
+
+  const currentE2E = parseIssueE2E(currentBody);
+  if (currentE2E && currentE2E.errors.length === 0) {
+    const e2eSpan = findMarkdownSectionSpan(currentLines, 'E2E Report', { stopAtAnyHeading: true });
+    if (e2eSpan) {
+      const replaced = replaceMarkdownSection(
+        rebased,
+        'E2E Report',
+        currentLines.slice(e2eSpan.start, e2eSpan.end),
+        { stopAtAnyHeading: true },
+      );
+      if (replaced == null) {
+        throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+          'Cannot rebase live E2E Report onto candidate Issue body');
+      }
+      rebased = replaced;
+    }
+  }
+  return rebased;
+}
+
+// Reconcile a model/tool candidate body against the pre-model base snapshot
+// and freshly-fetched live Issue. Rejects model tampering against base,
+// rebases pure trusted-projection drift, and fails closed on semantic conflicts.
+export function reconcileIssueAuditBody(baseIssue, currentIssue, proposedBody, {
+  proposedTitle = null,
+  bodyProposed = true,
+} = {}) {
+  if (!bodyProposed) {
+    if (proposedTitle != null && baseIssue?.title != null &&
+        currentIssue.title !== baseIssue.title &&
+        proposedTitle.trim() !== currentIssue.title.trim()) {
+      throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+        'Issue title changed concurrently during Issue Audit; refusing stale overwrite');
+    }
+    enforceE2EReadOnly(currentIssue.body, proposedBody);
+    enforceAcceptanceReadOnly(currentIssue.body, proposedBody);
+    return { body: proposedBody, rebased: false, baseDrifted: false };
+  }
+
+  const hasBase = typeof baseIssue?.body === 'string';
+  if (hasBase) {
+    // Reject model-originated tampering against its own base snapshot before
+    // considering any rebase, so a tampered proposal can never be laundered.
+    enforceE2EReadOnly(baseIssue.body, proposedBody);
+    enforceAcceptanceReadOnly(baseIssue.body, proposedBody);
+  }
+
+  const titleDrifted = typeof baseIssue?.title === 'string' && currentIssue.title !== baseIssue.title;
+  const bodyDrifted = hasBase && currentIssue.body !== baseIssue.body;
+  if (!titleDrifted && !bodyDrifted) {
+    enforceE2EReadOnly(currentIssue.body, proposedBody);
+    enforceAcceptanceReadOnly(currentIssue.body, proposedBody);
+    return { body: proposedBody, rebased: false, baseDrifted: false };
+  }
+
+  if (titleDrifted || semanticIssueBody(currentIssue.body) !== semanticIssueBody(baseIssue.body)) {
+    throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+      'Issue changed semantically during Issue Audit; refusing stale snapshot overwrite');
+  }
+
+  // Only trusted projection sections (Acceptance Report, SC checkboxes, E2E Report)
+  // drifted since base. Rebase them deterministically onto the candidate body.
+  const rebasedBody = rebaseProtectedSections(currentIssue.body, proposedBody);
+  enforceE2EReadOnly(currentIssue.body, rebasedBody);
+  enforceAcceptanceReadOnly(currentIssue.body, rebasedBody);
+  return { body: rebasedBody, rebased: true, baseDrifted: true };
+}
+
+export function createIssueUpdateTool(issue, repository = process.env.GITHUB_REPOSITORY, {
+  maxAttempts = DEFAULT_MAX_WRITE_ATTEMPTS,
+  bodyProposed = true,
+  readIssue = null,
+  writeIssue = null,
+} = {}) {
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+    throw new Error('Issue update maxAttempts must be an integer between 1 and 5');
+  }
+  const fetchCurrent = typeof readIssue === 'function'
+    ? () => readIssue(issue.number, repository)
+    : () => fetchGitHubIssue(issue.number, repository);
+  const persistEdit = typeof writeIssue === 'function'
+    ? writeIssue
+    : (args, bodyText) => execFileSync('gh', args, { input: bodyText, encoding: 'utf8', env: process.env });
+
   return {
     description: 'Normalize the fixed target Issue title, body and contract kind/area labels.',
     inputSchema: {
@@ -203,25 +466,69 @@ export function createIssueUpdateTool(issue, repository = process.env.GITHUB_REP
         throw new Error('Issue title and body must be non-empty strings');
       }
       validateContractLabels(labels);
-      const current = fetchGitHubIssue(issue.number, repository);
-      if (String(current.state).toUpperCase() !== 'OPEN') throw new Error('Target Issue is no longer open');
-      enforceE2EReadOnly(current.body, body);
       const normalizedTitle = title.trim();
-      const candidate = candidateIssue(current, normalizedTitle, body, labels);
-      const before = auditIssue(candidate);
-      if (!before.ok) throw rejectedAuditProposal('ISSUE_AUDIT_CONTRACT_REJECTED',
-      'Issue Contract validation failed before write: ' + before.errors.join('; '));
-      const currentContract = issueLabelNames(current).filter((name) => CONTRACT_LABELS.has(name));
-      const add = labels.filter((name) => !currentContract.includes(name));
-      const remove = currentContract.filter((name) => !labels.includes(name));
-      const args = ['issue', 'edit', String(issue.number), '--repo', repository, '--title', normalizedTitle, '--body-file', '-'];
-      if (add.length) args.push('--add-label', add.join(','));
-      if (remove.length) args.push('--remove-label', remove.join(','));
-      execFileSync('gh', args, { input: body, encoding: 'utf8', env: process.env });
-      const after = fetchGitHubIssue(issue.number, repository);
-      const verified = auditIssue(after);
-      if (!verified.ok) throw new Error('Issue was written but post-write contract failed: ' + verified.errors.join('; '));
-      return 'updated and revalidated issue #' + issue.number;
+
+      // Note on concurrency: GitHub Issues API lacks server-side atomic CAS.
+      // Cross-workflow serialization between Agent / Issue Audit and
+      // Agent / SC Acceptance is owned by the shared per-Issue concurrency group
+      // `issue-body-writer-<N>`. This bounded retry + pre-write re-read + rebase
+      // loop additionally protects against out-of-group projection drift and
+      // fails closed on semantic conflicts or retry exhaustion.
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const current = fetchCurrent();
+        if (String(current.state).toUpperCase() !== 'OPEN') {
+          throw new Error('Target Issue is no longer open');
+        }
+        const effectiveProposedBody = bodyProposed ? body : current.body;
+        const reconciled = reconcileIssueAuditBody(issue, current, effectiveProposedBody, {
+          proposedTitle: normalizedTitle,
+          bodyProposed,
+        });
+        const candidate = candidateIssue(current, normalizedTitle, reconciled.body, labels);
+        const before = auditIssue(candidate);
+        if (!before.ok) {
+          throw rejectedAuditProposal('ISSUE_AUDIT_CONTRACT_REJECTED',
+            'Issue Contract validation failed before write: ' + before.errors.join('; '));
+        }
+
+        // Re-read immediately before issuing the whole-body write. If a concurrent
+        // writer mutated the Issue during validation, retry only on pure projection
+        // drift (up to maxAttempts); fail closed immediately on semantic drift.
+        const latest = fetchCurrent();
+        if (String(latest.state).toUpperCase() !== 'OPEN') {
+          throw new Error('Target Issue is no longer open');
+        }
+        if (latest.body !== current.body || latest.title !== current.title) {
+          if (latest.title !== current.title ||
+              semanticIssueBody(latest.body) !== semanticIssueBody(current.body)) {
+            throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+              'Issue changed semantically immediately before write; refusing stale overwrite');
+          }
+          if (attempt < maxAttempts) continue;
+          throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+            'Bounded retry exhausted due to concurrent Issue projection updates before write');
+        }
+
+        const currentContract = issueLabelNames(latest).filter((name) => CONTRACT_LABELS.has(name));
+        const add = labels.filter((name) => !currentContract.includes(name));
+        const remove = currentContract.filter((name) => !labels.includes(name));
+        const args = ['issue', 'edit', String(issue.number), '--repo', repository, '--title', normalizedTitle, '--body-file', '-'];
+        if (add.length) args.push('--add-label', add.join(','));
+        if (remove.length) args.push('--remove-label', remove.join(','));
+        persistEdit(args, reconciled.body);
+
+        const after = fetchCurrent();
+        const verified = auditIssue(after);
+        if (!verified.ok) {
+          throw new Error('Issue was written but post-write contract failed: ' + verified.errors.join('; '));
+        }
+        enforceE2EReadOnly(latest.body, after.body);
+        enforceAcceptanceReadOnly(latest.body, after.body);
+        return 'updated and revalidated issue #' + issue.number +
+          ' (attempts=' + attempt + ', rebased=' + reconciled.rebased + ')';
+      }
+      throw rejectedAuditProposal('ISSUE_AUDIT_STALE_CONFLICT',
+        'Bounded retry exhausted due to concurrent Issue updates');
     },
   };
 }

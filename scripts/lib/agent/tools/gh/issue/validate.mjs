@@ -4,7 +4,7 @@ import { auditIssue } from '../../../../../issue-contract.mjs';
 import { VERIFICATION_TIERS, readVerificationTier } from '../../../../../verification-tier-policy.mjs';
 import {
   candidateIssue, completeIssueUpdateProposal, enforceE2EReadOnly,
-  isNoneOnlyMissingE2EReport, completeNoneOnlyE2EBody,
+  enforceAcceptanceReadOnly, isNoneOnlyMissingE2EReport, completeNoneOnlyE2EBody,
 } from './update.mjs';
 
 const FIELDS=new Set(['title','body','body_without_e2e','labels','comment',
@@ -56,6 +56,7 @@ export function validateIssueAuditCandidate(source, proposal) {
         completeNoneOnlyE2EBody(source.body,proposal.body_without_e2e);
       const fields=completeIssueUpdateProposal(source,{...proposal,body});
       enforceE2EReadOnly(source.body,fields.body);
+      enforceAcceptanceReadOnly(source.body,fields.body);
       const candidate=candidateIssue(source,fields.title,fields.body,fields.labels);
       const contract=auditIssue(candidate);
       if(!contract.ok)
