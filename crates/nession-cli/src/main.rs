@@ -15,6 +15,10 @@ fn main() -> Result<()> {
     if let Some(result) = commands::chrome::native_host(&raw_args) {
         return result;
     }
+    if versions::is_direct_version_flag(&raw_args) {
+        println!("nession {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     run(raw_args)
 }
 
@@ -24,20 +28,16 @@ async fn run(raw_args: Vec<OsString>) -> Result<()> {
         return Ok(());
     }
 
-    // `logs` is read-only: no install-recovery mutation, only a diagnostic
-    // when a transaction is pending (#4600 SC-04). Every other command
-    // recovers (or fails closed) before reading Current (#3232 F4, #4592).
-    if versions::is_logs_invocation(&raw_args) || versions::is_lifecycle_status(&raw_args) {
+    if versions::is_read_only_command(&raw_args) {
         nession_cli::update::transaction::report_pending_journal_for_read_only_command();
-    } else if !versions::is_installer_invocation(&raw_args) {
+    } else if !versions::is_version_query(&raw_args)
+        && !versions::is_installer_invocation(&raw_args)
+    {
         nession_cli::update::transaction::recover_before_command(&raw_args)?;
     }
 
-    // May `exec` an archived release and never return (#3173).
     let prepared = versions::prepare(raw_args)?;
 
-    // Read-only capability handshakes (#3628, #4592 §6). The shell installer
-    // delegates an upgrade only to a CLI advertising the upgrade token.
     if let Some(line) = nession_cli::update::capability_probe_line(&prepared.args) {
         println!("{line}");
         return Ok(());

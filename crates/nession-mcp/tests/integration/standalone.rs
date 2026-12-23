@@ -6801,3 +6801,322 @@ async fn sc06_real_agy_mcp_server_agent_service_provider_end_to_end() {
     let _ = agent_handle.shutdown().await;
     server_task.abort();
 }
+
+/// #5647 SC-02: Upgrading an Agent from a pre-MCP legacy config fixture
+/// (no `[mcp]` table) enables embedded MCP with the persisted inbound token,
+/// registers a validated MCP Tool manifest with compatible representative owner
+/// tools, succeeds on Server-relayed `nession_claude_status` and
+/// `nession_claude_get_conversation` via a qualified `agent_id:session_name`
+/// selector, and preserves pre-existing tmux session instance IDs and pane root
+/// PIDs across an Agent-only restart.
+#[tokio::test]
+async fn upgrade_from_legacy_config_enables_mcp_relays_claude_and_preserves_tmux_across_restart() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config_path = tmp.path().join("agent-config.toml");
+    // Legacy pre-MCP config fixture: no [mcp] section, empty inline agent_token.
+    std::fs::write(
+        &config_path,
+        format!(
+            r#"
+agent_id = "legacy-upgrade-agent"
+server_url = "ws://127.0.0.1:8443"
+auth_token = "{SERVER_TOKEN}"
+listen_address = "127.0.0.1:0"
+"#
+        ),
+    )
+    .expect("write legacy config");
+
+    // Pre-existing persisted inbound token (0600 on Unix, >=16 bytes) from before upgrade.
+    let persisted_token = "persisted-inbound-token-5647";
+    let token_path = nession_agent::token::token_path(&config_path);
+    std::fs::write(&token_path, format!("{persisted_token}\n")).expect("write persisted token");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 600 token");
+    }
+
+    // Parse legacy config with upgraded AgentConfig and verify MCP defaults on.
+    let raw_toml = std::fs::read_to_string(&config_path).expect("read legacy config");
+    let parsed_config: AgentConfig = toml::from_str(&raw_toml).expect("parse legacy config");
+    assert!(
+        parsed_config.mcp.enabled,
+        "legacy config without [mcp] must default to enabled = true"
+    );
+    let resolved_token =
+        nession_agent::token::resolve_agent_token(&config_path, &parsed_config.agent_token)
+            .expect("resolve persisted inbound token");
+    assert_eq!(resolved_token.as_str(), persisted_token);
+
+    // Start Server and create a pre-existing tmux session before Agent launch.
+    let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
+    let tmux = Arc::new(SessionManager::new());
+    let sess_name = unique_name("upgrade-5647");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&work_dir).expect("work dir");
+    tmux.create_session(&sess_name, 100, 30, &work_dir.to_string_lossy(), &[])
+        .await
+        .expect("create pre-existing tmux session");
+
+    let instance_before = tmux
+        .session_instance_id(&sess_name)
+        .await
+        .expect("instance id before restart");
+    let pane_pid_before = tmux
+        .list_panes()
+        .await
+        .expect("list panes before restart")
+        .into_iter()
+        .find(|pane| pane.session_name == sess_name)
+        .and_then(|pane| pane.pane_pid)
+        .expect("pane root pid before restart");
+
+    let agent_id = parsed_config.agent_id.clone();
+    let qualified_session = format!("{agent_id}:{sess_name}");
+
+    // Helper to launch one Agent incarnation using the legacy config + persisted token.
+    let spawn_agent = |tmux: Arc<SessionManager>,
+                       config: AgentConfig,
+                       token: String,
+                       data_root: std::path::PathBuf| {
+        let agent_id = config.agent_id.clone();
+        let work_dir = work_dir.clone();
+        async move {
+            std::fs::create_dir_all(&data_root).expect("create agent data root");
+            let store = Arc::new(SessionMetadataStore::with_root(
+                Arc::clone(&tmux),
+                data_root.join("sessions"),
+            ));
+            let data_dir = data_root.to_string_lossy().into_owned();
+            let (resize, _resize_updates) = nession_agent::server::ResizeReporter::new();
+            let mut server = AgentServer::new(
+                "127.0.0.1:0",
+                &agent_id,
+                None,
+                data_dir.clone(),
+                data_dir.as_str(),
+                AttachMode::Plain,
+                AgentServerContext {
+                    resize,
+                    auth: Arc::new(P2pAuth::new(&token)),
+                    mutations: nession_agent::execution::mutation_scheduler(),
+                    tmux: Arc::clone(&tmux),
+                    session_metadata: Arc::clone(&store),
+                    terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
+                    handshake_policy: Default::default(),
+                    #[cfg(unix)]
+                    discovery: None,
+                },
+            )
+            .expect("agent server");
+            let providers = claude_providers(&agent_id, Arc::clone(&tmux));
+            server
+                .mount_mcp(&config, &token, providers)
+                .expect("mount MCP with persisted token");
+            let catalog = server.mcp_catalog().expect("MCP catalog mounted");
+            let tool_context = server.mcp_tool_context().expect("MCP tool context mounted");
+            let (agent_handle, _addr) = server.start().await.expect("start agent server");
+
+            let metadata = AgentMetadata {
+                tmux_version: "3.3".to_string(),
+                os_version: "test".to_string(),
+                nession_version: env!("CARGO_PKG_VERSION").to_string(),
+                image_tag: "test".to_string(),
+                architecture: String::new(),
+                os: String::new(),
+                variant: None,
+            };
+            let registry = ExtensionRegistry::new(
+                &agent_id,
+                Vec::new(),
+                nession_agent::protocol::served_descriptors().expect("served descriptors"),
+            )
+            .expect("extension registry");
+            let client = ServerClient::new(
+                format!("ws://{server_addr}"),
+                SERVER_TOKEN,
+                &agent_id,
+                "upgrade-host",
+                "127.0.0.1",
+                19998,
+                None,
+                Vec::new(),
+                None,
+                metadata,
+                Arc::clone(&tmux),
+                work_dir.to_string_lossy().into_owned(),
+                Some(Arc::new(registry)),
+                SecretString::new(&token),
+                nession_agent::execution::mutation_scheduler(),
+            )
+            .with_session_metadata(store)
+            .with_mcp_tools(catalog, tool_context);
+            let (linked, _interval) = client.connect_and_run().await.expect("register agent");
+            (agent_handle, linked)
+        }
+    };
+
+    // First incarnation: boot upgraded Agent against legacy config.
+    let (agent_handle_1, linked_1) = spawn_agent(
+        Arc::clone(&tmux),
+        parsed_config.clone(),
+        resolved_token.as_str().to_string(),
+        tmp.path().join("agent-run-1"),
+    )
+    .await;
+
+    // Wait for validated manifest registration with compatible representative owner tools.
+    let mut rpc = nession_client::ClientConnection::connect(nession_client::ClientConfig::new(
+        format!("ws://{server_addr}"),
+        SERVER_TOKEN,
+    ))
+    .await
+    .expect("connect rpc client");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let listed = rpc.list_mcp_tools().await.expect("list_mcp_tools");
+        if let Some(cap) = listed
+            .capabilities
+            .iter()
+            .find(|c| c.agent_id == agent_id && c.manifest_valid)
+        {
+            let has_status = cap.tools.iter().any(|t| {
+                t.name == "nession_claude_status"
+                    && t.state
+                        == nession_protocol::contracts::mcp::v1::McpToolCapabilityState::Compatible
+            });
+            let has_get = cap.tools.iter().any(|t| {
+                t.name == "nession_claude_get_conversation"
+                    && t.state
+                        == nession_protocol::contracts::mcp::v1::McpToolCapabilityState::Compatible
+            });
+            if has_status && has_get {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "upgraded Agent never registered validated manifest with compatible Claude tools"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Verify Server-relayed nession_claude_status & nession_claude_get_conversation succeed.
+    let mcp_session = initialize_with(server_addr, SERVER_TOKEN).await;
+    let status_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_claude_status",
+        json!({
+            "agent_id": agent_id,
+            "session_id": qualified_session,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status_res["isError"], false,
+        "Server-relayed nession_claude_status must succeed: {status_res}"
+    );
+    assert_eq!(status_res["structuredContent"]["agent_id"], agent_id);
+    assert_eq!(
+        status_res["structuredContent"]["session_id"],
+        qualified_session
+    );
+
+    let conv_res = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_claude_get_conversation",
+        json!({
+            "agent_id": agent_id,
+            "session_id": qualified_session,
+        }),
+    )
+    .await;
+    assert_eq!(
+        conv_res["isError"], false,
+        "Server-relayed nession_claude_get_conversation must succeed: {conv_res}"
+    );
+    assert!(
+        conv_res["structuredContent"]["state"].is_string(),
+        "expected typed conversation state: {conv_res}"
+    );
+
+    // Agent-only restart: stop incarnation 1 and start incarnation 2 against the same tmux server.
+    let _ = linked_1.shutdown().await;
+    let _ = agent_handle_1.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (agent_handle_2, linked_2) = spawn_agent(
+        Arc::clone(&tmux),
+        parsed_config,
+        resolved_token.as_str().to_string(),
+        tmp.path().join("agent-run-2"),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Verify pre-existing tmux session instance ID and pane root PID are unchanged.
+    let instance_after = tmux
+        .session_instance_id(&sess_name)
+        .await
+        .expect("instance id after restart");
+    let pane_pid_after = tmux
+        .list_panes()
+        .await
+        .expect("list panes after restart")
+        .into_iter()
+        .find(|pane| pane.session_name == sess_name)
+        .and_then(|pane| pane.pane_pid)
+        .expect("pane root pid after restart");
+    assert_eq!(
+        instance_after, instance_before,
+        "pre-existing tmux session instance ID must survive Agent-only restart"
+    );
+    assert_eq!(
+        pane_pid_after, pane_pid_before,
+        "pre-existing tmux pane root PID must survive Agent-only restart"
+    );
+
+    // Verify Server-relayed Claude tools still succeed after Agent-only restart.
+    let status_after = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_claude_status",
+        json!({
+            "agent_id": agent_id,
+            "session_id": qualified_session,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status_after["isError"], false,
+        "Server-relayed nession_claude_status after restart must succeed: {status_after}"
+    );
+
+    let conv_after = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &mcp_session,
+        "nession_claude_get_conversation",
+        json!({
+            "agent_id": agent_id,
+            "session_id": qualified_session,
+        }),
+    )
+    .await;
+    assert_eq!(
+        conv_after["isError"], false,
+        "Server-relayed nession_claude_get_conversation after restart must succeed: {conv_after}"
+    );
+
+    let _ = tmux.kill_session(&sess_name).await;
+    let _ = linked_2.shutdown().await;
+    let _ = agent_handle_2.shutdown().await;
+    server_task.abort();
+}

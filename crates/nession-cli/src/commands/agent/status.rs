@@ -65,6 +65,20 @@ pub async fn run(pid_file_path: Option<String>) -> Result<()> {
             println!("Config: unknown (the running process did not record which configuration it loaded)")
         }
     }
+    match identity.mcp_enabled {
+        Some(true) => {
+            let path = identity.mcp_path.as_deref().unwrap_or("/mcp");
+            println!("MCP: enabled (path: {path})");
+        }
+        Some(false) => {
+            println!(
+                "MCP: disabled (no MCP Tool manifest published; Server-routed contributed tools unavailable)"
+            );
+        }
+        None => {
+            println!("MCP: unknown (the running process did not record its MCP state)");
+        }
+    }
     println!(
         "{}",
         crate::local_logs::resolve::describe_status_logs(

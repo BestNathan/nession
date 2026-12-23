@@ -273,6 +273,8 @@ mod tests {
             release_version: None,
             log_dir: log_dir.map(ToString::to_string),
             home: home.map(ToString::to_string),
+            mcp_enabled: None,
+            mcp_path: None,
             instance: None,
             attempt: None,
             serving: false,

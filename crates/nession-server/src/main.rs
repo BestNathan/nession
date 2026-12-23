@@ -10,15 +10,28 @@ use nession_common::config::ServerConfig;
 use std::path::Path;
 use tracing::info;
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // Side-effect-free version query (#5647): exits before config-path
+    // interpretation, DB creation/migration, listener binding, or runtime startup.
+    if is_version_flag(&args) {
+        println!("nession-server {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    tokio::runtime::Runtime::new()?.block_on(async_main(args))
+}
+
+fn is_version_flag(args: &[String]) -> bool {
+    args.len() == 2 && matches!(args.get(1).map(String::as_str), Some("--version" | "-V"))
+}
+
+async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
     // `--print-config [path]` answers "what would this process run with?" and
     // exits. It exists because the effective terminal configuration is a
     // deployment fact (#2487 SC-08): the release pipeline writes it through
     // the entrypoint and the environment, and a Case needs to read it back
     // through the same canonical parser and validation the runtime uses,
     // without starting a database or a listener.
-    let args: Vec<String> = std::env::args().collect();
     // `--handoff-controller` is the deployment-side half of the cooperative
     // writer handoff (#5169). It runs as the Server container's `postStart`
     // hook, beside the Server process, and exits once the journal and its

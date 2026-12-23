@@ -1,6 +1,6 @@
 #!/bin/sh
 # The one OCI-only MCP projection shared by Server and Agent images.
-# Native Rust ServerConfig/AgentConfig remain opt-in.
+# Native Rust AgentConfig defaults MCP enabled = true (#5647); ServerConfig remains opt-in.
 set -eu
 
 role="${1:?usage: render-mcp-config.sh server|agent}"

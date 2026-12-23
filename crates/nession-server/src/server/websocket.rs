@@ -1612,7 +1612,6 @@ async fn handle_ws_stream(
                     return Err(error);
                 }
             };
-            claim_agent_channel(&handler, &command_broker, &sender).await;
 
             match action {
                 HandlerAction::Reply(Some(response)) => {
@@ -1629,6 +1628,10 @@ async fn handle_ws_stream(
                         close_reason = "outbound-closed";
                         break;
                     }
+                    // Claim after enqueueing the registration reply (#5647) so
+                    // no broker-dispatched command can ever overtake the
+                    // `server.agent.register` reply on the Agent's FIFO stream.
+                    claim_agent_channel(&handler, &command_broker, &sender).await;
                 }
                 HandlerAction::Reply(None) => {
                     // No response needed, continue

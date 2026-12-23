@@ -380,6 +380,20 @@ pub enum AgentAction {
         #[arg(long)]
         pid_file: Option<String>,
     },
+    /// Diagnose Agent MCP configuration and Server manifest registration (read-only)
+    Doctor {
+        /// Path to PID file
+        #[arg(long)]
+        pid_file: Option<String>,
+
+        /// Path to configuration file (default: recorded running config or ~/.nession/agent-config.toml)
+        #[arg(short, long)]
+        config: Option<String>,
+
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Read the Agent's local logs (no Server connection required)
     Logs(LogsArgs),
     /// Install a user-level OS service to start the agent at boot
@@ -1355,6 +1369,10 @@ mod tests {
                 strings(&["--config", "--foreground", "--pid-file"]),
             ),
             ("agent status".to_string(), strings(&["--pid-file"])),
+            (
+                "agent doctor".to_string(),
+                strings(&["--config", "--json", "--pid-file"]),
+            ),
             (
                 "agent logs".to_string(),
                 strings(&[

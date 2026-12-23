@@ -203,12 +203,14 @@ impl ConnectionHandler {
             offline_generation: 0,
         };
 
-        self.agent_registry.register(agent_info).await;
         // Install this Agent's Extension-contributed MCP Tool manifest (#3778),
-        // fenced by this connection's registration generation (#4825). A
-        // manifest this Server cannot validate does not fail registration: the
-        // Agent still serves its Sessions, while its contributed Tools are
-        // recorded as unvalidated rather than routed from stale facts.
+        // fenced by this connection's registration generation (#4825), *before*
+        // publishing the Agent in `agent_registry` (#5647) so `server.agent.list`
+        // does not advertise the Agent while manifest validation is still in
+        // flight ahead of `claim_agent_channel`. A manifest this Server cannot
+        // validate does not fail registration: the Agent still serves its
+        // Sessions, while its contributed Tools are recorded as unvalidated
+        // rather than routed from stale facts.
         if let Some(tools) = self.extension_tools.as_ref() {
             if let Err(error) = tools
                 .install_manifest(
@@ -225,6 +227,7 @@ impl ConnectionHandler {
                 );
             }
         }
+        self.agent_registry.register(agent_info).await;
         // Binding *this connection* to the agent: from here on it is the
         // authority for every agent-originated message it carries, whatever
         // those payloads name (`authorized_agent_id`). The other half of

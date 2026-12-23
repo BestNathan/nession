@@ -213,14 +213,88 @@ impl TargetCapability {
                 }
             }
         }
+        let state = match self.status() {
+            AgentMcpCapabilityStatus::DisabledOrNotPublished => "disabled_or_not_published",
+            AgentMcpCapabilityStatus::ManifestUnreadableOrIncompatible { .. } => {
+                "manifest_unreadable_or_incompatible"
+            }
+            AgentMcpCapabilityStatus::ManifestValidated { .. } => "validated",
+        };
         info!(
             agent = %agent_id,
+            manifest_published = true,
             manifest_valid = self.manifest_valid,
+            state,
             tools = self.tools.len(),
             compatible,
             software_version = self.software_version.as_deref().unwrap_or("unknown"),
             "MCP target capability evaluated"
         );
+    }
+}
+
+/// Registration-time MCP manifest observability classification (`#5647`).
+///
+/// Explicitly distinguishes an Agent that published no MCP Tool manifest (e.g.
+/// `[mcp] enabled = false`) from one that published an unreadable or
+/// incompatible manifest, and from one with a validated compatible manifest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentMcpCapabilityStatus {
+    /// Agent is registered/observed with no MCP Tool manifest published.
+    DisabledOrNotPublished,
+    /// Agent published a manifest that failed validation or has no compatible
+    /// tools (or incompatible tools).
+    ManifestUnreadableOrIncompatible {
+        manifest_valid: bool,
+        software_version: Option<String>,
+        total_tools: usize,
+        compatible_tools: usize,
+        incompatible_tools: usize,
+    },
+    /// Agent published a validated manifest with compatible tools.
+    ManifestValidated {
+        software_version: Option<String>,
+        total_tools: usize,
+        compatible_tools: usize,
+    },
+}
+
+impl TargetCapability {
+    /// Classify a target capability snapshot for registration/doctor diagnostics.
+    pub(crate) fn status(&self) -> AgentMcpCapabilityStatus {
+        let total_tools = self.tools.len();
+        let compatible_tools = self
+            .tools
+            .values()
+            .filter(|row| row.state == McpToolCapabilityState::Compatible)
+            .count();
+        let incompatible_tools = self
+            .tools
+            .values()
+            .filter(|row| {
+                matches!(
+                    row.state,
+                    McpToolCapabilityState::Incompatible
+                        | McpToolCapabilityState::Invalid
+                        | McpToolCapabilityState::Unapproved
+                )
+            })
+            .count();
+        if !self.manifest_valid || compatible_tools == 0 {
+            AgentMcpCapabilityStatus::ManifestUnreadableOrIncompatible {
+                manifest_valid: self.manifest_valid,
+                software_version: self.software_version.clone(),
+                total_tools,
+                compatible_tools,
+                incompatible_tools,
+            }
+        } else {
+            AgentMcpCapabilityStatus::ManifestValidated {
+                software_version: self.software_version.clone(),
+                total_tools,
+                compatible_tools,
+            }
+        }
     }
 }
 
@@ -683,13 +757,26 @@ impl ExtensionToolCatalog {
         let fact = manifest.map(|manifest| {
             TargetCapability::evaluate(
                 generation,
-                software_version,
+                software_version.clone(),
                 Some(&manifest),
                 &self.shared.canonical,
             )
         });
-        if let Some(fact) = &fact {
-            fact.log(agent_id);
+        match &fact {
+            Some(fact) => fact.log(agent_id),
+            None => {
+                info!(
+                    agent = %agent_id,
+                    manifest_published = false,
+                    manifest_valid = false,
+                    state = "disabled_or_not_published",
+                    reason = "mcp_disabled_or_no_manifest",
+                    tools = 0usize,
+                    compatible = 0usize,
+                    software_version = software_version.as_deref().unwrap_or("unknown"),
+                    "MCP target capability evaluated"
+                );
+            }
         }
         let mut candidate = current.clone();
         match fact {
@@ -1037,7 +1124,7 @@ impl ExtensionToolCatalog {
         let Some(target) = target else {
             // An unknown Agent is a discovery fact, not a capability verdict.
             // A registered Agent with no capability fact is a real answer too,
-            // but a different one: its manifest was never validated.
+            // but a different one: its manifest was never published/validated.
             if self.agent_registry.get(agent_id).await.is_none() {
                 info!(
                     agent = %agent_id,
@@ -1056,8 +1143,9 @@ impl ExtensionToolCatalog {
                 agent = %agent_id,
                 tool = %tool,
                 state = "not_advertised",
+                diagnostic_state = "mcp_disabled_or_no_manifest",
                 reason = "manifest_unvalidated",
-                "MCP refused a contributed Tool call: no validated capability fact"
+                "MCP refused a contributed Tool call: MCP disabled or no manifest published"
             );
             return Err(ToolError::unsupported(
                 "manifest_unvalidated",
@@ -1069,9 +1157,10 @@ impl ExtensionToolCatalog {
                 agent = %agent_id,
                 tool = %tool,
                 state = "not_advertised",
+                diagnostic_state = "manifest_unreadable_or_incompatible",
                 reason = "manifest_unvalidated",
                 software_version = target.software_version.as_deref().unwrap_or("unknown"),
-                "MCP refused a contributed Tool call: unreadable capability manifest"
+                "MCP refused a contributed Tool call: manifest published but unreadable/incompatible"
             );
             return Err(ToolError::unsupported(
                 "manifest_unvalidated",
@@ -2519,5 +2608,50 @@ mod tests {
             Err(error) => error,
         };
         assert!(matches!(error, CatalogError::SkillProvider { .. }));
+    }
+
+    #[test]
+    fn target_capability_status_distinguishes_unreadable_from_validated() {
+        let broker = CommandBroker::new();
+        let invalid = TargetCapability {
+            generation: broker.new_connection_generation(),
+            software_version: Some("1.5.1".to_string()),
+            manifest_valid: false,
+            manifest: None,
+            tools: BTreeMap::new(),
+        };
+        assert!(matches!(
+            invalid.status(),
+            AgentMcpCapabilityStatus::ManifestUnreadableOrIncompatible {
+                manifest_valid: false,
+                ..
+            }
+        ));
+
+        let mut valid_tools = BTreeMap::new();
+        valid_tools.insert(
+            "nession_claude_status".to_string(),
+            McpToolCapability {
+                name: "nession_claude_status".to_string(),
+                state: McpToolCapabilityState::Compatible,
+                reason: None,
+                contract: None,
+            },
+        );
+        let valid = TargetCapability {
+            generation: broker.new_connection_generation(),
+            software_version: Some("1.5.1".to_string()),
+            manifest_valid: true,
+            manifest: None,
+            tools: valid_tools,
+        };
+        assert!(matches!(
+            valid.status(),
+            AgentMcpCapabilityStatus::ManifestValidated {
+                total_tools: 1,
+                compatible_tools: 1,
+                ..
+            }
+        ));
     }
 }

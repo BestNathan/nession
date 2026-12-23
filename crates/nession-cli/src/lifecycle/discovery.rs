@@ -361,6 +361,8 @@ fn observe_inner(
             release_version: None,
             log_dir: None,
             home: home.to_str().map(str::to_owned),
+            mcp_enabled: None,
+            mcp_path: None,
             instance: Some(process.instance),
             attempt: None,
             serving: false,
