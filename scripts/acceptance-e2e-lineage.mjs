@@ -66,7 +66,15 @@ export function verifiedCommitPullAssociation(pulls,prNumber,expectedHeadSha,all
       pr.head?.repo?.full_name===REPO && pr.base?.repo?.full_name===REPO);
 }
 
-export function verifyHistoricalE2ERun(run,record,prNumber,commitPulls=[],prHeadSha=null,allowTestOnly=false,verifiedPrCommits=[],verifiedReceipts=[]) {
+export function verifiedMergedMainPushAssociation(pulls,prNumber,expectedMergeSha) {
+  return SHA.test(String(expectedMergeSha??'')) && Array.isArray(pulls) &&
+    pulls.some(pr=>pr.number===prNumber && pr.state==='closed' &&
+      Boolean(pr.merged_at) && pr.base?.ref==='main' &&
+      pr.merge_commit_sha===expectedMergeSha &&
+      pr.head?.repo?.full_name===REPO && pr.base?.repo?.full_name===REPO);
+}
+
+export function verifyHistoricalE2ERun(run,record,prNumber,commitPulls=[],prHeadSha=null,allowTestOnly=false,verifiedPrCommits=[],verifiedReceipts=[],allowProtectedMainPush=false) {
   // GitHub may clear both associations after a test-only PR closes unmerged.
   // Source membership then requires GitHub's own PR Commit list AND a
   // separately authenticated successful Issue PATCH/read-back receipt.
@@ -75,13 +83,20 @@ export function verifyHistoricalE2ERun(run,record,prNumber,commitPulls=[],prHead
     Array.isArray(verifiedReceipts)&&verifiedReceipts.some(r=>
       r.outcome==='applied'&&r.run_id===run.id&&
       r.run_attempt===run.run_attempt&&r.target_sha===run.head_sha);
+  const protectedMainPush=allowProtectedMainPush && run?.event==='push' &&
+    run.head_branch==='main' &&
+    verifiedMergedMainPushAssociation(commitPulls,prNumber,prHeadSha);
+  const validEvent=run?.event==='pull_request' || protectedMainPush;
+  const validAssociation=protectedMainPush ||
+    run?.pull_requests?.some(p=>p.number===prNumber) ||
+    verifiedCommitPullAssociation(commitPulls,prNumber,prHeadSha,allowTestOnly) ||
+    drillLinked;
   if (!goodInt(prNumber) || !goodInt(run?.id) || !goodInt(run.run_attempt) ||
       !SHA.test(String(run.head_sha)) || run.path!=='.github/workflows/e2e-tests.yml' ||
-      run.event!=='pull_request' || run.status!=='completed' ||
+      !validEvent || run.status!=='completed' ||
       !['success','failure'].includes(run.conclusion) ||
       run.repository?.full_name!==REPO || run.head_repository?.full_name!==REPO ||
-      !(run.pull_requests?.some(p=>p.number===prNumber) ||
-        verifiedCommitPullAssociation(commitPulls,prNumber,prHeadSha,allowTestOnly)||drillLinked))
+      !validAssociation)
     throw Error('unrelated or untrusted E2E run');
   if (record?.schema_version!==1 || record.kind!=='issue_e2e_run' ||
       record.run_id!==run.id || record.run_attempt!==run.run_attempt ||
@@ -355,25 +370,38 @@ export async function collectAuthenticatedProjectionReceipts(repo,run,record,pla
 export async function readIssueClosureE2E(repo, issue, selected, pull, get,
   readPlan = readHistoricalPlanZip) {
   const { source, declaration } = selected;
-  if (repo !== REPO || !pull?.merged_at || pull.head?.sha !== source.sha ||
+  const matchesPrHead = pull?.head?.sha === source.sha;
+  const matchesMainMerge = pull?.base?.ref === 'main' && pull?.merge_commit_sha === source.sha;
+  if (repo !== REPO || !pull?.merged_at || (!matchesPrHead && !matchesMainMerge) ||
       pull.head?.repo?.full_name !== repo || pull.base?.repo?.full_name !== repo ||
       !['main', 'staging'].includes(pull.base?.ref))
     throw Error('E2E receipt is not for an exact merged implementation PR head');
+  const isProtectedMainPush = matchesMainMerge && !matchesPrHead;
   const prefix = '/repos/' + repo;
   const run = await get(prefix + '/actions/runs/' + source.run);
   if (run?.id !== source.run || run.run_attempt !== source.attempt ||
       run.head_sha !== source.sha || run.conclusion !== 'success' ||
       !/^\d{4}-\d{2}-\d{2}$/.test(String(run.created_at ?? '').slice(0, 10)))
     throw Error('E2E source Run is failed, stale or unrelated');
+  if (isProtectedMainPush) {
+    if (run.event !== 'push' || run.head_branch !== 'main')
+      throw Error('merged-commit E2E receipt requires protected main push Run');
+    const branch = await get(prefix + '/branches/main');
+    if (branch?.name !== 'main' || branch.protected !== true)
+      throw Error('merged-commit E2E receipt requires protected main branch');
+  }
   const day = run.created_at.slice(0, 10);
   const stored = await get(prefix + '/contents/runs/' + day + '/' + run.id +
     '-' + run.run_attempt + '/test/issue-e2e.json?ref=acceptance-results');
   const record = recordFromApi(stored);
-  const commitPulls = !run.pull_requests?.some(p => p.number === pull.number)
+  const commitPulls = (isProtectedMainPush || !run.pull_requests?.some(p => p.number === pull.number))
     ? await get(prefix + '/commits/' + source.sha + '/pulls?per_page=100') : [];
   if (!Array.isArray(commitPulls) || commitPulls.length >= 100)
     throw Error('incomplete E2E commit-to-PR association');
-  const verified = verifyHistoricalE2ERun(run, record, pull.number, commitPulls, pull.head.sha);
+  const verified = verifyHistoricalE2ERun(
+    run, record, pull.number, commitPulls,
+    isProtectedMainPush ? source.sha : pull.head.sha,
+    false, [], [], isProtectedMainPush);
   if (verified.plan_digest !== source.plan) throw Error('E2E source Plan mismatch');
   const metadata = await get(prefix + '/actions/runs/' + run.id + '/artifacts?per_page=100');
   const artifactId = verifyHistoricalArtifact(run, record, metadata);
@@ -1285,6 +1313,28 @@ async function selfTest() {
   await assert.rejects(() => readClosure(closurePull, closureReader({run_attempt: 2})), /failed, stale or unrelated/);
   await assert.rejects(() => readClosure(closurePull, closureReader({conclusion: 'failure'})), /failed, stale or unrelated/);
   await assert.rejects(() => readClosure(closurePull, closureReader({}, {issue: 1})), /Expected values/);
+
+  // Protected-main push closure receipt (#5656): exact merge_commit_sha on protected main.
+  const pushMergePull = {...closurePull, head: {...closurePull.head, sha: b}, merge_commit_sha: proofSha};
+  const pushClosureRun = {...closureRun, event: 'push', head_branch: 'main', pull_requests: []};
+  const pushClosureReader = (runChanges = {}, branchChanges = {}, commitPullsOverride = null) => async url => {
+    if (url.endsWith('/actions/runs/75')) return {...pushClosureRun, ...runChanges};
+    if (url.endsWith('/branches/main')) return {name: 'main', protected: true, commit: {sha: proofSha}, ...branchChanges};
+    if (url.endsWith('/commits/' + proofSha + '/pulls?per_page=100'))
+      return commitPullsOverride ?? [pushMergePull];
+    return closureReader()(url);
+  };
+  await readClosure(pushMergePull, pushClosureReader());
+  await assert.rejects(() => readClosure(pushMergePull, pushClosureReader({head_branch: 'staging'})),
+    /protected main push Run/);
+  await assert.rejects(() => readClosure(pushMergePull, pushClosureReader({event: 'pull_request'})),
+    /protected main push Run/);
+  await assert.rejects(() => readClosure(pushMergePull, pushClosureReader({}, {protected: false})),
+    /protected main branch/);
+  await assert.rejects(() => readClosure(pushMergePull, pushClosureReader({}, {}, [])),
+    /unrelated or untrusted E2E run/);
+  await assert.rejects(() => readClosure({...pushMergePull, base: {...pushMergePull.base, ref: 'staging'}}, pushClosureReader()),
+    /not for an exact merged implementation PR head/);
 
   // Ordinary main merge must not re-label a selected PR-head E2E
   // result as a merge-SHA run. Every parent, gate and ancestor is checked.
