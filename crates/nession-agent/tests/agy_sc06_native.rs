@@ -17,7 +17,9 @@ use nession_agy::accounts::{
     AgyAccountStore, NATIVE_APP_DATA_DIR_ENV_KEY, NATIVE_GEMINI_DIR_ENV_KEY,
 };
 use nession_agy::agent::{AgyAgentExtension, AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY};
-use nession_agy::provider::{AgyHost, AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID};
+use nession_agy::provider::{
+    AgyHandshakeTimeouts, AgyHost, AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
+};
 use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, CodingAgentService, Discovery, EnterMode, EnterOutcome,
@@ -437,6 +439,248 @@ async fn native_agy_managed_acp_prompt_cancel_and_history_readback() {
         msg_snap1.items.len(),
         history_snap.items.len(),
         cancel_outcome
+    );
+
+    let _ = tmux.kill_session(&acp_sess).await;
+}
+
+/// Real local/staging AGY CLI cold-start `EnterOutcome::Pending` handoff and
+/// convergence test (#5663 SC-02).
+///
+/// Uses a tight `enter_inline_wait` (500ms) so even a warm local `agy acp --stdio`
+/// (~3.3s `session/new`) deterministically traverses `EnterOutcome::Pending`,
+/// `status()` Waiting -> Idle/Verified convergence with stable `runtime_ref`,
+/// `submit()`, `messages()` readback, and clean `exit()`, without ever hitting
+/// the 15s `server.mcp.tool.call` deadline.
+#[tokio::test]
+#[ignore = "requires real installed agy binary and owner-authorized local/staging auth (#5663 SC-02)"]
+async fn native_agy_5663_cold_start_pending_handoff_and_convergence() {
+    let agy_bin = std::env::var("NESSION_TEST_AGY_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/Users/admin/.local/bin/agy"));
+    assert!(
+        agy_bin.is_file(),
+        "real agy binary must exist at {agy_bin:?}"
+    );
+    let bin_dir = agy_bin
+        .parent()
+        .expect("agy binary parent dir")
+        .to_path_buf();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work_dir = dir.path().join("work");
+    let ext_data = dir.path().join("agy-ext-data");
+    std::fs::create_dir_all(&work_dir).expect("mkdir work");
+    std::fs::create_dir_all(&ext_data).expect("mkdir ext-data");
+
+    let key = load_or_create_scope_key(&dir.path().join("agy-scope-key")).expect("scope key");
+    let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+        Arc::new(NullAgyContext),
+        ExtensionContext::new("agy", ext_data),
+    ));
+    let tmux = Arc::new(SessionManager::new());
+    let host = Arc::new(AgySessionHost::new(Arc::clone(&tmux), agy_ext, Some(key)));
+    let timeouts = AgyHandshakeTimeouts {
+        enter_inline_wait: Duration::from_millis(500),
+        ..AgyHandshakeTimeouts::default()
+    };
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
+    let service =
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .expect("construct CodingAgentService");
+
+    let suffix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() % 1_000_000);
+    let acp_sess = format!("agy-5663-pending-{suffix}");
+    let path_val = format!(
+        "{}:{}",
+        bin_dir.to_string_lossy(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
+    );
+    let home_val = std::env::var("HOME").expect("HOME must be set");
+
+    let mut env_pairs = vec![
+        ("HOME".to_string(), home_val),
+        ("PATH".to_string(), path_val),
+    ];
+
+    // If an enrolled SC-06 store is configured, stage into an isolated root;
+    // otherwise use the local owner-authorized AGY environment.
+    if let Ok(store_dir) = std::env::var("NESSION_AGY_SC06_STORE_DIR") {
+        let alias = std::env::var("NESSION_AGY_SC06_ALIAS")
+            .unwrap_or_else(|_| "sc06-acceptance".to_string());
+        let iso_gemini = dir.path().join("iso-gemini");
+        std::fs::create_dir_all(&iso_gemini).expect("mkdir iso-gemini");
+        let iso_gemini_canon = std::fs::canonicalize(&iso_gemini).expect("canonical iso-gemini");
+        let iso_app_data = iso_gemini_canon.join("antigravity-cli");
+        let account_store =
+            AgyAccountStore::new(PathBuf::from(store_dir)).expect("open AgyAccountStore");
+        account_store
+            .stage_verified_token_into_isolated_dir(&alias, &iso_app_data)
+            .expect("stage verified token");
+        env_pairs.push((
+            NATIVE_GEMINI_DIR_ENV_KEY.to_string(),
+            iso_gemini_canon.to_string_lossy().to_string(),
+        ));
+        env_pairs.push((
+            NATIVE_APP_DATA_DIR_ENV_KEY.to_string(),
+            iso_app_data.to_string_lossy().to_string(),
+        ));
+        env_pairs.push((
+            AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY.to_string(),
+            "true".to_string(),
+        ));
+    }
+
+    tmux.create_session(&acp_sess, 100, 30, &work_dir.to_string_lossy(), &env_pairs)
+        .await
+        .expect("create session");
+    for (k, v) in &env_pairs {
+        if k == NATIVE_GEMINI_DIR_ENV_KEY
+            || k == NATIVE_APP_DATA_DIR_ENV_KEY
+            || k == AGY_FORCE_FILE_TOKEN_STORAGE_ENV_KEY
+        {
+            tmux.tmux_dep()
+                .ops()
+                .set_environment(&acp_sess, k, v)
+                .await
+                .expect("set session env");
+        }
+    }
+
+    let session_ref = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: acp_sess.clone(),
+    };
+    let instance_id = host
+        .discover(&session_ref)
+        .await
+        .expect("discover session")
+        .session_instance_id;
+    let authority = MutationAuthority {
+        caller: "issue-5663-sc02",
+        session: &session_ref,
+        instance: &instance_id,
+    };
+
+    let enter_started = std::time::Instant::now();
+    let enter_outcome = service
+        .enter(
+            &authority,
+            &EnterTarget {
+                session: session_ref.clone(),
+                expected_session_instance_id: instance_id.clone(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::New,
+            },
+            "issue-5663-enter-1",
+        )
+        .await
+        .expect("enter must not fail or time out");
+    let enter_elapsed = enter_started.elapsed();
+    assert!(
+        enter_elapsed < Duration::from_secs(15),
+        "enter() must return well before MCP 15s deadline, took {enter_elapsed:?}"
+    );
+    assert_eq!(
+        enter_outcome,
+        EnterOutcome::Pending,
+        "real agy acp cold/warm startup should hand off via EnterOutcome::Pending under 500ms inline wait"
+    );
+
+    // Poll status() until Idle + Verified conversation binding.
+    let mut ready = None;
+    let mut saw_pending_waiting = false;
+    for _ in 0..180 {
+        let rows = service
+            .status(&session_ref, Some(AGY_PROVIDER_ID))
+            .await
+            .expect("status during convergence");
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.activity == RuntimeActivity::Waiting
+                && observation.binding == Binding::Unbound
+            {
+                saw_pending_waiting = true;
+            }
+            if observation.process == ProcessPresence::Running
+                && observation.activity == RuntimeActivity::Idle
+            {
+                if let Binding::Verified { conversation_ref } = &observation.binding {
+                    ready = Some((observation.runtime_ref.clone(), conversation_ref.clone()));
+                    break;
+                }
+            }
+            assert_ne!(
+                observation.process,
+                ProcessPresence::NotRunning,
+                "ACP handshake failed unexpectedly: waiting_reason={:?}",
+                observation.waiting_reason
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let (rt, conv) = ready.expect("Pending real AGY handshake must converge to Idle/Verified");
+
+    let guarded = GuardedRuntime {
+        runtime_ref: rt.clone(),
+        expected_conversation_ref: Some(conv.clone()),
+    };
+    let sub = service
+        .submit(
+            &authority,
+            &guarded,
+            "issue-5663-submit-1",
+            "Reply with exactly the single token: NESSION_5663_OK",
+        )
+        .await
+        .expect("submit after Pending convergence");
+    assert!(matches!(
+        sub,
+        SubmitOutcome::Accepted { .. } | SubmitOutcome::InputDispatched
+    ));
+
+    let mut turn_idle = false;
+    for _ in 0..180 {
+        let rows = service
+            .status(&session_ref, Some(AGY_PROVIDER_ID))
+            .await
+            .expect("status during turn");
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.activity == RuntimeActivity::Idle {
+                turn_idle = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(turn_idle, "turn must return to Idle");
+
+    let messages = service
+        .messages(&MessageQuery {
+            conversation_ref: conv.clone(),
+            cursor: None,
+            limit: Some(20),
+        })
+        .await
+        .expect("readback conversation messages");
+    assert!(
+        !messages.items.is_empty(),
+        "conversation messages readback must be non-empty"
+    );
+
+    let exited = service
+        .exit(&authority, &guarded, "issue-5663-exit-1")
+        .await
+        .expect("exit converged runtime");
+    assert_eq!(exited, ExitOutcome::Exited);
+
+    println!(
+        "issue-5663-sc02 enter_elapsed_ms={} saw_pending_waiting={} conv={} messages={}",
+        enter_elapsed.as_millis(),
+        saw_pending_waiting,
+        conv.provider_conversation_id,
+        messages.items.len()
     );
 
     let _ = tmux.kill_session(&acp_sess).await;

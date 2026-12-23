@@ -14,8 +14,8 @@ use nession_agy::binding::{parse_hook_payload, AgyHookEvidence};
 use nession_agy::conversations::ParsedConversationList;
 use nession_agy::process::ObservedAgyProcess;
 use nession_agy::provider::{
-    agy_runtime_reference, AgyHost, AgyLaunchContext, AgyObservedProcess, AgyObservedSession,
-    AgyProvider, AGY_PROVIDER_DISPLAY_NAME, AGY_PROVIDER_ID,
+    agy_runtime_reference, AgyHandshakeTimeouts, AgyHost, AgyLaunchContext, AgyObservedProcess,
+    AgyObservedSession, AgyProvider, AGY_PROVIDER_DISPLAY_NAME, AGY_PROVIDER_ID,
 };
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, CodingAgentService, Completeness, ConversationRef,
@@ -1147,6 +1147,680 @@ for raw in sys.stdin:
                     expected_conversation_ref: Some(conv),
                 },
                 "req-exit-sc02",
+            )
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+}
+
+#[cfg(unix)]
+#[allow(clippy::expect_used)]
+fn write_slow_mock_acp_script(dir: &Path, launch_log: &Path, pid_log: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let script_path = dir.join("mock-agy-5663");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+
+with open({log:?}, "a") as f:
+    f.write("launch\n")
+with open({pid_log:?}, "a") as f:
+    f.write(f"{{os.getpid()}}\n")
+
+def sleep_env(key):
+    ms = int(os.environ.get(key, "0"))
+    if ms > 0:
+        time.sleep(ms / 1000.0)
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    params = msg.get("params", {{}})
+    if method == "initialize":
+        sleep_env("MOCK_INIT_DELAY_MS")
+        if os.environ.get("MOCK_STDERR_AUTH_FAIL") == "1":
+            sys.stderr.write("Error: Authentication required - please login\n")
+            sys.stderr.flush()
+            sys.exit(1)
+        if os.environ.get("MOCK_STDERR_CRASH") == "1":
+            sys.stderr.write("fatal: upstream transport connection refused\n")
+            sys.stderr.flush()
+            sys.exit(1)
+        if os.environ.get("MOCK_AUTH_FAIL") == "1":
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {{"code": -32001, "message": "Authentication required"}}
+            }}), flush=True)
+            sys.exit(0)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{
+                "protocolVersion": 1,
+                "agentInfo": {{"name": "Mock AGY ACP 5663", "version": "0.0.0-test"}},
+                "agentCapabilities": {{
+                    "loadSession": True,
+                    "sessionCapabilities": {{"resume": {{}}, "close": {{}}, "load": {{}}, "list": {{}}}},
+                    "promptCapabilities": {{"image": False, "audio": False, "embeddedContext": False}}
+                }}
+            }}
+        }}), flush=True)
+    elif method == "session/new":
+        sleep_env("MOCK_SESSION_DELAY_MS")
+        if os.environ.get("MOCK_SESSION_AUTH_FAIL") == "1":
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {{"code": -32001, "message": "Unauthenticated session/new"}}
+            }}), flush=True)
+            sys.exit(0)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"sessionId": "11111111-2222-3333-4444-555555555555"}}
+        }}), flush=True)
+    elif method == "session/prompt":
+        text = params.get("prompt", [{{}}])[0].get("text", "")
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{"sessionId": params.get("sessionId"), "update": {{"text": "ok:" + text}}}}
+        }}), flush=True)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"stopReason": "end_turn"}}
+        }}), flush=True)
+    elif method == "session/close":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+"#,
+        log = launch_log.to_string_lossy().to_string(),
+        pid_log = pid_log.to_string_lossy().to_string(),
+    );
+    fs::write(&script_path, script).expect("write mock 5663 script");
+    let mut perms = fs::metadata(&script_path)
+        .expect("stat mock 5663 script")
+        .permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).expect("chmod mock 5663 script");
+    script_path
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: i32) -> bool {
+    // SAFETY: `kill(pid, 0)` only probes process existence without sending a signal.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_5663_slow_handshake_hands_off_pending_and_converges_without_timeout() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    fs::create_dir_all(&root).unwrap();
+    write_transcript(
+        &root,
+        CONV_B,
+        &[r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"seed"}"#],
+    );
+
+    let launch_log = dir.path().join("launches.log");
+    let pid_log = dir.path().join("pids.log");
+    let script_path = write_slow_mock_acp_script(dir.path(), &launch_log, &pid_log);
+
+    let host = Arc::new(FakeAgyHost::new(root, dir.path().to_path_buf()));
+    {
+        let mut st = host.state.lock().await;
+        st.binary = Some(script_path);
+        st.extra_env = vec![
+            ("MOCK_INIT_DELAY_MS".to_string(), "250".to_string()),
+            ("MOCK_SESSION_DELAY_MS".to_string(), "250".to_string()),
+        ];
+    }
+
+    let timeouts = AgyHandshakeTimeouts {
+        enter_inline_wait: Duration::from_millis(120),
+        init_timeout: Duration::from_secs(5),
+        session_timeout: Duration::from_secs(5),
+        total_handshake_timeout: Duration::from_secs(10),
+        failure_retention: Duration::from_secs(60),
+    };
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
+    let service = Arc::new(
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap(),
+    );
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "slow-5663".to_string(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+
+    // 1. Slow cold-start enter returns Pending within enter_inline_wait (never blocks to 15s).
+    let started = Instant::now();
+    let outcome = service
+        .enter(&auth, &target, "op-5663-slow-1")
+        .await
+        .unwrap();
+    assert_eq!(outcome, EnterOutcome::Pending);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "enter() must hand off to Pending promptly, took {:?}",
+        started.elapsed()
+    );
+
+    // 2. status() immediately reports the in-flight Pending runtime (NOT silent Absent).
+    let pending_status = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    let pending_rt = match &pending_status[0].1 {
+        Discovery::Present { observation } => {
+            assert_eq!(observation.process, ProcessPresence::Running);
+            assert_eq!(observation.activity, RuntimeActivity::Waiting);
+            assert!(
+                matches!(
+                    observation.waiting_reason.as_deref(),
+                    Some("acp_initializing" | "acp_session_starting")
+                ),
+                "unexpected waiting_reason: {:?}",
+                observation.waiting_reason
+            );
+            assert_eq!(observation.binding, Binding::Unbound);
+            observation.runtime_ref.clone()
+        }
+        other => panic!("expected Present(Waiting/Unbound) while Pending, got {other:?}"),
+    };
+
+    // 3. Duplicate enter with same operation_request_id replays Pending idempotently.
+    assert_eq!(
+        service
+            .enter(&auth, &target, "op-5663-slow-1")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+
+    // 4. Duplicate enter with new operation_request_id & same mode returns Pending without spawning a 2nd child.
+    assert_eq!(
+        service
+            .enter(&auth, &target, "op-5663-slow-dup")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+
+    // 5. Conflicting enter mode (Resume while New is pending) refuses Conflict.
+    let scope = service
+        .resolve_history_scope("agent-1", AGY_PROVIDER_ID, HistorySelector::Default)
+        .await
+        .unwrap();
+    let conflict_target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::Resume {
+            conversation_ref: ConversationRef {
+                scope,
+                provider_conversation_id: CONV_B.to_string(),
+            },
+        },
+    };
+    assert_eq!(
+        service
+            .enter(&auth, &conflict_target, "op-5663-conflict-mode")
+            .await
+            .unwrap_err(),
+        Refusal::Conflict
+    );
+
+    // 6. submit() while Pending refuses Conflict.
+    assert_eq!(
+        service
+            .submit(
+                &auth,
+                &GuardedRuntime {
+                    runtime_ref: pending_rt.clone(),
+                    expected_conversation_ref: None,
+                },
+                "op-submit-while-pending",
+                "too early",
+            )
+            .await
+            .unwrap_err(),
+        Refusal::Conflict
+    );
+
+    // 7. Poll status() until handshake converges to Ready with the EXACT SAME runtime_ref & Verified conversation.
+    let mut converged = None;
+    for _ in 0..60 {
+        let rows = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.activity == RuntimeActivity::Idle {
+                if let Binding::Verified { conversation_ref } = &observation.binding {
+                    converged = Some((observation.runtime_ref.clone(), conversation_ref.clone()));
+                    break;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (ready_rt, conv_ref) = converged.expect("Pending handshake must converge to Idle/Verified");
+    assert_eq!(
+        ready_rt, pending_rt,
+        "runtime_ref must remain identical across Pending -> Ready convergence"
+    );
+    assert_eq!(conv_ref.provider_conversation_id, CONV_A);
+
+    // 8. Child process was launched exactly once across all duplicate/conflicting requests.
+    let launches = fs::read_to_string(&launch_log).unwrap();
+    assert_eq!(launches.lines().count(), 1);
+
+    // 9. submit() and exit() succeed on the converged runtime.
+    let guarded = GuardedRuntime {
+        runtime_ref: ready_rt,
+        expected_conversation_ref: Some(conv_ref.clone()),
+    };
+    let sub = service
+        .submit(&auth, &guarded, "op-submit-after-converge", "hello")
+        .await
+        .unwrap();
+    assert!(matches!(sub, SubmitOutcome::Accepted { .. }));
+    // Wait for the mock prompt turn to return to Idle before clean exit.
+    for _ in 0..40 {
+        let rows = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.activity == RuntimeActivity::Idle {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        service
+            .exit(&auth, &guarded, "op-exit-after-converge")
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_5663_pending_timeout_and_failure_cleanup_distinguish_auth_vs_unavailable() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    fs::create_dir_all(&root).unwrap();
+
+    let launch_log = dir.path().join("launches.log");
+    let pid_log = dir.path().join("pids.log");
+    let script_path = write_slow_mock_acp_script(dir.path(), &launch_log, &pid_log);
+
+    let host = Arc::new(FakeAgyHost::new(root, dir.path().to_path_buf()));
+    host.state.lock().await.binary = Some(script_path);
+
+    let timeouts = AgyHandshakeTimeouts {
+        enter_inline_wait: Duration::from_millis(100),
+        init_timeout: Duration::from_millis(600),
+        session_timeout: Duration::from_millis(600),
+        total_handshake_timeout: Duration::from_millis(700),
+        failure_retention: Duration::from_secs(60),
+    };
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
+    let service = Arc::new(
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap(),
+    );
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "fail-5663".to_string(),
+    };
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+
+    // Subcase A: Handshake timeout after Pending -> child reaped, status surfaces acp_handshake_timeout.
+    host.state.lock().await.extra_env =
+        vec![("MOCK_INIT_DELAY_MS".to_string(), "5000".to_string())];
+    assert_eq!(
+        service.enter(&auth, &target, "op-timeout-1").await.unwrap(),
+        EnterOutcome::Pending
+    );
+    let mut timeout_reason = None;
+    for _ in 0..40 {
+        let rows = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.process == ProcessPresence::NotRunning {
+                timeout_reason = observation.waiting_reason.clone();
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(timeout_reason.as_deref(), Some("acp_handshake_timeout"));
+    let first_pid: i32 = fs::read_to_string(&pid_log)
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(
+        !is_pid_alive(first_pid),
+        "timed-out ACP child {first_pid} must be reaped"
+    );
+
+    // Subcase B: Auth failure after Pending (via stderr EOF) -> status surfaces acp_auth_failed.
+    host.state.lock().await.extra_env = vec![
+        ("MOCK_INIT_DELAY_MS".to_string(), "250".to_string()),
+        ("MOCK_STDERR_AUTH_FAIL".to_string(), "1".to_string()),
+    ];
+    assert_eq!(
+        service
+            .enter(&auth, &target, "op-auth-fail-after-pending")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+    let mut auth_reason = None;
+    for _ in 0..40 {
+        let rows = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.process == ProcessPresence::NotRunning {
+                auth_reason = observation.waiting_reason.clone();
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(auth_reason.as_deref(), Some("acp_auth_failed"));
+
+    // Subcase C: Provider crash/unavailable after Pending -> status surfaces acp_provider_unavailable.
+    host.state.lock().await.extra_env = vec![
+        ("MOCK_INIT_DELAY_MS".to_string(), "250".to_string()),
+        ("MOCK_STDERR_CRASH".to_string(), "1".to_string()),
+    ];
+    assert_eq!(
+        service
+            .enter(&auth, &target, "op-crash-after-pending")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+    let mut crash_reason = None;
+    for _ in 0..40 {
+        let rows = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &rows[0].1 {
+            if observation.process == ProcessPresence::NotRunning {
+                crash_reason = observation.waiting_reason.clone();
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(crash_reason.as_deref(), Some("acp_provider_unavailable"));
+
+    // Subcase D: Fresh enter after failures recovers cleanly (no leaked permits/slots).
+    host.state.lock().await.extra_env = vec![];
+    let recovered = service
+        .enter(&auth, &target, "op-recover-clean")
+        .await
+        .unwrap();
+    let (rt, conv) = match recovered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(conv),
+        } => (*runtime_ref, conv),
+        other => panic!("expected fast Entered recovery, got {other:?}"),
+    };
+    assert_eq!(
+        service
+            .exit(
+                &auth,
+                &GuardedRuntime {
+                    runtime_ref: rt,
+                    expected_conversation_ref: Some(conv),
+                },
+                "op-exit-recover",
+            )
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn issue_5663_pending_exit_race_and_instance_isolation() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    fs::create_dir_all(&root).unwrap();
+
+    let launch_log = dir.path().join("launches.log");
+    let pid_log = dir.path().join("pids.log");
+    let script_path = write_slow_mock_acp_script(dir.path(), &launch_log, &pid_log);
+
+    let host = Arc::new(FakeAgyHost::new(root, dir.path().to_path_buf()));
+    {
+        let mut st = host.state.lock().await;
+        st.binary = Some(script_path);
+        st.extra_env = vec![("MOCK_INIT_DELAY_MS".to_string(), "400".to_string())];
+    }
+
+    let timeouts = AgyHandshakeTimeouts {
+        enter_inline_wait: Duration::from_millis(80),
+        init_timeout: Duration::from_secs(5),
+        session_timeout: Duration::from_secs(5),
+        total_handshake_timeout: Duration::from_secs(10),
+        failure_retention: Duration::from_secs(60),
+    };
+    let provider = Arc::new(AgyProvider::with_timeouts(host.clone(), timeouts));
+    let service = Arc::new(
+        CodingAgentService::new("agent-1", vec![provider as Arc<dyn Provider>], host.clone())
+            .unwrap(),
+    );
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "race-5663".to_string(),
+    };
+    let auth1 = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+    let target1 = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+
+    // Subcase A: exit() while Pending cancels handshake, reaps child, and never promotes.
+    assert_eq!(
+        service
+            .enter(&auth1, &target1, "op-exit-race-enter")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+    // Wait briefly until the mock python process has started and recorded its PID.
+    let mut cancelled_pid = None;
+    for _ in 0..40 {
+        if let Ok(content) = fs::read_to_string(&pid_log) {
+            if let Some(pid) = content
+                .lines()
+                .last()
+                .and_then(|l| l.trim().parse::<i32>().ok())
+            {
+                cancelled_pid = Some(pid);
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let cancelled_pid = cancelled_pid.expect("mock child should record its PID");
+
+    let rows = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    let pending_rt = match &rows[0].1 {
+        Discovery::Present { observation } => {
+            assert_eq!(observation.binding, Binding::Unbound);
+            observation.runtime_ref.clone()
+        }
+        other => panic!("expected Pending observation, got {other:?}"),
+    };
+    let exited = service
+        .exit(
+            &auth1,
+            &GuardedRuntime {
+                runtime_ref: pending_rt,
+                expected_conversation_ref: None,
+            },
+            "op-exit-while-pending",
+        )
+        .await
+        .unwrap();
+    assert_eq!(exited, ExitOutcome::Exited);
+    assert!(
+        !is_pid_alive(cancelled_pid),
+        "cancelled Pending child {cancelled_pid} must be reaped"
+    );
+    // Wait past the original 400ms delay to prove cancelled handshake never resurrects.
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(
+        service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap()[0]
+            .1,
+        Discovery::Absent
+    );
+
+    // Subcase B: Session incarnation change (inst-1 -> inst-2) isolates and reaps stale Pending.
+    let prior_pid_lines = fs::read_to_string(&pid_log).unwrap().lines().count();
+    assert_eq!(
+        service
+            .enter(&auth1, &target1, "op-inst1-enter")
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+    let mut inst1_pid = None;
+    for _ in 0..40 {
+        if let Ok(content) = fs::read_to_string(&pid_log) {
+            let lines: Vec<&str> = content.lines().collect();
+            if lines.len() > prior_pid_lines {
+                inst1_pid = lines.last().and_then(|l| l.trim().parse::<i32>().ok());
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let inst1_pid = inst1_pid.expect("inst-1 mock child should record its PID");
+    // Simulate tmux session recreation with new instance_id.
+    host.state
+        .lock()
+        .await
+        .instance_ids
+        .insert(session.session.clone(), "inst-2".to_string());
+    assert_eq!(
+        service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap()[0]
+            .1,
+        Discovery::Absent
+    );
+    assert!(
+        !is_pid_alive(inst1_pid),
+        "stale inst-1 Pending child {inst1_pid} must be reaped on instance change"
+    );
+
+    // Fresh enter on inst-2 converges cleanly under inst-2.
+    host.state.lock().await.extra_env = vec![];
+    let auth2 = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-2",
+    };
+    let target2 = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-2".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+    let entered2 = service
+        .enter(&auth2, &target2, "op-inst2-enter")
+        .await
+        .unwrap();
+    let (rt2, conv2) = match entered2 {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(conv),
+        } => (*runtime_ref, conv),
+        other => panic!("expected Entered on inst-2, got {other:?}"),
+    };
+    assert_eq!(rt2.session_instance_id, "inst-2");
+    assert_eq!(
+        service
+            .exit(
+                &auth2,
+                &GuardedRuntime {
+                    runtime_ref: rt2,
+                    expected_conversation_ref: Some(conv2),
+                },
+                "op-inst2-exit",
             )
             .await
             .unwrap(),

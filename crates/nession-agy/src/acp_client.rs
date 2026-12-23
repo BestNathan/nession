@@ -37,7 +37,27 @@ const MAX_STDERR_BYTES: usize = 16 * 1024;
 const RPC_INIT_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_SESSION_TIMEOUT: Duration = Duration::from_secs(15);
 const RPC_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+const ABORT_GRACE_TIMEOUT: Duration = Duration::from_millis(250);
+const STDERR_DRAIN_WAIT: Duration = Duration::from_millis(100);
 const PROMPT_ACK_WAIT: Duration = Duration::from_millis(250);
+
+/// Explicit classification of ACP handshake RPC failures so callers can
+/// distinguish handshake timeouts from auth (`Forbidden`) or provider
+/// unavailability (`Unavailable`) without losing diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcpHandshakeError {
+    TimedOut,
+    Refusal(Refusal),
+}
+
+impl AcpHandshakeError {
+    pub fn into_refusal(self) -> Refusal {
+        match self {
+            Self::TimedOut => Refusal::Unavailable,
+            Self::Refusal(refusal) => refusal,
+        }
+    }
+}
 
 /// Environment specification for spawning a managed ACP child in the exact
 /// authorized Session execution context.
@@ -87,7 +107,7 @@ impl Default for TurnState {
 /// Owned, bounded stdio JSON-RPC handle to one `agy acp --stdio` child process.
 pub struct AcpClient {
     pid: u32,
-    caps: AcpNegotiatedCapabilities,
+    caps: std::sync::Mutex<AcpNegotiatedCapabilities>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     turn: Arc<Mutex<TurnState>>,
@@ -95,13 +115,16 @@ pub struct AcpClient {
     alive: Arc<AtomicBool>,
     next_id: AtomicU64,
     child: Mutex<Child>,
-    _stderr_buf: Arc<Mutex<String>>,
+    stderr_buf: Arc<Mutex<String>>,
+    stderr_done: Arc<AtomicBool>,
+    stderr_notify: Arc<Notify>,
 }
 
 impl AcpClient {
-    /// Spawn `agy acp --stdio` in the exact authorized context and complete
-    /// the ACP `initialize` handshake.
-    pub async fn spawn_and_initialize(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
+    /// Spawn `agy acp --stdio` in the exact authorized context without running
+    /// the `initialize` RPC yet. Fails fast with `Refusal::Unavailable` if the
+    /// binary cannot be spawned.
+    pub fn spawn(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
         let mut cmd = Command::new(&spec.binary);
         cmd.arg("acp").arg("--stdio");
         for arg in &spec.extra_args {
@@ -127,16 +150,22 @@ impl AcpClient {
         let turn_notify = Arc::new(Notify::new());
         let alive = Arc::new(AtomicBool::new(true));
         let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_done = Arc::new(AtomicBool::new(false));
+        let stderr_notify = Arc::new(Notify::new());
 
         // Drain stderr in a bounded, redacted background task so pipe never blocks.
         {
             let stderr_buf = Arc::clone(&stderr_buf);
+            let stderr_done = Arc::clone(&stderr_done);
+            let stderr_notify = Arc::clone(&stderr_notify);
             tokio::spawn(async move {
                 let mut reader = stderr.take(MAX_STDERR_BYTES as u64);
                 let mut buf = Vec::new();
                 let _ = reader.read_to_end(&mut buf).await;
                 let text = redact_secrets(&String::from_utf8_lossy(&buf));
                 *stderr_buf.lock().await = text;
+                stderr_done.store(true, Ordering::SeqCst);
+                stderr_notify.notify_waiters();
             });
         }
 
@@ -182,9 +211,9 @@ impl AcpClient {
             });
         }
 
-        let client = Self {
+        Ok(Self {
             pid,
-            caps: AcpNegotiatedCapabilities {
+            caps: std::sync::Mutex::new(AcpNegotiatedCapabilities {
                 protocol_version: 0,
                 server_name: None,
                 server_version: None,
@@ -196,7 +225,7 @@ impl AcpClient {
                 prompt_image: false,
                 prompt_audio: false,
                 prompt_embedded_context: false,
-            },
+            }),
             stdin: Arc::new(Mutex::new(Some(stdin))),
             pending,
             turn,
@@ -204,12 +233,20 @@ impl AcpClient {
             alive,
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
-            _stderr_buf: stderr_buf,
-        };
+            stderr_buf,
+            stderr_done,
+            stderr_notify,
+        })
+    }
 
-        // Run ACP initialize handshake.
-        let init_resp = match client
-            .call_rpc(
+    /// Run the ACP `initialize` handshake on an already-spawned child with a
+    /// caller-supplied timeout.
+    pub async fn initialize_with_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<(), AcpHandshakeError> {
+        let init_resp = self
+            .call_rpc_detailed(
                 "initialize",
                 json!({
                     "protocolVersion": 1,
@@ -219,47 +256,59 @@ impl AcpClient {
                         "version": env!("CARGO_PKG_VERSION"),
                     }
                 }),
-                RPC_INIT_TIMEOUT,
+                timeout,
             )
-            .await
-        {
-            Ok(resp) => resp,
-            Err(err) => {
-                let _ = client.close_and_shutdown(None).await;
-                return Err(err);
-            }
-        };
+            .await?;
 
         if let Some(err) = init_resp.get("error") {
-            let refusal = map_jsonrpc_error(err);
-            let _ = client.close_and_shutdown(None).await;
-            return Err(refusal);
+            return Err(AcpHandshakeError::Refusal(map_jsonrpc_error(err)));
         }
 
-        let raw_line = match serde_json::to_string(&init_resp) {
-            Ok(line) => line,
-            Err(_) => {
-                let _ = client.close_and_shutdown(None).await;
-                return Err(Refusal::BackendError);
-            }
-        };
-        let caps = match parse_acp_initialize_response(&raw_line) {
-            Ok(caps) => caps,
-            Err(_) => {
-                let _ = client.close_and_shutdown(None).await;
-                return Err(Refusal::BackendError);
-            }
-        };
+        let raw_line = serde_json::to_string(&init_resp)
+            .map_err(|_| AcpHandshakeError::Refusal(Refusal::BackendError))?;
+        let caps = parse_acp_initialize_response(&raw_line)
+            .map_err(|_| AcpHandshakeError::Refusal(Refusal::BackendError))?;
 
-        Ok(Self { caps, ..client })
+        let mut guard = self
+            .caps
+            .lock()
+            .map_err(|_| AcpHandshakeError::Refusal(Refusal::BackendError))?;
+        *guard = caps;
+        Ok(())
+    }
+
+    /// Spawn `agy acp --stdio` in the exact authorized context and complete
+    /// the ACP `initialize` handshake.
+    pub async fn spawn_and_initialize(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
+        let client = Self::spawn(spec)?;
+        if let Err(err) = client.initialize_with_timeout(RPC_INIT_TIMEOUT).await {
+            client.abort_and_reap().await;
+            return Err(err.into_refusal());
+        }
+        Ok(client)
     }
 
     pub fn pid(&self) -> u32 {
         self.pid
     }
 
-    pub fn capabilities(&self) -> &AcpNegotiatedCapabilities {
-        &self.caps
+    pub fn capabilities(&self) -> AcpNegotiatedCapabilities {
+        self.caps
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or(AcpNegotiatedCapabilities {
+                protocol_version: 0,
+                server_name: None,
+                server_version: None,
+                load_session: false,
+                session_list: false,
+                session_load: false,
+                session_resume: false,
+                session_close: false,
+                prompt_image: false,
+                prompt_audio: false,
+                prompt_embedded_context: false,
+            })
     }
 
     pub fn is_alive(&self) -> bool {
@@ -285,17 +334,29 @@ impl AcpClient {
 
     /// Create a new native ACP conversation via `session/new`.
     pub async fn session_new(&self, cwd: &Path) -> Result<String, Refusal> {
+        self.session_new_with_timeout(cwd, RPC_SESSION_TIMEOUT)
+            .await
+            .map_err(AcpHandshakeError::into_refusal)
+    }
+
+    /// Create a new native ACP conversation via `session/new` with an explicit
+    /// timeout and detailed handshake error classification.
+    pub async fn session_new_with_timeout(
+        &self,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<String, AcpHandshakeError> {
         let resp = self
-            .call_rpc(
+            .call_rpc_detailed(
                 "session/new",
                 json!({
                     "cwd": cwd.to_string_lossy(),
                     "mcpServers": [],
                 }),
-                RPC_SESSION_TIMEOUT,
+                timeout,
             )
             .await?;
-        extract_session_id(&resp)
+        extract_session_id(&resp).map_err(AcpHandshakeError::Refusal)
     }
 
     /// Restore an exact existing conversation via `session/load` (or
@@ -306,31 +367,45 @@ impl AcpClient {
         conversation_id: &str,
         cwd: &Path,
     ) -> Result<String, Refusal> {
+        self.session_restore_with_timeout(conversation_id, cwd, RPC_SESSION_TIMEOUT)
+            .await
+            .map_err(AcpHandshakeError::into_refusal)
+    }
+
+    /// Restore an exact existing conversation with an explicit timeout and
+    /// detailed handshake error classification.
+    pub async fn session_restore_with_timeout(
+        &self,
+        conversation_id: &str,
+        cwd: &Path,
+        timeout: Duration,
+    ) -> Result<String, AcpHandshakeError> {
         if !is_full_conversation_id(conversation_id) {
-            return Err(Refusal::InvalidArgument);
+            return Err(AcpHandshakeError::Refusal(Refusal::InvalidArgument));
         }
-        let method = if self.caps.session_load || self.caps.load_session {
+        let caps = self.capabilities();
+        let method = if caps.session_load || caps.load_session {
             "session/load"
-        } else if self.caps.session_resume {
+        } else if caps.session_resume {
             "session/resume"
         } else {
-            return Err(Refusal::Unsupported);
+            return Err(AcpHandshakeError::Refusal(Refusal::Unsupported));
         };
 
         let resp = self
-            .call_rpc(
+            .call_rpc_detailed(
                 method,
                 json!({
                     "sessionId": conversation_id,
                     "cwd": cwd.to_string_lossy(),
                     "mcpServers": [],
                 }),
-                RPC_SESSION_TIMEOUT,
+                timeout,
             )
             .await?;
 
         if let Some(err) = resp.get("error") {
-            return Err(map_jsonrpc_error(err));
+            return Err(AcpHandshakeError::Refusal(map_jsonrpc_error(err)));
         }
 
         // `session/load` may return `{}` or `{ "sessionId": "..." }`.
@@ -341,7 +416,7 @@ impl AcpClient {
             .and_then(Value::as_str)
         {
             if returned_id != conversation_id {
-                return Err(Refusal::Conflict);
+                return Err(AcpHandshakeError::Refusal(Refusal::Conflict));
             }
         }
         Ok(conversation_id.to_string())
@@ -559,7 +634,7 @@ impl AcpClient {
             }
         }
 
-        if self.is_alive() && self.caps.session_close {
+        if self.is_alive() && self.capabilities().session_close {
             if let Some(conv_id) = conversation_id {
                 let _ = self
                     .call_rpc(
@@ -589,6 +664,40 @@ impl AcpClient {
         Ok(())
     }
 
+    /// Unconditionally terminate and reap an in-flight or failed ACP child
+    /// process (used during handshake cancellation, timeout, or startup failure).
+    pub async fn abort_and_reap(&self) {
+        self.alive.store(false, Ordering::SeqCst);
+        {
+            let mut guard = self.stdin.lock().await;
+            let _ = guard.take();
+        }
+        {
+            let mut waiters = self.pending.lock().await;
+            waiters.clear();
+        }
+        let mut child = self.child.lock().await;
+        if tokio::time::timeout(ABORT_GRACE_TIMEOUT, child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+    }
+
+    async fn classify_eof_failure(&self) -> Refusal {
+        if !self.stderr_done.load(Ordering::SeqCst) {
+            let _ = tokio::time::timeout(STDERR_DRAIN_WAIT, self.stderr_notify.notified()).await;
+        }
+        let stderr_text = self.stderr_buf.lock().await.to_ascii_lowercase();
+        if looks_like_auth_failure(&stderr_text) {
+            Refusal::Forbidden
+        } else {
+            Refusal::Unavailable
+        }
+    }
+
     async fn reset_idle_if_id(&self, rpc_id: u64) {
         let mut t = self.turn.lock().await;
         if t.prompt_rpc_id == Some(rpc_id) {
@@ -605,15 +714,28 @@ impl AcpClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, Refusal> {
+        self.call_rpc_detailed(method, params, timeout)
+            .await
+            .map_err(AcpHandshakeError::into_refusal)
+    }
+
+    async fn call_rpc_detailed(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, AcpHandshakeError> {
         if !self.is_alive() {
-            return Err(Refusal::Unavailable);
+            return Err(AcpHandshakeError::Refusal(
+                self.classify_eof_failure().await,
+            ));
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         {
             let mut pending = self.pending.lock().await;
             if pending.len() >= MAX_PENDING_REQUESTS {
-                return Err(Refusal::Unavailable);
+                return Err(AcpHandshakeError::Refusal(Refusal::Unavailable));
             }
             pending.insert(id, tx);
         }
@@ -627,15 +749,19 @@ impl AcpClient {
 
         if self.write_frame(&payload).await.is_err() {
             self.pending.lock().await.remove(&id);
-            return Err(Refusal::Unavailable);
+            return Err(AcpHandshakeError::Refusal(
+                self.classify_eof_failure().await,
+            ));
         }
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(val)) => Ok(val),
-            Ok(Err(_)) => Err(Refusal::Unavailable),
+            Ok(Err(_)) => Err(AcpHandshakeError::Refusal(
+                self.classify_eof_failure().await,
+            )),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                Err(Refusal::Unavailable)
+                Err(AcpHandshakeError::TimedOut)
             }
         }
     }
@@ -798,6 +924,18 @@ fn extract_update_preview(val: &Value) -> Option<String> {
         .map(|s| s.chars().take(256).collect())
 }
 
+fn looks_like_auth_failure(text: &str) -> bool {
+    text.contains("authentication required")
+        || text.contains("unauthorized")
+        || text.contains("unauthenticated")
+        || text.contains("not authenticated")
+        || text.contains("login required")
+        || text.contains("invalid credentials")
+        || text.contains("auth required")
+        || text.contains("please login")
+        || text.contains("sign in required")
+}
+
 fn map_jsonrpc_error(err: &Value) -> Refusal {
     let code = err.get("code").and_then(Value::as_i64).unwrap_or(0);
     let msg = err
@@ -805,17 +943,18 @@ fn map_jsonrpc_error(err: &Value) -> Refusal {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if msg.contains("authentication required")
-        || msg.contains("unauthorized")
-        || msg.contains("unauthenticated")
-        || msg.contains("not authenticated")
-        || msg.contains("login required")
-        || msg.contains("invalid credentials")
-    {
+    let data_text = err
+        .get("data")
+        .map(|d| d.to_string().to_ascii_lowercase())
+        .unwrap_or_default();
+    if looks_like_auth_failure(&msg) || looks_like_auth_failure(&data_text) {
         return Refusal::Forbidden;
     }
     if msg.contains("not found") {
         return Refusal::NotFound;
+    }
+    if msg.contains("unavailable") || msg.contains("timed out") || msg.contains("timeout") {
+        return Refusal::Unavailable;
     }
     match code {
         -32601 => Refusal::Unsupported,

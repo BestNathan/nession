@@ -16,9 +16,11 @@
 //!   `cancel`, and `exit` refuse with `Refusal::Unsupported` (never PTY
 //!   `send-keys` fallback and never killing unowned TUI processes).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -30,9 +32,9 @@ use nession_coding_agent::{
     SubmitOutcome,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
-use crate::acp_client::{AcpClient, AcpLaunchSpec};
+use crate::acp_client::{AcpClient, AcpHandshakeError, AcpLaunchSpec};
 use crate::binding::{resolve_binding_and_activity, AgyBindingState, AgyHookEvidence};
 use crate::conversations::ParsedConversationList;
 use crate::history;
@@ -52,6 +54,37 @@ pub const AGY_CONTROL_MODE_ENV_KEY: &str = "NESSION_AGY_CONTROL_MODE";
 
 const MAX_MANAGED_RUNTIMES: usize = 64;
 const MAX_CONCURRENT_HISTORY_READS: usize = 8;
+
+/// Bounded timing budget for managed ACP `enter` handshakes (#5663).
+///
+/// `enter_inline_wait` stays well below MCP's 15s `server.mcp.tool.call`
+/// deadline so slow cold starts hand off via `EnterOutcome::Pending` instead
+/// of timing out the RPC or dropping the runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgyHandshakeTimeouts {
+    /// Maximum time `enter()` waits inline before returning `EnterOutcome::Pending`.
+    pub enter_inline_wait: Duration,
+    /// Timeout for ACP `initialize` inside the detached handshake task.
+    pub init_timeout: Duration,
+    /// Timeout for ACP `session/new` or `session/load` inside the detached handshake task.
+    pub session_timeout: Duration,
+    /// Hard upper bound for the entire detached handshake before reaping.
+    pub total_handshake_timeout: Duration,
+    /// Retention window for terminal async handshake failure diagnostics in `status()`.
+    pub failure_retention: Duration,
+}
+
+impl Default for AgyHandshakeTimeouts {
+    fn default() -> Self {
+        Self {
+            enter_inline_wait: Duration::from_secs(5),
+            init_timeout: Duration::from_secs(30),
+            session_timeout: Duration::from_secs(30),
+            total_handshake_timeout: Duration::from_secs(45),
+            failure_retention: Duration::from_secs(300),
+        }
+    }
+}
 
 /// One live `agy` process observed in a Session Pane with real OS identity.
 #[derive(Debug, Clone)]
@@ -151,15 +184,96 @@ struct ManagedAcpRuntime {
     _permit: OwnedSemaphorePermit,
 }
 
-struct StartingGuard {
-    starting: Arc<std::sync::Mutex<HashSet<String>>>,
-    session: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingPhase {
+    Initializing,
+    StartingSession,
 }
 
-impl Drop for StartingGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.starting.lock() {
-            guard.remove(&self.session);
+impl PendingPhase {
+    fn waiting_reason(self) -> &'static str {
+        match self {
+            Self::Initializing => "acp_initializing",
+            Self::StartingSession => "acp_session_starting",
+        }
+    }
+}
+
+struct PendingAcpLaunch {
+    context: AgyLaunchContext,
+    mode: EnterMode,
+    runtime_ref: RuntimeRef,
+    client: Arc<AcpClient>,
+    phase: std::sync::Mutex<PendingPhase>,
+    cancelled: AtomicBool,
+    cancel_notify: Notify,
+    handed_off_pending: AtomicBool,
+}
+
+impl PendingAcpLaunch {
+    fn current_phase(&self) -> PendingPhase {
+        self.phase
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(PendingPhase::Initializing)
+    }
+
+    fn set_phase(&self, phase: PendingPhase) {
+        if let Ok(mut guard) = self.phase.lock() {
+            *guard = phase;
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.cancel_notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FailedAcpLaunch {
+    session: SessionRef,
+    instance_id: String,
+    runtime_ref: RuntimeRef,
+    diagnostic_reason: &'static str,
+    failed_at: Instant,
+}
+
+enum SessionAcpSlot {
+    Pending(Arc<PendingAcpLaunch>),
+    Ready(Arc<ManagedAcpRuntime>),
+    Failed(Box<FailedAcpLaunch>),
+}
+
+enum HandshakeFailure {
+    Cancelled,
+    InstanceChanged,
+    TimedOut,
+    Refusal(Refusal),
+}
+
+impl HandshakeFailure {
+    fn to_refusal(&self) -> Refusal {
+        match self {
+            Self::Cancelled | Self::InstanceChanged => Refusal::Conflict,
+            Self::TimedOut => Refusal::Unavailable,
+            Self::Refusal(r) => *r,
+        }
+    }
+
+    fn diagnostic_reason(&self) -> &'static str {
+        match self {
+            Self::TimedOut => "acp_handshake_timeout",
+            Self::Refusal(Refusal::Forbidden) => "acp_auth_failed",
+            Self::Refusal(Refusal::Unavailable) => "acp_provider_unavailable",
+            Self::Refusal(Refusal::NotFound) => "acp_conversation_not_found",
+            Self::Refusal(Refusal::Conflict) => "acp_handshake_conflict",
+            Self::Refusal(Refusal::Unsupported) => "acp_unsupported",
+            Self::Cancelled | Self::InstanceChanged | Self::Refusal(_) => "acp_handshake_failed",
         }
     }
 }
@@ -167,59 +281,77 @@ impl Drop for StartingGuard {
 /// Common Coding Agent [`Provider`] for Antigravity CLI (`agy`).
 pub struct AgyProvider {
     host: Arc<dyn AgyHost>,
-    acp_runtimes: Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>,
-    starting: Arc<std::sync::Mutex<HashSet<String>>>,
+    slots: Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
     capacity: Arc<Semaphore>,
     history_capacity: Arc<Semaphore>,
     admission_lock: Mutex<()>,
+    timeouts: AgyHandshakeTimeouts,
+}
+
+impl Drop for AgyProvider {
+    fn drop(&mut self) {
+        if let Ok(guard) = self.slots.try_lock() {
+            for slot in guard.values() {
+                if let SessionAcpSlot::Pending(pending) = slot {
+                    pending.cancel();
+                }
+            }
+        }
+    }
 }
 
 impl AgyProvider {
     pub fn new(host: Arc<dyn AgyHost>) -> Self {
+        Self::with_timeouts(host, AgyHandshakeTimeouts::default())
+    }
+
+    pub fn with_timeouts(host: Arc<dyn AgyHost>, timeouts: AgyHandshakeTimeouts) -> Self {
         Self {
             host,
-            acp_runtimes: Mutex::new(HashMap::new()),
-            starting: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            slots: Arc::new(Mutex::new(HashMap::new())),
             capacity: Arc::new(Semaphore::new(MAX_MANAGED_RUNTIMES)),
             history_capacity: Arc::new(Semaphore::new(MAX_CONCURRENT_HISTORY_READS)),
             admission_lock: Mutex::new(()),
+            timeouts,
         }
     }
 
-    async fn live_acp_for_session(
-        &self,
-        session: &SessionRef,
-        expected_instance: &str,
-    ) -> Option<Arc<ManagedAcpRuntime>> {
-        let mut guard = self.acp_runtimes.lock().await;
-        let runtime = guard.get(&session.session).cloned()?;
-        if runtime.context.session == *session
-            && runtime.context.instance_id == expected_instance
-            && runtime.client.is_alive()
-        {
-            Some(runtime)
-        } else {
-            if !runtime.client.is_alive() || runtime.context.instance_id != expected_instance {
-                guard.remove(&session.session);
-            }
-            None
-        }
-    }
-
-    async fn reap_dead_runtimes(&self) {
-        let mut guard = self.acp_runtimes.lock().await;
-        guard.retain(|_, rt| rt.client.is_alive());
+    async fn reap_stale_slots(&self) {
+        let now = Instant::now();
+        let retention = self.timeouts.failure_retention;
+        let mut guard = self.slots.lock().await;
+        guard.retain(|_, slot| match slot {
+            SessionAcpSlot::Ready(rt) => rt.client.is_alive(),
+            SessionAcpSlot::Pending(p) => !p.is_cancelled(),
+            SessionAcpSlot::Failed(f) => now.saturating_duration_since(f.failed_at) < retention,
+        });
     }
 
     async fn acquire_runtime_permit(&self) -> Result<OwnedSemaphorePermit, Refusal> {
         match Arc::clone(&self.capacity).try_acquire_owned() {
             Ok(permit) => Ok(permit),
             Err(_) => {
-                self.reap_dead_runtimes().await;
+                self.reap_stale_slots().await;
                 Arc::clone(&self.capacity)
                     .try_acquire_owned()
                     .map_err(|_| Refusal::Unavailable)
             }
+        }
+    }
+
+    fn slot_claims_conversation(slot: &SessionAcpSlot, conversation: &ConversationRef) -> bool {
+        match slot {
+            SessionAcpSlot::Ready(rt) => {
+                rt.client.is_alive() && rt.conversation_ref == *conversation
+            }
+            SessionAcpSlot::Pending(p) => {
+                !p.is_cancelled()
+                    && matches!(
+                        &p.mode,
+                        EnterMode::Resume { conversation_ref } if conversation_ref == conversation
+                    )
+            }
+            SessionAcpSlot::Failed(_) => false,
         }
     }
 
@@ -228,11 +360,10 @@ impl AgyProvider {
         conversation: &ConversationRef,
         exclude_session: Option<&str>,
     ) -> bool {
-        let guard = self.acp_runtimes.lock().await;
-        guard.iter().any(|(sess, rt)| {
+        let guard = self.slots.lock().await;
+        guard.iter().any(|(sess, slot)| {
             exclude_session != Some(sess.as_str())
-                && rt.client.is_alive()
-                && rt.conversation_ref == *conversation
+                && Self::slot_claims_conversation(slot, conversation)
         })
     }
 
@@ -243,6 +374,194 @@ impl AgyProvider {
             AgyActivityState::Waiting => RuntimeActivity::Waiting,
             AgyActivityState::Unknown => RuntimeActivity::Unknown,
         }
+    }
+}
+
+async fn run_pending_handshake(
+    host: Arc<dyn AgyHost>,
+    slots: Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
+    pending: Arc<PendingAcpLaunch>,
+    permit: OwnedSemaphorePermit,
+    timeouts: AgyHandshakeTimeouts,
+    outcome_tx: oneshot::Sender<Result<EnterOutcome, Refusal>>,
+) {
+    let session_key = pending.context.session.session.clone();
+
+    let handshake_result: Result<ConversationRef, HandshakeFailure> = tokio::select! {
+        biased;
+        _ = pending.cancel_notify.notified() => Err(HandshakeFailure::Cancelled),
+        res = tokio::time::timeout(timeouts.total_handshake_timeout, async {
+            if pending.is_cancelled() {
+                return Err(HandshakeFailure::Cancelled);
+            }
+
+            pending
+                .client
+                .initialize_with_timeout(timeouts.init_timeout)
+                .await
+                .map_err(|e| match e {
+                    AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
+                    AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                })?;
+
+            if pending.is_cancelled() {
+                return Err(HandshakeFailure::Cancelled);
+            }
+
+            pending.set_phase(PendingPhase::StartingSession);
+            let conv_id = match &pending.mode {
+                EnterMode::Resume { conversation_ref } => pending
+                    .client
+                    .session_restore_with_timeout(
+                        &conversation_ref.provider_conversation_id,
+                        &pending.context.cwd,
+                        timeouts.session_timeout,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
+                        AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                    })?,
+                EnterMode::New => pending
+                    .client
+                    .session_new_with_timeout(&pending.context.cwd, timeouts.session_timeout)
+                    .await
+                    .map_err(|e| match e {
+                        AcpHandshakeError::TimedOut => HandshakeFailure::TimedOut,
+                        AcpHandshakeError::Refusal(r) => HandshakeFailure::Refusal(r),
+                    })?,
+            };
+
+            if pending.is_cancelled() {
+                return Err(HandshakeFailure::Cancelled);
+            }
+
+            let live = pending.client.live_state().await;
+            if !live.alive || live.activity != RuntimeActivity::Idle {
+                return Err(HandshakeFailure::Refusal(Refusal::Unavailable));
+            }
+
+            // Re-verify Session incarnation and single-writer fence before promotion.
+            let observed = host
+                .discover(&pending.context.session)
+                .await
+                .map_err(HandshakeFailure::Refusal)?;
+            if observed.session_instance_id != pending.context.instance_id {
+                return Err(HandshakeFailure::InstanceChanged);
+            }
+            if !observed.inventory_complete {
+                return Err(HandshakeFailure::Refusal(Refusal::Unavailable));
+            }
+            if !observed.processes.is_empty() {
+                return Err(HandshakeFailure::Refusal(Refusal::Conflict));
+            }
+
+            let has_competing_tui = host
+                .has_competing_tui_in_scope(&pending.context.scope)
+                .await
+                .map_err(HandshakeFailure::Refusal)?;
+            if has_competing_tui {
+                return Err(HandshakeFailure::Refusal(Refusal::Conflict));
+            }
+
+            Ok(ConversationRef {
+                scope: pending.context.scope.clone(),
+                provider_conversation_id: conv_id,
+            })
+        }) => match res {
+            Ok(inner) => inner,
+            Err(_) => Err(HandshakeFailure::TimedOut),
+        }
+    };
+
+    match handshake_result {
+        Ok(conversation_ref) => {
+            let promoted = {
+                let mut guard = slots.lock().await;
+                let still_owns_slot = matches!(
+                    guard.get(&session_key),
+                    Some(SessionAcpSlot::Pending(active))
+                        if active.runtime_ref == pending.runtime_ref && !active.is_cancelled()
+                );
+                let conversation_claimed_elsewhere = guard.iter().any(|(sess, slot)| {
+                    sess != &session_key
+                        && AgyProvider::slot_claims_conversation(slot, &conversation_ref)
+                });
+                if !still_owns_slot {
+                    Err(HandshakeFailure::Cancelled)
+                } else if conversation_claimed_elsewhere {
+                    guard.remove(&session_key);
+                    Err(HandshakeFailure::Refusal(Refusal::Conflict))
+                } else {
+                    let rt = Arc::new(ManagedAcpRuntime {
+                        context: pending.context.clone(),
+                        runtime_ref: pending.runtime_ref.clone(),
+                        conversation_ref: conversation_ref.clone(),
+                        client: Arc::clone(&pending.client),
+                        _permit: permit,
+                    });
+                    guard.insert(session_key.clone(), SessionAcpSlot::Ready(rt));
+                    Ok(EnterOutcome::Entered {
+                        runtime_ref: Box::new(pending.runtime_ref.clone()),
+                        conversation_ref: Some(conversation_ref),
+                    })
+                }
+            };
+
+            match promoted {
+                Ok(entered) => {
+                    let _ = outcome_tx.send(Ok(entered));
+                }
+                Err(failure) => {
+                    pending.client.abort_and_reap().await;
+                    record_or_clear_failed_slot(&slots, &session_key, &pending, &failure).await;
+                    let _ = outcome_tx.send(Err(failure.to_refusal()));
+                }
+            }
+        }
+        Err(failure) => {
+            pending.client.abort_and_reap().await;
+            drop(permit);
+            record_or_clear_failed_slot(&slots, &session_key, &pending, &failure).await;
+            let _ = outcome_tx.send(Err(failure.to_refusal()));
+        }
+    }
+}
+
+async fn record_or_clear_failed_slot(
+    slots: &Arc<Mutex<HashMap<String, SessionAcpSlot>>>,
+    session_key: &str,
+    pending: &PendingAcpLaunch,
+    failure: &HandshakeFailure,
+) {
+    let mut guard = slots.lock().await;
+    let still_owns_slot = matches!(
+        guard.get(session_key),
+        Some(SessionAcpSlot::Pending(active)) if active.runtime_ref == pending.runtime_ref
+    );
+    if !still_owns_slot {
+        return;
+    }
+
+    let retain_diagnostic = !matches!(
+        failure,
+        HandshakeFailure::Cancelled | HandshakeFailure::InstanceChanged
+    ) && !pending.is_cancelled()
+        && pending.handed_off_pending.load(Ordering::SeqCst);
+
+    if retain_diagnostic {
+        guard.insert(
+            session_key.to_string(),
+            SessionAcpSlot::Failed(Box::new(FailedAcpLaunch {
+                session: pending.context.session.clone(),
+                instance_id: pending.context.instance_id.clone(),
+                runtime_ref: pending.runtime_ref.clone(),
+                diagnostic_reason: failure.diagnostic_reason(),
+                failed_at: Instant::now(),
+            })),
+        );
+    } else {
+        guard.remove(session_key);
     }
 }
 
@@ -257,31 +576,125 @@ impl Provider for AgyProvider {
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
         let observed = self.host.discover(session).await?;
-        let acp_runtime = self
-            .live_acp_for_session(session, &observed.session_instance_id)
-            .await;
+        let now_instant = Instant::now();
+        let retention = self.timeouts.failure_retention;
+
+        enum ObservedSlot {
+            None,
+            Ready(Arc<ManagedAcpRuntime>),
+            Pending(Arc<PendingAcpLaunch>),
+            Failed(Box<FailedAcpLaunch>),
+        }
+
+        let (slot_obs, stale_client_to_reap) = {
+            let mut guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                None => (ObservedSlot::None, None),
+                Some(SessionAcpSlot::Ready(rt)) => {
+                    if rt.context.session == *session
+                        && rt.context.instance_id == observed.session_instance_id
+                        && rt.client.is_alive()
+                    {
+                        (ObservedSlot::Ready(Arc::clone(rt)), None)
+                    } else {
+                        let client = match guard.remove(&session.session) {
+                            Some(SessionAcpSlot::Ready(stale)) => Some(stale.client.clone()),
+                            _ => None,
+                        };
+                        (ObservedSlot::None, client)
+                    }
+                }
+                Some(SessionAcpSlot::Pending(pending)) => {
+                    if pending.context.session == *session
+                        && pending.context.instance_id == observed.session_instance_id
+                        && !pending.is_cancelled()
+                    {
+                        (ObservedSlot::Pending(Arc::clone(pending)), None)
+                    } else {
+                        let client = match guard.remove(&session.session) {
+                            Some(SessionAcpSlot::Pending(stale)) => {
+                                stale.cancel();
+                                Some(stale.client.clone())
+                            }
+                            _ => None,
+                        };
+                        (ObservedSlot::None, client)
+                    }
+                }
+                Some(SessionAcpSlot::Failed(failed)) => {
+                    if failed.session == *session
+                        && failed.instance_id == observed.session_instance_id
+                        && now_instant.saturating_duration_since(failed.failed_at) < retention
+                    {
+                        (ObservedSlot::Failed(failed.clone()), None)
+                    } else {
+                        guard.remove(&session.session);
+                        (ObservedSlot::None, None)
+                    }
+                }
+            }
+        };
+        if let Some(client) = stale_client_to_reap {
+            client.abort_and_reap().await;
+        }
 
         let mut observations: Vec<RuntimeObservation> = Vec::new();
         let now = Utc::now();
 
-        // 1. Live managed ACP runtime (if present for this exact Session incarnation).
-        if let Some(rt) = acp_runtime {
-            let live = rt.client.live_state().await;
-            if live.alive {
-                observations.push(RuntimeObservation {
-                    runtime_ref: rt.runtime_ref.clone(),
-                    process: ProcessPresence::Running,
-                    activity: live.activity,
-                    waiting_reason: live.waiting_reason,
-                    native_turn_ref: live.native_turn_ref,
-                    binding: Binding::Verified {
-                        conversation_ref: rt.conversation_ref.clone(),
-                    },
-                    observed_at: now,
-                    source: ObservationSource::Provider,
-                    freshness: Freshness::Current,
-                });
+        // 1. Live managed ACP runtime, in-flight pending handshake, or retained
+        //    post-Pending failure diagnostic for this exact Session incarnation.
+        match slot_obs {
+            ObservedSlot::Ready(rt) => {
+                let live = rt.client.live_state().await;
+                if live.alive {
+                    observations.push(RuntimeObservation {
+                        runtime_ref: rt.runtime_ref.clone(),
+                        process: ProcessPresence::Running,
+                        activity: live.activity,
+                        waiting_reason: live.waiting_reason,
+                        native_turn_ref: live.native_turn_ref,
+                        binding: Binding::Verified {
+                            conversation_ref: rt.conversation_ref.clone(),
+                        },
+                        observed_at: now,
+                        source: ObservationSource::Provider,
+                        freshness: Freshness::Current,
+                    });
+                }
             }
+            ObservedSlot::Pending(pending) => {
+                if pending.client.is_alive() && !pending.is_cancelled() {
+                    observations.push(RuntimeObservation {
+                        runtime_ref: pending.runtime_ref.clone(),
+                        process: ProcessPresence::Running,
+                        activity: RuntimeActivity::Waiting,
+                        waiting_reason: Some(pending.current_phase().waiting_reason().to_string()),
+                        native_turn_ref: None,
+                        binding: Binding::Unbound,
+                        observed_at: now,
+                        source: ObservationSource::Provider,
+                        freshness: Freshness::Current,
+                    });
+                }
+            }
+            ObservedSlot::Failed(failed) => {
+                // Only surface terminal post-Pending failure diagnostics when
+                // no live manual TUI has taken over the Session.
+                if observed.processes.is_empty() {
+                    observations.push(RuntimeObservation {
+                        runtime_ref: failed.runtime_ref,
+                        process: ProcessPresence::NotRunning,
+                        activity: RuntimeActivity::Unknown,
+                        waiting_reason: Some(failed.diagnostic_reason.to_string()),
+                        native_turn_ref: None,
+                        binding: Binding::Unbound,
+                        observed_at: now,
+                        source: ObservationSource::Provider,
+                        freshness: Freshness::Current,
+                    });
+                }
+            }
+            ObservedSlot::None => {}
         }
 
         // 2. Live native `agy` TUI processes discovered in Session Panes.
@@ -363,19 +776,6 @@ impl Provider for AgyProvider {
             return Err(Refusal::InvalidArgument);
         }
 
-        // Prevent duplicate concurrent launches for the same Session and
-        // surface truthful `Pending` while managed ACP startup is in progress.
-        let _starting_guard = {
-            let mut starting = self.starting.lock().map_err(|_| Refusal::BackendError)?;
-            if !starting.insert(target.session.session.clone()) {
-                return Ok(EnterOutcome::Pending);
-            }
-            StartingGuard {
-                starting: Arc::clone(&self.starting),
-                session: target.session.session.clone(),
-            }
-        };
-
         let ctx = self.host.launch_context(target).await?;
 
         // Validate Resume target strictly before launching anything.
@@ -405,137 +805,172 @@ impl Provider for AgyProvider {
         if !observed.inventory_complete {
             return Err(Refusal::Unavailable);
         }
-        if !observed.processes.is_empty()
-            || self
-                .live_acp_for_session(&ctx.session, &ctx.instance_id)
-                .await
-                .is_some()
-        {
+        if observed.session_instance_id != ctx.instance_id {
+            return Err(Refusal::Conflict);
+        }
+        if !observed.processes.is_empty() {
             return Err(Refusal::Conflict);
         }
 
-        // Fail closed if any live TUI exists in the same authorized scope or
-        // another managed ACP runtime already claims the resumed conversation.
-        if self.host.has_competing_tui_in_scope(&ctx.scope).await? {
-            return Err(Refusal::Conflict);
-        }
-        if let Some(conv) = &resume_conv {
-            if self.has_other_acp_claiming_conversation(conv, None).await {
+        let session_key = target.session.session.clone();
+
+        // Serialize admission & slot registration without holding `admission_lock`
+        // across the slow ACP initialize/session handshake.
+        let (pending, mut outcome_rx) = {
+            let _admission = self.admission_lock.lock().await;
+
+            // Reconcile any existing slot for this Session name.
+            let stale_client = {
+                let mut guard = self.slots.lock().await;
+                match guard.get(&session_key) {
+                    Some(SessionAcpSlot::Pending(existing)) => {
+                        if existing.context.instance_id == ctx.instance_id
+                            && !existing.is_cancelled()
+                        {
+                            if existing.mode == target.mode && existing.context.scope == ctx.scope {
+                                existing.handed_off_pending.store(true, Ordering::SeqCst);
+                                return Ok(EnterOutcome::Pending);
+                            }
+                            return Err(Refusal::Conflict);
+                        }
+                        if let Some(SessionAcpSlot::Pending(stale)) = guard.remove(&session_key) {
+                            stale.cancel();
+                            Some(stale.client.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    Some(SessionAcpSlot::Ready(rt)) => {
+                        if rt.context.instance_id == ctx.instance_id && rt.client.is_alive() {
+                            return Err(Refusal::Conflict);
+                        }
+                        if let Some(SessionAcpSlot::Ready(stale)) = guard.remove(&session_key) {
+                            Some(stale.client.clone())
+                        } else {
+                            None
+                        }
+                    }
+                    Some(SessionAcpSlot::Failed(_)) => {
+                        guard.remove(&session_key);
+                        None
+                    }
+                    None => None,
+                }
+            };
+            if let Some(client) = stale_client {
+                client.abort_and_reap().await;
+            }
+
+            // Fail closed if any live TUI exists in the same authorized scope or
+            // another managed ACP runtime/pending launch already claims the resumed conversation.
+            if self.host.has_competing_tui_in_scope(&ctx.scope).await? {
                 return Err(Refusal::Conflict);
             }
-        }
+            if let Some(conv) = &resume_conv {
+                if self.has_other_acp_claiming_conversation(conv, None).await {
+                    return Err(Refusal::Conflict);
+                }
+            }
 
-        let permit = self.acquire_runtime_permit().await?;
+            let permit = self.acquire_runtime_permit().await?;
 
-        let spec = AcpLaunchSpec {
-            binary: ctx.binary.clone(),
-            cwd: ctx.cwd.clone(),
-            env: ctx.env.clone(),
-            extra_args: ctx.acp_extra_args.clone(),
+            let spec = AcpLaunchSpec {
+                binary: ctx.binary.clone(),
+                cwd: ctx.cwd.clone(),
+                env: ctx.env.clone(),
+                extra_args: ctx.acp_extra_args.clone(),
+            };
+            let client = Arc::new(AcpClient::spawn(&spec)?);
+
+            let now_ms = history::now_epoch_ms();
+            let runtime_ref = agy_runtime_reference(
+                &ctx.session,
+                &ctx.instance_id,
+                "managed-acp",
+                client.pid(),
+                (now_ms, u64::from(client.pid())),
+            );
+
+            let pending = Arc::new(PendingAcpLaunch {
+                context: ctx,
+                mode: target.mode.clone(),
+                runtime_ref,
+                client,
+                phase: std::sync::Mutex::new(PendingPhase::Initializing),
+                cancelled: AtomicBool::new(false),
+                cancel_notify: Notify::new(),
+                handed_off_pending: AtomicBool::new(false),
+            });
+
+            self.slots.lock().await.insert(
+                session_key.clone(),
+                SessionAcpSlot::Pending(Arc::clone(&pending)),
+            );
+
+            let (outcome_tx, outcome_rx) = oneshot::channel();
+            tokio::spawn(run_pending_handshake(
+                Arc::clone(&self.host),
+                Arc::clone(&self.slots),
+                Arc::clone(&pending),
+                permit,
+                self.timeouts,
+                outcome_tx,
+            ));
+
+            (pending, outcome_rx)
         };
-        let client = Arc::new(AcpClient::spawn_and_initialize(&spec).await?);
 
-        let conv_id = match &resume_conv {
-            Some(conv) => {
-                match client
-                    .session_restore(&conv.provider_conversation_id, &ctx.cwd)
-                    .await
-                {
-                    Ok(id) => id,
-                    Err(err) => {
-                        let _ = client.close_and_shutdown(None).await;
-                        return Err(err);
+        // Wait up to `enter_inline_wait` (well below MCP's 15s deadline).
+        // Fast warm handshakes converge inline to `Entered` (or immediate error);
+        // slow cold starts hand off to `EnterOutcome::Pending` while the
+        // detached task continues with bounded timeout and full cleanup.
+        tokio::select! {
+            biased;
+            res = &mut outcome_rx => match res {
+                Ok(outcome) => outcome,
+                Err(_) => Err(Refusal::Unavailable),
+            },
+            _ = tokio::time::sleep(self.timeouts.enter_inline_wait) => {
+                if let Ok(outcome) = outcome_rx.try_recv() {
+                    return outcome;
+                }
+                let guard = self.slots.lock().await;
+                if let Some(SessionAcpSlot::Pending(active)) = guard.get(&session_key) {
+                    if active.runtime_ref == pending.runtime_ref && !active.is_cancelled() {
+                        active.handed_off_pending.store(true, Ordering::SeqCst);
+                        return Ok(EnterOutcome::Pending);
                     }
                 }
-            }
-            None => match client.session_new(&ctx.cwd).await {
-                Ok(id) => id,
-                Err(err) => {
-                    let _ = client.close_and_shutdown(None).await;
-                    return Err(err);
+                drop(guard);
+                match outcome_rx.try_recv() {
+                    Ok(outcome) => outcome,
+                    Err(_) => Ok(EnterOutcome::Pending),
                 }
-            },
-        };
-
-        // Return `Entered` only with a verified conversation and an
-        // authoritative ready (alive + idle) managed ACP runtime.
-        let live = client.live_state().await;
-        if !live.alive || live.activity != RuntimeActivity::Idle {
-            let _ = client.close_and_shutdown(Some(&conv_id)).await;
-            return Err(Refusal::Unavailable);
-        }
-
-        let conversation_ref = ConversationRef {
-            scope: ctx.scope.clone(),
-            provider_conversation_id: conv_id,
-        };
-
-        let _admission = self.admission_lock.lock().await;
-        let has_competing_tui = match self.host.has_competing_tui_in_scope(&ctx.scope).await {
-            Ok(flag) => flag,
-            Err(err) => {
-                let _ = client
-                    .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
-                    .await;
-                return Err(err);
             }
-        };
-        if has_competing_tui
-            || self
-                .has_other_acp_claiming_conversation(&conversation_ref, None)
-                .await
-            || self
-                .live_acp_for_session(&ctx.session, &ctx.instance_id)
-                .await
-                .is_some()
-        {
-            let _ = client
-                .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
-                .await;
-            return Err(Refusal::Conflict);
         }
-
-        let now_ms = history::now_epoch_ms();
-        let runtime_ref = agy_runtime_reference(
-            &ctx.session,
-            &ctx.instance_id,
-            "managed-acp",
-            client.pid(),
-            (now_ms, u64::from(client.pid())),
-        );
-
-        let rt = Arc::new(ManagedAcpRuntime {
-            context: ctx,
-            runtime_ref: runtime_ref.clone(),
-            conversation_ref: conversation_ref.clone(),
-            client,
-            _permit: permit,
-        });
-        self.acp_runtimes
-            .lock()
-            .await
-            .insert(target.session.session.clone(), rt);
-
-        Ok(EnterOutcome::Entered {
-            runtime_ref: Box::new(runtime_ref),
-            conversation_ref: Some(conversation_ref),
-        })
     }
 
     async fn control_capability(
         &self,
         observation: &RuntimeObservation,
-        _operation: RuntimeControlOperation,
+        operation: RuntimeControlOperation,
     ) -> Result<(), Refusal> {
         let session = &observation.runtime_ref.target;
-        let guard = self.acp_runtimes.lock().await;
-        let Some(rt) = guard.get(&session.session) else {
-            return Err(Refusal::Unsupported);
-        };
-        if rt.runtime_ref != observation.runtime_ref {
-            return Err(Refusal::Unsupported);
+        let guard = self.slots.lock().await;
+        match guard.get(&session.session) {
+            Some(SessionAcpSlot::Ready(rt)) if rt.runtime_ref == observation.runtime_ref => Ok(()),
+            Some(SessionAcpSlot::Pending(pending))
+                if pending.runtime_ref == observation.runtime_ref && !pending.is_cancelled() =>
+            {
+                match operation {
+                    RuntimeControlOperation::Exit => Ok(()),
+                    RuntimeControlOperation::Submit | RuntimeControlOperation::Cancel => {
+                        Err(Refusal::Conflict)
+                    }
+                }
+            }
+            _ => Err(Refusal::Unsupported),
         }
-        Ok(())
     }
 
     async fn submit(&self, target: &GuardedRuntime, prompt: &str) -> SubmitOutcome {
@@ -547,16 +982,25 @@ impl Provider for AgyProvider {
 
         let session = &target.runtime_ref.target;
         let runtime = {
-            let guard = self.acp_runtimes.lock().await;
-            guard.get(&session.session).cloned()
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt)) => Ok(Arc::clone(rt)),
+                Some(SessionAcpSlot::Pending(pending))
+                    if pending.runtime_ref == target.runtime_ref =>
+                {
+                    Err(Refusal::Conflict)
+                }
+                _ => Err(Refusal::Unsupported),
+            }
         };
 
-        let Some(runtime) = runtime else {
-            // Manual TUI or unowned runtime has no verified shared RPC endpoint.
-            // Never fall back to PTY send-keys!
-            return SubmitOutcome::RefusedBeforeSend {
-                reason: Refusal::Unsupported,
-            };
+        let runtime = match runtime {
+            Ok(rt) => rt,
+            Err(reason) => {
+                // Manual TUI or unowned runtime has no verified shared RPC endpoint.
+                // Never fall back to PTY send-keys!
+                return SubmitOutcome::RefusedBeforeSend { reason };
+            }
         };
 
         if runtime.runtime_ref != target.runtime_ref {
@@ -613,10 +1057,17 @@ impl Provider for AgyProvider {
         }
         let session = &target.target.runtime_ref.target;
         let runtime = {
-            let guard = self.acp_runtimes.lock().await;
-            guard.get(&session.session).cloned()
-        }
-        .ok_or(Refusal::Unsupported)?;
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt)) => Ok(Arc::clone(rt)),
+                Some(SessionAcpSlot::Pending(pending))
+                    if pending.runtime_ref == target.target.runtime_ref =>
+                {
+                    Err(Refusal::Conflict)
+                }
+                _ => Err(Refusal::Unsupported),
+            }
+        }?;
 
         if runtime.runtime_ref != target.target.runtime_ref {
             return Err(Refusal::Conflict);
@@ -643,26 +1094,63 @@ impl Provider for AgyProvider {
         }
         let session = &target.runtime_ref.target;
 
-        // Only owned managed ACP runtimes may be terminated through native
-        // exit; unowned manual TUI processes are never killed.
-        let acp_runtime = {
-            let guard = self.acp_runtimes.lock().await;
-            guard.get(&session.session).cloned()
-        };
-        let Some(rt) = acp_runtime else {
-            return Err(Refusal::Unsupported);
-        };
-        if rt.runtime_ref != target.runtime_ref {
-            return Err(Refusal::Conflict);
+        // Only owned managed ACP runtimes (ready or pending handshake) may be
+        // terminated through native exit; unowned manual TUI processes are
+        // never killed.
+        enum ExitAction {
+            Ready(Arc<ManagedAcpRuntime>),
+            Pending(Arc<PendingAcpLaunch>),
         }
-        if target.expected_conversation_ref.as_ref() != Some(&rt.conversation_ref) {
-            return Err(Refusal::Conflict);
+
+        let action = {
+            let mut guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt)) => {
+                    if rt.runtime_ref != target.runtime_ref {
+                        return Err(Refusal::Conflict);
+                    }
+                    if target.expected_conversation_ref.as_ref() != Some(&rt.conversation_ref) {
+                        return Err(Refusal::Conflict);
+                    }
+                    ExitAction::Ready(Arc::clone(rt))
+                }
+                Some(SessionAcpSlot::Pending(pending)) => {
+                    if pending.runtime_ref != target.runtime_ref {
+                        return Err(Refusal::Conflict);
+                    }
+                    if target.expected_conversation_ref.is_some() {
+                        return Err(Refusal::Conflict);
+                    }
+                    pending.cancel();
+                    let Some(SessionAcpSlot::Pending(removed)) = guard.remove(&session.session)
+                    else {
+                        return Err(Refusal::Conflict);
+                    };
+                    ExitAction::Pending(removed)
+                }
+                _ => return Err(Refusal::Unsupported),
+            }
+        };
+
+        match action {
+            ExitAction::Ready(rt) => {
+                rt.client
+                    .close_and_shutdown(Some(&rt.conversation_ref.provider_conversation_id))
+                    .await?;
+                let mut guard = self.slots.lock().await;
+                if matches!(
+                    guard.get(&session.session),
+                    Some(SessionAcpSlot::Ready(current)) if current.runtime_ref == rt.runtime_ref
+                ) {
+                    guard.remove(&session.session);
+                }
+                Ok(ExitOutcome::Exited)
+            }
+            ExitAction::Pending(pending) => {
+                pending.client.abort_and_reap().await;
+                Ok(ExitOutcome::Exited)
+            }
         }
-        rt.client
-            .close_and_shutdown(Some(&rt.conversation_ref.provider_conversation_id))
-            .await?;
-        self.acp_runtimes.lock().await.remove(&session.session);
-        Ok(ExitOutcome::Exited)
     }
 
     async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
