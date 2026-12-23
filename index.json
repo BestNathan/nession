@@ -389,6 +389,24 @@
         "updated_at": "2026-12-02T03:13:00Z"
       },
       {
+        "title": "Session events, orthogonal status axes and attention queue ownership",
+        "description": "Canonical Session Event System foundation (#5581) and Project Sidebar multi-select filtering plus persistent Needs attention queue (#5658): Agent 0600 durable outbox, Server SQLite append log and projections, 4-axis display precedence, provider blocker capability matrix, Project ACL and redaction",
+        "path": "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
+        "status": "verified",
+        "categories": [
+          "agent",
+          "architecture",
+          "ownership",
+          "protocol",
+          "recovery",
+          "security",
+          "server",
+          "session",
+          "web"
+        ],
+        "updated_at": "2026-12-23T12:43:00Z"
+      },
+      {
         "title": "Session metadata and display identity ownership",
         "description": "Session-owned title, description and tags with an Agent store fenced by tmux instance identity; creation commits the first revision through both MCP create paths; the display title aliases navigation without renaming tmux",
         "path": "topics/engineering/session-metadata-and-display-identity-ownership.md",
@@ -702,7 +720,7 @@
           "ownership",
           "responsive"
         ],
-        "updated_at": "2026-12-16T18:00:34Z"
+        "updated_at": "2026-12-23T12:43:00Z"
       }
     ],
     "workflows": [
@@ -827,6 +845,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md"
@@ -869,6 +888,7 @@
       "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
@@ -1049,6 +1069,7 @@
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
@@ -1101,6 +1122,7 @@
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
@@ -1121,6 +1143,7 @@
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
     ],
     "recovery": [
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md"
@@ -1180,6 +1203,7 @@
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
       "topics/workflows/nession-gate-execution-architecture-integrity.md",
@@ -1192,6 +1216,7 @@
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md"
     ],
     "session": [
@@ -1201,6 +1226,7 @@
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md"
@@ -1253,6 +1279,7 @@
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",

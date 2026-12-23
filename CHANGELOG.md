@@ -1836,3 +1836,17 @@
 - Categories: architecture, ownership, terminal, web
 - Reason: Cross-link #4695 native CLI terminal runtime article from the #4872/#4695 interactive contract section
 - Source: https://github.com/BestNathan/nession/issues/4695
+
+## 2026-12-23T12:43:00Z | create | Session events, orthogonal status axes and attention queue ownership
+- Path: topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md
+- Topic: engineering
+- Categories: agent, architecture, ownership, protocol, recovery, security, server, session, web
+- Reason: Record canonical Session Event System foundation (#5581) and Project Sidebar persistent Needs attention queue plus multi-select status filtering (#5658, PR #5672, 38f609b9d2df1d387ee3a9cf649b715ea9bf1456): Agent 0600 durable outbox, Server SQLite append log and projections, 4-axis precedence, provider blocker capability matrix, Project ACL, live SSE revocation and deterministic redaction
+- Source: https://github.com/BestNathan/nession/issues/5658
+
+## 2026-12-23T12:43:00Z | update | Web Session-first navigation, reserved rail and explicit experience mode
+- Path: topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md
+- Topic: web
+- Categories: web, navigation, sidebar, interaction, ownership, responsive
+- Reason: Record #5658 (PR #5672) persistent Needs attention queue, unified 280x360 anchored non-modal Filters Popover across Web and App, per-Project multi-select OR/AND facet persistence, Project distinct-Session counts, and collapsed 56px rail attention shortcut
+- Source: https://github.com/BestNathan/nession/issues/5658

@@ -5,8 +5,8 @@ topic: web
 categories: ["web", "navigation", "sidebar", "interaction", "ownership", "responsive"]
 status: verified
 created_at: 2026-11-06T14:33:00Z
-updated_at: 2026-12-16T18:00:34Z
-sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/issues/5379", "https://github.com/BestNathan/nession/pull/5382", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/e2e/tests/browser/sidebar-session-views.spec.ts", "https://github.com/BestNathan/nession/issues/5406", "https://github.com/BestNathan/nession/pull/5409", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/docs/design/design-system/patterns/session-item.md", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/e2e/tests/browser/ui-contract-web.spec.ts"]
+updated_at: 2026-12-23T12:43:00Z
+sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/issues/5379", "https://github.com/BestNathan/nession/pull/5382", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/6509f2d53bc3779f15d3a6989920a02cfadfceba/e2e/tests/browser/sidebar-session-views.spec.ts", "https://github.com/BestNathan/nession/issues/5406", "https://github.com/BestNathan/nession/pull/5409", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/docs/design/design-system/patterns/session-item.md", "https://github.com/BestNathan/nession/blob/8255844fa700912b6e534177bf9f3d44e2ad03f0/e2e/tests/browser/ui-contract-web.spec.ts", "https://github.com/BestNathan/nession/issues/5658", "https://github.com/BestNathan/nession/pull/5672", "https://github.com/BestNathan/nession/blob/38f609b9d2df1d387ee3a9cf649b715ea9bf1456/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/38f609b9d2df1d387ee3a9cf649b715ea9bf1456/web/src/app/patterns/SessionFiltersPopover.tsx", "https://github.com/BestNathan/nession/blob/38f609b9d2df1d387ee3a9cf649b715ea9bf1456/web/src/app/patterns/NeedsAttentionSection.tsx", "https://github.com/BestNathan/nession/blob/38f609b9d2df1d387ee3a9cf649b715ea9bf1456/e2e/tests/browser/sidebar-session-attention.spec.ts"]
 ---
 
 # Web Session-first navigation, reserved rail and explicit experience mode
@@ -24,14 +24,30 @@ distinguishes duplicate display names and keeps Sessions on offline or unknown
 Agents available to find.
 
 Every view renders the same query result. Search matches Session name,
-Project name and Agent identity across terms. Project, Agent and reachability
-facets intersect with the query. Active facets appear as removable chips,
-and the visible result count appears while searching or filtering. Sorting
-and counting apply before grouping.
+Project name and Agent identity across terms. The Sessions filter trigger opens
+a unified **anchored non-modal Filters Popover** (`280px` width, `360px`
+max-height clamped to the viewport across both Web and App, `modal={false}` and
+`initialFocus={false}`, dismissing on outside click, trigger toggle, `Done`,
+`×`, `Escape` or owning list scroll) with multi-select facets for **Session
+status**, **Provider**, **Agent** and **Agent status** (#5658). Selections apply
+immediately using **OR within a facet** and **AND across facets**, persist per
+Project scope (`All projects` vs each selected Project), and intersect with the
+query. Active facets appear as removable chips, `Clear all` resets the active
+Project scope's facets, and the visible result count appears while searching or
+filtering. Sorting and counting apply before grouping.
 Search reveals matching groups and preserves the user's normal expansion
 state. Switching views or filtering keeps the selected Session and its work
 surface. The Current session entry locates the active row when it is filtered,
 collapsed or outside the scroll viewport.
+
+Above the ordinary `Sessions` list (and in the App `Sessions` layer), a
+persistent, collapsible **`Needs attention`** queue surfaces Sessions in the
+active Project scope with open authoritative attention requests (#5658). Search
+and ordinary list facets never hide open items in `Needs attention`; multiple
+open requests per Session incarnation aggregate onto one row ordered by
+`urgent > longest waiting > deterministic ID`, and `Projects` rows display
+distinct-Session attention counts. When zero Sessions have open attention
+requests, the queue omits itself cleanly.
 
 Projects and Agents are independent resource sections below Session history.
 Both use the same order of leading icon, name, actions menu and disclosure
@@ -63,6 +79,7 @@ to its existing owner:
 | Expand | exposes the current Session name and restores the 246px column, with focus on its toggle |
 | New Session | opens the existing create flow; it never creates implicitly |
 | Search | expands the column and focuses the one existing Session search field |
+| Needs attention (`! <count>`) | conditional on open attention requests in scope (#5658); expands the column, uncollapses `Needs attention`, and focuses its disclosure header |
 | Projects | opens only when Projects are navigable; lists them and opens the standalone ProjectDetail in Main |
 | Server status | passive `role="img"` signal; never a button or an Agent aggregate |
 
@@ -150,6 +167,14 @@ App quick sheet and full-height operation depths. That contract is owned by
 
 ## Evidence
 
+- [#5658](https://github.com/BestNathan/nession/issues/5658) and
+  [PR #5672](https://github.com/BestNathan/nession/pull/5672) cover the
+  persistent `Needs attention` queue, unified 280×360 anchored non-modal
+  `SessionFiltersPopover` across Web and App, per-Project multi-select OR/AND
+  facets, Project distinct-Session counts, and the `! <count>` collapsed rail
+  shortcut (`sidebar-session-attention.spec.ts` at Web `1180`/`1024` and App
+  `390`/`375`).
+
 - [#5406](https://github.com/BestNathan/nession/issues/5406) and
   [PR #5409](https://github.com/BestNathan/nession/pull/5409) cover the icon
   toolbar, search disclosure, compact rows and shared resource header.
@@ -195,6 +220,7 @@ outgrows the 56px one-action-per-destination contract.
 
 ### Related knowledge
 
+- [Session events, orthogonal status axes and attention queue ownership](../engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md) — durable Session event ingestion, orthogonal 4-axis precedence, and open attention request lifecycle driving `Needs attention` and multi-select status facets.
 - [Session parent association and incarnation-exact relationship ownership](../engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md) records the identity used by the relationship view.
 - [Project declaration and Workspace location ownership](../engineering/project-declaration-and-workspace-location-ownership.md) records the explicit Project binding used by By Project.
 - [App mobile spatial navigation and Terminal touch ownership](../app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md) — the independent narrow App shell and its touch-owned navigation.
