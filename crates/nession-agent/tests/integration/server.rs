@@ -1133,6 +1133,7 @@ async fn integration_new_session_uses_configured_columns_and_clamps_resize() {
 /// (pid + socket) the answer came from.
 async fn tmux_state(tmux: &SessionManager, session: &str) -> String {
     let cmd = tmux.tmux_dep().cmd();
+    let exact_target = format!("={session}:");
     let probes: [(&str, Vec<&str>); 6] = [
         (
             "ids",
@@ -1140,7 +1141,7 @@ async fn tmux_state(tmux: &SessionManager, session: &str) -> String {
                 "display-message",
                 "-p",
                 "-t",
-                session,
+                &exact_target,
                 "#{session_id} #{window_id} #{pane_id} \
                  window=#{window_width}x#{window_height} pane=#{pane_width}x#{pane_height} \
                  attached=#{session_attached}",
@@ -1148,7 +1149,7 @@ async fn tmux_state(tmux: &SessionManager, session: &str) -> String {
         ),
         (
             "window-size",
-            vec!["show-options", "-t", session, "-v", "window-size"],
+            vec!["show-options", "-t", &exact_target, "-v", "window-size"],
         ),
         (
             "default-size",

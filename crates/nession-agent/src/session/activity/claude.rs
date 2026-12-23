@@ -867,10 +867,11 @@ esac
         assert_eq!(level.state, ActivityState::Idle);
 
         // A second Pane does not inherit the bound Claude process.
+        let exact_target = format!("={}:", session.name());
         manager
             .tmux_dep()
             .cmd()
-            .output(&["split-window", "-t", session.name(), "-d"])
+            .output(&["split-window", "-t", &exact_target, "-d"])
             .await
             .expect("a second Pane exists");
         sleep(Duration::from_millis(300)).await;
@@ -911,7 +912,7 @@ esac
         manager
             .tmux_dep()
             .cmd()
-            .output(&["send-keys", "-t", session.name(), "C-c"])
+            .output(&["send-keys", "-t", &exact_target, "C-c"])
             .await
             .expect("SIGINT reaches the fake CLI");
         wait_for_release(&manager, session.name()).await;

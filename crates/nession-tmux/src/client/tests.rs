@@ -265,7 +265,7 @@ async fn concurrent_commands_are_resolved_in_wire_order_with_interleaved_output(
     let fake = async {
         let first = read_command(&mut rx).await;
         let second = read_command(&mut rx).await;
-        assert_eq!(first, "send-keys -t work -H 6f 6e 65\n");
+        assert_eq!(first, "send-keys -t =work: -H 6f 6e 65\n");
         assert_eq!(second, "refresh-client\n");
         // tmux answers in command order; pane output may interleave.
         send(&mut tx, "%begin 2 1 0\nfirst\n%end 2 1 0\n").await;
@@ -336,7 +336,7 @@ async fn an_error_block_reports_tmuxs_own_message() {
         }),
         async {
             let command = read_command(&mut rx).await;
-            assert_eq!(command, "resize-window -t work -x 10 -y 5\n");
+            assert_eq!(command, "resize-window -t =work: -x 10 -y 5\n");
             send(&mut tx, "%begin 2 1 0\nno such window\n%error 2 1 0\n").await;
         },
     );
@@ -377,7 +377,7 @@ async fn notification_shaped_body_lines_are_content_not_source_events() {
         command
     });
 
-    assert_eq!(command, "capture-pane -t work -p -S -10 -E - -e -J\n");
+    assert_eq!(command, "capture-pane -t =work: -p -S -10 -E - -e -J\n");
     assert_eq!(
         result.expect("a notification-shaped body must not close the attachment"),
         body.as_bytes(),
@@ -430,7 +430,7 @@ async fn a_response_body_preserves_leading_and_embedded_empty_lines() {
         command
     });
 
-    assert_eq!(command, "capture-pane -t work -p -S -10 -E - -e -J\n");
+    assert_eq!(command, "capture-pane -t =work: -p -S -10 -E - -e -J\n");
     assert_eq!(
         result.expect("the reply still belongs to its own block"),
         b"\n\nLINE\n\nA\n",
@@ -458,7 +458,7 @@ async fn percent_prefixed_body_lines_are_content_not_notifications() {
         command
     });
 
-    assert_eq!(command, "capture-pane -t work -p -S -10 -E - -e -J\n");
+    assert_eq!(command, "capture-pane -t =work: -p -S -10 -E - -e -J\n");
     assert_eq!(
         result.expect("a %-prefixed body must not be a protocol fault"),
         b"%hello\n%begin fake\n%end fake\n%%percent\n%end 9 9 9"
@@ -829,7 +829,7 @@ async fn a_capture_is_published_in_stream_order_between_output() {
     );
     let fake = async {
         let command = read_command(&mut rx).await;
-        assert_eq!(command, "capture-pane -t work -p -S -10 -E - -e -J\n");
+        assert_eq!(command, "capture-pane -t =work: -p -S -10 -E - -e -J\n");
         send(&mut tx, "%output %0 before\\015\n").await;
         // tmux does not interleave live output inside a response block
         // (measured on both transports), so an output-shaped line there is

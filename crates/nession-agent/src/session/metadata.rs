@@ -1071,4 +1071,176 @@ mod tests {
             "the winner's title is the persisted one: {current:?}"
         );
     }
+
+    /// SC-02 (#5671): End-to-end Agent proof on a dedicated private tmux socket.
+    ///
+    /// Reconstructs the live `agy` / `agy-5658` / `nession-main` (active window
+    /// named `agy`) collision and proves:
+    /// (a) `session_instance_id`, metadata read/patch, `capture_pane`,
+    ///     `send_keys`, `resize_window`, and `kill_session_guarded` on `"agy"`
+    ///     never resolve `nession-main` or `agy-5658`;
+    /// (b) after `"agy"` is killed, Session-named calls against `"agy"` fail
+    ///     closed with `not_found` instead of prefix-matching `"agy-5658"`.
+    #[tokio::test]
+    async fn peer_window_collision_and_prefix_sibling_do_not_hijack_metadata_or_guarded_kill_5671()
+    {
+        if !tmux_available() {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let private_cmd = crate::tmux::cmd::TmuxCmd::new("tmux", dir.path().join("private.sock"));
+        struct PrivateServerGuard(crate::tmux::cmd::TmuxCmd);
+        impl Drop for PrivateServerGuard {
+            fn drop(&mut self) {
+                let _ = self.0.output_blocking(&["kill-server"]);
+            }
+        }
+        let _server_guard = PrivateServerGuard(private_cmd.clone());
+
+        let manager = Arc::new(
+            SessionManager::new()
+                .with_tmux(private_cmd.clone())
+                .with_env_state_dir(dir.path().join("env-state")),
+        );
+        let store =
+            SessionMetadataStore::with_root(Arc::clone(&manager), dir.path().join("metadata"));
+
+        for name in ["agy", "agy-5658", "nession-main"] {
+            manager
+                .create_session(name, 80, 24, "/tmp", &[])
+                .await
+                .unwrap_or_else(|e| panic!("create {name}: {e:#}"));
+        }
+
+        // Rename `nession-main`'s active window to `agy` and interact with it
+        // last so tmux's most-recent session has an active window named `agy`.
+        let rename_out = private_cmd
+            .output(&["rename-window", "-t", "=nession-main:", "agy"])
+            .await
+            .expect("rename nession-main active window to agy");
+        assert!(rename_out.status.success());
+
+        let inst_agy = manager.session_instance_id("agy").await.unwrap();
+        let inst_5658 = manager.session_instance_id("agy-5658").await.unwrap();
+        let inst_main = manager.session_instance_id("nession-main").await.unwrap();
+        assert_ne!(inst_agy, inst_main);
+        assert_ne!(inst_agy, inst_5658);
+        assert_ne!(inst_5658, inst_main);
+
+        store
+            .update(
+                "nession-main",
+                Some("nession control mode"),
+                None,
+                &["do-not-delete".to_string(), "main".to_string()],
+                0,
+            )
+            .await
+            .expect("seed nession-main metadata");
+        store
+            .update(
+                "agy-5658",
+                Some("sibling 5658"),
+                None,
+                &["sibling".to_string()],
+                0,
+            )
+            .await
+            .expect("seed agy-5658 metadata");
+        store
+            .update("agy", Some("agy initial"), None, &["target".to_string()], 0)
+            .await
+            .expect("seed agy metadata");
+
+        // (a) Metadata read & patch on `"agy"` stay strictly on `inst_agy`.
+        let current_agy = store.read_current("agy").await.expect("read agy metadata");
+        assert_eq!(current_agy.instance_id, inst_agy);
+        assert_eq!(current_agy.metadata.title.as_deref(), Some("agy initial"));
+
+        let patched = store
+            .patch(
+                "agy",
+                &inst_agy,
+                1,
+                &SessionMetadataPatch {
+                    title: Some(Some("agy patched".to_string())),
+                    description: Some(Some("isolated from nession-main".to_string())),
+                    tags: None,
+                },
+            )
+            .await
+            .expect("patch agy metadata");
+        assert_eq!(patched.instance_id, inst_agy);
+        assert_eq!(patched.metadata.title.as_deref(), Some("agy patched"));
+        assert_eq!(
+            store
+                .read_current("nession-main")
+                .await
+                .unwrap()
+                .metadata
+                .title
+                .as_deref(),
+            Some("nession control mode"),
+            "patching `agy` must never mutate `nession-main`"
+        );
+
+        // Guarded kill on `"agy"` with `inst_agy` terminates `agy` cleanly
+        // instead of failing with `conflict: expected instance ..., current instance <inst_main>`.
+        manager
+            .kill_session_guarded("agy", Some(&inst_agy))
+            .await
+            .expect("kill_session_guarded kills exact `agy` incarnation");
+
+        // (b) After `agy` is gone, Session-named operations against `"agy"` fail
+        // closed (`not_found`) without prefix-matching `agy-5658` or `nession-main`.
+        let read_gone = store
+            .read_current("agy")
+            .await
+            .expect_err("reading dead `agy` must fail closed");
+        assert_eq!(error_kind_and_detail(&read_gone).0, "not_found");
+
+        let patch_gone = store
+            .patch(
+                "agy",
+                &inst_5658,
+                1,
+                &SessionMetadataPatch {
+                    title: Some(Some("hijack".to_string())),
+                    ..SessionMetadataPatch::default()
+                },
+            )
+            .await
+            .expect_err("patching dead `agy` must not prefix-match `agy-5658`");
+        assert_eq!(error_kind_and_detail(&patch_gone).0, "not_found");
+
+        let kill_gone = manager
+            .kill_session_guarded("agy", Some(&inst_5658))
+            .await
+            .expect_err("guarded kill on dead `agy` must not prefix-match `agy-5658`");
+        assert_eq!(error_kind_and_detail(&kill_gone).0, "not_found");
+        assert!(manager.kill_session("agy").await.is_err());
+
+        let live_names: Vec<String> = manager
+            .list_sessions()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(live_names.contains(&"agy-5658".to_string()));
+        assert!(live_names.contains(&"nession-main".to_string()));
+        assert!(!live_names.contains(&"agy".to_string()));
+        assert_eq!(
+            store
+                .read_current("agy-5658")
+                .await
+                .unwrap()
+                .metadata
+                .title
+                .as_deref(),
+            Some("sibling 5658")
+        );
+    }
 }

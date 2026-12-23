@@ -106,13 +106,14 @@ async fn observe_future_pane_canaries(
             .expect("chmod canary probe script");
     }
 
+    let exact_target = format!("={session}:");
     let status = cmd
         .tokio()
         .args([
             "new-window",
             "-d",
             "-t",
-            session,
+            &exact_target,
             "--",
             "/bin/sh",
             script_file.to_string_lossy().as_ref(),
@@ -171,16 +172,17 @@ async fn observe_initial_pane_canaries(
 
     // Give the interactive login shell a brief moment to initialize before sending.
     tokio::time::sleep(Duration::from_millis(350)).await;
+    let exact_target = format!("={session}:");
     let status = cmd
         .tokio()
-        .args(["send-keys", "-t", session, "-l", &cmdline])
+        .args(["send-keys", "-t", &exact_target, "-l", &cmdline])
         .status()
         .await
         .expect("send-keys canary command");
     assert!(status.success(), "send-keys -l failed");
     let enter = cmd
         .tokio()
-        .args(["send-keys", "-t", session, "Enter"])
+        .args(["send-keys", "-t", &exact_target, "Enter"])
         .status()
         .await
         .expect("send-keys Enter");

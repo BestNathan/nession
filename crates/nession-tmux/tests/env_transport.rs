@@ -199,7 +199,7 @@ async fn sc01_large_env_1000_vars_128kib_and_over_ipc_single_value() {
         "new-window".to_string(),
         "-d".to_string(),
         "-t".to_string(),
-        "sc01-bulk:".to_string(),
+        "=sc01-bulk:".to_string(),
         "--".to_string(),
     ];
     new_win_args.extend(next_cmd);
@@ -358,7 +358,7 @@ async fn sc02_cold_warm_masks_geometry_cwd_empty_and_private_file_fallback() {
         "new-window".to_string(),
         "-d".to_string(),
         "-t".to_string(),
-        "sc02-warm:".to_string(),
+        "=sc02-warm:".to_string(),
         "--".to_string(),
     ];
     win_args.extend(env_dump_command(&warm_next_out));
@@ -524,7 +524,7 @@ async fn sc03_hostile_values_round_trip_and_invalid_payloads_rejected_before_cre
         "new-window".to_string(),
         "-d".to_string(),
         "-t".to_string(),
-        "sc03-hostile:".to_string(),
+        "=sc03-hostile:".to_string(),
         "--".to_string(),
     ];
     win_args.extend(env_dump_command(&next_out));

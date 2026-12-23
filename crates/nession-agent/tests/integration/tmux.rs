@@ -435,7 +435,7 @@ async fn a_fake_tmux_exercises_the_env_mutation_path_from_outside_the_crate() {
         vec![vec![
             "set-environment",
             "-t",
-            "nession-fake-sess",
+            "=nession-fake-sess",
             "NESSON_OUTSIDE",
             "v"
         ]],
@@ -570,4 +570,135 @@ async fn capture_pane_returns_a_wrapped_line_whole() {
         100,
         "the line came back at a different length than it was written"
     );
+}
+
+/// SC-02 (#5671): Integration-suite regression test on an isolated private
+/// tmux socket verifying that a peer Session with a matching active window name
+/// (`nession-main` window `agy`) and a prefix-named sibling (`agy-5658`) never
+/// intercept `session_instance_id`, `show_option`, `set_option`, `capture_pane`,
+/// `send_keys`, `resize_window`, or `kill_session_guarded`.
+#[tokio::test]
+async fn peer_window_collision_and_prefix_sibling_isolation_5671() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let private_cmd =
+        nession_agent::tmux::cmd::TmuxCmd::new("tmux", dir.path().join("private-5671.sock"));
+    struct PrivateServerGuard(nession_agent::tmux::cmd::TmuxCmd);
+    impl Drop for PrivateServerGuard {
+        fn drop(&mut self) {
+            let _ = self.0.output_blocking(&["kill-server"]);
+        }
+    }
+    let _guard = PrivateServerGuard(private_cmd.clone());
+
+    let manager = SessionManager::new()
+        .with_tmux(private_cmd.clone())
+        .with_env_state_dir(dir.path().join("env-state"));
+
+    for (name, cols, rows) in [
+        ("agy", 80, 24),
+        ("agy-5658", 96, 28),
+        ("nession-main", 120, 40),
+    ] {
+        manager
+            .create_session(name, cols, rows, "/tmp", &[])
+            .await
+            .unwrap_or_else(|e| panic!("create {name}: {e:#}"));
+    }
+
+    let rename = private_cmd
+        .output(&["rename-window", "-t", "=nession-main:", "agy"])
+        .await
+        .expect("rename peer active window to `agy`");
+    assert!(rename.status.success());
+
+    let ops = manager.tmux_dep().ops();
+    let inst_agy = manager.session_instance_id("agy").await.unwrap();
+    let inst_5658 = manager.session_instance_id("agy-5658").await.unwrap();
+    let inst_main = manager.session_instance_id("nession-main").await.unwrap();
+    assert_ne!(inst_agy, inst_main);
+    assert_ne!(inst_agy, inst_5658);
+
+    assert_eq!(
+        ops.show_option("agy", "@nession_instance_id")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(inst_agy.as_str())
+    );
+    ops.set_option("agy", "@probe_5671", "agy-only")
+        .await
+        .unwrap();
+    assert_eq!(
+        ops.show_option("nession-main", "@probe_5671")
+            .await
+            .unwrap(),
+        None
+    );
+
+    ops.resize_window("agy", 100, 30).await.unwrap();
+    assert_eq!(ops.window_size("agy").await.unwrap(), (100, 30));
+    assert_eq!(ops.window_size("nession-main").await.unwrap(), (120, 40));
+
+    ops.send_keys("agy", "echo AGY_ISOLATED_5671")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let cap = ops
+            .capture_pane("agy", 100)
+            .await
+            .unwrap()
+            .unwrap_or_default();
+        if String::from_utf8_lossy(&cap).contains("AGY_ISOLATED_5671") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for `AGY_ISOLATED_5671` in `agy` pane"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let main_cap = ops
+        .capture_pane("nession-main", 100)
+        .await
+        .unwrap()
+        .unwrap_or_default();
+    assert!(
+        !String::from_utf8_lossy(&main_cap).contains("AGY_ISOLATED_5671"),
+        "`send_keys` to `agy` must never type into `nession-main`'s window `agy`"
+    );
+
+    manager
+        .kill_session_guarded("agy", Some(&inst_agy))
+        .await
+        .expect("guarded kill removes `agy` without hitting `nession-main`");
+
+    assert!(manager.session_instance_id("agy").await.is_err());
+    assert!(ops
+        .show_option("agy", "@nession_instance_id")
+        .await
+        .is_err());
+    assert!(ops
+        .set_option("agy", "@probe_5671", "hijack")
+        .await
+        .is_err());
+    assert!(ops.capture_pane("agy", 50).await.is_err());
+    assert!(ops.send_keys("agy", "echo HIJACK").await.is_err());
+    assert!(ops.resize_window("agy", 80, 24).await.is_err());
+    assert!(manager
+        .kill_session_guarded("agy", Some(&inst_5658))
+        .await
+        .is_err());
+    assert!(manager.kill_session("agy").await.is_err());
+
+    let remaining: Vec<String> = manager
+        .list_sessions()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    assert!(remaining.contains(&"agy-5658".to_string()));
+    assert!(remaining.contains(&"nession-main".to_string()));
+    assert!(!remaining.contains(&"agy".to_string()));
 }

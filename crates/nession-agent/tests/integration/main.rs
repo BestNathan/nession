@@ -378,7 +378,7 @@ impl Drop for TestSession {
         // would kill *their* session.
         let _ = nession_agent::tmux::cmd::global()
             .std()
-            .args(["kill-session", "-t", &self.name])
+            .args(["kill-session", "-t", &format!("={}", self.name)])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
