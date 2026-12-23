@@ -37,8 +37,18 @@ ns_cache_workspace_root() {
 # Print the canonical Git common directory for a worktree. A linked worktree's
 # .git file names .../.git/worktrees/<name>; the common directory is the shared
 # repository state, which is the stable identity across all of its worktrees.
+# One-shot verification snapshots (such as pre-push's `git clone --shared`)
+# create a standalone .git directory; callers pass NSESSION_BUILD_CACHE_COMMON_DIR
+# pointing at the owning repository's canonical common directory so snapshots
+# reuse the same scope without sharing Cargo targets.
 ns_cache_common_dir() {
-  local root=${1:-} line gitdir
+  local root=${1:-} line gitdir override=${NSESSION_BUILD_CACHE_COMMON_DIR:-}
+  if [ -n "$override" ]; then
+    ns_cache_is_absolute "$override" || return 1
+    [ -d "$override" ] || return 1
+    ( cd "$override" 2>/dev/null && pwd -P )
+    return $?
+  fi
   if [ -d "$root/.git" ]; then
     ( cd "$root/.git" && pwd -P )
     return 0

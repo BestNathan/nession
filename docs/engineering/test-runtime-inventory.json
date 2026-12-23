@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2218,
-    "references": 1419,
+    "references": 1420,
     "unresolved": 0
   },
   "crates": [
@@ -21947,7 +21947,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 19,
+      "line": 20,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21956,7 +21956,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 27,
+      "line": 28,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -21965,7 +21965,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 60,
+      "line": 61,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21974,7 +21974,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 63,
+      "line": 64,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21983,7 +21983,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 66,
+      "line": 67,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21992,7 +21992,16 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 234,
+      "line": 154,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(capture, {force: true});",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 270,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22001,7 +22010,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 237,
+      "line": 273,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",

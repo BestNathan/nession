@@ -15,6 +15,7 @@ const env = {...process.env, GATE_ROUTER_CAPTURE: capture, GIT_CONFIG_GLOBAL: os
 for (const key of Object.keys(env)) {
   if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG_')) delete env[key];
   if (key.startsWith('NESSION_PRE_COMMIT') || key === 'NESSION_INDEX_TREE') delete env[key];
+  if (key === 'NSESSION_BUILD_CACHE_COMMON_DIR' || key === 'CARGO_INCREMENTAL' || key === 'CARGO_TARGET_DIR') delete env[key];
 }
 const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();
 const write = (relative, value) => {
@@ -64,7 +65,10 @@ if (process.env.FIXTURE_CHANGE_INDEX && !process.argv.includes('dev-workspace-pu
 }
 appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.argv.slice(2),
   cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
-  marker: readFileSync('fixture-marker','utf8') }) + '\\n');
+  marker: readFileSync('fixture-marker','utf8'),
+  cacheCommonDir: process.env.NSESSION_BUILD_CACHE_COMMON_DIR ?? null,
+  cargoIncremental: process.env.CARGO_INCREMENTAL ?? null,
+  cargoTargetDir: process.env.CARGO_TARGET_DIR ?? null }) + '\\n');
 `);
   fs.chmodSync(path.join(repo, 'gates/run'), 0o755);
   write('fixture-marker', 'baseline');
@@ -127,6 +131,38 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   assert.deepEqual(multi.runs.slice(1).map(run => [run.head,run.marker]), [[rust, 'rust revision'], [web, 'web revision']]);
   for (const run of multi.runs.slice(1)) assert.notEqual(run.cwd, multi.runs[0].cwd);
   assert.ok(!multi.runs[1].ids.includes('web-test-unit') && !multi.runs[2].ids.includes('rust-test-unit'));
+
+  // Ephemeral pre-push snapshots must inherit the repository's canonical Git
+  // common dir for sccache scope sharing, disable incremental compilation by
+  // default inside the disposable snapshot only, and never share CARGO_TARGET_DIR.
+  const expectedCommonDir = fs.realpathSync(path.join(repo, '.git'));
+  assert.equal(multi.runs[0].cacheCommonDir, null, 'workspace gate should not mutate normal worktree cache common dir');
+  assert.equal(multi.runs[0].cargoIncremental, null, 'workspace gate should not force CARGO_INCREMENTAL=0 on normal worktrees');
+  for (const run of multi.runs.slice(1)) {
+    assert.equal(run.cacheCommonDir, expectedCommonDir, 'pre-push snapshot must inherit canonical repo git common dir');
+    assert.equal(run.cargoIncremental, '0', 'pre-push one-shot snapshot must disable Cargo incremental compilation by default');
+    assert.equal(run.cargoTargetDir, null, 'pre-push snapshot must keep its own isolated Cargo target directory');
+  }
+  const explicitInc = hook('pre-push', pushLine(base, rust), {CARGO_INCREMENTAL: '1'});
+  selected(explicitInc, ['rust-clippy', 'rust-test-unit']);
+  assert.equal(explicitInc.runs[1].cargoIncremental, '1', 'pre-push snapshot must respect explicit caller CARGO_INCREMENTAL override');
+
+  // Linked worktrees must propagate the exact same repository common dir to
+  // their pre-push snapshots as the main worktree.
+  const linked = path.join(temp, 'linked-worktree');
+  git('worktree', 'add', '-q', '--detach', linked, rust);
+  fs.rmSync(capture, {force: true});
+  const linkedPush = spawnSync('bash', ['.githooks/pre-push'], {
+    cwd: linked, env, input: pushLine(base, rust), encoding: 'utf8', timeout: 30000,
+  });
+  assert.ifError(linkedPush.error);
+  assert.equal(linkedPush.status, 0, linkedPush.stdout + linkedPush.stderr);
+  const linkedRuns = fs.readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(linkedRuns.length, 2);
+  assert.equal(linkedRuns[1].cacheCommonDir, expectedCommonDir, 'linked worktree pre-push snapshot must inherit main repo git common dir');
+  assert.equal(linkedRuns[1].cargoIncremental, '0', 'linked worktree pre-push snapshot must disable incremental compilation');
+  assert.notEqual(linkedRuns[1].cwd, fs.realpathSync(linked), 'linked worktree pre-push must still run in an isolated snapshot');
+  git('worktree', 'remove', '--force', linked);
 
   const move = (ref, oid) => ({FIXTURE_PUSH_REPO:repo, FIXTURE_MOVE_REF:ref, FIXTURE_NEW_OBJECT:oid});
   const moved = hook('pre-push', records, move(alias, web));
