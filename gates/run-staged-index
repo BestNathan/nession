@@ -38,6 +38,7 @@ result=0
 if [ "${#workspace_ids[@]}" -gt 0 ]; then
   if "$GATES_DIR/run" "${workspace_ids[@]}"; then :; else
     result=$?
+    exit "$result"
   fi
 fi
 
