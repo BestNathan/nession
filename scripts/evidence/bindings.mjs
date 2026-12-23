@@ -1048,6 +1048,17 @@ export const SOURCE_BINDINGS = Object.freeze([
     anchor_sha: '09aa1984b0aa50d54eb4449aac2b2057c0f6977e',
   }),
   issueBinding({
+    id: 'external-runtime-5554',
+    family: 'artifact.provenance',
+    provider: 'artifact.provenance',
+    owner: 'scripts/acceptance-external-runtime-5554.mjs',
+    stages: POST,
+    issues: [5554],
+    codec: 'external-runtime-5554',
+    field: 'verified_external_runtime_receipts_5554',
+    anchor_sha: 'be7b6400d0b20a8212453a0d97d1962889e1d3b6',
+  }),
+  issueBinding({
     id: 'replacement-4253',
     family: 'artifact.provenance',
     provider: 'artifact.provenance',
