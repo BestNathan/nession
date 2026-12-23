@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Nession · App Sessions Spatial Layer · #5670</title>
+  <link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="../prototype-frame-2758/frame.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body data-nession-prototype-frame="v1">
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15.2 15.2 4.3 4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.1M4.5 12h.1M4.5 18h.1"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.2h.1M7 16.7h.1"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 7h16M7 12h10M10 17h4"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.3"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></symbol>
+  <symbol id="i-working" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9"/></symbol>
+  <symbol id="i-idle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" stroke-opacity="0.55"/></symbol>
+  <symbol id="i-unknown" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" stroke-opacity="0.7"/><path d="M9.8 9.5a2.3 2.3 0 1 1 2.9 2.2c-.6.2-.9.6-.9 1.3M12 16.3h.1"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16h.1"/></symbol>
+  <symbol id="i-corner" viewBox="0 0 24 24"><path d="M6 5v7a3 3 0 0 0 3 3h9"/><path d="m14 11 4 4-4 4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.1"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M15.5 5.5 18.5 8.5M5 19l3.8-.8L19 8a1.5 1.5 0 0 0 0-2.1l-.9-.9a1.5 1.5 0 0 0-2.1 0L5.8 15.2Z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3v2.2M3.5 12h2.2M18.3 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8c0-.5.4-.8.8-.8h3.4c.5 0 .8.3.8.8V7M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7"/></symbol>
+</svg>
+
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a>
+      <span>·</span>
+      <span>App Experience · Sessions Spatial Layer</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #5670 · APP SESSIONS NAVIGATION</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">App Sessions · Icon-first views, filter sheet &amp; collapsible resources</h1>
+        <p class="np-subtitle">将移动端 Sessions 空间层收敛为单顶栏图标入口、按需 16px 搜索、List / By Project / By Agent 三视角、底部筛选与排序 Sheet、Current session 快速定位及尾部对称可折叠的 Projects / Agents 资源区，同时严格保持底层 Terminal 常驻不卸载与 844×390 横屏零挤压。</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5670" target="_blank" rel="noopener noreferrer">Issue #5670</a>
+        <a href="https://github.com/BestNathan/nession/issues/5379" target="_blank" rel="noopener noreferrer">Web Baseline #5379</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>App Spatial Shell (Sessions ← Terminal → Workspace)</strong></span>
+      <span>Baseline: <strong>main 708c8f4757</strong></span>
+      <span>Tokens: <strong>design/generated/web.css [data-experience="app"]</strong></span>
+      <span>Fidelity: <strong>1:1 CSS px interactive mock</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive App preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive preview</h2>
+          <p>真实 1:1 CSS 像素手机视口。所有原型场景切换器均位于设备框外部；框内仅渲染真实产品 UI。</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport presets">
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-size="390" aria-pressed="true">App 390</button>
+          <button type="button" data-np-size="430">App 430</button>
+          <button type="button" data-np-size="844">Landscape 844×390</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-scenario-bar" aria-label="External scenario presets">
+        <span>Layer:</span>
+        <button type="button" data-ext-layer="sessions" aria-pressed="true">Sessions</button>
+        <button type="button" data-ext-layer="terminal" aria-pressed="false">Terminal (Root)</button>
+        <button type="button" data-ext-layer="workspace" aria-pressed="false">Workspace</button>
+        <span style="margin-left:8px">Scenario:</span>
+        <button type="button" data-ext-preset="normal" aria-pressed="true">Normal fleet</button>
+        <button type="button" data-ext-preset="degraded" aria-pressed="false">Degraded link</button>
+        <button type="button" data-ext-preset="offline" aria-pressed="false">All Agents offline</button>
+        <button type="button" data-ext-preset="empty" aria-pressed="false">Empty (0 Sessions)</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:844px">
+          <div class="app-root" id="app-root" data-testid="app-layer-root" data-experience="app" data-layer="sessions">
+            <!-- Terminal Root (permanently mounted across all navigation) -->
+            <div class="layer-terminal" id="layer-terminal" data-testid="app-layer-terminal">
+              <header class="app-header-band" id="terminal-header" data-testid="session-header-line">
+                <button type="button" class="icon-btn" id="btn-open-sessions" data-testid="app-header-sessions" aria-label="Sessions">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-menu"/></svg>
+                </button>
+                <h1 class="app-title" id="terminal-session-title">fix-terminal-reconnect</h1>
+                <div class="terminal-status-slot" id="terminal-session-status" data-testid="session-header-status"></div>
+                <button type="button" class="icon-btn" id="btn-open-workspace" data-testid="app-header-workspace" aria-label="Workspace">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-panel-right"/></svg>
+                </button>
+              </header>
+
+              <div id="terminal-home-container" class="empty-block" data-testid="app-home" hidden></div>
+
+              <div id="terminal-work-container" style="position:relative;flex:1;min-height:0;display:flex;flex-direction:column;">
+                <div class="terminal-well" id="terminal-transcript" data-swipe-work-surface="true"></div>
+                <div class="capsule-zone" id="terminal-capsule-zone">
+                  <div class="capsule-peek" id="terminal-peek" hidden>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <strong>Git · feat/app-sessions-5670</strong>
+                      <button type="button" class="btn-ghost" id="btn-peek-open-ws" style="min-height:36px;padding:0 10px;font-size:12px;">Open Workspace →</button>
+                    </div>
+                    <span class="term-dim">M web/src/app/experiences/app/AppSessionsSurface.tsx · +84 -62</span>
+                  </div>
+                  <form class="terminal-capsule" id="terminal-composer-form">
+                    <button type="button" class="icon-btn" id="btn-capsule-plus" aria-label="Capabilities" aria-expanded="false">
+                      <svg class="glyph" aria-hidden="true"><use href="#i-plus"/></svg>
+                    </button>
+                    <input type="text" id="terminal-input" placeholder="Send command or intent…" aria-label="Terminal input">
+                    <button type="submit" class="icon-btn" aria-label="Send input">
+                      <svg class="glyph glyph-sm" aria-hidden="true"><use href="#i-send"/></svg>
+                    </button>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Sessions Spatial Layer Slab (index 0) -->
+            <div class="layer-slab" id="layer-sessions" data-testid="app-layer-sessions">
+              <div class="sessions-surface" id="app-sessions-surface" data-testid="app-sessions-surface">
+                <header class="app-header-band sessions-header" data-testid="app-sessions-header">
+                  <div class="sessions-title-group">
+                    <h1 class="app-title">Sessions</h1>
+                    <output class="sessions-count" id="sessions-count" data-testid="app-sessions-count" hidden></output>
+                  </div>
+                  <div class="sessions-actions">
+                    <button type="button" class="icon-btn" id="btn-search-toggle" data-testid="app-sessions-search-toggle" aria-label="Search sessions" aria-expanded="false" aria-controls="sessions-search-row">
+                      <svg class="glyph glyph-sm" aria-hidden="true"><use href="#i-search"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-view-menu" data-testid="app-sessions-view-trigger" aria-label="Session view" aria-haspopup="menu" aria-expanded="false">
+                      <svg class="glyph glyph-sm" id="view-trigger-icon" aria-hidden="true"><use href="#i-list"/></svg>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-filters-sheet" data-testid="session-list-filters" aria-label="Filters" aria-haspopup="dialog" aria-expanded="false">
+                      <svg class="glyph glyph-sm" aria-hidden="true"><use href="#i-filter"/></svg>
+                      <span class="active-dot" id="filters-active-dot" hidden></span>
+                    </button>
+                    <button type="button" class="icon-btn" id="btn-create-session" data-testid="create-session" aria-label="New Session">
+                      <svg class="glyph" aria-hidden="true"><use href="#i-plus"/></svg>
+                    </button>
+                  </div>
+                </header>
+
+                <div class="sessions-search-row" id="sessions-search-row" hidden>
+                  <div class="search-box">
+                    <svg class="glyph glyph-sm" style="color:var(--nession-muted-foreground)" aria-hidden="true"><use href="#i-search"/></svg>
+                    <input type="search" id="sessions-search-input" placeholder="Search sessions..." aria-label="Search sessions">
+                    <button type="button" class="icon-btn" id="btn-search-close" aria-label="Close search" style="width:40px;height:40px;min-width:40px;min-height:40px;">
+                      <svg class="glyph glyph-sm" aria-hidden="true"><use href="#i-close"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="chips-row" id="sessions-chips-row" data-testid="app-sessions-active-chips" hidden></div>
+
+                <div class="sessions-pull-host" id="sessions-pull-host" data-testid="app-sessions-pull-host">
+                  <div class="pull-indicator" id="pull-indicator" data-testid="app-pull-indicator" data-phase="idle">
+                    <svg class="glyph glyph-sm" id="pull-spinner" aria-hidden="true"><use href="#i-refresh"/></svg>
+                    <span id="pull-label">Pull to refresh</span>
+                  </div>
+
+                  <button type="button" class="current-session-bar" id="current-session-hint" data-testid="app-current-session-hint" hidden>
+                    <span class="current-session-copy">
+                      <span class="current-session-eyebrow">Current session</span>
+                      <span class="current-session-title" id="current-session-hint-title"></span>
+                    </span>
+                    <svg class="glyph glyph-sm" style="color:var(--nession-muted-foreground)" aria-hidden="true"><use href="#i-target"/></svg>
+                  </button>
+
+                  <div class="sessions-scrollport" id="sessions-scrollport" data-slot="scroll-area-viewport">
+                    <div class="sessions-rows-wrap" id="sessions-rows-wrap" data-testid="app-sessions-list"></div>
+                    <div class="sessions-footer-resources" id="sessions-footer-resources"></div>
+                  </div>
+                </div>
+
+                <div class="sessions-problem-strip" id="sessions-problem-strip" data-testid="app-sessions-problem" hidden>
+                  <span id="problem-strip-text">Reconnecting to server…</span>
+                  <button type="button" class="icon-btn" id="btn-problem-refresh" aria-label="Refresh sessions">
+                    <svg class="glyph glyph-sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Standalone AppProjectDetail inside Sessions layer (#3025) -->
+              <div class="sessions-surface" id="app-project-detail" data-testid="app-project-detail" style="background:var(--nession-background)" hidden></div>
+            </div>
+
+            <!-- Workspace Spatial Layer Slab (index 2) -->
+            <div class="layer-slab" id="layer-workspace" data-testid="app-layer-workspace" hidden>
+              <header class="app-header-band" style="border-bottom:1px solid var(--nession-border);">
+                <button type="button" class="icon-btn" id="btn-workspace-back" data-testid="app-workspace-back" aria-label="Back to Terminal">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-back"/></svg>
+                </button>
+                <div style="min-width:0;flex:1;">
+                  <h1 class="app-title" id="workspace-cap-title">Git</h1>
+                  <div style="font-size:12px;color:var(--nession-muted-foreground);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" id="workspace-cap-sub"></div>
+                </div>
+              </header>
+              <div class="workspace-body" id="workspace-body"></div>
+              <div class="capsule-zone">
+                <div class="terminal-capsule" style="justify-content:space-around;">
+                  <button type="button" class="btn-ghost" data-ws-tool="git">Git</button>
+                  <button type="button" class="btn-ghost" data-ws-tool="files">Files</button>
+                  <button type="button" class="btn-ghost" data-ws-tool="env">Env</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Swipe destination transient preview (#2724) -->
+            <div class="swipe-preview-pill" id="swipe-preview-pill" hidden></div>
+
+            <!-- AppPopupPortal overlays (menus, bottom sheet, modals) -->
+            <div id="popup-layer" hidden></div>
+            <div id="sheet-layer" hidden></div>
+            <div id="modal-layer" hidden></div>
+          </div>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>390 × 844 CSS px · 1:1</p>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Functional design &amp; verification</h2>
+      <p class="np-details-lede">对齐桌面端 #5379 / #5406 导航能力，同时严守移动端空间层、双行触控摘要与 44px 热区底线。</p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Interactive walkthrough</h3>
+          <ol class="np-steps">
+            <li><strong>静息态与按需搜索：</strong>默认顶栏下方直达时间分桶历史（节省约 96px 纵向空间）。点击放大镜展开 16px 搜索框，输入 <code>nession devbox</code> 或 <code>build-runner</code> 测试跨字段多词搜索；关闭搜索清空查询并保留筛选。</li>
+            <li><strong>三视角与关系树：</strong>点击顶栏视角图标切换 <code>List</code> / <code>By Project</code> / <code>By Agent</code>，核对相同会话集、同名 Agent ID 区分及未绑定项目分组。</li>
+            <li><strong>底部筛选 Sheet 与横屏：</strong>切换至 <code>Landscape 844×390</code>，打开筛选图标体验底部 Sheet（多维交集筛选、排序、<code>Show session relationships</code> 父子树与手动 <code>Refresh sessions</code>），列表不被顶部控件挤压。</li>
+            <li><strong>Current session 定位与尾部折叠资源：</strong>折叠当前活动会话所在组或向下滚动列表，点击浮现的 <code>Current session</code> 一键定位；滚至列表尾部独立展开 <code>Projects</code>（进入详情再 Back 返回）与 <code>Agents</code>，切回 <code>Terminal</code> 验证此前输入的终端输出完好保留。</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>Candidate IA decisions (#5670)</h3>
+          <p><strong>1. 单顶栏 4 图标 + 底部 Sheet：</strong>顶栏仅保留 Search、View、Filters、New Session 四个 44×44px 动作；筛选、排序、父子关系开关与手动刷新收纳进底部 Sheet，外部以 44px 可移除胶囊展示激活条件。</p>
+          <p><strong>2. 保留双行触控摘要行：</strong>不同于桌面 246px 窄栏依靠鼠标悬停提示，触屏保留 16px 主标题 + 12px <code>workload · agent</code> 元数据行，并在时间分桶时自动省略行内相对时间。</p>
+          <p><strong>3. 尾部对称折叠资源：</strong><code>Projects · N</code> 与 <code>Agents · M online</code> 统一为默认收起、按 Server 记忆状态的 44px 资源头，随列表滚动且在收起态保留 <code>···</code> 操作菜单。</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity vs production</h3>
+          <p>采用真实 <code>design/generated/web.css</code> 的 <code>[data-experience="app"]</code> 变量与 <code>AppLayers</code> 覆盖层 DOM 关系（Terminal 作为底层常驻节点，切换空间层或 Project 详情不卸载）。</p>
+          <p>会话、项目、Agent、终端回显与下拉刷新为确定性本地模拟数据；物理 iOS Safari 系统边缘返回手势与软键盘原生动画不在浏览器静态原型宣称范围内。</p>
+          <span class="np-status">Mock data · Real App tokens · Not Acceptance evidence</span>
+        </article>
+        <article class="np-detail">
+          <h3>Live state inspector</h3>
+          <p>用于观察空间层状态、当前选中 Session ID、底层 Terminal 挂载计数及过滤结果集。</p>
+          <details class="np-inspector" open>
+            <summary>Inspect runtime state</summary>
+            <pre id="debug-inspector">Initializing…</pre>
+          </details>
+        </article>
+      </div>
+    </section>
+  </main>
+  <footer class="np-footer">Nession prototype review · Issue #5670 · Public interactive mock, not a trusted Acceptance result.</footer>
+</div>
+</body>
+</html>

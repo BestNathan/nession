@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| App Sessions Spatial Layer · icon-first header, on-demand 16px search, List / By Project / By Agent views, Filter & Sort bottom sheet, Current session locator, symmetric collapsible Projects & Agents in scroll footer, 844×390 landscape preservation · App | [#5670](https://github.com/BestNathan/nession/issues/5670) | [Interactive HTML](app-sessions-5670/index.html) · [Scenario & fidelity](app-sessions-5670/README.md) |
+
 | AGY Account Manager · discovery-first Accounts tab, explicit import consent, Verified vs Provisional identity, separated counts, tombstone non-resurrection, Agent scope fencing · Web / App | [#5624](https://github.com/BestNathan/nession/issues/5624) | [Interactive HTML](agy-account-manager-5624/index.html) · [Scenario & fidelity](agy-account-manager-5624/README.md) |
 
 | Web Sidebar · compact icon actions, Session / Project / Agent views and independent resource panels · Web / Compact Web | [#5379](https://github.com/BestNathan/nession/issues/5379) | [Interactive HTML](web-sidebar-5379/index.html) · [Scenario & fidelity](web-sidebar-5379/README.md) |
