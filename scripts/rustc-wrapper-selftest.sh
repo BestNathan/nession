@@ -93,7 +93,7 @@ run() { # remaining args are env assignments
   : >"$log"
   : >"$err"
   set +e
-  env CI= GITHUB_ACTIONS= \
+  env CI= GITHUB_ACTIONS= NSESSION_BUILD_CACHE_COMMON_DIR= \
     PATH="$tmp/pathbin:/usr/bin:/bin" \
     NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
     NSESSION_BUILD_CACHE_HOME="$home" \
@@ -130,6 +130,21 @@ not_contains "$log" "PATH-SCCACHE-CALLED" "a PATH sccache was invoked instead of
 CARGO_TARGET_DIR="$tmp/private-target" run
 [ "$rc" -eq 0 ] || fail "CARGO_TARGET_DIR invocation exited $rc"
 contains "$log" "basedirs=<<$canonical_repo:$tmp/private-target>>" "CARGO_TARGET_DIR was not added as a basedir"
+
+# --- 2b. pre-push snapshot inherits repo scope while keeping its own basedir -
+repo_uds=$(sed -n 's/^server_uds=<<\(.*\)>>$/\1/p' "$log" | head -1)
+repo_dir=$(sed -n 's/^cache_dir=<<\(.*\)>>$/\1/p' "$log" | head -1)
+[ -n "$repo_uds" ] && [ -n "$repo_dir" ] || fail "failed to capture baseline repo socket/store"
+
+snapshot="$tmp/nession-push-xyz/source"
+mkdir -p "$snapshot/.git"
+canonical_snapshot=$( cd "$snapshot" && pwd -P )
+run NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$snapshot" NSESSION_BUILD_CACHE_COMMON_DIR="$repo/.git"
+[ "$rc" -eq 0 ] || fail "snapshot common-dir inheritance exited $rc"
+contains "$log" "server_uds=<<$repo_uds>>" "snapshot did not inherit repository sccache socket"
+contains "$log" "cache_dir=<<$repo_dir>>" "snapshot did not inherit repository sccache store"
+contains "$log" "basedirs=<<$canonical_snapshot>>" "snapshot did not keep its own canonical basedir"
+not_contains "$log" "basedirs=<<$canonical_repo>>" "snapshot leaked the main repo into SCCACHE_BASEDIRS"
 
 # --- 3. CI and explicit opt-out bypass even with the tool installed ---------
 run CI=true
@@ -192,4 +207,16 @@ run NSESSION_BUILD_CACHE_INCREMENTAL=unsupported
 contains "$err" "NSESSION_BUILD_CACHE_INCREMENTAL must be 1 or cache" "invalid incremental diagnostic missing"
 not_contains "$log" "tool-called=" "invalid incremental policy still used the cache"
 
-echo "rustc wrapper selftest OK ✓ pinned tool, dynamic basedirs, isolation, sanitization, bypass, exit codes"
+rm -f "$tmp"/nession-build-cache-notice.*
+run NSESSION_BUILD_CACHE_COMMON_DIR=relative/.git
+[ "$rc" -eq 0 ] || fail "relative common dir did not fall back to rustc"
+contains "$err" "NSESSION_BUILD_CACHE_COMMON_DIR must be an existing absolute directory" "relative common dir diagnostic missing"
+not_contains "$log" "tool-called=" "relative common dir still used the cache"
+
+rm -f "$tmp"/nession-build-cache-notice.*
+run NSESSION_BUILD_CACHE_COMMON_DIR="$tmp/does-not-exist"
+[ "$rc" -eq 0 ] || fail "missing common dir did not fall back to rustc"
+contains "$err" "NSESSION_BUILD_CACHE_COMMON_DIR must be an existing absolute directory" "missing common dir diagnostic missing"
+not_contains "$log" "tool-called=" "missing common dir still used the cache"
+
+echo "rustc wrapper selftest OK ✓ pinned tool, dynamic basedirs, snapshot scope inheritance, isolation, sanitization, bypass, exit codes"

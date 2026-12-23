@@ -141,9 +141,18 @@ function pushedContent(head, ids) {
       git(clone, ['diff', '--no-ext-diff', '--quiet', head, '--']);
     };
     verify();
+    // Inherit the pushing repository's canonical Git common directory so this
+    // ephemeral `git clone --shared` snapshot shares the repository sccache
+    // scope/daemon while keeping its own isolated Cargo target directory.
+    // Disable Cargo incremental compilation only inside this one-shot snapshot
+    // (unless explicitly overridden) so workspace libraries can reuse sccache
+    // without affecting normal developer worktree incremental builds.
+    const commonDir = fs.realpathSync(path.resolve(root, git(root, ['rev-parse', '--git-common-dir'])));
     const env = {...process.env};
     for (const key of git(clone, ['rev-parse', '--local-env-vars']).split('\n')) delete env[key];
     delete env.NESSION_PRE_COMMIT_STAGED;
+    env.NSESSION_BUILD_CACHE_COMMON_DIR = commonDir;
+    if (env.CARGO_INCREMENTAL === undefined) env.CARGO_INCREMENTAL = '0';
     const result = run(clone, ids, env);
     verify();
     return result;

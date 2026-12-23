@@ -50,8 +50,13 @@ The scope comes from the **Git common directory** of the worktree's repository, 
 `nession-build-cache-scope-v2` inside that common directory. Linked worktrees of one
 repository share the scope and store; unrelated repositories, OS users, hosts and pinned
 tool versions do not. The checkout path and branch are deliberately not part of the
-identity. `NSESSION_BUILD_CACHE_HOME` and `NSESSION_BUILD_CACHE_SOCKET_DIR` are absolute
-test/advanced overrides; a relative value fails closed to plain rustc.
+identity. One-shot `pre-push` verification snapshots (`git clone --shared` in
+`gates/lib/hook-impact.mjs`) pass `NSESSION_BUILD_CACHE_COMMON_DIR` pointing at the
+pushing repository's canonical Git common directory so they reuse the same sccache scope
+and daemon while keeping their own isolated `target/` directory.
+`NSESSION_BUILD_CACHE_HOME`, `NSESSION_BUILD_CACHE_SOCKET_DIR` and
+`NSESSION_BUILD_CACHE_COMMON_DIR` are absolute test/advanced overrides; invalid values
+fail closed to plain rustc.
 
 The private socket is used instead of the machine-wide sccache server so that
 cross-worktree normalization cannot leak into unrelated repositories and so the developer's
@@ -147,11 +152,17 @@ Optional modes, only with evidence and an explicit owner decision:
 
 `cache` and `CARGO_INCREMENTAL=0` are not forced on developers. The default keeps
 repeated-edit behaviour: measured median 0.341 s with the wrapper bypassed vs 0.367 s with
-the cache enabled (+7.6%) on the representative crate.
+the cache enabled (+7.6%) on the representative crate. One-shot `pre-push` verification
+snapshots (`gates/lib/hook-impact.mjs`) set `CARGO_INCREMENTAL=0` by default (unless the
+caller explicitly overrides it) because the snapshot directory is deleted immediately
+after verification and never benefits from incremental reuse.
 
 Known non-cacheable work (reported by `sccache --show-stats`): incremental units,
-`crate-type (bin)`, `crate-type (proc-macro)`, linker-invoking steps, metadata-only calls
-and untracked build-script/proc-macro inputs. A cache hit does not mean "nothing
+`crate-type (bin)`, `crate-type (proc-macro)`, linker-invoking steps, metadata-only calls,
+`clippy-driver` workspace lints (sccache 0.21 rejects full-path `rustc` argv[1] and does
+not hash `clippy.toml`, so workspace Clippy intentionally stays uncached while third-party
+dependencies compiled by `rustc` during `cargo clippy` still hit the shared cache), and
+untracked build-script/proc-macro inputs. A cache hit does not mean "nothing
 compiled": Cargo still runs the compiler driver and links.
 
 ## Status, verification and diagnostics

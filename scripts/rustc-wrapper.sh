@@ -66,12 +66,21 @@ tool=$( ns_cache_tool "$base" ) || {
   bypass_exec "$@"
 }
 
+if [ -n "${NSESSION_BUILD_CACHE_COMMON_DIR:-}" ]; then
+  common_dir=$( ns_cache_common_dir "$workspace_root" ) || {
+    ns_cache_notice_once "nession build cache: bypassed (NSESSION_BUILD_CACHE_COMMON_DIR must be an existing absolute directory); using plain rustc"
+    bypass_exec "$@"
+  }
+fi
+
 if [ ! -x "$tool" ]; then
   ns_cache_notice_once "nession build cache: bypassed (pinned sccache $NSESSION_BUILD_CACHE_VERSION is not installed at $tool); run: just build-cache-setup"
   bypass_exec "$@"
 fi
 
-common_dir=$( ns_cache_common_dir "$workspace_root" 2>/dev/null || true )
+if [ -z "${NSESSION_BUILD_CACHE_COMMON_DIR:-}" ]; then
+  common_dir=$( ns_cache_common_dir "$workspace_root" 2>/dev/null || true )
+fi
 scope=$( ns_cache_scope "$workspace_root" "$common_dir" ) || {
   ns_cache_notice_once "nession build cache: bypassed (cannot derive a stable repository scope); using plain rustc"
   bypass_exec "$@"
