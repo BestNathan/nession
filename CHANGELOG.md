@@ -1850,3 +1850,10 @@
 - Categories: web, navigation, sidebar, interaction, ownership, responsive
 - Reason: Record #5658 (PR #5672) persistent Needs attention queue, unified 280x360 anchored non-modal Filters Popover across Web and App, per-Project multi-select OR/AND facet persistence, Project distinct-Session counts, and collapsed 56px rail attention shortcut
 - Source: https://github.com/BestNathan/nession/issues/5658
+
+## 2026-12-23T16:48:39Z | update | Session events, orthogonal status axes and attention queue ownership
+- Path: topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md
+- Topic: engineering
+- Categories: agent, architecture, ownership, protocol, recovery, security, server, session, web
+- Reason: Complete #5581 Session Event System (PR #5676, 3440537c4636d27300f912b6bb60b470e613b9ee): versioned subscribe/ack contracts and contract_not_supported refusal, explicit lifecycle/execution/binding producers with 7-day outbox expiry, m016_event_subscriptions durable subscriptions with exclusive lease fencing and cumulative ACK, agent-scoped ACL/CSRF/quota enforcement, bounded unbuffered SSE streaming and nginx config, and deferred Intelligence Control Plane scope
+- Source: https://github.com/BestNathan/nession/issues/5581

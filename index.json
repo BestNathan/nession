@@ -390,7 +390,7 @@
       },
       {
         "title": "Session events, orthogonal status axes and attention queue ownership",
-        "description": "Canonical Session Event System foundation (#5581) and Project Sidebar multi-select filtering plus persistent Needs attention queue (#5658): Agent 0600 durable outbox, Server SQLite append log and projections, 4-axis display precedence, provider blocker capability matrix, Project ACL and redaction",
+        "description": "Canonical Session Event System (#5581) and Project Sidebar multi-select filtering plus persistent Needs attention queue (#5658): Agent 0600 durable outbox with 7-day expiry, lifecycle/execution/binding producers, Server SQLite append log and durable subscriptions with exclusive lease fencing and cumulative ACK, ACL/CSRF/redaction, SSE isolation and nginx unbuffered streaming",
         "path": "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
         "status": "verified",
         "categories": [
@@ -404,7 +404,7 @@
           "session",
           "web"
         ],
-        "updated_at": "2026-12-23T12:43:00Z"
+        "updated_at": "2026-12-23T16:48:39Z"
       },
       {
         "title": "Session metadata and display identity ownership",
