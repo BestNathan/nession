@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// #2957: real Git-index, real hook/router/runner and canonical Gate adapters;
-// only cargo and npx executables are mocked for deterministic format/lint proof.
+// #2957 + #5648: real Git-index, real hook/router/runner and canonical Gate
+// adapters; only cargo and npx executables are mocked for deterministic
+// format/lint and clean-worktree proof.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +38,7 @@ function fixture() {
   const repo = path.join(temp, 'repo');
   fs.mkdirSync(repo);
   const copies = [
-    '.githooks/pre-commit', 'gates/route', 'gates/run',
+    '.githooks/pre-commit', '.gitignore', 'gates/route', 'gates/run',
     'gates/run-staged-index', 'gates/lib/common.sh', 'gates/lib/hook-impact.mjs',
     'gates/lib/impact.mjs', 'gates/lib/catalog.mjs',
     'gates/checks/dev-workspace-commit.sh',
@@ -74,7 +75,11 @@ function fixture() {
     'printf "cargo:%s\\n" "$*" >> "$GATE_TOOL_CAPTURE"',
     '[ "$*" = "fmt --all -- --check" ] || exit 2',
     'if [ "$GATE_MUTATE_INDEX" = 1 ]; then',
+    '  printf "export const concurrent = true;\\n" > "$GATE_ORIGINAL_WORKTREE/web/src/Owner.tsx"',
     '  git -C "$GATE_ORIGINAL_WORKTREE" add web/src/Owner.tsx || exit 2',
+    'fi',
+    'if [ "$GATE_MUTATE_WORKTREE" = 1 ]; then',
+    '  printf "fn concurrent_edit() {}\\n" > "$GATE_ORIGINAL_WORKTREE/crates/demo/src/lib.rs"',
     'fi',
     'if [ -f crates/demo/src/lib.rs ] && grep -q BAD_FORMAT crates/demo/src/lib.rs; then exit 1; fi',
     'exit 0',
@@ -96,6 +101,7 @@ function runHook(f, overrides = {}) {
     GATE_TOOL_CAPTURE: f.capture,
     GATE_ORIGINAL_WORKTREE: f.worktree,
     GATE_MUTATE_INDEX: '0',
+    GATE_MUTATE_WORKTREE: '0',
     ...overrides,
   };
   const result = execute('bash', ['.githooks/pre-commit'], f.worktree, env);
@@ -122,41 +128,83 @@ function withFixture(run) {
   finally { fs.rmSync(f.temp, { recursive: true, force: true }); }
 }
 
-// Staged violations must fail even if the unstaged copy is repaired.
-for (const [name, relative, bad, clean, tool] of [
-  ['Rust', 'crates/demo/src/lib.rs', 'fn BAD_FORMAT(){}\n', 'fn clean() {}\n', 'cargo:fmt'],
-  ['ESLint', 'web/src/Owner.tsx', 'export const BAD_LINT = true;\n',
-    'export const clean = true;\n', 'npx:eslint'],
+// Staged-only valid content passes (including permitted ignored build outputs).
+for (const [name, relative, good, tool] of [
+  ['Rust', 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n', 'cargo:fmt'],
+  ['ESLint', 'web/src/Owner.tsx', 'export const stagedClean = true;\n', 'npx:eslint'],
 ]) {
   withFixture((f) => {
-    write(f.worktree, relative, bad);
+    write(f.worktree, 'target/debug/build.o', 'reused-artifact\n');
+    write(f.worktree, relative, good);
     git(f.worktree, 'add', relative);
-    write(f.worktree, relative, clean);
-    assert.equal(git(f.worktree, 'show', ':' + relative), bad);
     unchanged(f, () => {
       const result = runHook(f);
-      assertStatus(result, 1, name + ' invalid staged source');
+      assertStatus(result, 0, name + ' clean staged-only source');
       assert.ok(result.called.includes(tool), name + ' canonical Gate was not executed');
     });
-    assert.equal(fs.readFileSync(path.join(f.worktree, relative), 'utf8'), clean);
   });
 }
 
-// Independently valid staged content must pass despite bad unstaged edits.
-for (const [name, relative, good, bad] of [
-  ['Rust', 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n', 'fn BAD_FORMAT(){}\n'],
-  ['ESLint', 'web/src/Owner.tsx', 'export const stagedClean = true;\n',
-    'export const BAD_LINT = true;\n'],
+// Staged-only invalid content fails with exit 1.
+for (const [name, relative, bad, tool] of [
+  ['Rust', 'crates/demo/src/lib.rs', 'fn BAD_FORMAT(){}\n', 'cargo:fmt'],
+  ['ESLint', 'web/src/Owner.tsx', 'export const BAD_LINT = true;\n', 'npx:eslint'],
 ]) {
   withFixture((f) => {
-    write(f.worktree, relative, good);
-    git(f.worktree, 'add', relative);
     write(f.worktree, relative, bad);
-    unchanged(f, () => assertStatus(runHook(f), 0, name + ' clean staged source'));
-    assert.equal(fs.readFileSync(path.join(f.worktree, relative), 'utf8'), bad);
-    assert.equal(git(f.worktree, 'show', ':' + relative), good);
+    git(f.worktree, 'add', relative);
+    unchanged(f, () => {
+      const result = runHook(f);
+      assertStatus(result, 1, name + ' invalid staged-only source');
+      assert.ok(result.called.includes(tool), name + ' canonical Gate was not executed');
+    });
   });
 }
+
+// Unstaged tracked edits (partial staging) are rejected at the first gate
+// without running content Gates and without modifying index or worktree.
+for (const [name, relative, stagedBody, unstagedBody] of [
+  ['Rust', 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n', 'fn unstaged() {}\n'],
+  ['ESLint', 'web/src/Owner.tsx', 'export const stagedClean = true;\n', 'export const unstaged = true;\n'],
+]) {
+  withFixture((f) => {
+    write(f.worktree, relative, stagedBody);
+    git(f.worktree, 'add', relative);
+    write(f.worktree, relative, unstagedBody);
+    unchanged(f, () => {
+      const result = runHook(f);
+      assertStatus(result, 1, name + ' unstaged tracked edits rejected');
+      assert.equal(result.called, '', name + ' content Gates must not run on dirty worktree');
+    });
+    assert.equal(fs.readFileSync(path.join(f.worktree, relative), 'utf8'), unstagedBody);
+    assert.equal(git(f.worktree, 'show', ':' + relative), stagedBody);
+  });
+}
+
+// Untracked files and unauthorized ignored files are rejected at the first gate
+// without auto-deleting or auto-staging user files.
+withFixture((f) => {
+  write(f.worktree, 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n');
+  git(f.worktree, 'add', 'crates/demo/src/lib.rs');
+  write(f.worktree, 'notes.tmp.txt', 'user scratch\n');
+  unchanged(f, () => {
+    const result = runHook(f);
+    assertStatus(result, 1, 'untracked file rejected');
+    assert.equal(result.called, '', 'content Gates must not run with untracked files');
+  });
+  assert.ok(fs.existsSync(path.join(f.worktree, 'notes.tmp.txt')), 'hook must not delete untracked files');
+});
+withFixture((f) => {
+  write(f.worktree, 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n');
+  git(f.worktree, 'add', 'crates/demo/src/lib.rs');
+  write(f.worktree, '.env', 'LOCAL=1\n');
+  unchanged(f, () => {
+    const result = runHook(f);
+    assertStatus(result, 1, 'unauthorized ignored file rejected');
+    assert.equal(result.called, '', 'content Gates must not run with unauthorized ignored files');
+  });
+  assert.ok(fs.existsSync(path.join(f.worktree, '.env')), 'hook must not delete ignored files');
+});
 
 // Deletions and renames continue to route original-path owners.
 withFixture((f) => {
@@ -177,7 +225,8 @@ withFixture((f) => {
   });
 });
 
-// Missing dependencies, unreadable index, or a concurrent restage => ERROR.
+// Missing dependencies, unreadable index, concurrent restage, or concurrent
+// worktree mutation => ERROR (exit 2).
 withFixture((f) => {
   write(f.worktree, 'web/src/Owner.tsx', 'export const updated = true;\n');
   git(f.worktree, 'add', 'web/src/Owner.tsx');
@@ -192,9 +241,15 @@ withFixture((f) => {
 withFixture((f) => {
   write(f.worktree, 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n');
   git(f.worktree, 'add', 'crates/demo/src/lib.rs');
-  write(f.worktree, 'web/src/Owner.tsx', 'export const concurrent = true;\n');
   const result = runHook(f, { GATE_MUTATE_INDEX: '1' });
   assertStatus(result, 2, 'concurrent staging');
   assert.match(result.stderr, /index changed or became unreadable/);
 });
-console.log('gate staged snapshot: invalid/valid partial staging, rename, delete, missing tooling and index error fixtures passed');
+withFixture((f) => {
+  write(f.worktree, 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n');
+  git(f.worktree, 'add', 'crates/demo/src/lib.rs');
+  const result = runHook(f, { GATE_MUTATE_WORKTREE: '1' });
+  assertStatus(result, 2, 'concurrent worktree mutation');
+  assert.match(result.stderr, /post-check/);
+});
+console.log('gate staged snapshot: staged-only commit, unstaged/untracked/ignored rejection, rename, delete, missing tooling and concurrent mutation fixtures passed');

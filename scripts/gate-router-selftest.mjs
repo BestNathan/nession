@@ -10,12 +10,18 @@ import { selectImpact } from '../gates/lib/impact.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-router-'));
 const repo = path.join(temp, 'repo');
+const hookTmp = path.join(temp, 'hook-tmp');
 const capture = path.join(temp, 'executions.jsonl');
-const env = {...process.env, GATE_ROUTER_CAPTURE: capture, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1'};
+fs.mkdirSync(hookTmp);
+const env = {
+  ...process.env,
+  GATE_ROUTER_CAPTURE: capture,
+  GIT_CONFIG_GLOBAL: os.devNull,
+  GIT_CONFIG_NOSYSTEM: '1',
+};
 for (const key of Object.keys(env)) {
   if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG_')) delete env[key];
   if (key.startsWith('NESSION_PRE_COMMIT') || key === 'NESSION_INDEX_TREE') delete env[key];
-  if (key === 'NSESSION_BUILD_CACHE_COMMON_DIR' || key === 'CARGO_INCREMENTAL' || key === 'CARGO_TARGET_DIR') delete env[key];
 }
 const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();
 const write = (relative, value) => {
@@ -24,10 +30,10 @@ const write = (relative, value) => {
   fs.writeFileSync(file, value);
 };
 
-function hook(stage, input = '', overrides = {}) {
+function hook(stage, input = '', overrides = {}, cwd = repo) {
   fs.rmSync(capture, {force: true});
   const result = spawnSync('bash', ['.githooks/' + stage], {
-    cwd: repo, env: {...env, ...overrides}, input, encoding: 'utf8', timeout: 30000,
+    cwd, env: {...env, TMPDIR: hookTmp, ...overrides}, input, encoding: 'utf8', timeout: 30000,
   });
   assert.ifError(result.error);
   const runs = fs.existsSync(capture) ? fs.readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
@@ -48,27 +54,47 @@ function commit(subject) {
 
 try {
   fs.mkdirSync(repo);
-  for (const file of ['.githooks', 'gates/checks', 'gates/suites', 'gates/route', 'gates/lib/catalog.mjs',
-    'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'scripts/lib/git-diff-base.sh']) {
+  for (const file of ['.githooks', '.gitignore', 'gates/checks', 'gates/suites', 'gates/route', 'gates/lib/catalog.mjs',
+    'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'scripts/lib/git-diff-base.sh', 'scripts/check-dev-workspace.sh']) {
     fs.cpSync(path.join(root, file), path.join(repo, file), {recursive: true});
   }
-  // Capture actual selection and execution cwd/SHA without invoking real
-  // compilers here. The staged-index fixture below exercises the full runner.
+  // Capture actual selection, execution cwd/SHA, and reused target marker
+  // without invoking real compilers here. The staged-index fixture below
+  // exercises the full runner.
   write('gates/run', `#!/usr/bin/env node
-const { appendFileSync, readFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
-if (process.env.FIXTURE_MOVE_REF && !process.argv.includes('dev-workspace-push')) {
-  execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);
+const isWorkspace = process.argv.includes('dev-workspace-push') || process.argv.includes('dev-workspace-commit');
+if (process.env.FIXTURE_FAIL_WORKSPACE && isWorkspace) {
+  process.exit(Number(process.env.FIXTURE_FAIL_WORKSPACE));
 }
-if (process.env.FIXTURE_CHANGE_INDEX && !process.argv.includes('dev-workspace-push')) {
-  execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);
+if (!isWorkspace) {
+  if (process.env.FIXTURE_MOVE_REF) {
+    execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);
+  }
+  if (process.env.FIXTURE_CHANGE_INDEX) {
+    execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);
+  }
+  if (process.env.FIXTURE_MUTATE_TRACKED) {
+    writeFileSync('fixture-marker', 'concurrently-mutated');
+  }
+  if (process.env.FIXTURE_CREATE_UNTRACKED) {
+    writeFileSync('concurrent-untracked.txt', 'surprise');
+  }
+  if (process.env.FIXTURE_CREATE_FORBIDDEN_IGNORED) {
+    writeFileSync('.env', 'CONCURRENT=1\\n');
+  }
+  if (process.env.FIXTURE_MOVE_HEAD) {
+    execFileSync('git', ['reset', '--soft', process.env.FIXTURE_MOVE_HEAD]);
+  }
 }
+const targetMarker = existsSync('target/reuse-marker') ? readFileSync('target/reuse-marker', 'utf8') : null;
 appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.argv.slice(2),
   cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
-  marker: readFileSync('fixture-marker','utf8'),
-  cacheCommonDir: process.env.NSESSION_BUILD_CACHE_COMMON_DIR ?? null,
-  cargoIncremental: process.env.CARGO_INCREMENTAL ?? null,
-  cargoTargetDir: process.env.CARGO_TARGET_DIR ?? null }) + '\\n');
+  marker: readFileSync('fixture-marker','utf8'), targetMarker }) + '\\n');
+if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
+  process.exit(Number(process.env.FIXTURE_FAIL_CONTENT));
+}
 `);
   fs.chmodSync(path.join(repo, 'gates/run'), 0o755);
   write('fixture-marker', 'baseline');
@@ -77,6 +103,8 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   git('config', 'user.email', 'gate-fixture@example.invalid');
   git('config', 'core.hooksPath', os.devNull);
   git('config', 'diff.renames', 'true');
+  const realRepo = fs.realpathSync(repo);
+
   // Some scenarios mutate existing production definitions. Start each case
   // independently at the same committed source and build its own Git diff.
   const base = commit('baseline');
@@ -101,12 +129,17 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
     git('add', '--', file);
     selected(hook('pre-commit'), ['dev-workspace-commit', ...preCommit], ['rust-clippy', 'rust-test-unit', 'web-test-unit']);
     const head = commit(file);
-    selected(hook('pre-push', pushLine(base, head)), ['dev-workspace-push', ...prePush],
+    const pushed = hook('pre-push', pushLine(base, head));
+    selected(pushed, ['dev-workspace-push', ...prePush],
       [...excluded, 'rust-test-integration', 'web-coverage', 'design-system-full']);
+    for (const run of pushed.runs) {
+      assert.equal(run.cwd, realRepo, 'pre-push must execute directly in the current worktree');
+    }
   }
 
-  // Source identity and union: the two proposed commits differ from HEAD,
-  // from the unstaged marker, and from each other. Duplicate refs test a SHA once.
+  // Direct execution in current worktree: reuse target/ build outputs, never
+  // create temporary nession-push-* clones, and reject dirty worktrees before
+  // running content Gates.
   git('reset', '--hard', base);
   write('fixture-marker', 'rust revision');
   write('crates/demo/src/main.rs', 'fn main() {}');
@@ -115,65 +148,60 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   write('fixture-marker', 'web revision');
   write('web/src/App.tsx', 'export default 0');
   const web = commit('web revision');
-  git('reset', '--hard', base);
-  write('fixture-marker', 'unstaged');
+  git('reset', '--hard', rust);
+  write('target/reuse-marker', 'incremental-target-ok');
+  write('web/node_modules/pkg/index.js', 'module.exports = 1;\n');
+  const directPush = hook('pre-push', pushLine(base, rust, 'HEAD'));
+  selected(directPush, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit'], ['web-test-unit']);
+  assert.equal(directPush.runs.length, 2);
+  assert.equal(directPush.runs[0].cwd, realRepo);
+  assert.equal(directPush.runs[1].cwd, realRepo, 'content Gates must run directly in current worktree');
+  assert.equal(directPush.runs[1].targetMarker, 'incremental-target-ok', 'pre-push must reuse existing target/ build outputs');
+  const pushClones = fs.readdirSync(hookTmp).filter(name => name.startsWith('nession-push-'));
+  assert.deepEqual(pushClones, [], 'pre-push must not create temporary clone directories');
+
+  // Gate failure propagates exit 1 cleanly when the worktree remains clean.
+  const failedContent = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_FAIL_CONTENT: '1'});
+  assert.equal(failedContent.status, 1, 'content Gate failure must return exit 1');
+  assert.equal(failedContent.runs.length, 2);
+
+  // First gate failure stops immediately without running content Gates.
+  const failedWorkspace = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_FAIL_WORKSPACE: '1'});
+  assert.equal(failedWorkspace.status, 1);
+  assert.equal(failedWorkspace.runs.length, 0, 'workspace gate failure must stop before content Gates');
+
+  // Non-HEAD, multi-source, and deletion pushes are explicitly rejected.
   const rustRef = 'refs/heads/rust', webRef = 'refs/heads/web', alias = 'refs/heads/alias';
   git('update-ref', rustRef, rust);
   git('update-ref', webRef, web);
   git('update-ref', alias, rust);
-  const records = pushLine(base, rust, rustRef, rustRef) + pushLine(base, web, webRef, webRef) +
-    pushLine(base, rust, alias, alias);
-  const multi = hook('pre-push', records);
-  selected(multi, ['rust-clippy', 'rust-test-unit', 'web-typecheck', 'web-test-unit']);
-  assert.equal(multi.runs.length, 3);
-  assert.deepEqual(multi.runs[0].ids, ['dev-workspace-push']);
-  assert.equal(multi.runs[0].marker, 'unstaged');
-  assert.deepEqual(multi.runs.slice(1).map(run => [run.head,run.marker]), [[rust, 'rust revision'], [web, 'web revision']]);
-  for (const run of multi.runs.slice(1)) assert.notEqual(run.cwd, multi.runs[0].cwd);
-  assert.ok(!multi.runs[1].ids.includes('web-test-unit') && !multi.runs[2].ids.includes('rust-test-unit'));
+  const nonHead = hook('pre-push', pushLine(base, web, webRef, webRef));
+  assert.equal(nonHead.status, 2, 'non-HEAD push must be rejected');
+  assert.match(nonHead.log, /Unsupported non-HEAD push/);
+  assert.equal(nonHead.runs.length, 0);
 
-  // Ephemeral pre-push snapshots must inherit the repository's canonical Git
-  // common dir for sccache scope sharing, disable incremental compilation by
-  // default inside the disposable snapshot only, and never share CARGO_TARGET_DIR.
-  const expectedCommonDir = fs.realpathSync(path.join(repo, '.git'));
-  assert.equal(multi.runs[0].cacheCommonDir, null, 'workspace gate should not mutate normal worktree cache common dir');
-  assert.equal(multi.runs[0].cargoIncremental, null, 'workspace gate should not force CARGO_INCREMENTAL=0 on normal worktrees');
-  for (const run of multi.runs.slice(1)) {
-    assert.equal(run.cacheCommonDir, expectedCommonDir, 'pre-push snapshot must inherit canonical repo git common dir');
-    assert.equal(run.cargoIncremental, '0', 'pre-push one-shot snapshot must disable Cargo incremental compilation by default');
-    assert.equal(run.cargoTargetDir, null, 'pre-push snapshot must keep its own isolated Cargo target directory');
-  }
-  const explicitInc = hook('pre-push', pushLine(base, rust), {CARGO_INCREMENTAL: '1'});
-  selected(explicitInc, ['rust-clippy', 'rust-test-unit']);
-  assert.equal(explicitInc.runs[1].cargoIncremental, '1', 'pre-push snapshot must respect explicit caller CARGO_INCREMENTAL override');
+  const multiSource = hook('pre-push', pushLine(base, rust, rustRef, rustRef) + pushLine(base, web, webRef, webRef));
+  assert.equal(multiSource.status, 2, 'multi-source push must be rejected');
+  assert.match(multiSource.log, /Unsupported multi-source push/);
+  assert.equal(multiSource.runs.length, 0);
 
-  // Linked worktrees must propagate the exact same repository common dir to
-  // their pre-push snapshots as the main worktree.
-  const linked = path.join(temp, 'linked-worktree');
-  git('worktree', 'add', '-q', '--detach', linked, rust);
-  fs.rmSync(capture, {force: true});
-  const linkedPush = spawnSync('bash', ['.githooks/pre-push'], {
-    cwd: linked, env, input: pushLine(base, rust), encoding: 'utf8', timeout: 30000,
-  });
-  assert.ifError(linkedPush.error);
-  assert.equal(linkedPush.status, 0, linkedPush.stdout + linkedPush.stderr);
-  const linkedRuns = fs.readFileSync(capture, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(linkedRuns.length, 2);
-  assert.equal(linkedRuns[1].cacheCommonDir, expectedCommonDir, 'linked worktree pre-push snapshot must inherit main repo git common dir');
-  assert.equal(linkedRuns[1].cargoIncremental, '0', 'linked worktree pre-push snapshot must disable incremental compilation');
-  assert.notEqual(linkedRuns[1].cwd, fs.realpathSync(linked), 'linked worktree pre-push must still run in an isolated snapshot');
-  git('worktree', 'remove', '--force', linked);
+  const deletion = hook('pre-push', pushLine(base, '0'.repeat(base.length), '(delete)'));
+  assert.equal(deletion.status, 2, 'ref deletion push must be rejected');
+  assert.match(deletion.log, /Unsupported pre-push ref deletion/);
+  assert.equal(deletion.runs.length, 0);
 
-  const move = (ref, oid) => ({FIXTURE_PUSH_REPO:repo, FIXTURE_MOVE_REF:ref, FIXTURE_NEW_OBJECT:oid});
-  const moved = hook('pre-push', records, move(alias, web));
-  assert.equal(moved.status, 2, 'an alias advanced during content verification must block the whole push');
+  // Concurrent mutations during pre-push must fail closed (exit 2).
+  const move = (ref, oid) => ({FIXTURE_PUSH_REPO: repo, FIXTURE_MOVE_REF: ref, FIXTURE_NEW_OBJECT: oid});
+  const sameHeadRecords = pushLine(base, rust, rustRef, rustRef) + pushLine(base, rust, alias, alias);
+  const moved = hook('pre-push', sameHeadRecords, move(alias, web));
+  assert.equal(moved.status, 2, 'an alias advanced during content verification must block the push');
   assert.match(moved.log, /Push source changed or disappeared/);
-  assert.ok(moved.runs.some(run => run.cwd !== repo), 'fixture must move the ref during a content Gate');
-  const stale = hook('pre-push', records);
+  const stale = hook('pre-push', sameHeadRecords);
   assert.equal(stale.status, 2, 'an advertised named ref already pointing elsewhere must block before execution');
   assert.equal(stale.runs.length, 0);
   git('update-ref', '-d', alias);
-  assert.equal(hook('pre-push', records).status, 2, 'a missing named ref cannot be treated as its dangling SHA');
+  assert.equal(hook('pre-push', sameHeadRecords).status, 2, 'a missing named ref cannot be treated as its dangling SHA');
+
   git('tag', '-a', 'checked-tag', rust, '-m', 'original');
   git('tag', '-a', 'other-tag', rust, '-m', 'different tag at the same commit');
   const tag = git('rev-parse', 'refs/tags/checked-tag');
@@ -183,21 +211,49 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   assert.equal(tagged.runs.at(-1).head, rust);
   assert.equal(hook('pre-push', tagRecords, move('refs/tags/checked-tag', git('rev-parse', 'other-tag'))).status, 2,
     'replacing an annotated tag with another tag at the same commit must invalidate the push');
-  selected(hook('pre-push', pushLine(base, '0'.repeat(base.length), '(delete)')), readSuite(root, 'pre-push'));
 
+  // Tracked edit, untracked file, unauthorized ignored file, index edit, and HEAD move during pre-push.
+  const mutatedTracked = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_MUTATE_TRACKED: '1'});
+  assert.equal(mutatedTracked.status, 2, 'concurrent tracked file edit must fail closed');
+  assert.match(mutatedTracked.log, /post-check/);
+  git('checkout', '--', 'fixture-marker');
+
+  const createdUntracked = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_CREATE_UNTRACKED: '1'});
+  assert.equal(createdUntracked.status, 2, 'concurrent untracked file creation must fail closed');
+  assert.ok(fs.existsSync(path.join(repo, 'concurrent-untracked.txt')), 'hook must never delete user files');
+  fs.rmSync(path.join(repo, 'concurrent-untracked.txt'));
+
+  const createdForbiddenIgnored = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_CREATE_FORBIDDEN_IGNORED: '1'});
+  assert.equal(createdForbiddenIgnored.status, 2, 'concurrent unauthorized ignored file must fail closed');
+  fs.rmSync(path.join(repo, '.env'));
+
+  const movedHead = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_MOVE_HEAD: base});
+  assert.equal(movedHead.status, 2, 'concurrent HEAD change must fail closed');
   git('reset', '--hard', rust);
+
+  // Multi-ref push pointing to the same current HEAD computes the Gate union once in suite order.
   write('web/src/App.tsx', 'export default 0');
   const combined = commit('both sources');
   git('update-ref', alias, combined);
-  selected(hook('pre-push', pushLine(base, rust, 'HEAD~1')), ['rust-test-unit']);
   const union = hook('pre-push', pushLine(rust, combined, 'HEAD') + pushLine(web, combined, alias, alias));
   selected(union, ['rust-clippy', 'web-test-unit']);
   assert.equal(union.runs.length, 2, 'same source must execute its selected Gate union exactly once');
   const ordered = readSuite(root, 'pre-push').filter(id => union.runs[1].ids.includes(id));
   assert.deepEqual(union.runs[1].ids, ordered, 'multi-ref union must preserve suite order');
 
+  // Linked worktree direct execution check.
+  const linked = path.join(temp, 'linked-worktree');
+  git('worktree', 'add', '-q', '-b', 'fix/linked-direct', linked, rust);
+  write('../linked-worktree/target/reuse-marker', 'linked-target-ok');
+  const linkedPush = hook('pre-push', pushLine(base, rust, 'refs/heads/fix/linked-direct'), {}, linked);
+  selected(linkedPush, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
+  assert.equal(linkedPush.runs[1].cwd, fs.realpathSync(linked));
+  assert.equal(linkedPush.runs[1].targetMarker, 'linked-target-ok');
+  git('worktree', 'remove', '--force', linked);
+
   // Missing remote object cannot be interpreted as an empty diff. Malformed
   // ref input or an unreadable source cannot prove a push and must block it.
+  git('reset', '--hard', rust);
   const missing = '1'.repeat(base.length);
   const full = hook('pre-push', pushLine(missing, rust));
   selected(full, readSuite(root, 'pre-push'));
@@ -205,6 +261,7 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   assert.equal(hook('pre-push', pushLine(base, missing)).status, 2);
   assert.equal(hook('pre-push', pushLine(base, rust), {FIXTURE_CHANGE_INDEX: '1'}).status, 2,
     'a Gate that changes the source index invalidates its source proof');
+  git('reset', '--hard', rust);
   assert.equal(hook('pre-push', 'malformed ref update\n').status, 2);
   assert.equal(hook('pre-commit', '', {GIT_INDEX_FILE: temp}).status, 2);
 
@@ -265,7 +322,7 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
     assert.equal(selectImpact([{...instruction, inputs: []}], [file])[0].reason, 'loose-fallback');
   }
 
-  console.log('Hook routing passed for staged inputs, independent push sources, multi-ref and unknown diff, stacked branch, NUL paths and suite mutations');
+  console.log('Hook routing passed for clean-worktree direct execution, target reuse, non-HEAD/multi-source/deletion rejection, concurrent mutations, stacked branch, NUL paths and suite mutations');
 } finally {
   fs.rmSync(temp, {recursive:true, force:true});
 }

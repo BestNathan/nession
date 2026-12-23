@@ -89,20 +89,35 @@ Suite files contain Gate IDs only: no commands, repair prose, changed-file rules
 
 ## Rollout boundary
 
-The hook invokes `gates/route` for its stage. Pre-commit pins the index after
-screenshot maintenance. The analyzer reads declarations and changed paths for
-that exact tree. Content Gates run in a private export of the tree and can
-reuse installed Web dependencies. The runner checks the index before and
-after execution, and the router verifies both the index and its base commit.
+The hook invokes `gates/route` for its stage. Clean worktree is a mandatory
+development contract enforced by the first Gate in each stage
+(`dev-workspace-commit` and `dev-workspace-push`, owned by
+`scripts/check-dev-workspace.sh`):
 
-Pre-push reads every ref update from Git. It uses the remote commit as the
-base of an existing ref and the canonical reflog/merge-base resolver for a new
-ref. Plans for the same source commit contribute the union of their Gate IDs.
-Each distinct source runs its content checks in a private detached checkout
-with its own index. A missing base selects the full pre-push suite for that
-source. A deleted ref has no proposed commit, so its full-suite fallback runs
-on the pinned local HEAD. An unreadable proposed commit blocks the push.
-Only the workspace policy Gate for each hook needs the live linked worktree.
+- **Pre-commit**: pins the index after screenshot maintenance, then runs
+  `dev-workspace-commit` first. It allows staged changes, rejects unstaged
+  tracked changes, non-ignored untracked files, unmerged entries, and
+  unauthorized ignored source/config files, and never automatically deletes or
+  stages user files. Content Gates then run via `gates/run-staged-index` on the
+  pinned index tree, and both index identity and clean unstaged worktree state
+  are verified before and after execution.
+- **Pre-push**: reads every ref update from Git, validates that all pushed
+  updates resolve to the single current worktree `HEAD`, and runs
+  `dev-workspace-push` first to require a clean tracked/index worktree matching
+  `HEAD` with no untracked or unauthorized ignored files. Selected content
+  Gates execute **directly in the current worktree** (no temporary clone),
+  reusing the worktree's `target/` and incremental build outputs. Only explicit
+  ignored build/dependency/cache/test/IDE outputs (such as `target/`,
+  `crates/*/target/`, `node_modules/`, `web/dist/`, `.playwright-mcp/`) are
+  permitted; ignored source/config files (such as `.env`, root Node config
+  overrides, or `.git/info/exclude` source files) are rejected so they cannot
+  contaminate direct verification. A missing remote base keeps the fail-closed
+  full `pre-push` suite fallback. Non-HEAD pushes, multi-source pushes, and
+  remote ref deletions are explicitly rejected — push each branch from its own
+  clean linked worktree, and delete remote branches via GitHub PR/UI or a
+  documented administrative path. `HEAD`, index, ref/tag bindings, and worktree
+  cleanliness are verified before and after execution to fail closed on
+  concurrent mutations.
 
 The pre-commit and pre-push profiles retain their fast static and unit-test
 scopes. Full integration, coverage and browser checks have separate profiles.
@@ -133,11 +148,14 @@ and Rust/Web builds remain workflow-owned prerequisites.
 ## Hook routing contract
 
 `gate-router-contract` exercises the production hooks with real Git objects,
-partial staging, filename whitespace, rename and delete inputs, separate
-source commits, missing objects and suite mutations. Git reads NUL-delimited
-paths with rename detection disabled. An unreadable index blocks a commit.
-The staged-index fixtures execute the real runner and Rust/Web Gate adapters
-against private snapshots.
+staged-only commits, unstaged/untracked/unauthorized-ignored rejections,
+direct current-worktree pre-push execution with `target/` reuse (no temporary
+clones), non-HEAD/multi-source/deletion rejections, concurrent mutation
+fail-closed checks, filename whitespace, rename and delete inputs, missing
+objects and suite mutations. Git reads NUL-delimited paths with rename
+detection disabled. An unreadable index blocks a commit. The staged-index
+fixtures execute the real runner and Rust/Web Gate adapters against private
+index snapshots.
 
 ## Release version contract
 

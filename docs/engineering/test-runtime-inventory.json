@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2218,
-    "references": 1420,
+    "references": 1422,
     "unresolved": 0
   },
   "crates": [
@@ -21947,7 +21947,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 20,
+      "line": 26,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21956,7 +21956,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 28,
+      "line": 34,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -21965,7 +21965,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 61,
+      "line": 73,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21974,7 +21974,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 64,
+      "line": 76,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21983,7 +21983,16 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 67,
+      "line": 88,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
+      "reference": "execFileSync('git', ['reset', '--soft', process.env.FIXTURE_MOVE_HEAD]);",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 93,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -21992,16 +22001,25 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 154,
+      "line": 224,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(capture, {force: true});",
+      "reference": "fs.rmSync(path.join(repo, 'concurrent-untracked.txt'));",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 270,
+      "line": 228,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(path.join(repo, '.env'));",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 327,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22010,7 +22028,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 273,
+      "line": 330,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22019,7 +22037,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 36,
+      "line": 37,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -22028,7 +22046,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 92,
+      "line": 97,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22037,7 +22055,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 122,
+      "line": 128,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22046,7 +22064,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 184,
+      "line": 233,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
