@@ -304,18 +304,18 @@ pub fn encode_new_session_script(
     Ok(script)
 }
 
-/// Encode one `set-environment -t <session> <key> <value>` command line.
+/// Encode one `set-environment -t <exact-session> <key> <value>` command line.
 pub fn encode_set_environment_script(
     session: &str,
     key: &str,
     value: &str,
     limits: &EnvTransportLimits,
 ) -> Result<String> {
-    validate_tmux_arg(session, "session name")?;
+    let target = crate::ops::exact_session_target(session)?;
     validate_env_entry(key, value, limits)?;
-    let mut line = String::with_capacity(32 + session.len() + key.len() + value.len());
+    let mut line = String::with_capacity(32 + target.len() + key.len() + value.len());
     line.push_str("set-environment -t ");
-    line.push_str(&encode_tmux_arg(session)?);
+    line.push_str(&encode_tmux_arg(&target)?);
     line.push(' ');
     line.push_str(&encode_tmux_arg(key)?);
     line.push(' ');
@@ -331,13 +331,13 @@ pub fn encode_set_environment_script(
     Ok(line)
 }
 
-/// Encode one `set-environment -r -t <session> <key>` command line.
+/// Encode one `set-environment -r -t <exact-session> <key>` command line.
 pub fn encode_remove_environment_line(session: &str, key: &str) -> Result<String> {
-    validate_tmux_arg(session, "session name")?;
+    let target = crate::ops::exact_session_target(session)?;
     validate_env_key(key)?;
-    let mut line = String::with_capacity(32 + session.len() + key.len());
+    let mut line = String::with_capacity(32 + target.len() + key.len());
     line.push_str("set-environment -r -t ");
-    line.push_str(&encode_tmux_arg(session)?);
+    line.push_str(&encode_tmux_arg(&target)?);
     line.push(' ');
     line.push_str(&encode_tmux_arg(key)?);
     line.push('\n');
@@ -352,7 +352,7 @@ pub fn encode_env_contract_script(
     env: &[(String, String)],
     limits: &EnvTransportLimits,
 ) -> Result<String> {
-    validate_tmux_arg(session, "session name")?;
+    crate::ops::exact_session_target(session)?;
     if env_remove.len() > limits.max_env_remove_vars {
         anyhow::bail!(
             "environment removal mask count exceeds limit ({} > {})",
@@ -722,5 +722,36 @@ mod tests {
             !path.exists(),
             "private temp script must be unlinked on drop"
         );
+    }
+
+    #[test]
+    fn encode_set_and_remove_environment_scripts_use_exact_session_targets() {
+        let limits = EnvTransportLimits::default();
+        assert_eq!(
+            encode_set_environment_script("agy", "KEY", "val", &limits).unwrap(),
+            "set-environment -t '=agy' 'KEY' 'val'\n"
+        );
+        assert_eq!(
+            encode_set_environment_script("$0", "KEY", "val", &limits).unwrap(),
+            "set-environment -t '$0' 'KEY' 'val'\n"
+        );
+        assert_eq!(
+            encode_remove_environment_line("agy", "KEY").unwrap(),
+            "set-environment -r -t '=agy' 'KEY'\n"
+        );
+        let batch = encode_env_contract_script(
+            "agy",
+            &["MASKED".to_string()],
+            &[("KEY".to_string(), "val".to_string())],
+            &limits,
+        )
+        .unwrap();
+        assert_eq!(
+            batch,
+            "set-environment -r -t '=agy' 'MASKED'\nset-environment -t '=agy' 'KEY' 'val'\n"
+        );
+        assert!(encode_set_environment_script("", "KEY", "val", &limits).is_err());
+        assert!(encode_remove_environment_line("", "KEY").is_err());
+        assert!(encode_env_contract_script("", &[], &[], &limits).is_err());
     }
 }

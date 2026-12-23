@@ -2679,7 +2679,13 @@ mod window_size_lock_tests {
     async fn read_window_size_option(session: &str) -> Result<String> {
         let out = cmd::global()
             .tokio()
-            .args(["show-option", "-t", session, "-v", "window-size"])
+            .args([
+                "show-option",
+                "-t",
+                &format!("={session}:"),
+                "-v",
+                "window-size",
+            ])
             .output()
             .await?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -2846,7 +2852,13 @@ mod history_limit_tests {
     async fn read_window_history_limit(session: &str) -> Result<String> {
         let out = cmd::global()
             .tokio()
-            .args(["display-message", "-p", "-t", session, "#{history_limit}"])
+            .args([
+                "display-message",
+                "-p",
+                "-t",
+                &format!("={session}:"),
+                "#{history_limit}",
+            ])
             .output()
             .await?;
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -3031,9 +3043,10 @@ mod legacy_stage_two_tests {
             "send-keys takes the whole line as ONE argument and the trailing \
              Enter is part of the operation: {typed:?}"
         );
+        let exact_target = format!("={}:", session.name());
         assert_eq!(
             typed[..3].iter().map(String::as_str).collect::<Vec<&str>>(),
-            ["send-keys", "-t", session.name()],
+            ["send-keys", "-t", exact_target.as_str()],
             "the session is the target, in the owner's order: {typed:?}"
         );
         assert_eq!(
@@ -3196,17 +3209,24 @@ mod legacy_stage_two_tests {
             .await
             .expect("a cosmetic failure after a successful primary must not take the create down");
 
+        let exact_target = format!("={}:", session.name());
         assert_eq!(
             calls_of(&fake, "clear-history"),
-            vec![vec!["clear-history", "-t", session.name()]],
+            vec![vec!["clear-history", "-t", exact_target.as_str()]],
             "the scrollback is still cleared — through the one implementation of \
              that operation, on this manager's own tmux: {:#?}",
             fake.calls()
         );
         let set_options = calls_of(&fake, "set-option");
         for expected in [
-            ["set-option", "-t", session.name(), "window-size", "latest"],
-            ["set-option", "-t", session.name(), "mouse", "on"],
+            [
+                "set-option",
+                "-t",
+                exact_target.as_str(),
+                "window-size",
+                "latest",
+            ],
+            ["set-option", "-t", exact_target.as_str(), "mouse", "on"],
         ] {
             let expected: Vec<String> = expected.into_iter().map(str::to_string).collect();
             assert!(
@@ -3225,7 +3245,7 @@ mod legacy_stage_two_tests {
             .expect("the create records the durable instance identity");
         assert_eq!(
             identity.get(2).map(String::as_str),
-            Some(session.name()),
+            Some(exact_target.as_str()),
             "the identity write must target this Session: {identity:?}"
         );
     }
@@ -3295,7 +3315,7 @@ mod injected_tmux_tests {
             vec![vec![
                 "set-environment",
                 "-t",
-                "nession-fake",
+                "=nession-fake",
                 "TEST_WIRED",
                 "1"
             ]],
@@ -3409,9 +3429,10 @@ mod injected_tmux_tests {
             Some("-t"),
             "the identity write addresses a tmux Session: {recorded:?}"
         );
+        let exact_target = format!("={name}:");
         assert_eq!(
             recorded.get(2).map(String::as_str),
-            Some(name),
+            Some(exact_target.as_str()),
             "the identity write must target this Session by name, not another: {recorded:?}"
         );
         assert_eq!(
@@ -3604,7 +3625,7 @@ mod injected_tmux_tests {
         );
         assert_eq!(
             fake.calls(),
-            vec![vec!["kill-session", "-t", "nession-fake-sess"]],
+            vec![vec!["kill-session", "-t", "=nession-fake-sess"]],
             "on the manager's own addressing, one call, tmux's own grammar"
         );
     }
@@ -3764,7 +3785,7 @@ mod create_recovery_tests {
         vec![
             "kill-session".to_string(),
             "-t".to_string(),
-            name.to_string(),
+            format!("={name}"),
         ]
     }
 
@@ -4168,7 +4189,7 @@ esac"#,
                 == &vec![
                     "resize-window".to_string(),
                     "-t".to_string(),
-                    name.clone(),
+                    format!("={name}:"),
                     "-x".to_string(),
                     "200".to_string(),
                     "-y".to_string(),

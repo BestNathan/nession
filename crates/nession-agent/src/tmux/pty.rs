@@ -80,6 +80,9 @@ impl PtySession {
         rows: u16,
         configure_status: bool,
     ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        let attach_target = nession_tmux::exact_session_target(session_name)?;
+        let option_target = nession_tmux::exact_window_or_pane_target(session_name)?;
+
         let pty_system = native_pty_system();
         let pty = pty_system
             .openpty(PtySize {
@@ -112,7 +115,7 @@ impl PtySession {
         if configure_status {
             match tmux
                 .cmd()
-                .output_blocking(&["set-option", "-t", session_name, "status", "off"])
+                .output_blocking(&["set-option", "-t", &option_target, "status", "off"])
             {
             Ok(out) if out.status.success() => {}
             Ok(out) => tracing::warn!(
@@ -131,7 +134,7 @@ impl PtySession {
         // command type, so this goes through TmuxCmd::pty() rather than the
         // std/tokio builders — the socket flag has to be applied per API.
         let mut attach = tmux.cmd().pty();
-        attach.args(["attach", "-t", session_name]);
+        attach.args(["attach", "-t", &attach_target]);
         let child = pty
             .slave
             .spawn_command(attach)
@@ -460,7 +463,7 @@ mod tests {
             Err(e) => {
                 let _ = cmd::global()
                     .std()
-                    .args(["kill-session", "-t", &name])
+                    .args(["kill-session", "-t", &format!("={name}")])
                     .status();
                 panic!("attach failed for session {name}: {e:#}");
             }
@@ -503,7 +506,7 @@ mod tests {
         drop(session); // detaches the client and reaps the child
         let killed = cmd::global()
             .std()
-            .args(["kill-session", "-t", &name])
+            .args(["kill-session", "-t", &format!("={name}")])
             .status();
         assert!(
             killed.is_ok_and(|s| s.success()),
@@ -555,7 +558,7 @@ mod tests {
             Some(&vec![
                 "set-option".to_string(),
                 "-t".to_string(),
-                "nession-fake-sess".to_string(),
+                "=nession-fake-sess:".to_string(),
                 "status".to_string(),
                 "off".to_string(),
             ]),
@@ -681,7 +684,7 @@ mod tests {
             Some(&vec![
                 "set-option".to_string(),
                 "-t".to_string(),
-                "nession-fake-sess".to_string(),
+                "=nession-fake-sess:".to_string(),
                 "status".to_string(),
                 "off".to_string(),
             ]),
@@ -692,7 +695,7 @@ mod tests {
                 == &vec![
                     "attach".to_string(),
                     "-t".to_string(),
-                    "nession-fake-sess".to_string(),
+                    "=nession-fake-sess".to_string(),
                 ]),
             "the PTY child must be the injected binary attaching to the session: {calls:?}"
         );

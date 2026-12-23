@@ -915,7 +915,7 @@ mod tests {
                 .read_line(&mut command)
                 .await
                 .expect("resize command");
-            assert_eq!(command, "resize-window -t work -x 120 -y 40\n");
+            assert_eq!(command, "resize-window -t =work: -x 120 -y 40\n");
             tmux_tx
                 .write_all(b"%begin 2 1 0\n%end 2 1 0\n")
                 .await
@@ -954,7 +954,7 @@ mod tests {
             let read =
                 tokio::time::timeout(Duration::from_secs(2), tmux_rx.read_line(&mut command)).await;
             if let Ok(Ok(_)) = read {
-                assert_eq!(command, "resize-window -t work -x 120 -y 40\n");
+                assert_eq!(command, "resize-window -t =work: -x 120 -y 40\n");
                 sent_by_fake.store(true, std::sync::atomic::Ordering::SeqCst);
                 tmux_tx
                     .write_all(b"%begin 4 3 0\n%end 4 3 0\n")
@@ -1010,7 +1010,7 @@ mod tests {
                 .read_line(&mut command)
                 .await
                 .expect("capture command");
-            assert_eq!(command, "capture-pane -t work -p -S -10 -E - -e -J\n");
+            assert_eq!(command, "capture-pane -t =work: -p -S -10 -E - -e -J\n");
             tmux_tx
                 .write_all(b"%output %0 before\n")
                 .await
@@ -1310,7 +1310,7 @@ mod tests {
             Some(&vec![
                 "resize-window".to_string(),
                 "-t".to_string(),
-                "nession-fake-sess".to_string(),
+                "=nession-fake-sess:".to_string(),
                 "-x".to_string(),
                 "80".to_string(),
                 "-y".to_string(),
@@ -1324,7 +1324,7 @@ mod tests {
                     "-C".to_string(),
                     "attach".to_string(),
                     "-t".to_string(),
-                    "nession-fake-sess".to_string(),
+                    "=nession-fake-sess".to_string(),
                 ]),
             "the control-mode client is the injected binary: {calls:?}"
         );

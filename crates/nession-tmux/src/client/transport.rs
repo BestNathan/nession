@@ -109,6 +109,21 @@ pub enum ControlTransport {
     Pty { cols: u16, rows: u16 },
 }
 
+/// Build the exact `tmux <-C|-CC> attach -t <target>` argument vector (#5671).
+///
+/// `attach-session` parses `target-session`: named Sessions format as
+/// `=<session>` so tmux never prefix- or glob-matches a sibling Session, while
+/// native `$N` Session IDs pass through unchanged.
+pub(crate) fn control_attach_args(flag: &str, session_name: &str) -> Result<[String; 4]> {
+    let target = crate::ops::exact_session_target(session_name)?;
+    Ok([
+        flag.to_string(),
+        "attach".to_string(),
+        "-t".to_string(),
+        target,
+    ])
+}
+
 /// `tmux -C attach` over separate stdin/stdout pipes.
 ///
 /// `-C` (not `-CC`) is the initial production default: it needs no PTY and the
@@ -120,9 +135,10 @@ impl PipeTransport {
     /// Spawn one control attachment to `session_name` on the caller's private
     /// socket.
     pub fn connect(tmux: &TmuxCommand, session_name: &str) -> Result<ClientIo> {
+        let args = control_attach_args("-C", session_name)?;
         let mut child = tmux
             .tokio()
-            .args(["-C", "attach", "-t", session_name])
+            .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -352,6 +368,7 @@ mod unix {
             cols: u16,
             rows: u16,
         ) -> Result<ClientIo> {
+            let args = super::control_attach_args("-CC", session_name)?;
             let pty = portable_pty::native_pty_system()
                 .openpty(portable_pty::PtySize {
                     rows,
@@ -364,7 +381,7 @@ mod unix {
             set_raw(pty.master.as_ref())?;
 
             let mut command = tmux.pty();
-            command.args(["-CC", "attach", "-t", session_name]);
+            command.args(&args);
             let child = pty
                 .slave
                 .spawn_command(command)
@@ -715,7 +732,7 @@ mod tests {
                 "-CC".to_string(),
                 "attach".to_string(),
                 "-t".to_string(),
-                "nession-fake-sess".to_string(),
+                "=nession-fake-sess".to_string(),
             ]),
             "the PTY child is the injected tmux attaching over -CC: {calls:?}"
         );
@@ -771,5 +788,75 @@ mod tests {
                 "{transport:?} must report the failed launch, not fall back"
             );
         }
+    }
+
+    #[test]
+    fn control_attach_args_format_exact_session_and_preserve_native_id() {
+        assert_eq!(
+            control_attach_args("-C", "agy").unwrap(),
+            [
+                "-C".to_string(),
+                "attach".to_string(),
+                "-t".to_string(),
+                "=agy".to_string()
+            ]
+        );
+        assert_eq!(
+            control_attach_args("-CC", "agy").unwrap(),
+            [
+                "-CC".to_string(),
+                "attach".to_string(),
+                "-t".to_string(),
+                "=agy".to_string()
+            ]
+        );
+        assert_eq!(
+            control_attach_args("-C", "$0").unwrap(),
+            [
+                "-C".to_string(),
+                "attach".to_string(),
+                "-t".to_string(),
+                "$0".to_string()
+            ]
+        );
+        assert!(control_attach_args("-C", "").is_err());
+        assert!(control_attach_args("-CC", "@0").is_err());
+        assert!(control_attach_args("-C", "%0").is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn pipe_transport_spawns_exact_session_target() {
+        use crate::client::{ControlTransport, TmuxClient, TmuxEvent};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = crate::testing::FakeTmux::new(
+            dir.path(),
+            "printf '%%begin 1 0 0\\n%%end 1 0 0\\n'; IFS= read -r _; exit 0",
+        );
+
+        let mut client = TmuxClient::connect_with(&fake.command(), "agy", ControlTransport::Pipe)
+            .expect("the fake accepts the -C attach");
+        let mut events = client.take_events().expect("the test owns the events");
+        assert_eq!(
+            tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .expect("welcome pair arrives")
+                .expect("event stream open"),
+            TmuxEvent::Handshaken,
+        );
+        let calls = fake
+            .wait_for_calls(1, std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(
+            calls.first(),
+            Some(&vec![
+                "-C".to_string(),
+                "attach".to_string(),
+                "-t".to_string(),
+                "=agy".to_string(),
+            ]),
+            "PipeTransport must pass exact =<session> to attach -t: {calls:?}"
+        );
+        client.close().await;
     }
 }

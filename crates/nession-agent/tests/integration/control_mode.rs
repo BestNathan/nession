@@ -71,7 +71,7 @@ impl Drop for ControlTestSession {
         let _ = self
             .dep
             .cmd()
-            .output_blocking(&["kill-session", "-t", &self.name]);
+            .output_blocking(&["kill-session", "-t", &format!("={}", self.name)]);
     }
 }
 
@@ -325,7 +325,13 @@ async fn real_tmux_stalled_output_handoff_closes_in_bounded_time() -> Result<()>
     let _ = guard
         .dep()
         .cmd()
-        .output(&["send-keys", "-t", guard.name(), "yes", "Enter"])
+        .output(&[
+            "send-keys",
+            "-t",
+            &format!("={}:", guard.name()),
+            "yes",
+            "Enter",
+        ])
         .await?;
 
     let (mut session, mut output_rx, _resize_rx, _capture) =
@@ -640,7 +646,13 @@ async fn event_ingress_budget_fails_closed_under_a_real_burst() -> Result<()> {
     let _ = flood
         .dep()
         .cmd()
-        .output(&["send-keys", "-t", flood.name(), "yes", "Enter"])
+        .output(&[
+            "send-keys",
+            "-t",
+            &format!("={}:", flood.name()),
+            "yes",
+            "Enter",
+        ])
         .await?;
 
     let limits = EventIngressLimits {
@@ -744,13 +756,14 @@ async fn real_tmux_capture_preserves_notification_shaped_pane_lines() -> Result<
     ];
     for transport in both_transports() {
         let guard = ControlTestSession::new("notif-capture").await?;
+        let exact_target = format!("={}:", guard.name());
         let _ = guard
             .dep()
             .cmd()
             .output(&[
                 "send-keys",
                 "-t",
-                guard.name(),
+                &exact_target,
                 "printf '%s\\n' '%exit' '%output %0 hello' \
                  '%layout-change @0 a87d,177x49,0,0,0 a87d,177x49,0,0,0 *' \
                  '%window-resize @0 100 30' '%begin 9 9 0' '%unknown foo' \
@@ -811,6 +824,7 @@ async fn real_tmux_resize_during_a_capture_never_enters_the_body() -> Result<()>
     }
     for transport in both_transports() {
         let guard = ControlTestSession::new("capture-resize").await?;
+        let exact_target = format!("={}:", guard.name());
         // A capture response large enough to span multiple writes while the
         // resize is generated from an independent tmux client.
         let _ = guard
@@ -819,7 +833,7 @@ async fn real_tmux_resize_during_a_capture_never_enters_the_body() -> Result<()>
             .output(&[
                 "send-keys",
                 "-t",
-                guard.name(),
+                &exact_target,
                 "for i in $(seq 1 20000); do echo \"history-$i\"; done",
                 "Enter",
             ])
@@ -833,7 +847,7 @@ async fn real_tmux_resize_during_a_capture_never_enters_the_body() -> Result<()>
                 let pane = guard
                     .dep()
                     .cmd()
-                    .output(&["capture-pane", "-p", "-t", guard.name(), "-S", "-20"])
+                    .output(&["capture-pane", "-p", "-t", &exact_target, "-S", "-20"])
                     .await?;
                 if !pane.status.success() {
                     return Err(anyhow!(

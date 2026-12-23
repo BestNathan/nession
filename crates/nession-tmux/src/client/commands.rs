@@ -45,9 +45,15 @@ pub enum ControlCommand {
 impl ControlCommand {
     /// Render this operation as the exact bytes written to the control channel,
     /// including its trailing newline.
+    ///
+    /// Named Session targets are formatted as `=<session>:` (`target-window` /
+    /// `target-pane` grammar) so a peer Session's identically named window or a
+    /// prefix-matched sibling Session cannot intercept the command, while
+    /// native `$N`, `@N`, and `%N` identifiers pass through unchanged (#5671).
     pub fn encode(&self) -> Vec<u8> {
         let line = match self {
             Self::SendKeysHex { target, data } => {
+                let exact = crate::ops::format_window_or_pane_target_unchecked(target);
                 let mut hex = String::with_capacity(data.len() * 3);
                 for (index, byte) in data.iter().enumerate() {
                     if index > 0 {
@@ -55,14 +61,16 @@ impl ControlCommand {
                     }
                     hex.push_str(&format!("{byte:02x}"));
                 }
-                format!("send-keys -t {target} -H {hex}\n")
+                format!("send-keys -t {exact} -H {hex}\n")
             }
             Self::ResizeWindow { target, cols, rows } => {
-                format!("resize-window -t {target} -x {cols} -y {rows}\n")
+                let exact = crate::ops::format_window_or_pane_target_unchecked(target);
+                format!("resize-window -t {exact} -x {cols} -y {rows}\n")
             }
             Self::RefreshClient => "refresh-client\n".to_string(),
             Self::CapturePane { target, lines } => {
-                format!("capture-pane -t {target} -p -S -{lines} -E - -e -J\n")
+                let exact = crate::ops::format_window_or_pane_target_unchecked(target);
+                format!("capture-pane -t {exact} -p -S -{lines} -E - -e -J\n")
             }
             Self::DetachClient => "detach-client\n".to_string(),
         };
@@ -86,7 +94,7 @@ mod tests {
             target: "work".to_string(),
             data: vec![b'h', b'i', b'\n', 0x03, 0xff],
         };
-        assert_eq!(text(cmd), "send-keys -t work -H 68 69 0a 03 ff\n");
+        assert_eq!(text(cmd), "send-keys -t =work: -H 68 69 0a 03 ff\n");
     }
 
     #[test]
@@ -97,7 +105,7 @@ mod tests {
                 cols: 132,
                 rows: 40,
             }),
-            "resize-window -t work -x 132 -y 40\n",
+            "resize-window -t =work: -x 132 -y 40\n",
         );
     }
 
@@ -108,7 +116,33 @@ mod tests {
                 target: "work".to_string(),
                 lines: 5000,
             }),
-            "capture-pane -t work -p -S -5000 -E - -e -J\n",
+            "capture-pane -t =work: -p -S -5000 -E - -e -J\n",
+        );
+    }
+
+    #[test]
+    fn native_session_window_and_pane_ids_stay_unwrapped_in_control_commands() {
+        assert_eq!(
+            text(ControlCommand::CapturePane {
+                target: "$0".to_string(),
+                lines: 10,
+            }),
+            "capture-pane -t $0 -p -S -10 -E - -e -J\n",
+        );
+        assert_eq!(
+            text(ControlCommand::ResizeWindow {
+                target: "@3".to_string(),
+                cols: 80,
+                rows: 24,
+            }),
+            "resize-window -t @3 -x 80 -y 24\n",
+        );
+        assert_eq!(
+            text(ControlCommand::SendKeysHex {
+                target: "%7".to_string(),
+                data: vec![0x41],
+            }),
+            "send-keys -t %7 -H 41\n",
         );
     }
 
@@ -119,7 +153,7 @@ mod tests {
                 target: "work".to_string(),
                 data: Vec::new(),
             }),
-            "send-keys -t work -H \n",
+            "send-keys -t =work: -H \n",
         );
         assert_eq!(text(ControlCommand::RefreshClient), "refresh-client\n");
         assert_eq!(text(ControlCommand::DetachClient), "detach-client\n");
