@@ -698,6 +698,46 @@ async fn sc04_bounded_view_stream_backpressure_and_teardown() {
 }
 
 #[tokio::test]
+async fn dropping_manager_with_active_view_stream_releases_lock_immediately() {
+    let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
+        setup_external(ChromeTabAccess::Interactive).await.unwrap();
+    let context = manager.context().clone();
+    let ext = ChromeExtension(Arc::clone(&manager));
+
+    let sub: Value = ext
+        .handle_command(
+            "chrome.view-subscribe",
+            json!({
+                "agent_id": "agent-5309",
+                "chrome_id": chrome_id,
+                "expected_instance_id": instance_id,
+                "tab_id": tab_id,
+                "max_width": 640,
+                "max_height": 360,
+                "quality": 70
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub["outcome"], "ok");
+
+    // Dropping the manager while a view-stream producer is live must not retain
+    // a strong Arc cycle that keeps registry.lock held across reopen (#5603).
+    drop(ext);
+    drop(manager);
+
+    let reopened = ChromeManager::open("agent-5309".into(), context.clone(), None)
+        .await
+        .expect("reopen must succeed immediately after dropping manager with active view stream");
+    let contention = ChromeManager::open("agent-5309".into(), context, None)
+        .await
+        .err()
+        .expect("live reopened manager must still hold exclusive flock");
+    assert_eq!(contention.kind(), std::io::ErrorKind::WouldBlock);
+    drop(reopened);
+}
+
+#[tokio::test]
 async fn sc05_mcp_catalog_stability_annotations_native_image_and_redaction() {
     let (_dir, manager, _bridge, _attachment, chrome_id, instance_id, tab_id) =
         setup_external(ChromeTabAccess::Interactive).await.unwrap();

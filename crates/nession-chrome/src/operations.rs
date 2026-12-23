@@ -5,7 +5,7 @@
 //! deduplication invariants owned here.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use base64::Engine;
@@ -1282,7 +1282,7 @@ impl ChromeManager {
         };
 
         if started_producer {
-            let mgr = Arc::clone(self);
+            let mgr = Arc::downgrade(self);
             let cid = chrome_id.to_owned();
             let iid = expected_instance_id.to_owned();
             let tid = tab_id.to_owned();
@@ -1427,7 +1427,7 @@ fn map_ext_action(reply: ExternalTabReply) -> Result<AdapterActionOutcome> {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_cdp_screencast_producer(
-    manager: Arc<ChromeManager>,
+    manager: Weak<ChromeManager>,
     cdp: CdpHandle,
     chrome_id: String,
     instance_id: String,
@@ -1464,8 +1464,13 @@ async fn run_cdp_screencast_producer(
     // Also emit an immediate initial frame via screenshot so subscribers get
     // a frame even on a static page before the next paint event.
     if let Ok(shot) = driver.screenshot(&native_id, false).await {
-        publish_stream_frame(
-            &manager,
+        let Some(mgr) = manager.upgrade() else {
+            let _ = cdp.call("Page.stopScreencast", json!({}), Some(&sid)).await;
+            let _ = driver.detach(&sid).await;
+            return;
+        };
+        let keep_going = publish_stream_frame(
+            &mgr,
             &chrome_id,
             &instance_id,
             &tab_id,
@@ -1484,6 +1489,11 @@ async fn run_cdp_screencast_producer(
             shot.image_b64,
         )
         .await;
+        if !keep_going {
+            let _ = cdp.call("Page.stopScreencast", json!({}), Some(&sid)).await;
+            let _ = driver.detach(&sid).await;
+            return;
+        }
     }
 
     loop {
@@ -1540,8 +1550,11 @@ async fn run_cdp_screencast_producer(
                             } else {
                                 0
                             };
+                            let Some(mgr) = manager.upgrade() else {
+                                break;
+                            };
                             let keep_going = publish_stream_frame(
-                                &manager,
+                                &mgr,
                                 &chrome_id,
                                 &instance_id,
                                 &tab_id,
@@ -1572,8 +1585,11 @@ async fn run_cdp_screencast_producer(
                     && ev.method == "Page.frameNavigated" =>
             {
                 if let Some(url) = ev.params.pointer("/frame/url").and_then(Value::as_str) {
+                    let Some(mgr) = manager.upgrade() else {
+                        break;
+                    };
                     let origin = origin_from_url(url);
-                    if let Ok(entry_ref) = manager.lookup(&chrome_id).await {
+                    if let Ok(entry_ref) = mgr.lookup(&chrome_id).await {
                         let mut entry = entry_ref.lock().await;
                         if let Some(state) = entry.control.tabs.get_mut(&tab_id) {
                             if state.url != url || state.origin != origin {
@@ -1593,7 +1609,7 @@ async fn run_cdp_screencast_producer(
 }
 
 async fn run_extension_refresh_producer(
-    manager: Arc<ChromeManager>,
+    manager: Weak<ChromeManager>,
     bridge: Arc<dyn ExternalCommandBridge>,
     chrome_id: String,
     instance_id: String,
@@ -1603,6 +1619,9 @@ async fn run_extension_refresh_producer(
     let mut ticker = tokio::time::interval(EXTENSION_REFRESH_INTERVAL);
     loop {
         ticker.tick().await;
+        if manager.strong_count() == 0 {
+            break;
+        }
         match bridge
             .execute(ExternalTabCommand::Screenshot {
                 local_id,
@@ -1611,8 +1630,11 @@ async fn run_extension_refresh_producer(
             .await
         {
             Ok(ExternalTabReply::Screenshot(shot)) => {
+                let Some(mgr) = manager.upgrade() else {
+                    break;
+                };
                 let keep_going = publish_stream_frame(
-                    &manager,
+                    &mgr,
                     &chrome_id,
                     &instance_id,
                     &tab_id,

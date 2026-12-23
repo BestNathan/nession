@@ -42,9 +42,27 @@ pub(crate) struct Launch {
     pub started_at_ms: i64,
 }
 
+struct RegistryLock(File);
+
+impl Drop for RegistryLock {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing the fd.
+        // On Unix, flock(2) is associated with the open file description; a
+        // concurrent fork() in the same process (e.g. Process::spawn pre_exec)
+        // temporarily duplicates every fd until execve() closes O_CLOEXEC
+        // descriptors. Without LOCK_UN, close() alone leaves the flock held
+        // across that window and causes an immediate reopen to fail with
+        // WouldBlock (#5603).
+        // SAFETY: self.0 is a live owned file descriptor.
+        unsafe {
+            let _ = libc::flock(self.0.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 pub(crate) struct Storage {
     instances: PathBuf,
-    _lock: File,
+    _lock: RegistryLock,
 }
 
 fn invalid() -> io::Error {
@@ -132,6 +150,7 @@ impl Storage {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        let lock = RegistryLock(lock);
         let instances = canonical.join("instances");
         match mkdir(&instances) {
             Ok(()) => File::open(&canonical)?.sync_all()?,
@@ -359,5 +378,97 @@ mod tests {
             .err()
             .expect("wrong identity must be refused");
         assert_eq!(wrong_id_err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn drop_releases_flock_deterministically_while_forked_child_is_pre_exec() {
+        use std::os::unix::net::UnixStream;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let base = tempfile::tempdir().unwrap();
+        let chrome_dir = base.path().join("chrome");
+        make_private_dir(&chrome_dir);
+        let ctx = ExtensionContext::new("chrome", chrome_dir);
+
+        let storage = Storage::open(&ctx).expect("initial storage open");
+        assert_eq!(
+            Storage::open(&ctx)
+                .err()
+                .expect("live owner must block second opener")
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        let (mut parent_ready, child_ready) = UnixStream::pair().unwrap();
+        let (mut parent_release, child_release) = UnixStream::pair().unwrap();
+
+        let spawner = std::thread::spawn(move || {
+            let ready_fd = child_ready.as_raw_fd();
+            let release_fd = child_release.as_raw_fd();
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "exit 0"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // SAFETY: pre_exec invokes only async-signal-safe write/read syscalls
+            // on live file descriptors owned by this thread until spawn returns.
+            unsafe {
+                cmd.pre_exec(move || {
+                    let byte: u8 = 1;
+                    loop {
+                        let written =
+                            libc::write(ready_fd, (&byte as *const u8).cast::<libc::c_void>(), 1);
+                        if written == 1 {
+                            break;
+                        }
+                        let err = io::Error::last_os_error();
+                        if err.kind() != io::ErrorKind::Interrupted {
+                            return Err(err);
+                        }
+                    }
+                    let mut ack: u8 = 0;
+                    loop {
+                        let read =
+                            libc::read(release_fd, (&mut ack as *mut u8).cast::<libc::c_void>(), 1);
+                        if read == 1 {
+                            break;
+                        }
+                        let err = io::Error::last_os_error();
+                        if err.kind() != io::ErrorKind::Interrupted {
+                            return Err(err);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+            let status = cmd.status().expect("spawn pre_exec child");
+            drop(child_ready);
+            drop(child_release);
+            assert!(status.success());
+        });
+
+        // Wait until the child has forked (inheriting O_CLOEXEC fds) and paused before execve.
+        let mut ready = [0u8; 1];
+        parent_ready.read_exact(&mut ready).unwrap();
+
+        drop(storage);
+        let reopen_result = Storage::open(&ctx);
+
+        // Always release the forked child before asserting so it can never hang.
+        parent_release.write_all(&[1]).unwrap();
+        spawner.join().unwrap();
+
+        let reopened = reopen_result.expect(
+            "reopen must succeed immediately after drop even while a forked child is pre-exec",
+        );
+        assert_eq!(
+            Storage::open(&ctx)
+                .err()
+                .expect("reopened owner must still fail closed on second opener")
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(reopened);
     }
 }
