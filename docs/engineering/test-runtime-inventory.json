@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2218,
-    "references": 1422,
+    "references": 1426,
     "unresolved": 0
   },
   "crates": [
@@ -745,7 +745,7 @@
       "file": "crates/nession-chrome/src/storage.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 273
+      "line": 292
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
@@ -13630,8 +13630,44 @@
       "replacement": "serialized path string, not a resolved host resource"
     },
     {
+      "file": "crates/nession-chrome/src/manager.rs",
+      "line": 1297,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let spawner = std::thread::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-chrome/src/manager.rs",
+      "line": 1299,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut cmd = Command::new(\"/bin/sh\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-chrome/src/storage.rs",
+      "line": 406,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let spawner = std::thread::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-chrome/src/storage.rs",
+      "line": 409,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut cmd = Command::new(\"/bin/sh\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 846,
+      "line": 886,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13640,7 +13676,7 @@
     },
     {
       "file": "crates/nession-chrome/tests/automation_contract.rs",
-      "line": 851,
+      "line": 891,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

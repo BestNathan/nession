@@ -1284,6 +1284,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rapid_reopen_succeeds_under_concurrent_pre_exec_spawns_while_live_owner_blocks() {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let (_root, context) = fixture();
+        let stop_spawning = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_spawning);
+        // Continuously fork+exec with pre_exec in the same process to stress the
+        // fork..execve O_CLOEXEC inheritance window against registry.lock (#5603).
+        let spawner = std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::Relaxed) {
+                let mut cmd = Command::new("/bin/sh");
+                cmd.args(["-c", "exit 0"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                // SAFETY: no-op pre_exec callback forces fork()+execve() path.
+                unsafe {
+                    cmd.pre_exec(|| Ok(()));
+                }
+                let status = cmd.status().expect("spawn concurrent child");
+                assert!(status.success());
+            }
+        });
+
+        let mut expected_id = None;
+        for iteration in 0..25 {
+            let manager = ChromeManager::open("agent-a".into(), context.clone(), None)
+                .await
+                .unwrap_or_else(|err| panic!("reopen failed on iteration {iteration}: {err:?}"));
+            // A genuinely live second owner must still fail closed with WouldBlock.
+            let contention = ChromeManager::open("agent-a".into(), context.clone(), None)
+                .await
+                .err()
+                .expect("second live ChromeManager must fail closed");
+            assert_eq!(contention.kind(), io::ErrorKind::WouldBlock);
+
+            if let Some(id) = expected_id.as_deref() {
+                let view = manager.status(id, None).await.unwrap();
+                assert_eq!(view.display_name, "Reopen Fixture");
+            } else {
+                let created = manager
+                    .create(
+                        "Reopen Fixture",
+                        ChromeMode::Headless,
+                        ChromePersistence::Persistent,
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                expected_id = Some(created.chrome_id);
+            }
+            drop(manager);
+        }
+
+        stop_spawning.store(true, Ordering::Relaxed);
+        spawner.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn failed_launch_cleans_owned_ephemeral_storage() {
         let (_root, context) = fixture();
         let executable = context.data_dir().join("fixture-browser");
