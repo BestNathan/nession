@@ -1153,3 +1153,251 @@ for raw in sys.stdin:
         ExitOutcome::Exited
     );
 }
+
+#[tokio::test]
+async fn slow_acp_handshake_yields_pending_then_converges_and_cleans_up_on_detached_failure() {
+    use nession_coding_agent::ObservationSource;
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let app_root = tmp.path().join("app-data");
+    fs::create_dir_all(app_root.join("conversations")).unwrap();
+    let cwd = tmp.path().join("workspace");
+    fs::create_dir_all(&cwd).unwrap();
+    let launch_log = tmp.path().join("launches.log");
+    let script_path = tmp.path().join("mock-slow-acp.py");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
+with open({log:?}, "a", encoding="utf-8") as f:
+    f.write("launch\n")
+delay_ms = int(os.environ.get("MOCK_INIT_DELAY_MS", "0"))
+auth_fail = os.environ.get("MOCK_AUTH_FAIL", "0") == "1"
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    mid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
+        if auth_fail:
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {{"code": -32000, "message": "Authentication required"}}
+            }}), flush=True)
+            sys.exit(0)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"protocolVersion": 1, "agentCapabilities": {{"loadSession": True}}}}
+        }}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"sessionId": "22222222-3333-4444-5555-666666666666"}}
+        }}), flush=True)
+    elif method == "session/prompt":
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {{
+                "sessionId": "22222222-3333-4444-5555-666666666666",
+                "update": {{"sessionUpdate": "agent_message_chunk", "content": {{"type": "text", "text": "OK"}}}}
+            }}
+        }}), flush=True)
+        print(json.dumps({{
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {{"stopReason": "end_turn"}}
+        }}), flush=True)
+    elif method == "session/close":
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+"#,
+        log = launch_log.to_string_lossy().to_string()
+    );
+    fs::write(&script_path, script).unwrap();
+    let mut perms = fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).unwrap();
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "slow-acp-sess".to_string(),
+    };
+
+    let host = Arc::new(FakeAgyHost::new(app_root, cwd));
+    host.state.lock().await.binary = Some(script_path);
+    // Configure a slow ACP initialize handshake (450ms) with a short inline
+    // wait budget (100ms) so enter() deterministically yields Pending before
+    // the RPC deadline while detached startup completes in the background.
+    host.state.lock().await.extra_env = vec![("MOCK_INIT_DELAY_MS".to_string(), "450".to_string())];
+
+    let provider = Arc::new(
+        AgyProvider::new(Arc::clone(&host) as Arc<dyn AgyHost>)
+            .with_enter_inline_wait(std::time::Duration::from_millis(100)),
+    );
+    let service = CodingAgentService::new(
+        "agent-1",
+        vec![provider as Arc<dyn Provider>],
+        Arc::clone(&host) as Arc<dyn HistoryScopeResolver>,
+    )
+    .unwrap();
+    let auth = MutationAuthority {
+        caller: "agent-1",
+        session: &session,
+        instance: "inst-1",
+    };
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".to_string(),
+        provider_id: AGY_PROVIDER_ID.to_string(),
+        mode: EnterMode::New,
+    };
+
+    // 1. Slow handshake returns Pending cleanly instead of blocking until timeout.
+    let first = service
+        .enter(&auth, &target, "req-slow-enter-1")
+        .await
+        .unwrap();
+    assert_eq!(first, EnterOutcome::Pending);
+
+    // 2. While detached startup is in flight, status() reports Present/Waiting(starting_acp)
+    //    rather than Absent, and mutation on the provisional ref is fenced (Unsupported).
+    let during_status = service
+        .status(&session, Some(AGY_PROVIDER_ID))
+        .await
+        .unwrap();
+    let starting_obs = match &during_status[0].1 {
+        Discovery::Present { observation } => observation.as_ref().clone(),
+        other => panic!("expected Present(Waiting/starting_acp) during startup, got {other:?}"),
+    };
+    assert_eq!(starting_obs.process, ProcessPresence::Running);
+    assert_eq!(starting_obs.activity, RuntimeActivity::Waiting);
+    assert_eq!(starting_obs.waiting_reason.as_deref(), Some("starting_acp"));
+    assert_eq!(starting_obs.binding, Binding::Unbound);
+    assert_eq!(starting_obs.source, ObservationSource::Provider);
+
+    // Concurrent enter during detached startup returns Pending without duplicate launch.
+    let concurrent = service
+        .enter(&auth, &target, "req-slow-enter-concurrent")
+        .await
+        .unwrap();
+    assert_eq!(concurrent, EnterOutcome::Pending);
+
+    // Provisional starting runtime_ref cannot be used for submit (ownership fencing).
+    let submit_while_starting = service
+        .submit(
+            &auth,
+            &GuardedRuntime {
+                runtime_ref: starting_obs.runtime_ref.clone(),
+                expected_conversation_ref: None,
+            },
+            "req-submit-while-starting",
+            "hello",
+        )
+        .await;
+    assert_eq!(submit_while_starting, Err(Refusal::Unsupported));
+
+    // 3. Poll status() until detached handshake finishes and converges to Idle + Verified.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (rt, conv) = loop {
+        let st = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if let Discovery::Present { observation } = &st[0].1 {
+            if observation.activity == RuntimeActivity::Idle {
+                if let Binding::Verified { conversation_ref } = &observation.binding {
+                    break (observation.runtime_ref.clone(), conversation_ref.clone());
+                }
+            }
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "detached AGY ACP startup did not converge to Idle + Verified"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+
+    // Only one ACP child was spawned across Pending + concurrent enter.
+    let launches = fs::read_to_string(&launch_log).unwrap();
+    assert_eq!(launches.lines().count(), 1);
+
+    // 4. Native submit succeeds on the converged runtime_ref + conversation_ref.
+    let submit = service
+        .submit(
+            &auth,
+            &GuardedRuntime {
+                runtime_ref: rt.clone(),
+                expected_conversation_ref: Some(conv.clone()),
+            },
+            "req-submit-after-pending",
+            "hello after pending",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit,
+        SubmitOutcome::Accepted {
+            conversation_ref: ref c,
+            ..
+        } if c == &conv
+    ));
+
+    // Clean exit.
+    assert_eq!(
+        service
+            .exit(
+                &auth,
+                &GuardedRuntime {
+                    runtime_ref: rt,
+                    expected_conversation_ref: Some(conv),
+                },
+                "req-exit-after-pending",
+            )
+            .await
+            .unwrap(),
+        ExitOutcome::Exited
+    );
+    assert_eq!(
+        service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap()[0]
+            .1,
+        Discovery::Absent
+    );
+
+    // 5. Detached startup failure cleans up the starting slot without leaking
+    //    or stranding the session in permanent Pending.
+    host.state.lock().await.extra_env = vec![
+        ("MOCK_INIT_DELAY_MS".to_string(), "250".to_string()),
+        ("MOCK_AUTH_FAIL".to_string(), "1".to_string()),
+    ];
+    let pending_fail = service
+        .enter(&auth, &target, "req-slow-fail-1")
+        .await
+        .unwrap();
+    assert_eq!(pending_fail, EnterOutcome::Pending);
+
+    let fail_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let st = service
+            .status(&session, Some(AGY_PROVIDER_ID))
+            .await
+            .unwrap();
+        if st[0].1 == Discovery::Absent {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < fail_deadline,
+            "failed detached startup did not clean up starting slot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}

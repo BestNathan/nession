@@ -16,9 +16,11 @@
 //!   `cancel`, and `exit` refuse with `Refusal::Unsupported` (never PTY
 //!   `send-keys` fallback and never killing unowned TUI processes).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -30,7 +32,7 @@ use nession_coding_agent::{
     SubmitOutcome,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
 
 use crate::acp_client::{AcpClient, AcpLaunchSpec};
 use crate::binding::{resolve_binding_and_activity, AgyBindingState, AgyHookEvidence};
@@ -52,6 +54,11 @@ pub const AGY_CONTROL_MODE_ENV_KEY: &str = "NESSION_AGY_CONTROL_MODE";
 
 const MAX_MANAGED_RUNTIMES: usize = 64;
 const MAX_CONCURRENT_HISTORY_READS: usize = 8;
+/// Maximum time `enter()` waits inline for ACP `initialize` + `session/new`
+/// before returning `EnterOutcome::Pending` and letting the detached startup
+/// task finish in the background. Kept well below the 15s MCP tool-call RPC
+/// deadline (#5663).
+const DEFAULT_ENTER_INLINE_WAIT: Duration = Duration::from_secs(8);
 
 /// One live `agy` process observed in a Session Pane with real OS identity.
 #[derive(Debug, Clone)]
@@ -151,15 +158,39 @@ struct ManagedAcpRuntime {
     _permit: OwnedSemaphorePermit,
 }
 
-struct StartingGuard {
-    starting: Arc<std::sync::Mutex<HashSet<String>>>,
-    session: String,
+#[derive(Clone)]
+struct StartingAcpRuntime {
+    session: SessionRef,
+    instance_id: String,
+    resume_conversation: Option<ConversationRef>,
+    runtime_ref: RuntimeRef,
 }
 
-impl Drop for StartingGuard {
+struct StartingEntryGuard {
+    starting_runtimes: Arc<Mutex<HashMap<String, StartingAcpRuntime>>>,
+    session_key: String,
+    armed: bool,
+}
+
+impl StartingEntryGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StartingEntryGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.starting.lock() {
-            guard.remove(&self.session);
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut guard) = self.starting_runtimes.try_lock() {
+            guard.remove(&self.session_key);
+        } else {
+            let starting_runtimes = Arc::clone(&self.starting_runtimes);
+            let session_key = self.session_key.clone();
+            tokio::spawn(async move {
+                starting_runtimes.lock().await.remove(&session_key);
+            });
         }
     }
 }
@@ -167,31 +198,42 @@ impl Drop for StartingGuard {
 /// Common Coding Agent [`Provider`] for Antigravity CLI (`agy`).
 pub struct AgyProvider {
     host: Arc<dyn AgyHost>,
-    acp_runtimes: Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>,
-    starting: Arc<std::sync::Mutex<HashSet<String>>>,
+    acp_runtimes: Arc<Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>>,
+    starting_runtimes: Arc<Mutex<HashMap<String, StartingAcpRuntime>>>,
     capacity: Arc<Semaphore>,
     history_capacity: Arc<Semaphore>,
-    admission_lock: Mutex<()>,
+    admission_lock: Arc<Mutex<()>>,
+    enter_inline_wait: Duration,
+    startup_seq: AtomicU64,
 }
 
 impl AgyProvider {
     pub fn new(host: Arc<dyn AgyHost>) -> Self {
         Self {
             host,
-            acp_runtimes: Mutex::new(HashMap::new()),
-            starting: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            acp_runtimes: Arc::new(Mutex::new(HashMap::new())),
+            starting_runtimes: Arc::new(Mutex::new(HashMap::new())),
             capacity: Arc::new(Semaphore::new(MAX_MANAGED_RUNTIMES)),
             history_capacity: Arc::new(Semaphore::new(MAX_CONCURRENT_HISTORY_READS)),
-            admission_lock: Mutex::new(()),
+            admission_lock: Arc::new(Mutex::new(())),
+            enter_inline_wait: DEFAULT_ENTER_INLINE_WAIT,
+            startup_seq: AtomicU64::new(0),
         }
     }
 
-    async fn live_acp_for_session(
-        &self,
+    /// Override the inline wait budget before `enter()` yields
+    /// `EnterOutcome::Pending` while detached ACP startup continues.
+    pub fn with_enter_inline_wait(mut self, wait: Duration) -> Self {
+        self.enter_inline_wait = wait;
+        self
+    }
+
+    async fn live_acp_in_map(
+        acp_runtimes: &Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>,
         session: &SessionRef,
         expected_instance: &str,
     ) -> Option<Arc<ManagedAcpRuntime>> {
-        let mut guard = self.acp_runtimes.lock().await;
+        let mut guard = acp_runtimes.lock().await;
         let runtime = guard.get(&session.session).cloned()?;
         if runtime.context.session == *session
             && runtime.context.instance_id == expected_instance
@@ -202,6 +244,28 @@ impl AgyProvider {
             if !runtime.client.is_alive() || runtime.context.instance_id != expected_instance {
                 guard.remove(&session.session);
             }
+            None
+        }
+    }
+
+    async fn live_acp_for_session(
+        &self,
+        session: &SessionRef,
+        expected_instance: &str,
+    ) -> Option<Arc<ManagedAcpRuntime>> {
+        Self::live_acp_in_map(&self.acp_runtimes, session, expected_instance).await
+    }
+
+    async fn starting_acp_for_session(
+        &self,
+        session: &SessionRef,
+        expected_instance: &str,
+    ) -> Option<StartingAcpRuntime> {
+        let guard = self.starting_runtimes.lock().await;
+        let starting = guard.get(&session.session)?;
+        if starting.session == *session && starting.instance_id == expected_instance {
+            Some(starting.clone())
+        } else {
             None
         }
     }
@@ -223,17 +287,42 @@ impl AgyProvider {
         }
     }
 
+    async fn has_other_acp_claiming_in_maps(
+        acp_runtimes: &Mutex<HashMap<String, Arc<ManagedAcpRuntime>>>,
+        starting_runtimes: &Mutex<HashMap<String, StartingAcpRuntime>>,
+        conversation: &ConversationRef,
+        exclude_session: Option<&str>,
+    ) -> bool {
+        let acp_claimed = {
+            let guard = acp_runtimes.lock().await;
+            guard.iter().any(|(sess, rt)| {
+                exclude_session != Some(sess.as_str())
+                    && rt.client.is_alive()
+                    && rt.conversation_ref == *conversation
+            })
+        };
+        if acp_claimed {
+            return true;
+        }
+        let starting_guard = starting_runtimes.lock().await;
+        starting_guard.iter().any(|(sess, rt)| {
+            exclude_session != Some(sess.as_str())
+                && rt.resume_conversation.as_ref() == Some(conversation)
+        })
+    }
+
     async fn has_other_acp_claiming_conversation(
         &self,
         conversation: &ConversationRef,
         exclude_session: Option<&str>,
     ) -> bool {
-        let guard = self.acp_runtimes.lock().await;
-        guard.iter().any(|(sess, rt)| {
-            exclude_session != Some(sess.as_str())
-                && rt.client.is_alive()
-                && rt.conversation_ref == *conversation
-        })
+        Self::has_other_acp_claiming_in_maps(
+            &self.acp_runtimes,
+            &self.starting_runtimes,
+            conversation,
+            exclude_session,
+        )
+        .await
     }
 
     fn map_hook_activity(activity: AgyActivityState) -> RuntimeActivity {
@@ -264,7 +353,9 @@ impl Provider for AgyProvider {
         let mut observations: Vec<RuntimeObservation> = Vec::new();
         let now = Utc::now();
 
-        // 1. Live managed ACP runtime (if present for this exact Session incarnation).
+        // 1. Live managed ACP runtime (if present for this exact Session incarnation),
+        // or in-flight managed ACP startup so callers observing `EnterOutcome::Pending`
+        // see truthful `Waiting(starting_acp)` instead of `Absent`.
         if let Some(rt) = acp_runtime {
             let live = rt.client.live_state().await;
             if live.alive {
@@ -282,6 +373,21 @@ impl Provider for AgyProvider {
                     freshness: Freshness::Current,
                 });
             }
+        } else if let Some(starting) = self
+            .starting_acp_for_session(session, &observed.session_instance_id)
+            .await
+        {
+            observations.push(RuntimeObservation {
+                runtime_ref: starting.runtime_ref,
+                process: ProcessPresence::Running,
+                activity: RuntimeActivity::Waiting,
+                waiting_reason: Some("starting_acp".to_string()),
+                native_turn_ref: None,
+                binding: Binding::Unbound,
+                observed_at: now,
+                source: ObservationSource::Provider,
+                freshness: Freshness::Current,
+            });
         }
 
         // 2. Live native `agy` TUI processes discovered in Session Panes.
@@ -365,16 +471,14 @@ impl Provider for AgyProvider {
 
         // Prevent duplicate concurrent launches for the same Session and
         // surface truthful `Pending` while managed ACP startup is in progress.
-        let _starting_guard = {
-            let mut starting = self.starting.lock().map_err(|_| Refusal::BackendError)?;
-            if !starting.insert(target.session.session.clone()) {
-                return Ok(EnterOutcome::Pending);
-            }
-            StartingGuard {
-                starting: Arc::clone(&self.starting),
-                session: target.session.session.clone(),
-            }
-        };
+        if self
+            .starting_runtimes
+            .lock()
+            .await
+            .contains_key(&target.session.session)
+        {
+            return Ok(EnterOutcome::Pending);
+        }
 
         let ctx = self.host.launch_context(target).await?;
 
@@ -427,99 +531,163 @@ impl Provider for AgyProvider {
 
         let permit = self.acquire_runtime_permit().await?;
 
-        let spec = AcpLaunchSpec {
-            binary: ctx.binary.clone(),
-            cwd: ctx.cwd.clone(),
-            env: ctx.env.clone(),
-            extra_args: ctx.acp_extra_args.clone(),
-        };
-        let client = Arc::new(AcpClient::spawn_and_initialize(&spec).await?);
-
-        let conv_id = match &resume_conv {
-            Some(conv) => {
-                match client
-                    .session_restore(&conv.provider_conversation_id, &ctx.cwd)
-                    .await
-                {
-                    Ok(id) => id,
-                    Err(err) => {
-                        let _ = client.close_and_shutdown(None).await;
-                        return Err(err);
-                    }
-                }
-            }
-            None => match client.session_new(&ctx.cwd).await {
-                Ok(id) => id,
-                Err(err) => {
-                    let _ = client.close_and_shutdown(None).await;
-                    return Err(err);
-                }
-            },
-        };
-
-        // Return `Entered` only with a verified conversation and an
-        // authoritative ready (alive + idle) managed ACP runtime.
-        let live = client.live_state().await;
-        if !live.alive || live.activity != RuntimeActivity::Idle {
-            let _ = client.close_and_shutdown(Some(&conv_id)).await;
-            return Err(Refusal::Unavailable);
-        }
-
-        let conversation_ref = ConversationRef {
-            scope: ctx.scope.clone(),
-            provider_conversation_id: conv_id,
-        };
-
-        let _admission = self.admission_lock.lock().await;
-        let has_competing_tui = match self.host.has_competing_tui_in_scope(&ctx.scope).await {
-            Ok(flag) => flag,
-            Err(err) => {
-                let _ = client
-                    .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
-                    .await;
-                return Err(err);
-            }
-        };
-        if has_competing_tui
-            || self
-                .has_other_acp_claiming_conversation(&conversation_ref, None)
-                .await
-            || self
-                .live_acp_for_session(&ctx.session, &ctx.instance_id)
-                .await
-                .is_some()
-        {
-            let _ = client
-                .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
-                .await;
-            return Err(Refusal::Conflict);
-        }
-
-        let now_ms = history::now_epoch_ms();
-        let runtime_ref = agy_runtime_reference(
+        // Atomically claim the in-flight startup slot before spawning so two
+        // racing `enter` calls can never launch duplicate ACP children.
+        let session_key = target.session.session.clone();
+        let seq = self.startup_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let starting_ref = agy_runtime_reference(
             &ctx.session,
             &ctx.instance_id,
-            "managed-acp",
-            client.pid(),
-            (now_ms, u64::from(client.pid())),
+            "managed-acp-starting",
+            0,
+            (history::now_epoch_ms(), seq),
         );
+        {
+            let mut starting = self.starting_runtimes.lock().await;
+            if starting.contains_key(&session_key) {
+                return Ok(EnterOutcome::Pending);
+            }
+            starting.insert(
+                session_key.clone(),
+                StartingAcpRuntime {
+                    session: ctx.session.clone(),
+                    instance_id: ctx.instance_id.clone(),
+                    resume_conversation: resume_conv.clone(),
+                    runtime_ref: starting_ref,
+                },
+            );
+        }
 
-        let rt = Arc::new(ManagedAcpRuntime {
-            context: ctx,
-            runtime_ref: runtime_ref.clone(),
-            conversation_ref: conversation_ref.clone(),
-            client,
-            _permit: permit,
+        // Spawn ACP initialize + session/new(restore) on a detached task so
+        // slow cold handshakes never lose runtime tracking or leak child
+        // processes when `enter()` returns `Pending` before the MCP 15s limit.
+        let (tx, rx) = oneshot::channel::<Result<EnterOutcome, Refusal>>();
+        let host = Arc::clone(&self.host);
+        let acp_runtimes = Arc::clone(&self.acp_runtimes);
+        let starting_runtimes = Arc::clone(&self.starting_runtimes);
+        let admission_lock = Arc::clone(&self.admission_lock);
+
+        tokio::spawn(async move {
+            let mut starting_guard = StartingEntryGuard {
+                starting_runtimes: Arc::clone(&starting_runtimes),
+                session_key: session_key.clone(),
+                armed: true,
+            };
+
+            let outcome: Result<EnterOutcome, Refusal> = async {
+                let spec = AcpLaunchSpec {
+                    binary: ctx.binary.clone(),
+                    cwd: ctx.cwd.clone(),
+                    env: ctx.env.clone(),
+                    extra_args: ctx.acp_extra_args.clone(),
+                };
+                let client = Arc::new(AcpClient::spawn_and_initialize(&spec).await?);
+
+                let conv_id = match &resume_conv {
+                    Some(conv) => {
+                        match client
+                            .session_restore(&conv.provider_conversation_id, &ctx.cwd)
+                            .await
+                        {
+                            Ok(id) => id,
+                            Err(err) => {
+                                let _ = client.close_and_shutdown(None).await;
+                                return Err(err);
+                            }
+                        }
+                    }
+                    None => match client.session_new(&ctx.cwd).await {
+                        Ok(id) => id,
+                        Err(err) => {
+                            let _ = client.close_and_shutdown(None).await;
+                            return Err(err);
+                        }
+                    },
+                };
+
+                // Return `Entered` only with a verified conversation and an
+                // authoritative ready (alive + idle) managed ACP runtime.
+                let live = client.live_state().await;
+                if !live.alive || live.activity != RuntimeActivity::Idle {
+                    let _ = client.close_and_shutdown(Some(&conv_id)).await;
+                    return Err(Refusal::Unavailable);
+                }
+
+                let conversation_ref = ConversationRef {
+                    scope: ctx.scope.clone(),
+                    provider_conversation_id: conv_id,
+                };
+
+                let _admission = admission_lock.lock().await;
+                let has_competing_tui = match host.has_competing_tui_in_scope(&ctx.scope).await {
+                    Ok(flag) => flag,
+                    Err(err) => {
+                        let _ = client
+                            .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
+                            .await;
+                        return Err(err);
+                    }
+                };
+                if has_competing_tui
+                    || Self::has_other_acp_claiming_in_maps(
+                        &acp_runtimes,
+                        &starting_runtimes,
+                        &conversation_ref,
+                        Some(&session_key),
+                    )
+                    .await
+                    || Self::live_acp_in_map(&acp_runtimes, &ctx.session, &ctx.instance_id)
+                        .await
+                        .is_some()
+                {
+                    let _ = client
+                        .close_and_shutdown(Some(&conversation_ref.provider_conversation_id))
+                        .await;
+                    return Err(Refusal::Conflict);
+                }
+
+                let now_ms = history::now_epoch_ms();
+                let runtime_ref = agy_runtime_reference(
+                    &ctx.session,
+                    &ctx.instance_id,
+                    "managed-acp",
+                    client.pid(),
+                    (now_ms, u64::from(client.pid())),
+                );
+
+                let rt = Arc::new(ManagedAcpRuntime {
+                    context: ctx,
+                    runtime_ref: runtime_ref.clone(),
+                    conversation_ref: conversation_ref.clone(),
+                    client,
+                    _permit: permit,
+                });
+
+                // Register live runtime before removing starting entry so
+                // `status()` never observes a transient `Absent` gap.
+                acp_runtimes.lock().await.insert(session_key.clone(), rt);
+                starting_runtimes.lock().await.remove(&session_key);
+                starting_guard.disarm();
+
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(runtime_ref),
+                    conversation_ref: Some(conversation_ref),
+                })
+            }
+            .await;
+
+            if outcome.is_err() {
+                starting_runtimes.lock().await.remove(&session_key);
+                starting_guard.disarm();
+            }
+            let _ = tx.send(outcome);
         });
-        self.acp_runtimes
-            .lock()
-            .await
-            .insert(target.session.session.clone(), rt);
 
-        Ok(EnterOutcome::Entered {
-            runtime_ref: Box::new(runtime_ref),
-            conversation_ref: Some(conversation_ref),
-        })
+        match tokio::time::timeout(self.enter_inline_wait, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(Refusal::BackendError),
+            Err(_) => Ok(EnterOutcome::Pending),
+        }
     }
 
     async fn control_capability(
