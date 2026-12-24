@@ -226,14 +226,23 @@ def main():
             and SHA.fullmatch(args.source) and STABLE_VERSION.fullmatch(args.version),
             "Release publication requires the trusted Nession main workflow and exact release identity")
     reader = os.environ["GH_TOKEN"]
-    if args.mode in {"reserve", "create"}:
-        require(args.source == os.environ["GITHUB_SHA"] and os.environ.get("GITHUB_EVENT_NAME") == "push",
+    event = os.environ.get("GITHUB_EVENT_NAME")
+    if args.mode == "reserve":
+        require(args.source == os.environ["GITHUB_SHA"] and event == "push",
                 "release source or event differs from the trusted push")
-        if args.mode == "reserve":
-            source_tag(reader, args.source, args.version, create=True)
+        source_tag(reader, args.source, args.version, create=True)
+    elif args.mode == "create":
+        if event == "push":
+            require(args.source == os.environ["GITHUB_SHA"],
+                    "release source or event differs from the trusted push")
+        elif event == "workflow_dispatch":
+            require(os.environ.get("GITHUB_ACTOR") == "BestNathan",
+                    "macOS release recovery requires the repository owner")
+            subprocess.run(["git", "merge-base", "--is-ancestor", args.source, os.environ["GITHUB_SHA"]],
+                           check=True, cwd=ROOT)
         else:
-            create_release(args.assets, args.checksums, args.source, args.version, reader, reader)
-
+            require(False, "release source or event differs from the trusted push")
+        create_release(args.assets, args.checksums, args.source, args.version, reader, reader)
     else:
         subprocess.run(["git", "merge-base", "--is-ancestor", args.source, os.environ["GITHUB_SHA"]],
                        check=True, cwd=ROOT)
