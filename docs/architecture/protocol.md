@@ -1449,11 +1449,23 @@ cannot confer that identity.
 
 Project ENV inheritance uses the existing Server-owned binding. Managed
 creation also requires the Project image and its artifact grants. Admission
-uses the Server's existing authenticated principal. Project declarations can
-store a `sandbox_policy_ref`, but the repository has no owner that resolves
-such a reference to an enforceable Sandbox policy. Scoped Project creation
-with this default is refused before reserving an attempt, preparing a managed
-workspace, or asking an Agent to create a Session.
+uses the Server's existing authenticated principal. When a Project declares
+`session_defaults.sandbox_policy_ref`, the Server resolves it from its
+operator-configured, read-only `sandbox_policies_path` catalog (`.toml` or
+`.json`, projected by `SERVER_SANDBOX_POLICIES_PATH`, empty by default) on
+**every** Project-bound `server.session.create` (v2 scoped, authenticated
+Project harness, and legacy v1). Each catalog entry is validated once at
+Server startup via the pure `nession_sandbox::compile` compiler and requires
+`version = 1`, `enabled = true`, `enforcement = "required"`, and no
+`filesystem.composition`. Optional `allowed_projects` and `allowed_agents`
+allowlists restrict usage. Unresolvable references, unauthorized Project or
+Agent combinations, explicit caller `sandbox` overrides, and Managed EROFS
+combinations are refused fail-closed before reserving an attempt, preparing a
+managed workspace, or dispatching to an Agent. The resolved policy digest is
+included in `session_create_attempts.effective_hash`, and the Server requires
+the Agent's `SandboxExecutionReport` to confirm the exact `policy_digest`
+before committing Project or ENV bindings or reporting success; authoritative
+readback uses `server.session.list` and `server.session.sandbox.context`.
 
 For scoped standalone requests, the Server reads the Projects visible to the
 authenticated principal and asks the addressed Agent for directory identities.

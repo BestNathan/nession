@@ -26,6 +26,7 @@ struct TestDeps {
     web_client_registry: Arc<WebClientRegistry>,
     env_service: Arc<EnvService>,
     image_manager: Arc<crate::image::ImageManager>,
+    sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
 }
 
 impl TestDeps {
@@ -81,8 +82,17 @@ impl TestDeps {
             web_client_registry: Arc::new(WebClientRegistry::new()),
             env_service: EnvService::new(Arc::clone(&db)),
             image_manager,
+            sandbox_policies: Arc::new(crate::sandbox_policy::SandboxPolicyCatalog::empty()),
             db,
         }
+    }
+
+    fn with_sandbox_policies(
+        mut self,
+        catalog: crate::sandbox_policy::SandboxPolicyCatalog,
+    ) -> Self {
+        self.sandbox_policies = Arc::new(catalog);
+        self
     }
 
     /// One accepted WebSocket on this Server.
@@ -102,6 +112,7 @@ impl TestDeps {
                 image_manager: Arc::clone(&self.image_manager),
                 db: Arc::clone(&self.db),
                 extension_tools: None,
+                sandbox_policies: Arc::clone(&self.sandbox_policies),
             },
             ConnectionHandlerConfig {
                 server_auth: nession_protocol::TokenVerifier::new(auth_token),

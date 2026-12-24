@@ -76,6 +76,9 @@ impl Fixture {
             image_manager: image_manager(Arc::clone(&self.db))?,
             db: Arc::clone(&self.db),
             extension_tools: None,
+            sandbox_policies: Arc::new(
+                nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
+            ),
         })
     }
 

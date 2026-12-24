@@ -556,6 +556,11 @@ pub fn prepare(request: &LaunchRequest, settings: &SandboxSettings) -> Result<Pr
             "a disabled Sandbox policy must not be prepared for a Session".to_string(),
         ));
     }
+    if !settings.enabled {
+        return Err(SandboxError::BackendUnavailable(
+            "the Sandbox backend is disabled by the Agent configuration".to_string(),
+        ));
+    }
     if !settings.state_dir.is_absolute() {
         return Err(SandboxError::Prepare(
             "the sandbox state directory must be absolute".to_string(),
@@ -1993,6 +1998,40 @@ mod tests {
         assert_eq!(
             compose_path_prepend(&["relative/bin".to_string()], Some("/bin")),
             Some("/bin".to_string())
+        );
+    }
+
+    #[test]
+    fn prepare_refuses_when_sandbox_is_disabled_in_settings() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut settings = settings(dir.path());
+        settings.enabled = false;
+        let policy: nession_protocol::contracts::sandbox::v1::SandboxPolicy =
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "enabled": true,
+                "network": { "mode": "deny" }
+            }))
+            .expect("policy");
+        let request = LaunchRequest {
+            policy,
+            session_name: "disabled-session".to_string(),
+            instance_id: "inst-disabled".to_string(),
+            working_dir: dir.path().display().to_string(),
+            inner_command: vec!["/bin/sh".to_string()],
+            tmux_socket: None,
+        };
+        let err = match prepare(&request, &settings) {
+            Ok(_) => panic!("disabled SandboxSettings must refuse prepare"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(err, SandboxError::BackendUnavailable(_)),
+            "expected BackendUnavailable, got {err:?}"
+        );
+        assert!(
+            !settings.state_dir.exists(),
+            "refused prepare must not create execution state"
         );
     }
 }

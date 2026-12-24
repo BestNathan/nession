@@ -9,6 +9,7 @@ pub mod protocol;
 pub mod registry;
 pub mod runtime;
 mod runtime_handoff;
+pub mod sandbox_policy;
 pub mod server;
 pub mod timer;
 
