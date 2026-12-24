@@ -321,6 +321,9 @@ pub struct AgentRegisterResponsePayload {
     /// Heartbeat interval the agent should use, in seconds. Absent on rejection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat_interval_secs: Option<u64>,
+    /// Optional machine-readable rejection reason code (#5660).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// Agent → Server, on `control.heartbeat`.
@@ -366,7 +369,8 @@ pub struct HeartbeatMetadata {
 
 // --- Client → Server agent management payloads ---
 
-/// `server.agent.delete` — permanently remove an offline agent and its sessions.
+/// `server.agent.delete` — legacy endpoint, fail-closed disabled in #5660.
+/// Use `server.agent.remove.preview` and `server.agent.remove` instead.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -380,7 +384,236 @@ pub struct ClientAgentDeletePayload {
 pub struct ClientAgentDeleteResponsePayload {
     pub success: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+// --- Agent lifecycle management & fenced registry removal (#5660) ---
+
+/// Machine-readable error codes for Agent lifecycle operations (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLifecycleErrorCode {
+    NotAuthenticated,
+    Unauthorized,
+    InvalidRequest,
+    NotFound,
+    AlreadyRemoved,
+    AgentNotOffline,
+    StaleRevision,
+    StaleConnectivityGeneration,
+    BlockersPresent,
+    CoordinationFailed,
+    LegacyDeleteDisabled,
+}
+
+/// Category of a live reference blocking Agent registry removal (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRemovalBlockerKind {
+    Connectivity,
+    Session,
+    Attention,
+    ProjectLocation,
+    Timer,
+    PendingDispatch,
+    Other,
+}
+
+/// One authorized (or redacted) blocker preventing Agent removal (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRemovalBlocker {
+    pub kind: AgentRemovalBlockerKind,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    pub display_name: String,
+    pub remediation: String,
+    pub redacted: bool,
+}
+
+/// Structured refusal for Agent lifecycle operations (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentLifecycleError {
+    pub success: bool,
+    pub code: AgentLifecycleErrorCode,
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub current_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub current_connectivity_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blockers: Option<Vec<AgentRemovalBlocker>>,
+}
+
+/// Durable tombstone snapshot retained after registry removal (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTombstoneInfo {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub tombstoned_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub min_connectivity_generation: u64,
+    pub tombstoned_at: String,
+    pub reenroll_authorized: bool,
+}
+
+/// `server.agent.get` request (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentGetPayload {
+    pub agent_id: String,
+}
+
+/// `server.agent.get` success payload (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentGetResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<WebAgentInfo>,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub registry_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub connectivity_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone: Option<AgentTombstoneInfo>,
+}
+
+/// `server.agent.get` reply: found/tombstoned record, or refusal (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentGetReply {
+    Found(Box<AgentGetResponse>),
+    Refused(AgentLifecycleError),
+}
+
+/// `server.agent.remove.preview` request (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRemovePreviewPayload {
+    pub agent_id: String,
+}
+
+/// `server.agent.remove.preview` success payload (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRemovePreviewResponse {
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    pub hostname: String,
+    pub status: String,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub registry_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub connectivity_generation: u64,
+    pub permitted: bool,
+    pub blockers: Vec<AgentRemovalBlocker>,
+    pub historical_records_preserved: bool,
+    pub scope_summary: String,
+}
+
+/// `server.agent.remove.preview` reply (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentRemovePreviewReply {
+    Preview(Box<AgentRemovePreviewResponse>),
+    Refused(AgentLifecycleError),
+}
+
+/// `server.agent.remove` request (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRemovePayload {
+    pub agent_id: String,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub expected_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub expected_connectivity_generation: u64,
+    pub idempotency_key: String,
+}
+
+/// `server.agent.remove` committed outcome (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentRemoveResponse {
+    pub success: bool,
+    pub agent_id: String,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub committed_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub fenced_through_generation: u64,
+    pub idempotency_key: String,
+    pub replayed: bool,
+    pub historical_records_preserved: bool,
+}
+
+/// `server.agent.remove` reply (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentRemoveReply {
+    Removed(AgentRemoveResponse),
+    Refused(AgentLifecycleError),
+}
+
+/// `server.agent.reenroll` request (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentReenrollPayload {
+    pub agent_id: String,
+}
+
+/// `server.agent.reenroll` committed authorization (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReenrollResponse {
+    pub success: bool,
+    pub agent_id: String,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub registry_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub min_connectivity_generation: u64,
+}
+
+/// `server.agent.reenroll` reply (#5660).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AgentReenrollReply {
+    Authorized(AgentReenrollResponse),
+    Refused(AgentLifecycleError),
 }
 
 /// Agent → Server: update advertised addresses after network change.
@@ -449,6 +682,14 @@ pub struct WebAgentInfo {
     pub protocols: Option<ProtocolManifest>,
     /// What the Agent reported about its runtime and build.
     pub metadata: AgentMetadata,
+    /// Monotonic persisted registry revision used for removal CAS (#5660).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub registry_revision: Option<u64>,
+    /// Monotonic persisted connectivity generation used to fence reconnect races (#5660).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    pub connectivity_generation: Option<u64>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]

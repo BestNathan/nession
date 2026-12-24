@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -164,12 +164,16 @@ function AgentsDisclosure({
   agents,
   activeAgentId,
   onlineCount,
+  staleAgentIds,
+  agentShell,
   onRefreshAgents,
   refreshingAgents,
 }: {
   agents: AppSessionsSurfaceProps['agents'];
   activeAgentId: string | null;
   onlineCount: number;
+  staleAgentIds?: string[];
+  agentShell?: AppSessionsSurfaceProps['agentShell'];
   onRefreshAgents?: () => void;
   refreshingAgents?: boolean;
 }) {
@@ -227,6 +231,9 @@ function AgentsDisclosure({
         <SidebarAgents
           agents={agents}
           activeAgentId={activeAgentId}
+          staleAgentIds={staleAgentIds}
+          agentShell={agentShell}
+          variant="app"
           showSectionHead={false}
         />
       </CollapsibleContent>
@@ -1145,6 +1152,18 @@ export function AppSessionsSurface(props: AppSessionsSurfaceProps) {
   const onlineCount = props.agents.filter((agent) => agent.status === 'online').length;
   const [attentionCollapsed, setAttentionCollapsed] = useState(false);
   const filterState = useAppSessionFiltering(props);
+  const lastAgentFilterNonceRef = useRef<number | null>(null);
+  const agentFilterRequest = props.agentShell?.agentFilterRequest;
+  useEffect(() => {
+    if (!agentFilterRequest || agentFilterRequest.nonce === lastAgentFilterNonceRef.current) {
+      return;
+    }
+    lastAgentFilterNonceRef.current = agentFilterRequest.nonce;
+    filterState.handleMultiFiltersChange({
+      ...filterState.effectiveFilters,
+      agent: [agentFilterRequest.agentId],
+    });
+  }, [agentFilterRequest, filterState]);
 
   const hasFacetFilters =
     hasActiveSessionFilters(filterState.effectiveFilters) ||
@@ -1212,6 +1231,7 @@ export function AppSessionsSurface(props: AppSessionsSurfaceProps) {
             <ProjectNavSection shell={filterState.projectShell} variant="app" attentionCounts={filterState.projectCounts} />
             <AgentsDisclosure
               agents={props.agents} activeAgentId={activeAgentId} onlineCount={onlineCount}
+              staleAgentIds={props.staleAgents} agentShell={props.agentShell}
               onRefreshAgents={props.onRefreshAgents} refreshingAgents={props.refreshingAgents ?? false}
             />
           </>

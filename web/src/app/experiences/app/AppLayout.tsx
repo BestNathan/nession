@@ -78,6 +78,11 @@ export function AppLayout(props: {
    * selected Session and its attach state survive Back.
    */
   projectDetail?: ReactNode;
+  /**
+   * A standalone Agent Details destination (#5660). Replaces the Sessions layer
+   * while the Terminal stays mounted behind it.
+   */
+  agentDetail?: ReactNode;
 }) {
   const {
     layer,
@@ -88,6 +93,7 @@ export function AppLayout(props: {
     workspaceAvailable,
     terminal,
     projectDetail,
+    agentDetail,
   } = props;
 
   // Whether a Workspace capability has pushed a detail (#1081).
@@ -133,7 +139,7 @@ export function AppLayout(props: {
         workspaceDetailPushed={workspaceDetailPushed}
         workspaceStack={workspaceStack}
         sessions={
-          projectDetail ?? (
+          agentDetail ?? projectDetail ?? (
             <div className="flex h-full min-h-0 flex-col">
               <AppSessionsSurface {...sidebarProps} onSelect={onLayerSelect} />
             </div>

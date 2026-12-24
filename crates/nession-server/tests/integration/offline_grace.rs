@@ -73,6 +73,8 @@ async fn register_stale_agent(agents: &AgentRegistry, agent_id: &str) {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 0,
+            connectivity_generation: 0,
         })
         .await;
 }

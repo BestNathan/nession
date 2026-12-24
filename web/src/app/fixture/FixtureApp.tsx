@@ -11,6 +11,9 @@ import { FixtureTerminal } from '@/app/fixture/FixtureTerminal';
 import { useFixtureProjectShell } from './fixtureProjects';
 import { FixtureProjectDialogs } from './FixtureProjectDialogs';
 import { FixtureAppProjectDetail } from './FixtureAppProjectDetail';
+import { AppAgentDetail } from '@/app/patterns/AppAgentDetail';
+import { useFixtureAgentLifecycle } from './fixtureAgentLifecycle';
+import type { AgentShellProps } from '@/product/agent/types';
 import type { ProjectShellProps, SessionProjectContext } from '@/product/project/types';
 import { SessionProjectDialog } from '@/product/project/components/SessionProjectDialog';
 import { useSessionProjectBinding } from '@/app/useSessionProjectBinding';
@@ -135,6 +138,7 @@ function fixtureSidebarProps({
   domain,
   sessionDetails,
   projectShell,
+  agentShell,
   onAssociateProject,
   onCreate,
   onConfigure,
@@ -158,6 +162,7 @@ function fixtureSidebarProps({
   domain: DomainState | null;
   sessionDetails: ReturnType<typeof useFixtureSessionDetails>;
   projectShell: ProjectShellProps;
+  agentShell?: AgentShellProps;
   onAssociateProject: (session: Session) => void;
   onCreate: () => void;
   onConfigure: (session: Session) => void;
@@ -194,6 +199,7 @@ function fixtureSidebarProps({
     onViewDetails: sessionDetails.onViewDetails,
     onEditDetails: sessionDetails.onEditDetails,
     projectShell,
+    agentShell,
   };
 }
 
@@ -399,9 +405,47 @@ function useFixtureAppStubs(search: string): void {
   useFixtureAppSurfaces(search);
 }
 
+function buildFixtureAppAgentDetail({
+  agentLifecycle,
+  agents,
+  sessions,
+  staleAgents,
+}: {
+  agentLifecycle: ReturnType<typeof useFixtureAgentLifecycle>;
+  agents: Agent[];
+  sessions: Session[];
+  staleAgents: string[];
+}) {
+  const selectedDetailAgentId = agentLifecycle?.agentShell.selectedAgentId ?? null;
+  if (!agentLifecycle || !selectedDetailAgentId) {
+    return null;
+  }
+  const selectedDetailAgent =
+    agents.find((agent) => agent.agent_id === selectedDetailAgentId) ?? null;
+  return (
+    <AppAgentDetail
+      agent={selectedDetailAgent}
+      agentId={selectedDetailAgentId}
+      sessions={sessions}
+      staleAgentIds={staleAgents}
+      openRemovalPreview={
+        agentLifecycle.agentShell.removalIntentAgentId === selectedDetailAgentId
+      }
+      committedRemoval={agentLifecycle.agentShell.committedRemoval}
+      committedAgentLabel={agentLifecycle.agentShell.committedAgentLabel}
+      onViewSessions={agentLifecycle.agentShell.onViewSessions}
+      onPreviewRemove={agentLifecycle.agentShell.onPreviewRemove}
+      onConfirmRemove={agentLifecycle.agentShell.onConfirmRemove}
+      onCancelRemove={agentLifecycle.agentShell.onCancelRemove}
+      onBack={agentLifecycle.agentShell.onCloseDetails}
+    />
+  );
+}
+
 export function FixtureApp() {
   const search = useLocation().search;
   const projectLayer = useFixtureProjectShell(search);
+  const agentLifecycle = useFixtureAgentLifecycle(search, projectLayer.projectShell.onClose);
   const projectBinding = useSessionProjectBinding();
   const { createOpen, setCreateOpen, attachIntent, setAttachIntent, ready: operationsReady } = useFixtureAppOperations(search);
   useFixtureAppStubs(search);
@@ -410,10 +454,12 @@ export function FixtureApp() {
   const [tool, setTool] = useState<CapabilityId>('files');
   const { searchQuery, setSearchQuery, statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive } = useDashboardFilter();
 
-  const staleAgents = fixtureStaleAgents(search);
+  const baseStaleAgents = fixtureStaleAgents(search);
   const { historyDegraded, terminalControl, clipboardNotice } = fixtureStatusInputs(search);
   const sessions = useFixtureSessions(search);
-  const agents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
+  const baseAgents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
+  const agents = agentLifecycle ? agentLifecycle.agents : baseAgents;
+  const staleAgents = agentLifecycle ? agentLifecycle.staleAgents : baseStaleAgents;
   const sessionDetails = useFixtureSessionDetails(agents, staleAgents);
   const connectionStatus = fixtureConnection(search);
   const { refreshingSessions, onRefresh: handleFixtureRefresh } = useFixtureRefresh();
@@ -436,7 +482,16 @@ export function FixtureApp() {
     agents, filteredSessions, sessions, staleAgents, selectedId, searchQuery, setSearchQuery,
     statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive,
     connectionStatus, domain, sessionDetails, onRefresh: handleFixtureRefresh, refreshingSessions,
-    projectShell: projectLayer.projectShell,
+    projectShell: agentLifecycle
+      ? {
+          ...projectLayer.projectShell,
+          onSelect: (project) => {
+            agentLifecycle.agentShell.onCloseDetails();
+            projectLayer.projectShell.onSelect(project);
+          },
+        }
+      : projectLayer.projectShell,
+    agentShell: agentLifecycle?.agentShell,
     onAssociateProject: (session) => projectBinding.open(session),
     onCreate: () => setCreateOpen(true),
     onConfigure: () => setAttachIntent('configure'),
@@ -449,8 +504,16 @@ export function FixtureApp() {
     selectedId, surface, active: true, onSurfaceChange: setSurface,
     onSelect: (session) => {
       projectLayer.projectShell.onClose();
+      agentLifecycle?.agentShell.onCloseDetails();
       setSelectedId(session.session_id);
     },
+  });
+
+  const appAgentDetail = buildFixtureAppAgentDetail({
+    agentLifecycle,
+    agents,
+    sessions,
+    staleAgents,
   });
 
   return (
@@ -473,6 +536,7 @@ export function FixtureApp() {
             <FixtureAppProjectDetail shell={projectLayer.projectShell} agents={agents} />
           ) : null
         }
+        agentDetail={appAgentDetail}
         terminal={(chrome: TerminalChrome) => (
           <FixtureTerminal
             chrome={chrome}

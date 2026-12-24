@@ -3,6 +3,7 @@
 
 mod agent_address_update_race;
 mod agent_delete_race;
+mod agent_lifecycle;
 mod agent_registry;
 mod command_broker;
 mod db;

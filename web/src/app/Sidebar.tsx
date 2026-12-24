@@ -48,6 +48,7 @@ import { SessionListHeader } from '@/app/patterns/SessionListHeader';
 import { ProjectNavSection } from '@/app/patterns/ProjectsSection';
 import { useSidebarSections } from '@/app/useSidebarSections';
 import { emptyProjectShell, type ProjectShellProps } from '@/product/project/types';
+import type { AgentShellProps } from '@/product/agent/types';
 import { sortSessions } from '@/product/session/model/sortSessions';
 import type { SortDirection, SortField, StatusFilter } from '@/product/session/types';
 import {
@@ -111,6 +112,8 @@ export interface SidebarProps {
   onAssociateProject?: (session: Session) => void;
   /** Projects are a first-class sibling destination, not a Session parent (#3025). */
   projectShell?: ProjectShellProps;
+  /** Agent Details and registry removal callbacks; independent of Session (#5660). */
+  agentShell?: AgentShellProps;
   /** The canonical search input, focused when the rail's Search shortcut expands. */
   searchInputRef?: RefObject<HTMLInputElement | null>;
   searchDisclosure?: { open: boolean; onOpenChange: (open: boolean) => void };
@@ -887,6 +890,18 @@ function useSidebarViewModel(
     sessions, agents, projectShell, staleAgents, connectionStatus,
     serverScope, searchQuery, setSearchQuery, navigation,
   });
+  const lastAgentFilterNonceRef = useRef<number | null>(null);
+  const agentFilterRequest = props.agentShell?.agentFilterRequest;
+  useEffect(() => {
+    if (!agentFilterRequest || agentFilterRequest.nonce === lastAgentFilterNonceRef.current) {
+      return;
+    }
+    lastAgentFilterNonceRef.current = agentFilterRequest.nonce;
+    filterState.handleMultiFiltersChange({
+      ...filterState.multiFilters,
+      agent: [agentFilterRequest.agentId],
+    });
+  }, [agentFilterRequest, filterState]);
 
   const sortOption = sortOptions.find((option) => option.value === sort) ?? sortOptions[0];
   const results = useMemo(
@@ -1028,6 +1043,7 @@ export function Sidebar(props: SidebarProps) {
       <ProjectNavSection shell={vm.projectShell} disclosure={{ open: vm.sections.projects, onToggle: () => vm.sections.toggle('projects') }} attentionCounts={filterState.projectCounts} />
       <SidebarAgentsEntry
         agents={props.agents} activeAgentId={vm.active?.agent_id ?? null} onlineCount={vm.onlineCount}
+        staleAgentIds={props.staleAgents} agentShell={props.agentShell}
         onRefresh={props.onRefreshAgents} refreshing={props.refreshingAgents}
         open={vm.sections.agents} onToggle={() => vm.sections.toggle('agents')}
       />

@@ -74,6 +74,8 @@ fn agent_with_urls(agent_id: &str, urls: Vec<String>) -> AgentInfo {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     }
 }
 

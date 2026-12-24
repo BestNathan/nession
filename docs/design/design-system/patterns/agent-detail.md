@@ -1,6 +1,7 @@
 # AgentDetail
 
 > Upstream: [`VISION.md`](../../../../VISION.md) → [`PRINCIPLE.md`](../../../../PRINCIPLE.md) → [product model](../../product-model.md) → [workspace](../../workspace.md)
+> Architecture: [Agent lifecycle management and registry removal](../../../architecture/agent-lifecycle.md) (#5660)
 
 AgentDetail is a **contextual infrastructure detail view** for one execution endpoint that participates in the current work. Today that endpoint is usually a Nession Agent; in the long-term product model it may be the provider behind a Workspace Location.
 
