@@ -5149,6 +5149,8 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
                     observed_at: std::time::SystemTime::now().into(),
                     source: ObservationSource::TerminalFixture,
                     freshness: Freshness::Current,
+                    control_mode: None,
+                    recovery_hint: None,
                 }),
             })
         }

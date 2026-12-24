@@ -27,9 +27,9 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
-    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor, Refusal,
-    RuntimeActivity, RuntimeControlOperation, RuntimeObservation, RuntimeRef, SessionRef,
-    SubmitOutcome,
+    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor,
+    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
+    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
@@ -647,6 +647,12 @@ impl Provider for AgyProvider {
             ObservedSlot::Ready(rt) => {
                 let live = rt.client.live_state().await;
                 if live.alive {
+                    let recovery_hint =
+                        if live.waiting_reason.as_deref() == Some("permission_required") {
+                            RecoveryHint::ResolvePermission
+                        } else {
+                            RecoveryHint::None
+                        };
                     observations.push(RuntimeObservation {
                         runtime_ref: rt.runtime_ref.clone(),
                         process: ProcessPresence::Running,
@@ -659,6 +665,8 @@ impl Provider for AgyProvider {
                         observed_at: now,
                         source: ObservationSource::Provider,
                         freshness: Freshness::Current,
+                        control_mode: Some(RuntimeControlMode::NativeManaged),
+                        recovery_hint: Some(recovery_hint),
                     });
                 }
             }
@@ -674,6 +682,8 @@ impl Provider for AgyProvider {
                         observed_at: now,
                         source: ObservationSource::Provider,
                         freshness: Freshness::Current,
+                        control_mode: Some(RuntimeControlMode::NativeManaged),
+                        recovery_hint: Some(RecoveryHint::None),
                     });
                 }
             }
@@ -691,6 +701,8 @@ impl Provider for AgyProvider {
                         observed_at: now,
                         source: ObservationSource::Provider,
                         freshness: Freshness::Current,
+                        control_mode: Some(RuntimeControlMode::ObservationOnly),
+                        recovery_hint: Some(RecoveryHint::None),
                     });
                 }
             }
@@ -747,6 +759,8 @@ impl Provider for AgyProvider {
                     observed_at: now,
                     source: ObservationSource::ProcessProbe,
                     freshness: Freshness::Current,
+                    control_mode: Some(RuntimeControlMode::ObservationOnly),
+                    recovery_hint: Some(RecoveryHint::None),
                 });
             }
         }

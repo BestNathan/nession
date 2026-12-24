@@ -1375,7 +1375,7 @@ impl AgentExtension for AgyAgentExtension {
                     value_type: ExtensionEnvValueType::OpaqueString,
                     sensitivity: ExtensionEnvSensitivity::NonSecret,
                     description:
-                        "Optional AGY launch control mode for Coding Agent Enter: tui (default manual TUI) or acp (explicit Nession-managed ACP)"
+                        "Deprecated and ignored; native AGY Coding Agent enter always uses Nession-managed ACP (manual TUI remains observation-only)"
                             .to_string(),
                 },
             ],

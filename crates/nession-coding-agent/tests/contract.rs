@@ -365,6 +365,8 @@ async fn fences_stale_targets_and_replays_the_original_delivery_without_a_second
             observed_at: Utc::now(),
             source: ObservationSource::TerminalFixture,
             freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
         },
         observable: true.into(),
         ambiguous: false,
@@ -482,6 +484,8 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
             observed_at: Utc::now(),
             source: ObservationSource::TerminalFixture,
             freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
         },
         clean: false.into(),
         competing_writer: true.into(),
@@ -892,6 +896,8 @@ async fn a_dropped_submit_is_indeterminate_and_the_same_id_never_resends() {
                 observed_at: Utc::now(),
                 source: ObservationSource::TerminalFixture,
                 freshness: Freshness::Current,
+                control_mode: None,
+                recovery_hint: None,
             },
             observable: true.into(),
             ambiguous: false,
@@ -1002,6 +1008,8 @@ async fn addressed_runtime_must_be_idle_unambiguous_and_match_its_binding() {
                 observed_at: Utc::now(),
                 source: ObservationSource::TerminalFixture,
                 freshness: Freshness::Current,
+                control_mode: None,
+                recovery_hint: None,
             },
         });
         let service = CodingAgentService::new(
@@ -1055,6 +1063,8 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
             observed_at: Utc::now(),
             source: ObservationSource::TerminalFixture,
             freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
         },
     });
     let service = CodingAgentService::new(
@@ -1173,6 +1183,8 @@ async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous
         observed_at: Utc::now(),
         source: ObservationSource::ProcessProbe,
         freshness,
+        control_mode: None,
+        recovery_hint: None,
     };
 
     let fixture = Arc::new(CapabilityProvider {
@@ -1303,5 +1315,67 @@ async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous
             service.submit(&authority, &target, req_id, "hi").await,
             Err(Refusal::Conflict)
         );
+    }
+}
+
+#[test]
+fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
+    use nession_coding_agent::{
+        Binding, Freshness, ObservationSource, ProcessPresence, RecoveryHint, RuntimeActivity,
+        RuntimeControlMode, RuntimeObservation, RuntimeRef,
+    };
+
+    let base = RuntimeObservation {
+        runtime_ref: RuntimeRef {
+            target: SessionRef {
+                agent_id: "owner".into(),
+                session: "work".into(),
+            },
+            session_instance_id: "inst-1".into(),
+            runtime_instance_id: "rt-1".into(),
+            provider_id: "codex".into(),
+        },
+        process: ProcessPresence::Running,
+        activity: RuntimeActivity::Idle,
+        waiting_reason: None,
+        native_turn_ref: None,
+        binding: Binding::Unbound,
+        observed_at: Utc::now(),
+        source: ObservationSource::ProcessProbe,
+        freshness: Freshness::Current,
+        control_mode: None,
+        recovery_hint: None,
+    };
+
+    let mut value = serde_json::to_value(&base).unwrap();
+    let obj = value.as_object_mut().unwrap();
+    assert!(!obj.contains_key("control_mode"));
+    assert!(!obj.contains_key("recovery_hint"));
+
+    let legacy_decoded: RuntimeObservation = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy_decoded.control_mode, None);
+    assert_eq!(legacy_decoded.recovery_hint, None);
+
+    for (mode, mode_wire) in [
+        (RuntimeControlMode::NativeManaged, "native_managed"),
+        (RuntimeControlMode::ObservationOnly, "observation_only"),
+    ] {
+        for (hint, hint_wire) in [
+            (RecoveryHint::None, "none"),
+            (RecoveryHint::ResumeAfterRestart, "resume_after_restart"),
+            (RecoveryHint::ReattachAvailable, "reattach_available"),
+            (RecoveryHint::ResolveStartupPrompt, "resolve_startup_prompt"),
+            (RecoveryHint::ResolvePermission, "resolve_permission"),
+        ] {
+            let mut obs = base.clone();
+            obs.control_mode = Some(mode);
+            obs.recovery_hint = Some(hint);
+            let encoded = serde_json::to_value(&obs).unwrap();
+            assert_eq!(encoded["control_mode"], mode_wire);
+            assert_eq!(encoded["recovery_hint"], hint_wire);
+            let round_trip: RuntimeObservation = serde_json::from_value(encoded).unwrap();
+            assert_eq!(round_trip.control_mode, Some(mode));
+            assert_eq!(round_trip.recovery_hint, Some(hint));
+        }
     }
 }

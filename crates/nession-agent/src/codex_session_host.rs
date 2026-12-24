@@ -58,17 +58,36 @@ fn thread_marker(conversation: &ConversationRef) -> String {
 
 pub(crate) fn integration(
     tmux: Arc<SessionManager>,
-    version: String,
+    version: Option<String>,
 ) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("codex-scope-key")).ok());
+    let version = version
+        .map(|raw| raw.trim().to_string())
+        .filter(|trimmed| !trimmed.is_empty());
     let host = Arc::new(CodexSessionHost {
         tmux,
         scope_key: key,
-        version: Some(version),
+        version,
     });
     (Arc::new(CodexProvider::new(host.clone())), host)
+}
+
+pub(crate) fn is_codex_executable(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(OsStr::to_str),
+        Some(
+            "codex"
+                | "codex.exe"
+                | "codex-real"
+                | "codex-cli"
+                | "codex-x86_64-unknown-linux-musl"
+                | "codex-aarch64-unknown-linux-musl"
+                | "codex-aarch64-apple-darwin"
+                | "codex-x86_64-apple-darwin"
+        )
+    )
 }
 
 struct CodexSessionHost {
@@ -471,26 +490,18 @@ impl Host for CodexSessionHost {
                     if process_start(window.pid) != Some(window.start) {
                         return Err(Refusal::Conflict);
                     }
-                    for process in foreground {
-                        if matches!(
-                            process.path.file_name().and_then(OsStr::to_str),
-                            Some(
-                                "codex"
-                                    | "codex-real"
-                                    | "codex-x86_64-unknown-linux-musl"
-                                    | "codex-aarch64-unknown-linux-musl"
-                                    | "codex-aarch64-apple-darwin"
-                                    | "codex-x86_64-apple-darwin"
-                            )
-                        ) {
-                            found.push(runtime_reference(
-                                &session,
-                                &instance,
-                                &window.pane,
-                                process.pid,
-                                process.start,
-                            ));
-                        }
+                    let matched = foreground
+                        .into_iter()
+                        .filter(|process| is_codex_executable(&process.path))
+                        .collect();
+                    for process in processes.collapse_pane_descendants(matched) {
+                        found.push(runtime_reference(
+                            &session,
+                            &instance,
+                            &window.pane,
+                            process.pid,
+                            process.start,
+                        ));
                     }
                 }
                 Ok(found)

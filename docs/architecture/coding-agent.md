@@ -18,9 +18,11 @@ ACP are adapter implementation choices.
 
 A Session incarnation and opaque process instance fence a runtime reference.
 A manually started CLI is eligible when the provider can verify membership.
-Observation records process presence, activity, conversation binding, source
-and freshness independently. Ambiguity blocks control until the target is
-verified.
+Observation records process presence, activity, conversation binding, source,
+freshness, and optional read-only `control_mode` (`native_managed` or
+`observation_only`) and `recovery_hint` (`none`, `resume_after_restart`,
+`reattach_available`, `resolve_startup_prompt`, or `resolve_permission`).
+Ambiguity blocks control until the target is verified.
 
 The authenticated mutation lane checks the caller-observed Session incarnation.
 The service verifies the current process, freshness and any expected exact
@@ -60,21 +62,30 @@ exact conversation to the adapter, which checks launch-context compatibility.
 
 Codex launches through the managed native tmux Session. At enter, the Agent
 uses the environment inherited by a new window to resolve PATH, HOME and
-CODEX_HOME. Codex registers independently of the installed CLI. Enter invokes
-the resolved executable directly after checking its exact version against the
-Agent's `codex_version` setting. Operators provision the pinned version and
-the Agent refuses a mismatched executable. Both the Remote
-TUI and its private App Server inherit the launch environment and share native
-Threads and Turns. Managed launch disables the Remote TUI's startup update
-prompt using the provider's configuration override. Managed Sandbox launch
-requires a proven equivalent execution and storage boundary. The Agent
+CODEX_HOME. Codex registers independently of the installed CLI. By default,
+`codex_version` is unset (`None`), and enter negotiates compatibility via
+private App Server JSON-RPC capability probing (`initialize` returning an object
+plus `thread/loaded/list` returning a `data` array), refusing unsupported servers
+with `Unsupported` and cleaning up the owned window before launching a TUI.
+Operators may optionally set `codex_version` to an exact `major.minor.patch`
+policy pin; when configured, the Agent refuses a mismatched executable. Both
+the Remote TUI and its private App Server inherit the launch environment and
+share native Threads and Turns. Managed launch disables the Remote TUI's startup
+update prompt using the provider's configuration override. Managed Sandbox
+launch requires a proven equivalent execution and storage boundary. The Agent
 refuses it with the current integration.
 
 Status asks the Session process owner for executable evidence
-in its Panes. The Session incarnation, Pane, PID and native start identity
+in its Panes, matching known Codex executable names (excluding helper binaries
+such as `codex-code-mode-host` and `rg`) and collapsing same-pane
+ancestor-descendant helper chains while keeping distinct sibling or multi-pane
+instances ambiguous. Detached daemons without a controlling pane tty (`tty=??`)
+are intentionally excluded from pane-owned runtime discovery. The Session
+incarnation, Pane, PID and native start identity
 produce a stable observation reference while that process survives. A manual
 TUI, or a surviving managed TUI whose control ownership cannot be recovered,
-can be observed as running with unknown activity and unbound conversation.
+can be observed as running with unknown activity, unbound conversation, and
+`control_mode = observation_only`.
 The Agent refuses mutations that require an endpoint it cannot verify.
 Multiple candidates are ambiguous. Process evidence does not read argv or
 environment or derive structured history from terminal content. When the managed

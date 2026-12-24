@@ -746,10 +746,12 @@ pub struct AgentConfig {
     /// Git capability execution budget (#4456).
     #[serde(default)]
     pub git: GitConfig,
-    /// Exact version required for managed Codex launches. The Agent never
-    /// installs or updates the CLI; operators provision the selected version.
-    #[serde(default = "default_codex_version")]
-    pub codex_version: String,
+    /// Optional exact version pin required for managed Codex launches. When
+    /// unset (`None`), compatibility is negotiated via App Server JSON-RPC
+    /// capability probing (`initialize` + `thread/loaded/list`). The Agent
+    /// never installs or updates the CLI; operators provision the CLI.
+    #[serde(default, deserialize_with = "deserialize_optional_nonempty_string")]
+    pub codex_version: Option<String>,
     /// Agent-owned Chrome runtime. The executable must be explicitly configured.
     #[serde(default)]
     pub chrome: ChromeConfig,
@@ -804,15 +806,21 @@ impl Default for AgentConfig {
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
             git: GitConfig::default(),
-            codex_version: default_codex_version(),
+            codex_version: None,
             chrome: ChromeConfig::default(),
             telemetry: nession_telemetry::TelemetryRuntimeConfig::default(),
         }
     }
 }
 
-fn default_codex_version() -> String {
-    "0.177.4".into()
+fn deserialize_optional_nonempty_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<String> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(value
+        .map(|raw| raw.trim().to_string())
+        .filter(|trimmed| !trimmed.is_empty()))
 }
 
 fn default_terminal_cols() -> u16 {
@@ -859,14 +867,17 @@ impl AgentConfig {
     /// Validate the effective configuration before the runtime starts.
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_terminal_cols(self.terminal_cols).map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            self.codex_version.split('.').count() == 3
-                && self
-                    .codex_version
-                    .split('.')
-                    .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
-            "codex_version must be an exact major.minor.patch version"
-        );
+        if let Some(version) = self.codex_version.as_deref() {
+            let trimmed = version.trim();
+            if !trimmed.is_empty() {
+                anyhow::ensure!(
+                    trimmed.split('.').count() == 3
+                        && trimmed.split('.').all(|part| !part.is_empty()
+                            && part.bytes().all(|byte| byte.is_ascii_digit())),
+                    "codex_version must be an exact major.minor.patch version"
+                );
+            }
+        }
         self.erofs.validate()?;
         self.tmux.discovery.validate()?;
         self.git.validate()?;
@@ -1876,5 +1887,42 @@ mod erofs_tests {
         config.git.max_child_processes = 1;
         config.git.read_deadline_ms = 0;
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn codex_version_defaults_to_none_and_validates_when_set() {
+        let default_cfg = AgentConfig::default();
+        assert_eq!(default_cfg.codex_version, None);
+        assert!(default_cfg.validate().is_ok());
+
+        let blank_cfg: AgentConfig = toml::from_str(
+            r#"
+            server_url = "ws://localhost:8443"
+            auth_token = ""
+            codex_version = "   "
+            "#,
+        )
+        .expect("blank codex_version parses");
+        assert_eq!(blank_cfg.codex_version, None);
+        assert!(blank_cfg.validate().is_ok());
+
+        let valid_cfg: AgentConfig = toml::from_str(
+            r#"
+            server_url = "ws://localhost:8443"
+            auth_token = ""
+            codex_version = "0.179.0"
+            "#,
+        )
+        .expect("valid codex_version parses");
+        assert_eq!(valid_cfg.codex_version.as_deref(), Some("0.179.0"));
+        assert!(valid_cfg.validate().is_ok());
+
+        for bad in ["0.179", "0.179.0-beta", "abc.def.ghi", "1..3"] {
+            let cfg = AgentConfig {
+                codex_version: Some(bad.to_string()),
+                ..Default::default()
+            };
+            assert!(cfg.validate().is_err(), "expected invalid: {bad}");
+        }
     }
 }

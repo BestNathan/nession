@@ -434,7 +434,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
         Err(Refusal::Unsupported)
     );
     assert_eq!(fixture.tmux.list_panes().await.unwrap().len(), 1);
-    let (_, endpoint) = fixture.service_with_version(Some("0.177.4".into()));
+    let (_, endpoint) = fixture.service();
     let enter = endpoint
         .enter(EnterArguments {
             agent_id: target.agent_id.clone(),
@@ -967,4 +967,35 @@ fn codex_lookup_uses_supplied_path_without_running_version_probe() {
     std::fs::write(&binary, "#!/bin/sh\nprintf 'codex-cli 99.9.9\\n'\n").unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(resolve_codex(OsStr::new("."), &root), Some(binary));
+}
+
+#[test]
+fn codex_executable_classifier_accepts_known_names_and_rejects_helpers() {
+    for allowed in [
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex.exe",
+        "/opt/codex/codex-real",
+        "/opt/codex/codex-cli",
+        "/vendor/codex-x86_64-unknown-linux-musl",
+        "/vendor/codex-aarch64-unknown-linux-musl",
+        "/vendor/codex-aarch64-apple-darwin",
+        "/vendor/codex-x86_64-apple-darwin",
+    ] {
+        assert!(
+            is_codex_executable(Path::new(allowed)),
+            "expected allowed: {allowed}"
+        );
+    }
+    for rejected in [
+        "/vendor/codex-code-mode-host",
+        "/vendor/rg",
+        "/vendor/codex-helper",
+        "/vendor/codex-sandbox",
+        "/usr/bin/node",
+    ] {
+        assert!(
+            !is_codex_executable(Path::new(rejected)),
+            "expected rejected: {rejected}"
+        );
+    }
 }
