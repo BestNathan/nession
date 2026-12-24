@@ -28,11 +28,21 @@ async function verify() {
   if (process.platform !== 'darwin') {
     return { status: 'pending', summary: 'Native macOS launchd domain required for #3808 SC-04', evidence };
   }
+  if (process.env.NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER !== '1' ||
+      !path.isAbsolute(process.env.NESSION_ACCEPTANCE_MANAGER_HOME || '')) {
+    return {
+      status: 'pending',
+      summary: 'Isolated hosted launchd authorization absent on runner; prerequisite for #3808 SC-04',
+      evidence,
+    };
+  }
+  const managerHome = process.env.NESSION_ACCEPTANCE_MANAGER_HOME;
+  const managerEnv = { ...process.env, HOME: managerHome };
   const uid = process.getuid();
   const candidates = [`gui/${uid}`, `user/${uid}`];
   let domain = null;
   for (const cand of candidates) {
-    const res = spawnSync('launchctl', ['print', cand], { encoding: 'utf8', timeout: 10000 });
+    const res = spawnSync('launchctl', ['print', cand], { env: managerEnv, encoding: 'utf8', timeout: 10000 });
     if (!res.error && res.status === 0) {
       domain = cand;
       break;
@@ -58,7 +68,6 @@ async function verify() {
     assert.equal(build.status, 0, build.stderr || build.stdout);
   }
 
-  const managerHome = process.env.NESSION_ACCEPTANCE_MANAGER_HOME || os.homedir();
   const agentsDir = path.join(managerHome, 'Library', 'LaunchAgents');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'n3808-sc04-'));
   const timerId = `sc04-${Date.now().toString(36)}`;
@@ -99,7 +108,7 @@ async function verify() {
     ].join('\n');
     fs.writeFileSync(plistFile, plist, { mode: 0o600 });
 
-    const boot = spawnSync('launchctl', ['bootstrap', domain, plistFile], { encoding: 'utf8', timeout: 15000 });
+    const boot = spawnSync('launchctl', ['bootstrap', domain, plistFile], { env: managerEnv, encoding: 'utf8', timeout: 15000 });
     assert.equal(boot.status, 0, boot.stderr || boot.stdout);
     bootstrapped = true;
 
@@ -133,7 +142,7 @@ async function verify() {
     };
   } finally {
     if (bootstrapped) {
-      spawnSync('launchctl', ['bootout', `${domain}/${label}`], { encoding: 'utf8', timeout: 10000 });
+      spawnSync('launchctl', ['bootout', `${domain}/${label}`], { env: managerEnv, encoding: 'utf8', timeout: 10000 });
     }
     try { fs.unlinkSync(plistFile); } catch {}
     fs.rmSync(tmp, { recursive: true, force: true });

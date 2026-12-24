@@ -20659,7 +20659,7 @@
     },
     {
       "file": "e2e/acceptance/cases/3808/SC-03/verify.cjs",
-      "line": 46,
+      "line": 60,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -20668,7 +20668,7 @@
     },
     {
       "file": "e2e/acceptance/cases/3808/SC-03/verify.cjs",
-      "line": 127,
+      "line": 172,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
@@ -20677,7 +20677,7 @@
     },
     {
       "file": "e2e/acceptance/cases/3808/SC-04/verify.cjs",
-      "line": 63,
+      "line": 72,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -20686,7 +20686,7 @@
     },
     {
       "file": "e2e/acceptance/cases/3808/SC-04/verify.cjs",
-      "line": 139,
+      "line": 148,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
