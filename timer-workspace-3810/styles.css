@@ -135,3 +135,10 @@
 .t-terminal-preview{padding:16px 12px;font-family:Menlo,Consolas,monospace;font-size:12px;min-height:230px;background:var(--nession-background)}
 .t-terminal-preview pre{font-family:inherit;font-size:12px;line-height:1.8;white-space:pre-wrap;margin:14px 0 27px}
 .t-terminal-path{color:var(--nession-muted-foreground);font-size:11px}
+.t-side-row-meta{display:flex;align-items:center;gap:6px;width:100%}
+.t-badge-origin{font-size:10px;padding:1px 6px;border-radius:999px;background:#e7e7e5;color:#232528;font-weight:600;margin-left:auto;flex:0 0 auto}
+.t-badge-attn{font-size:10px;padding:1px 6px;border-radius:999px;background:#fbf6e8;color:#755400;font-weight:600;flex:0 0 auto}
+.t-pill{font-size:10px;padding:1px 6px;border-radius:999px;background:#fbf6e8;color:#755400;font-weight:550;margin-left:4px}
+.t-run-card{border-bottom:1px solid var(--nession-border);padding:13px 0;display:flex;flex-direction:column;gap:5px}
+.t-run-card:last-child{border-bottom:0}
+.t-run-card code{font-family:Menlo,Consolas,monospace;font-size:11px}

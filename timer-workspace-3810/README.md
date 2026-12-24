@@ -1,41 +1,53 @@
-# Timer Workspace — clickable IA + state prototype (#3810)
+# Timer Workspace — clickable IA + state prototype (#3810 / #5675)
 
-**Owning Requirement:** https://github.com/BestNathan/nession/issues/3810  
-**Backend owners:** #3807 Server definition/placement; #3808 Scheduler Providers; #3809 Action Consumer/Run.  
-**Status:** Design candidate / mock only. No implementation, real Agent connection, privileged OS timer installation, acceptance verdict or Pages publication claimed.
+**Owning Requirement:** https://github.com/BestNathan/nession/issues/3810
+**Backend owners:** #3807 Server definition/placement; #3808 Scheduler Providers; #3809 Executor Registry & Run Manager; #5675 P0 `session` v1 Executor & managed Session lifecycle (consuming merged #5581 Session Event System).
+**Status:** Design candidate / mock only. No live backend API, real Agent connection, privileged OS timer installation, trusted production Acceptance verdict, or Pages publication claimed until `prototypes/manifest.json` confirms the exact commit SHA.
 
 ## Product / fidelity baseline
 
-- Source-aligned design references: main \`VISION.md\`, \`PRINCIPLE.md\`, \`docs/design/product-model.md\`, \`docs/design/visual-language.md\`; \`design/generated/web.css\`, \`docs/design/design-system/patterns/{resource-detail,configuration-form,operation-surface}.md\`.
-- Main Web shell owner: \`WebLayout → Sidebar + ShellMain → WorkspacePanel → WorkspaceShell → Timer capability\`. Sidebar includes Agents/flat Sessions/Projects, not a Timers-only main app. Capability controls are inside WorkspaceShell.
-- Main App semantic owner: \`AppLayout/AppLayers → WorkspacePanel → one AppPageHeader per depth → WorkspaceShell → Timer capability\`. App presents full-page operation, not a nested Web dialog; one Back only. A future Session-less Timer resource route is **candidate IA** and not claimed to be shipped.
-- Uses shared prototype review frame \`../prototype-frame-2758/frame.{css,js}\` (review UI outside product), CSS local snapshots of Nession role palette and spacing. **1:1 CSS width is not proof of pixel-identical rendering**. No Web source or generated design tokens are modified.
+- Source-aligned design references: main `VISION.md`, `PRINCIPLE.md`, `docs/design/product-model.md`, `docs/design/visual-language.md`, `docs/architecture/timer.md`, `docs/architecture/session-events-and-attention.md`; `docs/design/design-system/patterns/{resource-detail,configuration-form,operation-surface}.md`.
+- Uses shared prototype review frame `../prototype-frame-2758/frame.{css,js}` (`data-nession-prototype-frame="v1"`, review UI strictly outside the product viewport). **1:1 CSS width is not proof of pixel-identical production rendering.** No Web source or generated design tokens are modified.
 
-## Interaction questions
+### Product IA ownership trees (current-vs-candidate)
 
-1. Can Server desired Definition and Agent observed Binding be seen distinctly without exposing backend implementation by default?
-2. Can a user choose fixed Agent vs Project Location affinity without mistaking an offline Agent for successful installation?
-3. Does a list open an actual details depth rather than stacking details below the list?
-4. Can users create, edit, pause, inspect runs and delete safely with Web Dialog vs App full-page operation while preserving Workspace context?
-5. Does an Agent detail present assigned realizations and Provider facts, not claim ownership of Timer definition?
+- **Web full product (1180 / 1024 CSS px):** `WebLayout → Sidebar (Agents + flat Sessions + Projects, controlled collapse/rail) + ShellMain → Active Terminal or WorkspacePanel → WorkspaceShell → Timer capability`. Sidebar displays `Timer` origin badges and `Needs attention` only for genuine human blockers (e.g., an `unknown` Run requiring confirmation). Capability-local controls remain inside `WorkspaceShell`.
+- **App (390 / 375 CSS px):** `AppLayout/AppLayers → WorkspacePanel → single AppPageHeader (single Back owner) per depth → WorkspaceShell → Timer capability`. App uses full-page Create/Edit/Delete views rather than nested Web dialogs and omits any competing inner `Cancel` button.
+- **Candidate IA delta:** a future Session-less Timer resource route is candidate IA and is not claimed as shipped.
+
+## Interaction questions settled by this revision
+
+1. **Single versioned P0 Executor (`session` v1):** Every Timer binds `session` v1 with NO generic script editor in P0. Users switch explicitly between **Existing Session** (exact `target_session` + pinned `instance_id`, fail-closed on stale target, never auto-reclaimed) and **New Session** (Run-owned managed lifecycle with provider capability-aware fields).
+2. **Provider capability awareness:** Switching between `claude-code`, `codex`, and `agy` updates available models/account refs and disables sandbox override when unsupported (`agy`).
+3. **Desired vs Observed separation:** Saving against an offline Agent (`macbook-offline`) persists desired revision on Server and shows `Pending · Agent offline` (never `Ready`, no silent fallback). Simulating online via external review controls converges to `Ready`.
+4. **Execution outcome vs business result:** Run History separates `outcome` (`completed`, `running`, `cancelled`, `failed`, `blocked`, `unknown · check effect` + `possible external effect` pill) from the business summary, linked Session ref, and ownership (`borrowed` vs `Timer-managed`). `Cancel run` cancels active runs; `Keep Session` atomically detaches management and clears `Needs attention`.
+5. **Read-only Agent projection:** `AgentDetail` shows only assigned realizations, probed `systemd` (user) scheduler provider, and registered `session v1` Executor — Timer definitions stay Server-owned.
 
 ## Walkthrough / representative states
 
-- Enter Timers from selected Session Workspace context; default has four mock tasks: Ready, Pending (offline macbook), Paused, Blocked (stale target).
-- Filter/search; open any row; inspect Definition, Assignment, Provider and optional deployment diagnostics; open Runs tab.
-- Create New Timer, choose Daily/Hourly/Once, action \`claude.submit\`, \`shell.execute\`, or \`project.create_session\`; configure fixed Agent or Project Location affinity. Choose macbook-offline → Create → Server saved / Pending. Simulate macbook online using **external review control** → Ready observation.
-- Validation: blank Name, malformed HH:MM and incompatible Project Location fail and preserve draft; no auto Agent switch.
-- Run now is only enabled when Ready; creates a local mock Run row. Pause/Resume increments desired revision; Delete requires explicit confirmation and removes mock definition. Agent detail scopes assigned Timers and user-scope systemd provider.
-- Switch Web 1180 ↔ App 390 ↔ Web 1024 and use navigation/actions again. Review Reset restores seed.
-- Empty list via external review control; search no-result copy differs from true absence.
+- **Default seed:** `Daily code review` (`existing_session`, `claude-code`, active `running` + `completed`), `Repository health audit` (`new_session`, `codex`, `macbook-offline` → `Pending`), `Nightly release readiness check` (`new_session`, `claude-code`, paused, `unknown` run raising `Needs attention`), `Stale target status check` (`existing_session`, `agy`, `Blocked`).
+- **Create / Edit (Web Dialog / App full-page):** `session · v1` locked; `Existing Session` vs `New Session`; provider switch (`claude-code` → `agy` disables sandbox); validation rejects blank name, malformed `HH:MM`, empty prompt, missing/stale target instance, or mismatched Project Location while preserving draft.
+- **Lifecycle actions:** Pause/Resume increments Server revision; Run now (enabled only when `Ready`) appends a local mock Run; `Cancel run` transitions `running` → `cancelled`; `Keep Session` detaches auto-reclaim; Delete requires explicit confirmation tombstone.
+- **External review controls (outside product viewport):** `macbook offline`, `macbook online`, `Empty list`, `Reset`. Search no-result copy differs from empty-list copy.
 
-## What is real / mock
+## What is real / mock (fidelity classification)
 
-- **Mock only**: seed Timer/Agent/Project/Session state, local in-browser memory updates, pretend Server commits/epoch/revision and local Run records.
-- **Not real**: Server API calls; systemd or launchd probes and timers; authorization; Agent connection/offline leases; true Cron/timezone calculation; project-location lookup; Session lifecycle; actual task execution; persistence across page reload; production Nession routing.
-- UI is a *source-aligned approximation* of current color/material/typography and ownership. Pixel comparison against real fixtures, actual Chromium/mobile click-through and public Pages manifest readback are **not yet verified**.
+- **Mock only:** all Timer/Agent/Project/Session seed data, in-memory state updates, Server revisions/epochs, Run outcomes, provider capabilities, and `Keep Session` / `Cancel run` transitions.
+- **Not real / gaps:** no Server API calls; no real `systemd`/`launchd` probes; no Coding Agent dispatch; no `#5581` EventService replay; no OS sandbox enforcement; no persistence across reload; no production routing or auth.
 
-## Static smoke / manual review
+## Verification
 
-Files: \`index.html\`, \`styles.css\`, \`app.js\`; relative external shared frame assets on the same orphan branch. No external CDN/network.
-Open in browser (or via static local server). Validate Web 1180/1024 and App 390/375; on a browser narrower than the Web device, horizontal-scroll the review stage to both edges. Verify create→offline Pending→online Ready→run→pause→delete, invalid input, Agent projection, Back and Web/App roundtrip. No mock click result qualifies as production Success Criteria proof.
+### Static checks (2026-12-24)
+- `node --check timer-workspace-3810/app.js` → exit `0`.
+- `grep -rn "claude\.submit\|shell\.execute\|project\.create_session" timer-workspace-3810/` → `0` matches.
+
+### Headless Chromium verification (2026-12-24)
+Verified locally via Playwright Chromium against an isolated static HTTP server serving the `proto-3810` worktree:
+- **Zero errors:** `consoleErrors: 0`, `pageErrors: 0`, `failedRequests: 0`.
+- **Exact usable CSS widths & mode switching:** Web `1180` (`data-mode="web"`), Web `1024` (`data-mode="web"`), App `390` (`data-mode="app"`), App `375` (`data-mode="app"`).
+- **Review stage overflow on narrow browser (700px reviewing 1180px):** `scrollWidth: 1204 > clientWidth: 670` (horizontal scroll reaches both edges).
+- **Web 1180 flows:** gallery entry, Sidebar `Timer` + `Needs attention` badge, list → detail depth, `Runs` tab (`Business result:` + `Cancel run` → `cancelled`), `unknown · check effect` + `possible external effect` + `Keep Session` (detaches management and clears `Needs attention`), `AgentDetail` (`systemd` + `session v1`, no `shell.execute`), Create dialog (`dlgOverflow: hidden`, `bodyOverflow: auto`, fixed footer, `session · v1` locked, `claude-code` → `agy` disables sandbox, `Existing Session` ↔ `New Session`, invalid `99:99` rejected preserving draft, offline target → `Pending` → external `macbook online` → `Ready`).
+- **App 390 / 375 flows:** single visible `AppPageHeader`, single Back owner, Edit uses full-page form (no nested dialog, no competing inner Cancel button), Back returns to `Timer details`.
+- **Round-trip & states:** Web → App → Web preserves selected Timer; Reset restores seed; Empty list copy (`Create a Timer`) differs from search no-result copy (`No timers match your search`).
+
+**Not verified by this prototype:** live API/Agent integration, pixel-level diff against production fixtures, hosted GitHub Pages deployment (`prototypes/manifest.json` readback), and trusted Requirement Acceptance.

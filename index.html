@@ -94,11 +94,11 @@ footer{margin-top:32px;font-size:13px;color:light-dark(#767e87,#999faa)}
 <a class="source-link" href="https://github.com/BestNathan/nession/tree/prototype/claude-app-3829" target="_blank" rel="noopener noreferrer">View Claude App concept source (GitHub)</a>
 
 <a class="card" href="./timer-workspace-3810/index.html" aria-label="Open Timer Workspace interactive prototype">
-<small>Requirement #3810 · Core #3807 · Providers #3808 · Consumer #3809 · Web / App</small>
-<h2>Timers · Server Desired, Agent Placement &amp; Execution <span aria-hidden="true">↗</span></h2>
-<p>由 Server 定义 Timer 与 Placement，Agent 安装 systemd / launchd 并报告 Observed。体验创建、Agent/Location 选择、离线 Pending、部署详情、执行历史和确认删除；Web Dialog、App 操作页各有一个导航与滚动所有者。</p>
+<small>Requirement #3810 · Session Executor #5675 · Core #3807 · Providers #3808 · Run #3809 · Web / App</small>
+<h2>Timers · Session Executor (v1) &amp; Managed Lifecycle <span aria-hidden="true">↗</span></h2>
+<p>对齐 P0 Session Executor（#5675）：仅提供版本化 <code>session</code> v1 Executor（Existing / New Session、Provider 能力感知字段、权限与清理策略、无脚本编辑器）。体验 Desired vs Observed、Run 历史（执行结果 vs 业务结果）、Cancel、Keep Session 与 Sidebar Timer 来源。</p>
 <span class="tag">Interactive mock · Web 1180/1024 · App 390/375 · no live Agent/API</span>
-<span class="ia-status">Source-aligned candidate; real browser, native OS providers and exact Pages SHA not yet verified.</span></a>
+<span class="ia-status">Synchronized with #5675 P0 Session Executor; local Chromium Playwright verified (design evidence only, not production Acceptance).</span></a>
 <a class="source-link" href="https://github.com/BestNathan/nession/tree/prototype/timer-workspace-3810" target="_blank" rel="noopener noreferrer">View Timer Workspace prototype source (GitHub)</a>
 
 <a class="card" href="./session-activity-3804/index.html" aria-label="Open Session Activity Web App prototype">
