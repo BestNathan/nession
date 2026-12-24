@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "817ef2bbfb56a9b7b8df1e27a291eabd1d1177e2f8d655f7f1f0a39239f86dc8",
+  "run_id": 51545738476,
+  "run_attempt": 1,
+  "issue": 3808,
+  "criterion": "SC-03",
+  "criterion_text": "Actual isolated Linux user systemd Timer triggers the trusted dispatcher and enqueues the matching durable trigger; restart and permission failure behavior is observed by a real native runner.",
+  "stage": "post-merge",
+  "target_sha": "e0093bc9d20a1d1bb2073fd4dace23de8bb6cf45",
+  "contract_sha256": "4334614b837202fcc403d580f072e7bfa3f65ebb88b7834087aaa35e39943480",
+  "case_revision": "e0093bc9d20a1d1bb2073fd4dace23de8bb6cf45",
+  "case_tree_sha": "b9fabbe47c3d06437c06dddea101d3031c0b1154",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T08:37:13.422Z",
+  "finished_at": "2026-12-24T08:37:19.401Z",
+  "duration_ms": 5979,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Native Linux systemd user-manager bus unavailable on runner (Failed to connect to bus: No medium found); prerequisite for #3808 SC-03",
+      "evidence": [],
+      "duration_ms": 40,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51545738476,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e0093bc9d20a1d1bb2073fd4dace23de8bb6cf45",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51545738476",
+    "record_path": "runs/2026-12-24/51545738476-1/3808/SC-03.json",
+    "source_result_sha256": "d8af2f2fbe8872f42f5a67c047574ae3ee47a735c3f3d7e471fba4973f0d0375"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51545738476-1",
+    "sha256": "d8af2f2fbe8872f42f5a67c047574ae3ee47a735c3f3d7e471fba4973f0d0375",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51545738476",
+    "durability": "time-limited; object archival not configured"
+  }
+}
