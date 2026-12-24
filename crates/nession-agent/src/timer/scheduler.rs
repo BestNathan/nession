@@ -1778,6 +1778,7 @@ mod tests {
             },
             agent_id: "agent-a".into(),
             epoch,
+            lease: None,
         }
     }
 

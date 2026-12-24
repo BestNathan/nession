@@ -33,12 +33,25 @@ export type TimerMissingTargetPolicy = "block" | "fail";
 export type TimerExecutionPolicy = { connectivity_mode: TimerConnectivityMode, overlap: TimerOverlapPolicy, timeout_seconds: number, max_retries: number, missed_slot: TimerMissedSlotPolicy, missing_target: TimerMissingTargetPolicy, };
 export type TimerDeploymentStatus = "pending" | "ready" | "degraded" | "blocked" | "disabled" | "tombstoned" | "unknown";
 export type TimerDefinition = { timer_id: string, owner: TimerOwner, name: string, description?: string | null, schedule: TimerSchedule, executor: TimerExecutorBinding, placement_policy: TimerPlacementPolicy, execution_policy: TimerExecutionPolicy, enabled: boolean, revision: number, deleted_at_ms?: number | null, created_at_ms: number, updated_at_ms: number, };
-export type TimerAssignment = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, applied_revision?: number | null, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms?: number | null, last_error?: string | null, updated_at_ms: number, };
+export type TimerAssignment = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, applied_revision?: number | null, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms?: number | null, last_error?: string | null, last_run_id?: string | null, last_run_status?: TimerRunStatus | null, last_run_at_ms?: number | null, last_run_error?: string | null, updated_at_ms: number, };
 export type TimerTombstone = { timer_id: string, epoch: number, revision: number, deleted_at_ms: number, };
 export type TimerObservedEntry = { timer_id: string, epoch: number, applied_revision: number, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms: number, last_error?: string | null, tombstoned: boolean, };
-export type TimerDesiredItem = { definition: TimerDefinition, agent_id: string, epoch: number, };
+export type TimerDesiredItem = { definition: TimerDefinition, agent_id: string, epoch: number, lease?: TimerExecutionLease | null, };
 export type TimerProviderAvailability = "available" | "unsupported" | "denied" | "degraded";
 export type TimerSchedulerProviderInfo = { provider_kind: string, availability: TimerProviderAvailability, reason?: string | null, supported_schedules: Array<string>, survives_agent_restart: boolean, survives_reboot: boolean, timezone_dst_semantics: string, missed_trigger_semantics: string, permissions_required: string, user_manager_active: boolean, linger_enabled?: boolean | null, domain?: string | null, };
+export type TimerExecutorSideEffect = "read_only" | "mutating" | "external";
+export type TimerExecutorAvailability = "available" | "disabled" | "unavailable";
+export type TimerExecutorKey = { executor_type: string, executor_version: number, };
+export type TimerExecutorDescriptor = { executor_type: string, executor_version: number, owner: string, description: string, input_schema: unknown, output_schema: unknown, portability: Array<string>, availability: TimerExecutorAvailability, availability_reason?: string | null, required_permissions: Array<string>, side_effect: TimerExecutorSideEffect, supports_idempotent_replay: boolean, supports_cancellation: boolean, };
+export type TimerRunStatus = "scheduled" | "preparing" | "starting" | "running" | "waiting_attention" | "finalizing" | "completed" | "failed" | "cancelled" | "skipped" | "blocked" | "unknown";
+export type TimerTriggerSource = "native_scheduler" | "manual" | "catch_up";
+export type TimerExecutionLease = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, mode: TimerConnectivityMode, authorized_permissions: Array<string>, issued_at_ms: number, expires_at_ms: number, revoked: boolean, };
+export type TimerRunRecord = { run_id: string, timer_id: string, agent_id: string, epoch: number, desired_revision: number, config_revision: number, planned_slot_ms: number, idempotency_key: string, trigger_source: TimerTriggerSource, executor_type: string, executor_version: number, status: TimerRunStatus, attempt: number, created_at_ms: number, started_at_ms?: number | null, finished_at_ms?: number | null, submission_receipt?: string | null, result_ref?: string | null, result_summary?: string | null, error_reason?: string | null, possible_external_side_effect: boolean, 
+/**
+ * Always `false`: Timer Run Manager never claims exactly-once external
+ * execution across crashes or ambiguous exits.
+ */
+exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: number | null, updated_at_ms: number, };
 export type TimerUpdatePayload = { timer_id: string, expected_revision: number, name: string, description?: string | null, schedule: TimerSchedule, executor: TimerExecutorBinding, placement_policy: TimerPlacementPolicy, execution_policy: TimerExecutionPolicy, enabled: boolean, };
 export type TimerMutationResponsePayload = { success: boolean, timer?: TimerDefinition | null, assignment?: TimerAssignment | null, error?: string | null, error_kind?: TimerErrorKind | null, };
 

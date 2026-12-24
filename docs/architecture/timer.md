@@ -98,3 +98,47 @@ nession-agent: AgentTimerStore (0600 atomic state; Stage 2 adds SchedulerProvide
   and atomically writes a `0600` `TimerTriggerRecord` under
   `<trigger_dir>/pending/`. `agent.timer.status` reports probed
   `TimerSchedulerProviderInfo` diagnostics alongside observed realizations.
+
+## 4. Generic Executor Registry & durable Run Manager (#3809)
+
+`nession-agent` composes a single immutable `ExecutorRegistry`
+(`crates/nession-agent/src/timer/executor.rs`) and a durable `TimerRunManager`
+(`crates/nession-agent/src/timer/run_manager.rs`):
+
+- **Explicit Action registration (never auto-registered MCP Tools)**: Core and
+  Extension contributors register versioned `TimerExecutorHandler` implementations
+  keyed by `(executor_type, executor_version)`. Duplicate keys fail closed at
+  composition time naming both contributors. MCP Tools and Protocol Units are
+  never automatically exposed as schedulable actions; both layers delegate to
+  shared business services.
+- **Fail-closed dispatch authorization**: before any `prepare` or `start` side
+  effect runs, `ExecutorRegistry::validate_and_authorize` rejects absent keys,
+  `disabled`/`unavailable` descriptors, missing required permissions (Project
+  ownership alone never grants action execution permission), and schema-invalid
+  configs (strict `required`, `properties`, `enum`, `additionalProperties: false`).
+- **Durable journal & non-guarantee of exactly-once**:
+  `timer-journal-{suffix}.json` (`0600` atomic write) persists logical runs,
+  unique `idempotency_key` deduplication (`slot:{timer_id}:{epoch}:{planned_slot_ms}`
+  and independent `manual:{timer_id}:{epoch}:{key}`), persisted authorization
+  leases, and pending Server report IDs. A crash, restart, or timeout after a
+  `submission_receipt` exists marks the Run `unknown` with
+  `possible_external_side_effect = true` and `exactly_once_guaranteed = false` —
+  it is **never** blindly re-executed.
+- **Overlap, missed-slot & stale Session fencing**: `skip`, `queue`, and
+  `bounded_catch_up` policies are enforced per `timer_id`. Pinned
+  `SessionAffinity` targets re-verify `@nession_instance_id` via the canonical
+  `TmuxClient`; stale/missing instances block or fail without silent recreation.
+- **Online vs offline leases & epoch fencing**: `online_required` refuses
+  dispatch while disconnected from the Server; `offline_allowed` requires a
+  persisted, unrevoked, unexpired lease matching `(agent_id, epoch)`. There is
+  no implicit cross-Agent failover.
+- **Sanitized Server projection vs local raw logs**: raw execution logs stay
+  strictly local under `timer-logs-{suffix}/<run_id>.log` (`0600`). On reconnect
+  (and after manual run/cancel), the Agent flushes sanitized `TimerRunRecord`
+  facts over `server.agent.timer-runs` into SQLite `timer_runs` (`m018_timer_runs`),
+  rejecting raw credential patterns and `exactly_once_guaranteed = true`.
+  Clients inspect lineage via `server.timer.runs` and control runs via
+  `server.timer.trigger` and `server.timer.cancel-run`.
+
+Stage 4 (`#5675`) registers the P0 `session` v1 Executor directly inside this
+single `ExecutorRegistry`.
