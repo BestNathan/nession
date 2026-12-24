@@ -39,6 +39,22 @@ impl ConnectionHandler {
         tombstone: Option<TimerTombstone>,
     ) -> Option<TimerAssignment> {
         let timer_svc = self.timer_service();
+        let desired = desired.map(|mut item| {
+            if item.lease.is_none()
+                && item.definition.enabled
+                && item.definition.deleted_at_ms.is_none()
+            {
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                item.lease = Some(TimerService::build_lease(
+                    &item.definition,
+                    &item.agent_id,
+                    item.epoch,
+                    TimerService::authorized_permissions_for(&item.definition),
+                    now_ms,
+                ));
+            }
+            item
+        });
         let req = AgentTimerApplyPayload { desired, tombstone };
         let req_json = match serde_json::to_value(&req) {
             Ok(v) => v,

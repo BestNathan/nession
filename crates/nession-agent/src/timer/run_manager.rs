@@ -28,17 +28,19 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use nession_protocol::contracts::timer::v1::{
-    AgentTimerCancelRunResponsePayload, AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload,
-    TimerConnectivityMode, TimerDesiredItem, TimerExecutionLease, TimerMissedSlotPolicy,
-    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerPlacementPolicy, TimerRunRecord,
-    TimerRunStatus, TimerTriggerSource, TIMER_RUN_ID_PREFIX, TIMER_SUMMARY_MAX_CHARS,
+    AgentTimerCancelRunResponsePayload, AgentTimerKeepSessionResponsePayload,
+    AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload, TimerConnectivityMode,
+    TimerDesiredItem, TimerExecutionLease, TimerMissedSlotPolicy, TimerMissingTargetPolicy,
+    TimerOverlapPolicy, TimerPlacementPolicy, TimerRunRecord, TimerRunStatus,
+    TimerSessionCleanupStatus, TimerTriggerSource, TIMER_RUN_ID_PREFIX, TIMER_SUMMARY_MAX_CHARS,
 };
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use super::executor::{
     ExecutorCancelContext, ExecutorCancelOutcome, ExecutorFinalizeContext,
-    ExecutorInvocationContext, ExecutorRegistry, ExecutorStartReceipt, ExecutorValidationContext,
+    ExecutorInvocationContext, ExecutorObservation, ExecutorObserveContext, ExecutorRegistry,
+    ExecutorSessionMeta, ExecutorStartReceipt, ExecutorValidationContext,
 };
 use super::trigger::{DurableTriggerQueue, TimerTriggerRecord};
 use super::AgentTimerStore;
@@ -463,6 +465,10 @@ impl TimerRunManager {
                     timer_id: existing.timer_id.clone(),
                     submission_receipt: existing.submission_receipt.clone(),
                     reason: "cancelled by user/server".into(),
+                    session_name: existing.session_name.clone(),
+                    session_instance_id: existing.session_instance_id.clone(),
+                    provider_id: existing.provider_id.clone(),
+                    native_turn_ref: existing.native_turn_ref.clone(),
                 })
                 .await
             {
@@ -498,6 +504,198 @@ impl TimerRunManager {
         AgentTimerCancelRunResponsePayload {
             accepted: updated.is_some(),
             error: updated.as_ref().and_then(|r| r.error_reason.clone()),
+            run: updated,
+        }
+    }
+
+    /// Reconcile an active in-flight run via its Executor's `observe` hook
+    /// (#5675: `#5581` session event cursor + expired-cursor snapshot fallback)
+    /// and trigger `finalize` on confirmed terminal outcomes.
+    pub async fn observe_run(
+        &self,
+        timer_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> Option<TimerRunRecord> {
+        let existing = {
+            let guard = self.inner.lock().ok()?;
+            guard
+                .runs
+                .get(run_id)
+                .filter(|r| r.timer_id == timer_id)
+                .cloned()?
+        };
+        if existing.status.is_terminal() {
+            return Some(existing);
+        }
+        let handler = self
+            .executors
+            .get(&existing.executor_type, existing.executor_version)?;
+        let obs = handler
+            .observe(&ExecutorObserveContext {
+                run_id: existing.run_id.clone(),
+                timer_id: existing.timer_id.clone(),
+                submission_receipt: existing.submission_receipt.clone(),
+                external_ref: existing.result_ref.clone(),
+                event_cursor: existing.event_cursor.clone(),
+                session_name: existing.session_name.clone(),
+                session_instance_id: existing.session_instance_id.clone(),
+                provider_id: existing.provider_id.clone(),
+                native_turn_ref: existing.native_turn_ref.clone(),
+            })
+            .await;
+
+        match obs {
+            Ok(ExecutorObservation::Running { session_meta }) => self.update_run(run_id, |r| {
+                r.status = TimerRunStatus::Running;
+                apply_session_meta(r, session_meta.as_ref());
+                r.attention_reason = None;
+                r.updated_at_ms = now_ms;
+            }),
+            Ok(ExecutorObservation::WaitingAttention {
+                reason,
+                session_meta,
+            }) => self.update_run(run_id, |r| {
+                r.status = TimerRunStatus::WaitingAttention;
+                apply_session_meta(r, session_meta.as_ref());
+                r.attention_reason = sanitize_text(Some(&reason));
+                r.updated_at_ms = now_ms;
+            }),
+            Ok(ExecutorObservation::Completed {
+                result_ref,
+                result_summary,
+                raw_log,
+                session_meta,
+            }) => {
+                let retained = self.write_local_log(run_id, raw_log.as_deref());
+                let keep_flag = existing.keep_session.unwrap_or(false);
+                let final_ref = result_ref.clone().or(existing.result_ref.clone());
+                let fin = handler
+                    .finalize(&ExecutorFinalizeContext {
+                        run_id: existing.run_id.clone(),
+                        timer_id: existing.timer_id.clone(),
+                        submission_receipt: existing.submission_receipt.clone(),
+                        succeeded: true,
+                        result_ref: final_ref.clone(),
+                        keep_session: keep_flag,
+                    })
+                    .await
+                    .unwrap_or_default();
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Completed;
+                    r.result_ref = sanitize_text(final_ref.as_deref());
+                    r.result_summary = sanitize_text(result_summary.as_deref());
+                    r.local_log_retained = r.local_log_retained || retained;
+                    apply_session_meta(r, session_meta.as_ref());
+                    if let Some(cs) = fin.cleanup_status {
+                        r.cleanup_status = Some(cs);
+                    }
+                    r.attention_reason = None;
+                    r.finished_at_ms = Some(now_ms);
+                    r.updated_at_ms = now_ms;
+                })
+            }
+            Ok(ExecutorObservation::Failed {
+                reason,
+                raw_log,
+                session_meta,
+            }) => {
+                let retained = self.write_local_log(run_id, raw_log.as_deref());
+                let fin = handler
+                    .finalize(&ExecutorFinalizeContext {
+                        run_id: existing.run_id.clone(),
+                        timer_id: existing.timer_id.clone(),
+                        submission_receipt: existing.submission_receipt.clone(),
+                        succeeded: false,
+                        result_ref: existing.result_ref.clone(),
+                        keep_session: existing.keep_session.unwrap_or(false),
+                    })
+                    .await
+                    .unwrap_or_default();
+                self.update_run(run_id, |r| {
+                    r.status = TimerRunStatus::Failed;
+                    r.error_reason = sanitize_text(Some(&reason));
+                    r.local_log_retained = r.local_log_retained || retained;
+                    apply_session_meta(r, session_meta.as_ref());
+                    if let Some(cs) = fin.cleanup_status {
+                        r.cleanup_status = Some(cs);
+                    }
+                    r.finished_at_ms = Some(now_ms);
+                    r.updated_at_ms = now_ms;
+                })
+            }
+            Ok(ExecutorObservation::Unknown {
+                reason,
+                session_meta,
+            }) => self.update_run(run_id, |r| {
+                r.status = TimerRunStatus::Unknown;
+                r.error_reason = sanitize_text(Some(&reason));
+                r.possible_external_side_effect = true;
+                apply_session_meta(r, session_meta.as_ref());
+                r.finished_at_ms = Some(now_ms);
+                r.updated_at_ms = now_ms;
+            }),
+            Err(err) => self.update_run(run_id, |r| {
+                r.status = TimerRunStatus::Unknown;
+                r.error_reason = sanitize_text(Some(&err.message));
+                r.possible_external_side_effect = true;
+                r.finished_at_ms = Some(now_ms);
+                r.updated_at_ms = now_ms;
+            }),
+        }
+    }
+
+    /// Atomically detach a Timer-managed Session (`keep_session = true`) and
+    /// fence any concurrent or future auto-reclaim (#5675).
+    pub async fn keep_session(
+        &self,
+        timer_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> AgentTimerKeepSessionResponsePayload {
+        let existing = {
+            let Ok(guard) = self.inner.lock() else {
+                return AgentTimerKeepSessionResponsePayload {
+                    accepted: false,
+                    run: None,
+                    error: Some("timer run journal mutex poisoned".into()),
+                };
+            };
+            match guard.runs.get(run_id) {
+                Some(r) if r.timer_id == timer_id => r.clone(),
+                _ => {
+                    return AgentTimerKeepSessionResponsePayload {
+                        accepted: false,
+                        run: None,
+                        error: Some(format!("run `{run_id}` not found for timer `{timer_id}`")),
+                    };
+                }
+            }
+        };
+
+        // Atomically set keep_session in durable journal BEFORE notifying handler
+        // so any racing finalize sees the durable fence.
+        let updated = self.update_run(run_id, |r| {
+            r.keep_session = Some(true);
+            if r.cleanup_status != Some(TimerSessionCleanupStatus::Reclaimed)
+                && r.cleanup_status != Some(TimerSessionCleanupStatus::NotApplicable)
+            {
+                r.cleanup_status = Some(TimerSessionCleanupStatus::DetachedKeepSession);
+            }
+            r.attention_reason = None;
+            r.updated_at_ms = now_ms;
+        });
+
+        if let Some(handler) = self
+            .executors
+            .get(&existing.executor_type, existing.executor_version)
+        {
+            let _ = handler.on_keep_session(run_id).await;
+        }
+
+        AgentTimerKeepSessionResponsePayload {
+            accepted: updated.is_some(),
+            error: None,
             run: updated,
         }
     }
@@ -842,6 +1040,16 @@ impl TimerRunManager {
             local_log_retained: false,
             next_due_at_ms: None,
             updated_at_ms: now_ms,
+            session_name: None,
+            session_instance_id: None,
+            provider_id: None,
+            conversation_id: None,
+            native_turn_ref: None,
+            event_cursor: None,
+            business_outcome: None,
+            cleanup_status: None,
+            keep_session: None,
+            attention_reason: None,
         };
         if let Some(existing) = self.insert_run_if_absent(initial.clone()) {
             return existing;
@@ -896,21 +1104,33 @@ impl TimerRunManager {
                 result_ref,
                 result_summary,
                 raw_log,
+                session_meta,
             })) => {
                 let retained = self.write_local_log(&run_id, raw_log.as_deref());
-                let _ = handler
+                let keep_flag = session_meta
+                    .as_ref()
+                    .and_then(|m| m.keep_session)
+                    .unwrap_or(false);
+                let fin = handler
                     .finalize(&ExecutorFinalizeContext {
                         run_id: run_id.clone(),
                         timer_id: def.timer_id.clone(),
                         submission_receipt: Some(submission_receipt.clone()),
                         succeeded: true,
+                        result_ref: result_ref.clone(),
+                        keep_session: keep_flag,
                     })
-                    .await;
+                    .await
+                    .unwrap_or_default();
                 self.update_run(&run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(result_ref.as_deref());
                     r.result_summary = sanitize_text(result_summary.as_deref());
                     r.local_log_retained = retained;
+                    apply_session_meta(r, session_meta.as_ref());
+                    if let Some(cs) = fin.cleanup_status {
+                        r.cleanup_status = Some(cs);
+                    }
                     r.status = TimerRunStatus::Completed;
                     r.finished_at_ms = Some(end_ms);
                     r.updated_at_ms = end_ms;
@@ -920,10 +1140,12 @@ impl TimerRunManager {
             Ok(Ok(ExecutorStartReceipt::InFlight {
                 submission_receipt,
                 external_ref,
+                session_meta,
             })) => self
                 .update_run(&run_id, |r| {
                     r.submission_receipt = Some(submission_receipt);
                     r.result_ref = sanitize_text(external_ref.as_deref());
+                    apply_session_meta(r, session_meta.as_ref());
                     r.status = TimerRunStatus::Running;
                     r.updated_at_ms = end_ms;
                 })
@@ -958,6 +1180,10 @@ impl TimerRunManager {
                             "execution timed out after {}s",
                             def.execution_policy.timeout_seconds
                         ),
+                        session_name: None,
+                        session_instance_id: None,
+                        provider_id: None,
+                        native_turn_ref: None,
                     })
                     .await;
                 let (status, reason, possible_effect) = match cancel_outcome {
@@ -1032,6 +1258,16 @@ impl TimerRunManager {
             local_log_retained: false,
             next_due_at_ms: None,
             updated_at_ms: now_ms,
+            session_name: None,
+            session_instance_id: None,
+            provider_id: None,
+            conversation_id: None,
+            native_turn_ref: None,
+            event_cursor: None,
+            business_outcome: None,
+            cleanup_status: None,
+            keep_session: None,
+            attention_reason: None,
         };
         if let Some(existing) = self.insert_run_if_absent(run.clone()) {
             return existing;
@@ -1105,6 +1341,42 @@ impl TimerRunManager {
                 );
             }
         }
+    }
+}
+
+fn apply_session_meta(run: &mut TimerRunRecord, meta: Option<&ExecutorSessionMeta>) {
+    let Some(m) = meta else {
+        return;
+    };
+    if m.session_name.is_some() {
+        run.session_name = sanitize_text(m.session_name.as_deref());
+    }
+    if m.session_instance_id.is_some() {
+        run.session_instance_id = sanitize_text(m.session_instance_id.as_deref());
+    }
+    if m.provider_id.is_some() {
+        run.provider_id = sanitize_text(m.provider_id.as_deref());
+    }
+    if m.conversation_id.is_some() {
+        run.conversation_id = sanitize_text(m.conversation_id.as_deref());
+    }
+    if m.native_turn_ref.is_some() {
+        run.native_turn_ref = sanitize_text(m.native_turn_ref.as_deref());
+    }
+    if m.event_cursor.is_some() {
+        run.event_cursor = sanitize_text(m.event_cursor.as_deref());
+    }
+    if m.business_outcome.is_some() {
+        run.business_outcome = sanitize_text(m.business_outcome.as_deref());
+    }
+    if let Some(cs) = m.cleanup_status {
+        run.cleanup_status = Some(cs);
+    }
+    if let Some(keep) = m.keep_session {
+        run.keep_session = Some(keep);
+    }
+    if m.attention_reason.is_some() {
+        run.attention_reason = sanitize_text(m.attention_reason.as_deref());
     }
 }
 
@@ -1310,6 +1582,7 @@ mod tests {
                 result_ref: Some("res-1".into()),
                 result_summary: Some("ok sk-secret12345".into()),
                 raw_log: self.raw_secret_log.clone(),
+                session_meta: None,
             })
         }
 
@@ -1558,6 +1831,16 @@ mod tests {
                 local_log_retained: false,
                 next_due_at_ms: None,
                 updated_at_ms: 200,
+                session_name: None,
+                session_instance_id: None,
+                provider_id: None,
+                conversation_id: None,
+                native_turn_ref: None,
+                event_cursor: None,
+                business_outcome: None,
+                cleanup_status: None,
+                keep_session: None,
+                attention_reason: None,
             },
         );
         persist_journal(&jpath, &j).unwrap();

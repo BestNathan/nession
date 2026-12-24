@@ -17,6 +17,7 @@ import { claudeCodeApi } from '@/capabilities/claude-code';
 import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { sandboxApi } from '@/capabilities/sandbox';
+import { timersApi } from '@/capabilities/timers';
 import { imagesApi } from '@/capabilities/images';
 import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
 import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
@@ -24,6 +25,7 @@ import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
 import { fixtureSandboxSurface } from './fixtureSandbox';
+import { fixtureTimersSurface } from './fixtureTimers';
 import { installWorkspaceSurface } from './fixtureWorkspaces';
 import { fixtureFileOps } from './fixtureFileOps';
 import { fixtureGitSurface } from './fixtureGit';
@@ -229,6 +231,9 @@ function openedCapability(search: string): CapabilityId {
   if (requested === 'sandbox') {
     return 'sandbox';
   }
+  if (requested === 'timers') {
+    return 'timers';
+  }
   if (requested === 'images') {
     return 'images';
   }
@@ -260,6 +265,11 @@ function installEnvSurface(search: string): () => void {
 /** Bind the Sandbox Agent stub (#3124). Gated for the same mount-order reason. */
 function installSandboxSurface(search: string): () => void {
   return sandboxApi.install(fixtureSandboxSurface(search));
+}
+
+/** Bind the Timer Workspace Server stub (#3810). */
+function installTimersSurface(search: string): () => void {
+  return timersApi.install(fixtureTimersSurface(search));
 }
 
 /** Bind the Agent Workspace registry stub (#3407, #3408). */
@@ -353,6 +363,7 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
   );
   const envReady = useFixtureSurface(capability === 'env', search, installEnvSurface);
   const sandboxReady = useFixtureSurface(capability === 'sandbox', search, installSandboxSurface);
+  const timersReady = useFixtureSurface(capability === 'timers', search, installTimersSurface);
   const imagesReady = useFixtureSurface(
     capability === 'images' || capability === 'sandbox',
     search,
@@ -377,6 +388,7 @@ function useFixtureCapabilitySurfaces(search: string, capability: CapabilityId):
     conversationReady,
     envReady,
     sandboxReady,
+    timersReady,
     imagesReady,
     workspacesReady,
   ].every(Boolean);

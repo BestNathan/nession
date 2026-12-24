@@ -2,14 +2,15 @@ use serde_json::json;
 
 use super::v1::{
     validate_cron_expression, validate_execution_lease, validate_execution_policy,
-    validate_executor_binding, validate_placement_policy, validate_timer_id,
-    validate_timer_run_record, validate_timer_schedule, validate_timezone,
-    AgentTimerStatusResponsePayload, TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus,
-    TimerExecutionLease, TimerExecutionPolicy, TimerExecutorAvailability, TimerExecutorBinding,
-    TimerExecutorDescriptor, TimerExecutorSideEffect, TimerMissedSlotPolicy,
-    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerOwner, TimerPlacementPolicy,
-    TimerProviderAvailability, TimerRunRecord, TimerRunStatus, TimerSchedule,
-    TimerSchedulerProviderInfo, TimerTriggerSource,
+    validate_executor_binding, validate_placement_policy, validate_session_executor_config,
+    validate_timer_id, validate_timer_run_record, validate_timer_schedule, validate_timezone,
+    AgentTimerStatusResponsePayload, SessionCleanupPolicy, SessionExecutorConfig,
+    SessionExecutorMode, SessionPermissionScope, TimerConnectivityMode, TimerDefinition,
+    TimerDeploymentStatus, TimerErrorKind, TimerExecutionLease, TimerExecutionPolicy,
+    TimerExecutorAvailability, TimerExecutorBinding, TimerExecutorDescriptor,
+    TimerExecutorSideEffect, TimerMissedSlotPolicy, TimerMissingTargetPolicy, TimerOverlapPolicy,
+    TimerOwner, TimerPlacementPolicy, TimerProviderAvailability, TimerRunRecord, TimerRunStatus,
+    TimerSchedule, TimerSchedulerProviderInfo, TimerTriggerSource,
 };
 
 #[test]
@@ -291,6 +292,16 @@ fn run_record_and_lease_validation_enforce_honesty_and_secret_bounds() {
         local_log_retained: true,
         next_due_at_ms: None,
         updated_at_ms: 200,
+        session_name: None,
+        session_instance_id: None,
+        provider_id: None,
+        conversation_id: None,
+        native_turn_ref: None,
+        event_cursor: None,
+        business_outcome: None,
+        cleanup_status: None,
+        keep_session: None,
+        attention_reason: None,
     };
     assert!(validate_timer_run_record(&valid_run).is_ok());
     assert!(validate_timer_run_record(&TimerRunRecord {
@@ -330,4 +341,74 @@ fn run_record_and_lease_validation_enforce_honesty_and_secret_bounds() {
         serde_json::to_value(&desc).unwrap()["side_effect"],
         "read_only"
     );
+}
+
+#[test]
+fn session_executor_v1_config_and_provider_capability_matrix() {
+    let valid_new = SessionExecutorConfig {
+        mode: SessionExecutorMode::NewSession,
+        prompt: "Audit repository health read-only".into(),
+        target_session: None,
+        target_instance_id: None,
+        expected_conversation_id: None,
+        project_id: Some("proj-alpha".into()),
+        workspace_template: Some("default".into()),
+        provider_id: Some("claude-code".into()),
+        model: Some("sonnet-4".into()),
+        account_ref: Some("default".into()),
+        env_profile: Some("ro".into()),
+        sandbox_profile: Some("read_only".into()),
+        permission_scope: SessionPermissionScope::ReadOnly,
+        cleanup_policy: SessionCleanupPolicy::ReclaimOnSuccess,
+    };
+    assert!(validate_session_executor_config(&valid_new, "project", "proj-alpha").is_ok());
+
+    let err = validate_session_executor_config(&valid_new, "project", "proj-beta").unwrap_err();
+    assert_eq!(err.kind, TimerErrorKind::Unauthorized);
+
+    let agy_with_sandbox = SessionExecutorConfig {
+        provider_id: Some("agy".into()),
+        sandbox_profile: Some("read_only".into()),
+        ..valid_new.clone()
+    };
+    assert!(validate_session_executor_config(&agy_with_sandbox, "project", "proj-alpha").is_err());
+
+    let agy_valid = SessionExecutorConfig {
+        provider_id: Some("agy".into()),
+        sandbox_profile: None,
+        ..valid_new.clone()
+    };
+    assert!(validate_session_executor_config(&agy_valid, "project", "proj-alpha").is_ok());
+
+    let secret_prompt = SessionExecutorConfig {
+        prompt: "use token sk-secret123456".into(),
+        ..valid_new.clone()
+    };
+    assert!(validate_session_executor_config(&secret_prompt, "project", "proj-alpha").is_err());
+
+    let existing_bad = SessionExecutorConfig {
+        mode: SessionExecutorMode::ExistingSession,
+        target_session: Some("sess-1".into()),
+        target_instance_id: Some("inst-1".into()),
+        cleanup_policy: SessionCleanupPolicy::ReclaimOnSuccess,
+        ..valid_new.clone()
+    };
+    assert!(validate_session_executor_config(&existing_bad, "project", "proj-alpha").is_err());
+
+    let existing_missing_inst = SessionExecutorConfig {
+        mode: SessionExecutorMode::ExistingSession,
+        target_session: Some("sess-1".into()),
+        target_instance_id: None,
+        cleanup_policy: SessionCleanupPolicy::RetainAlways,
+        ..valid_new
+    };
+    assert!(
+        validate_session_executor_config(&existing_missing_inst, "project", "proj-alpha").is_err()
+    );
+
+    let existing_ok = SessionExecutorConfig {
+        target_instance_id: Some("inst-1".into()),
+        ..existing_missing_inst
+    };
+    assert!(validate_session_executor_config(&existing_ok, "project", "proj-alpha").is_ok());
 }
