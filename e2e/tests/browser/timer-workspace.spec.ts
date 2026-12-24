@@ -56,6 +56,7 @@ test.describe('Web 1180', () => {
     await expect(page.getByTestId('timer-draft-name')).toHaveValue('Offline Audit');
 
     await page.getByTestId('timer-draft-time').fill('10:30');
+    await page.getByTestId('timer-draft-project-id').fill('proj-demo');
     await page.getByTestId('timer-draft-prompt').fill('Inspect repo read-only');
     await page.getByTestId('timer-form-submit').click();
     await expect(page.getByTestId('timer-detail-view')).toBeVisible();

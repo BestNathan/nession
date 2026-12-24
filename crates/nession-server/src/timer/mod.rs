@@ -2177,6 +2177,17 @@ mod tests {
             },
         );
         let (def, _) = svc.create(&payload).await.unwrap();
+        assert_eq!(
+            TimerService::authorized_permissions_for(&def),
+            vec![nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_PERMISSION.to_string()]
+        );
+        let mut other_def = def.clone();
+        other_def.executor.executor_type = "test.ext".into();
+        assert!(TimerService::authorized_permissions_for(&other_def).is_empty());
+        let mut wrong_ver = def.clone();
+        wrong_ver.executor.executor_version = 2;
+        assert!(TimerService::authorized_permissions_for(&wrong_ver).is_empty());
+
         let lease = TimerService::build_lease(&def, "agent-a", 1, vec!["ext.run".into()], 1_000);
         assert!(!lease.revoked);
         assert!(lease.expires_at_ms > lease.issued_at_ms);
@@ -2218,7 +2229,7 @@ mod tests {
                 nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::Reclaimed,
             ),
             keep_session: Some(false),
-            attention_reason: None,
+            attention_reason: Some("confirm manually".into()),
         };
         // Foreign agent or wrong epoch is ignored.
         let ignored = svc
@@ -2244,6 +2255,20 @@ mod tests {
         let listed = svc.list_runs("timer-runs-unit", Some(10)).await.unwrap();
         assert_eq!(listed.runs.len(), 1);
         assert_eq!(listed.last_outcome, Some(TimerRunStatus::Completed));
+        let r = &listed.runs[0];
+        assert_eq!(r.session_name.as_deref(), Some("sess-1"));
+        assert_eq!(r.session_instance_id.as_deref(), Some("inst-1"));
+        assert_eq!(r.provider_id.as_deref(), Some("claude-code"));
+        assert_eq!(r.conversation_id.as_deref(), Some("conv-1"));
+        assert_eq!(r.native_turn_ref.as_deref(), Some("turn-1"));
+        assert_eq!(r.event_cursor.as_deref(), Some("42"));
+        assert_eq!(r.business_outcome.as_deref(), Some("audit passed"));
+        assert_eq!(
+            r.cleanup_status,
+            Some(nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::Reclaimed)
+        );
+        assert_eq!(r.keep_session, Some(false));
+        assert_eq!(r.attention_reason.as_deref(), Some("confirm manually"));
         let (_, assign) = svc.get("timer-runs-unit").await.unwrap().unwrap();
         assert_eq!(assign.unwrap().last_run_id.as_deref(), Some("run-u1"));
 
