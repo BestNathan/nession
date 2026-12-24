@@ -189,6 +189,15 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 No MCP Tool mints or returns a P2P credential, and no removed Tool added a
 second management control plane.
 
+### Timer Action Executors vs MCP Tools (#3809)
+
+Timer scheduling consumes explicit versioned `TimerExecutorHandler`
+contributions registered in the Agent's single `ExecutorRegistry`
+(`crates/nession-agent/src/timer/executor.rs`). MCP Tools and Protocol Units
+are **never** automatically registered as schedulable actions; where both
+surfaces expose the same capability, both delegate to the shared business
+service. See [timer.md](timer.md).
+
 The Claude raw Transcript Tool (`nession_claude_get_transcript`) was removed by
 the `#4767` owner decision. Its registration, schemas, routing and product
 Skill references are gone in every hosting mode; an obsolete call is the normal

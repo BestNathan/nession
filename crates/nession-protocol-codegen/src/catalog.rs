@@ -5530,6 +5530,14 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<timer::TimerDesiredItem>(cfg),
             decl_of::<timer::TimerProviderAvailability>(cfg),
             decl_of::<timer::TimerSchedulerProviderInfo>(cfg),
+            decl_of::<timer::TimerExecutorSideEffect>(cfg),
+            decl_of::<timer::TimerExecutorAvailability>(cfg),
+            decl_of::<timer::TimerExecutorKey>(cfg),
+            decl_of::<timer::TimerExecutorDescriptor>(cfg),
+            decl_of::<timer::TimerRunStatus>(cfg),
+            decl_of::<timer::TimerTriggerSource>(cfg),
+            decl_of::<timer::TimerExecutionLease>(cfg),
+            decl_of::<timer::TimerRunRecord>(cfg),
         ]
     };
     vec![
@@ -5791,6 +5799,155 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "AgentTimerStatusReply",
                 timer::AgentTimerStatusResponsePayload::inline,
                 schema_of::<timer::AgentTimerStatusResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agent.timer-runs",
+            version: 1,
+            wires: &["server.agent.timer-runs"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerRunsReportPayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerRunsReportCall",
+                timer::AgentTimerRunsReportPayload::inline,
+                schema_of::<timer::AgentTimerRunsReportPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.runs",
+            version: 1,
+            wires: &["server.timer.runs"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerRunsListPayload>(cfg));
+                d.push(decl_of::<timer::TimerRunsListResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerRunsListCall",
+                timer::TimerRunsListPayload::inline,
+                schema_of::<timer::TimerRunsListPayload>,
+            )),
+            response: Some((
+                "TimerRunsListReply",
+                timer::TimerRunsListResponsePayload::inline,
+                schema_of::<timer::TimerRunsListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.trigger",
+            version: 1,
+            wires: &["server.timer.trigger"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerTriggerNowPayload>(cfg));
+                d.push(decl_of::<timer::TimerTriggerNowResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerTriggerNowCall",
+                timer::TimerTriggerNowPayload::inline,
+                schema_of::<timer::TimerTriggerNowPayload>,
+            )),
+            response: Some((
+                "TimerTriggerNowReply",
+                timer::TimerTriggerNowResponsePayload::inline,
+                schema_of::<timer::TimerTriggerNowResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.cancel-run",
+            version: 1,
+            wires: &["server.timer.cancel-run"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerCancelRunPayload>(cfg));
+                d.push(decl_of::<timer::TimerCancelRunResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerCancelRunCall",
+                timer::TimerCancelRunPayload::inline,
+                schema_of::<timer::TimerCancelRunPayload>,
+            )),
+            response: Some((
+                "TimerCancelRunReply",
+                timer::TimerCancelRunResponsePayload::inline,
+                schema_of::<timer::TimerCancelRunResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.executors",
+            version: 1,
+            wires: &["agent.timer.executors"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerExecutorsPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerExecutorsResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerExecutorsCall",
+                timer::AgentTimerExecutorsPayload::inline,
+                schema_of::<timer::AgentTimerExecutorsPayload>,
+            )),
+            response: Some((
+                "AgentTimerExecutorsReply",
+                timer::AgentTimerExecutorsResponsePayload::inline,
+                schema_of::<timer::AgentTimerExecutorsResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.run-now",
+            version: 1,
+            wires: &["agent.timer.run-now"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerRunNowPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerRunNowResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerRunNowCall",
+                timer::AgentTimerRunNowPayload::inline,
+                schema_of::<timer::AgentTimerRunNowPayload>,
+            )),
+            response: Some((
+                "AgentTimerRunNowReply",
+                timer::AgentTimerRunNowResponsePayload::inline,
+                schema_of::<timer::AgentTimerRunNowResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.cancel-run",
+            version: 1,
+            wires: &["agent.timer.cancel-run"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerCancelRunPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerCancelRunResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerCancelRunCall",
+                timer::AgentTimerCancelRunPayload::inline,
+                schema_of::<timer::AgentTimerCancelRunPayload>,
+            )),
+            response: Some((
+                "AgentTimerCancelRunReply",
+                timer::AgentTimerCancelRunResponsePayload::inline,
+                schema_of::<timer::AgentTimerCancelRunResponsePayload>,
             )),
         },
     ]

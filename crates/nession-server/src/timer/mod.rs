@@ -17,10 +17,14 @@ use anyhow::{Context, Result};
 use nession_protocol::contracts::timer::v1::{
     validate_execution_policy, validate_executor_binding, validate_placement_policy,
     validate_timer_description, validate_timer_id, validate_timer_name, validate_timer_owner,
-    validate_timer_schedule, AgentTimerReconcilePayload, TimerAssignment, TimerCreatePayload,
-    TimerDefinition, TimerDeploymentStatus, TimerDesiredItem, TimerErrorKind, TimerExecutionPolicy,
-    TimerExecutorBinding, TimerObservedEntry, TimerOwner, TimerPlacementPolicy, TimerSchedule,
-    TimerSummary, TimerTombstone, TimerUpdatePayload, TIMER_ID_PREFIX, TIMER_RECONCILE_MAX_ENTRIES,
+    validate_timer_run_record, validate_timer_schedule, AgentTimerReconcilePayload,
+    TimerAssignment, TimerConnectivityMode, TimerCreatePayload, TimerDefinition,
+    TimerDeploymentStatus, TimerDesiredItem, TimerErrorKind, TimerExecutionLease,
+    TimerExecutionPolicy, TimerExecutorBinding, TimerObservedEntry, TimerOwner,
+    TimerPlacementPolicy, TimerRunRecord, TimerRunStatus, TimerRunsListResponsePayload,
+    TimerSchedule, TimerSummary, TimerTombstone, TimerTriggerSource, TimerUpdatePayload,
+    TIMER_ID_PREFIX, TIMER_RECONCILE_MAX_ENTRIES, TIMER_RUNS_LIST_MAX_LIMIT,
+    TIMER_RUNS_REPORT_MAX_BATCH,
 };
 use sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement, TransactionTrait,
@@ -422,6 +426,10 @@ impl TimerService {
             next_due_at_ms: None,
             observed_at_ms: None,
             last_error: None,
+            last_run_id: None,
+            last_run_status: None,
+            last_run_at_ms: None,
+            last_run_error: None,
             updated_at_ms: now_ms,
         };
         Ok((definition, assignment))
@@ -625,6 +633,10 @@ impl TimerService {
             next_due_at_ms: current_assignment.next_due_at_ms,
             observed_at_ms: current_assignment.observed_at_ms,
             last_error: None,
+            last_run_id: current_assignment.last_run_id,
+            last_run_status: current_assignment.last_run_status,
+            last_run_at_ms: current_assignment.last_run_at_ms,
+            last_run_error: current_assignment.last_run_error,
             updated_at_ms: now_ms,
         };
         Ok((definition, assignment))
@@ -845,7 +857,10 @@ impl TimerService {
         let Some(def) = load_definition_conn(self.conn(), timer_id).await? else {
             return Ok(None);
         };
-        let assignment = load_assignment_conn(self.conn(), timer_id).await?;
+        let mut assignment = load_assignment_conn(self.conn(), timer_id).await?;
+        if let Some(a) = assignment.as_mut() {
+            self.enrich_assignment_latest_run(a).await;
+        }
         Ok(Some((def, assignment)))
     }
 
@@ -879,11 +894,14 @@ impl TimerService {
                     continue;
                 }
             }
-            let assignment = load_assignment_conn(self.conn(), &def.timer_id).await?;
+            let mut assignment = load_assignment_conn(self.conn(), &def.timer_id).await?;
             if let Some(aid) = agent_id {
                 if assignment.as_ref().map(|a| a.agent_id.as_str()) != Some(aid) {
                     continue;
                 }
+            }
+            if let Some(a) = assignment.as_mut() {
+                self.enrich_assignment_latest_run(a).await;
             }
             out.push(TimerSummary {
                 timer: def,
@@ -913,7 +931,7 @@ impl TimerService {
             })?;
         let mut out = Vec::new();
         for row in rows {
-            let a = decode_assignment(&row)?;
+            let mut a = decode_assignment(&row)?;
             if let Some(tid) = timer_id {
                 if a.timer_id != tid {
                     continue;
@@ -924,6 +942,7 @@ impl TimerService {
                     continue;
                 }
             }
+            self.enrich_assignment_latest_run(&mut a).await;
             out.push(a);
         }
         Ok(out)
@@ -1043,12 +1062,205 @@ impl TimerService {
         Ok(())
     }
 
+    /// Build an epoch-fenced authorization lease for an assigned Timer (#3809).
+    pub fn build_lease(
+        definition: &TimerDefinition,
+        agent_id: &str,
+        epoch: u64,
+        authorized_permissions: Vec<String>,
+        now_ms: i64,
+    ) -> TimerExecutionLease {
+        let ttl_ms = match definition.execution_policy.connectivity_mode {
+            TimerConnectivityMode::OfflineAllowed { lease_ttl_seconds } => {
+                i64::try_from(lease_ttl_seconds.saturating_mul(1000)).unwrap_or(3_600_000)
+            }
+            TimerConnectivityMode::OnlineRequired => 15 * 60 * 1000,
+        };
+        TimerExecutionLease {
+            timer_id: definition.timer_id.clone(),
+            agent_id: agent_id.to_string(),
+            epoch,
+            desired_revision: definition.revision,
+            mode: definition.execution_policy.connectivity_mode.clone(),
+            authorized_permissions,
+            issued_at_ms: now_ms,
+            expires_at_ms: now_ms.saturating_add(ttl_ms),
+            revoked: !definition.enabled || definition.deleted_at_ms.is_some(),
+        }
+    }
+
+    /// Record sanitized Agent-reported Timer runs with strict `agent_id` and
+    /// epoch fencing (#3809). Never accepts raw credentials or
+    /// `exactly_once_guaranteed=true`.
+    pub async fn record_agent_runs(
+        &self,
+        agent_id: &str,
+        runs: &[TimerRunRecord],
+    ) -> std::result::Result<Vec<TimerRunRecord>, TimerServiceError> {
+        let mut accepted = Vec::new();
+        for run in runs.iter().take(TIMER_RUNS_REPORT_MAX_BATCH) {
+            if run.agent_id != agent_id {
+                continue;
+            }
+            validate_timer_run_record(run)
+                .map_err(|e| TimerServiceError::new(e.kind, e.message))?;
+            let Some(assignment) = load_assignment_conn(self.conn(), &run.timer_id).await? else {
+                continue;
+            };
+            if assignment.agent_id != agent_id || run.epoch != assignment.epoch {
+                continue;
+            }
+            let existing = self
+                .conn()
+                .query_one_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "SELECT updated_at_ms FROM timer_runs WHERE run_id = ?",
+                    [run.run_id.clone().into()],
+                ))
+                .await
+                .map_err(|e| {
+                    TimerServiceError::new(TimerErrorKind::Unavailable, format!("db read: {e}"))
+                })?;
+            if let Some(row) = existing {
+                let prev_updated: i64 = row.try_get("", "updated_at_ms").unwrap_or(0);
+                if run.updated_at_ms < prev_updated {
+                    continue;
+                }
+            }
+            self.conn()
+                .execute_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "INSERT INTO timer_runs (
+                        run_id, timer_id, agent_id, epoch, desired_revision,
+                        config_revision, planned_slot_ms, idempotency_key,
+                        trigger_source, executor_type, executor_version, status,
+                        attempt, created_at_ms, started_at_ms, finished_at_ms,
+                        submission_receipt, result_ref, result_summary,
+                        error_reason, possible_external_side_effect,
+                        exactly_once_guaranteed, local_log_retained,
+                        next_due_at_ms, updated_at_ms
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        status = excluded.status,
+                        attempt = excluded.attempt,
+                        started_at_ms = COALESCE(excluded.started_at_ms, timer_runs.started_at_ms),
+                        finished_at_ms = COALESCE(excluded.finished_at_ms, timer_runs.finished_at_ms),
+                        submission_receipt = COALESCE(excluded.submission_receipt, timer_runs.submission_receipt),
+                        result_ref = COALESCE(excluded.result_ref, timer_runs.result_ref),
+                        result_summary = COALESCE(excluded.result_summary, timer_runs.result_summary),
+                        error_reason = excluded.error_reason,
+                        possible_external_side_effect = excluded.possible_external_side_effect,
+                        exactly_once_guaranteed = 0,
+                        local_log_retained = excluded.local_log_retained,
+                        next_due_at_ms = COALESCE(excluded.next_due_at_ms, timer_runs.next_due_at_ms),
+                        updated_at_ms = excluded.updated_at_ms",
+                    [
+                        run.run_id.clone().into(),
+                        run.timer_id.clone().into(),
+                        run.agent_id.clone().into(),
+                        (run.epoch as i64).into(),
+                        (run.desired_revision as i64).into(),
+                        (run.config_revision as i64).into(),
+                        run.planned_slot_ms.into(),
+                        run.idempotency_key.clone().into(),
+                        run.trigger_source.as_str().into(),
+                        run.executor_type.clone().into(),
+                        (run.executor_version as i32).into(),
+                        run.status.as_str().into(),
+                        (run.attempt as i32).into(),
+                        run.created_at_ms.into(),
+                        DbValue::BigInt(run.started_at_ms),
+                        DbValue::BigInt(run.finished_at_ms),
+                        DbValue::String(run.submission_receipt.clone()),
+                        DbValue::String(run.result_ref.clone()),
+                        DbValue::String(run.result_summary.clone()),
+                        DbValue::String(run.error_reason.clone()),
+                        run.possible_external_side_effect.into(),
+                        run.local_log_retained.into(),
+                        DbValue::BigInt(run.next_due_at_ms),
+                        run.updated_at_ms.into(),
+                    ],
+                ))
+                .await
+                .map_err(|e| {
+                    TimerServiceError::new(
+                        TimerErrorKind::Unavailable,
+                        format!("failed to upsert timer run: {e}"),
+                    )
+                })?;
+            accepted.push(run.clone());
+        }
+        Ok(accepted)
+    }
+
+    /// List sanitized run history for one Timer (newest first).
+    pub async fn list_runs(
+        &self,
+        timer_id: &str,
+        limit: Option<u32>,
+    ) -> std::result::Result<TimerRunsListResponsePayload, TimerServiceError> {
+        let cap = limit.unwrap_or(50).clamp(1, TIMER_RUNS_LIST_MAX_LIMIT) as i64;
+        let rows = self
+            .conn()
+            .query_all_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT * FROM timer_runs WHERE timer_id = ? ORDER BY created_at_ms DESC, updated_at_ms DESC LIMIT ?",
+                [timer_id.into(), cap.into()],
+            ))
+            .await
+            .map_err(|e| {
+                TimerServiceError::new(
+                    TimerErrorKind::Unavailable,
+                    format!("timer_runs query failed: {e}"),
+                )
+            })?;
+        let mut runs = Vec::with_capacity(rows.len());
+        for row in rows {
+            runs.push(decode_run_record(&row)?);
+        }
+        let next_due_at_ms = load_assignment_conn(self.conn(), timer_id)
+            .await?
+            .and_then(|a| a.next_due_at_ms);
+        let last_outcome = runs.first().map(|r| r.status);
+        Ok(TimerRunsListResponsePayload {
+            success: true,
+            runs,
+            last_outcome,
+            next_due_at_ms,
+            error: None,
+        })
+    }
+
+    async fn enrich_assignment_latest_run(&self, assignment: &mut TimerAssignment) {
+        let row = self
+            .conn()
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "SELECT run_id, status, updated_at_ms, error_reason FROM timer_runs
+                 WHERE timer_id = ? ORDER BY created_at_ms DESC, updated_at_ms DESC LIMIT 1",
+                [assignment.timer_id.clone().into()],
+            ))
+            .await
+            .ok()
+            .flatten();
+        if let Some(r) = row {
+            assignment.last_run_id = r.try_get("", "run_id").ok();
+            assignment.last_run_status = r
+                .try_get::<String>("", "status")
+                .ok()
+                .map(|s| TimerRunStatus::parse_lossy(&s));
+            assignment.last_run_at_ms = r.try_get("", "updated_at_ms").ok();
+            assignment.last_run_error = r.try_get("", "error_reason").ok().flatten();
+        }
+    }
+
     /// Build the bounded full desired + tombstone reconcile snapshot for one Agent.
     pub async fn build_reconcile_payload(
         &self,
         agent_id: &str,
     ) -> std::result::Result<AgentTimerReconcilePayload, TimerServiceError> {
         let assignments = self.assignments(None, Some(agent_id)).await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
         let mut desired = Vec::new();
         let mut tombstones = Vec::new();
         for assignment in assignments.into_iter().take(TIMER_RECONCILE_MAX_ENTRIES) {
@@ -1063,10 +1275,18 @@ impl TimerService {
                     deleted_at_ms,
                 });
             } else {
+                let lease = Self::build_lease(
+                    &def,
+                    &assignment.agent_id,
+                    assignment.epoch,
+                    Vec::new(),
+                    now_ms,
+                );
                 desired.push(TimerDesiredItem {
                     definition: def,
                     agent_id: assignment.agent_id,
                     epoch: assignment.epoch,
+                    lease: Some(lease),
                 });
             }
         }
@@ -1275,7 +1495,59 @@ fn decode_assignment(row: &QueryResult) -> std::result::Result<TimerAssignment, 
         next_due_at_ms,
         observed_at_ms,
         last_error,
+        last_run_id: None,
+        last_run_status: None,
+        last_run_at_ms: None,
+        last_run_error: None,
         updated_at_ms,
+    })
+}
+
+fn decode_run_record(row: &QueryResult) -> std::result::Result<TimerRunRecord, TimerServiceError> {
+    let err = |msg: String| TimerServiceError::new(TimerErrorKind::Unavailable, msg);
+    let status_str: String = row.try_get("", "status").map_err(|e| err(e.to_string()))?;
+    let source_str: String = row
+        .try_get("", "trigger_source")
+        .map_err(|e| err(e.to_string()))?;
+    Ok(TimerRunRecord {
+        run_id: row.try_get("", "run_id").map_err(|e| err(e.to_string()))?,
+        timer_id: row
+            .try_get("", "timer_id")
+            .map_err(|e| err(e.to_string()))?,
+        agent_id: row
+            .try_get("", "agent_id")
+            .map_err(|e| err(e.to_string()))?,
+        epoch: u64::try_from(row.try_get::<i64>("", "epoch").unwrap_or(1)).unwrap_or(1),
+        desired_revision: u64::try_from(row.try_get::<i64>("", "desired_revision").unwrap_or(1))
+            .unwrap_or(1),
+        config_revision: u64::try_from(row.try_get::<i64>("", "config_revision").unwrap_or(1))
+            .unwrap_or(1),
+        planned_slot_ms: row.try_get("", "planned_slot_ms").unwrap_or(0),
+        idempotency_key: row
+            .try_get("", "idempotency_key")
+            .map_err(|e| err(e.to_string()))?,
+        trigger_source: TimerTriggerSource::parse_lossy(&source_str),
+        executor_type: row
+            .try_get("", "executor_type")
+            .map_err(|e| err(e.to_string()))?,
+        executor_version: u32::try_from(row.try_get::<i32>("", "executor_version").unwrap_or(1))
+            .unwrap_or(1),
+        status: TimerRunStatus::parse_lossy(&status_str),
+        attempt: u32::try_from(row.try_get::<i32>("", "attempt").unwrap_or(1)).unwrap_or(1),
+        created_at_ms: row.try_get("", "created_at_ms").unwrap_or(0),
+        started_at_ms: row.try_get("", "started_at_ms").ok().flatten(),
+        finished_at_ms: row.try_get("", "finished_at_ms").ok().flatten(),
+        submission_receipt: row.try_get("", "submission_receipt").ok().flatten(),
+        result_ref: row.try_get("", "result_ref").ok().flatten(),
+        result_summary: row.try_get("", "result_summary").ok().flatten(),
+        error_reason: row.try_get("", "error_reason").ok().flatten(),
+        possible_external_side_effect: row
+            .try_get("", "possible_external_side_effect")
+            .unwrap_or(false),
+        exactly_once_guaranteed: false,
+        local_log_retained: row.try_get("", "local_log_retained").unwrap_or(false),
+        next_due_at_ms: row.try_get("", "next_due_at_ms").ok().flatten(),
+        updated_at_ms: row.try_get("", "updated_at_ms").unwrap_or(0),
     })
 }
 
@@ -1836,5 +2108,86 @@ mod tests {
             assign_v2.unwrap().deployment_status,
             TimerDeploymentStatus::Ready
         );
+    }
+
+    #[tokio::test]
+    async fn run_history_fencing_sanitization_and_latest_run_enrichment() {
+        let (_dir, svc, _db, agents, _sessions) = setup_service().await;
+        seed_agent(&agents, "agent-a").await;
+        seed_agent(&agents, "agent-b").await;
+
+        let payload = base_create(
+            "timer-runs-unit",
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+        );
+        let (def, _) = svc.create(&payload).await.unwrap();
+        let lease = TimerService::build_lease(&def, "agent-a", 1, vec!["ext.run".into()], 1_000);
+        assert!(!lease.revoked);
+        assert!(lease.expires_at_ms > lease.issued_at_ms);
+
+        let good_run = TimerRunRecord {
+            run_id: "run-u1".into(),
+            timer_id: "timer-runs-unit".into(),
+            agent_id: "agent-a".into(),
+            epoch: 1,
+            desired_revision: 1,
+            config_revision: 1,
+            planned_slot_ms: 5_000,
+            idempotency_key: "slot:timer-runs-unit:1:5000".into(),
+            trigger_source: TimerTriggerSource::NativeScheduler,
+            executor_type: "test.ext".into(),
+            executor_version: 1,
+            status: TimerRunStatus::Completed,
+            attempt: 1,
+            created_at_ms: 5_000,
+            started_at_ms: Some(5_001),
+            finished_at_ms: Some(5_010),
+            submission_receipt: Some("rcpt-1".into()),
+            result_ref: Some("ref-1".into()),
+            result_summary: Some("clean summary".into()),
+            error_reason: None,
+            possible_external_side_effect: false,
+            exactly_once_guaranteed: false,
+            local_log_retained: true,
+            next_due_at_ms: Some(65_000),
+            updated_at_ms: 5_010,
+        };
+        // Foreign agent or wrong epoch is ignored.
+        let ignored = svc
+            .record_agent_runs("agent-b", std::slice::from_ref(&good_run))
+            .await
+            .unwrap();
+        assert!(ignored.is_empty());
+        let stale_epoch = TimerRunRecord {
+            run_id: "run-u2".into(),
+            epoch: 9,
+            idempotency_key: "slot:timer-runs-unit:9:5000".into(),
+            ..good_run.clone()
+        };
+        assert!(svc
+            .record_agent_runs("agent-a", &[stale_epoch])
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Valid run persists and enriches get/list/assignments.
+        let stored = svc.record_agent_runs("agent-a", &[good_run]).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        let listed = svc.list_runs("timer-runs-unit", Some(10)).await.unwrap();
+        assert_eq!(listed.runs.len(), 1);
+        assert_eq!(listed.last_outcome, Some(TimerRunStatus::Completed));
+        let (_, assign) = svc.get("timer-runs-unit").await.unwrap().unwrap();
+        assert_eq!(assign.unwrap().last_run_id.as_deref(), Some("run-u1"));
+
+        // Rejects claiming exactly_once_guaranteed=true.
+        let bad_run = TimerRunRecord {
+            run_id: "run-bad".into(),
+            idempotency_key: "slot:timer-runs-unit:1:9000".into(),
+            exactly_once_guaranteed: true,
+            ..stored[0].clone()
+        };
+        assert!(svc.record_agent_runs("agent-a", &[bad_run]).await.is_err());
     }
 }

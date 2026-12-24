@@ -153,3 +153,14 @@ Run the relevant protocol Gates for routing/wire changes.
   opaque identity flags (no raw commands, prompts, or secrets) and persist
   `0600` records to the durable trigger queue. See
   [../../docs/architecture/timer.md](../../docs/architecture/timer.md).
+
+## Timer Executor Registry & Run Manager (#3809)
+
+- All schedulable Executors register into the single `ExecutorRegistry`
+  (`src/timer/executor.rs`) keyed by `(executor_type, executor_version)`;
+  duplicate keys fail closed and MCP Tools are never auto-registered.
+- `TimerRunManager` (`src/timer/run_manager.rs`) owns the `0600` durable
+  journal, idempotent slot deduplication, epoch/lease fencing, overlap and
+  missed-slot policies, and local-only `0600` raw logs. Runs interrupted after
+  a `submission_receipt` recover as `unknown` with
+  `possible_external_side_effect = true` and are never blindly re-executed.
