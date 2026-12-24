@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2252,
-    "references": 1456,
+    "entries": 2267,
+    "references": 1457,
     "unresolved": 0
   },
   "crates": [
@@ -217,7 +217,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1577
+      "line": 1590
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -427,25 +427,31 @@
       "file": "crates/nession-agent/src/timer/executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 503
+      "line": 557
     },
     {
       "file": "crates/nession-agent/src/timer/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 459
+      "line": 460
     },
     {
       "file": "crates/nession-agent/src/timer/run_manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1246
+      "line": 1518
     },
     {
       "file": "crates/nession-agent/src/timer/scheduler.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1687
+    },
+    {
+      "file": "crates/nession-agent/src/timer/session_executor.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1235
     },
     {
       "file": "crates/nession-agent/src/timer/trigger.rs",
@@ -3391,7 +3397,7 @@
       "file": "crates/nession-server/src/timer/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1554
+      "line": 1608
     },
     {
       "file": "crates/nession-server/tests/integration/agent_address_update_race.rs",
@@ -3521,6 +3527,12 @@
     },
     {
       "file": "crates/nession-server/tests/integration/timer_execution.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-server/tests/integration/timer_session_executor.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -7511,6 +7523,26 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/3810/SC-01/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3810/SC-02/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3810/SC-03/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3810/SC-04/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/3829/SC-01/verify.spec.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8646,6 +8678,36 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5675/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5675/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5675/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5675/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5675/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5675/SC-07/verify.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/845/SC-01/verify.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9037,6 +9099,11 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/timer-workspace.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -10772,6 +10839,16 @@
     },
     {
       "file": "web/src/capabilities/sandbox/__tests__/unit/WorkspacePlugin.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/timers/__tests__/integration/TimersWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/timers/__tests__/unit/model.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
@@ -18825,7 +18902,16 @@
     },
     {
       "file": "crates/nession-server/tests/integration/timer_execution.rs",
-      "line": 152,
+      "line": 153,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/timer_session_executor.rs",
+      "line": 277,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

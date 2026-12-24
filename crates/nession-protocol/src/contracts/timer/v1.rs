@@ -48,6 +48,14 @@ pub const TIMER_RUNS_LIST_MAX_LIMIT: u32 = 200;
 pub const TIMER_ID_PREFIX: &str = "timer-";
 pub const TIMER_RUN_ID_PREFIX: &str = "run-";
 
+// ── P0 Session Executor Constants (#5675) ───────────────────────────────
+
+pub const SESSION_EXECUTOR_TYPE: &str = "session";
+pub const SESSION_EXECUTOR_VERSION: u32 = 1;
+pub const SESSION_EXECUTOR_PERMISSION: &str = "timer.executor.session.run";
+pub const SESSION_EXECUTOR_PROMPT_MAX_CHARS: usize = 8192;
+pub const SESSION_EXECUTOR_REF_MAX_CHARS: usize = 128;
+
 /// Canonical wire strings for Server-side notification pushes (identity,
 /// revision and coarse status only — never raw config or secrets).
 pub const TIMERS_CHANGED_EVENT_VERSION: u32 = 1;
@@ -969,6 +977,27 @@ pub struct TimerRunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_due_at_ms: Option<i64>,
     pub updated_at_ms: i64,
+    // ── Session Executor & managed lifecycle lineage (#5675) ────────────
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_turn_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub business_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_status: Option<TimerSessionCleanupStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_session: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_reason: Option<String>,
 }
 
 /// One-way Agent → Server sanitized run-history report (`server.agent.timer-runs`).
@@ -1107,6 +1136,259 @@ pub struct AgentTimerCancelRunPayload {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTimerCancelRunResponsePayload {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+// ── P0 Session Executor Contracts (#5675) ───────────────────────────────
+
+/// Execution mode for the P0 `session` v1 Timer Executor.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionExecutorMode {
+    ExistingSession,
+    NewSession,
+}
+
+impl SessionExecutorMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ExistingSession => "existing_session",
+            Self::NewSession => "new_session",
+        }
+    }
+}
+
+/// Explicit permission scope enforced by the Agent runtime/sandbox (prompt is
+/// never a security boundary).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPermissionScope {
+    #[default]
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+impl SessionPermissionScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::WorkspaceWrite => "workspace_write",
+        }
+    }
+}
+
+/// Cleanup policy for Timer-created (`new_session`) managed Sessions.
+/// Borrowed (`existing_session`) Sessions are never auto-reclaimed.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCleanupPolicy {
+    #[default]
+    ReclaimOnSuccess,
+    RetainAlways,
+}
+
+impl SessionCleanupPolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReclaimOnSuccess => "reclaim_on_success",
+            Self::RetainAlways => "retain_always",
+        }
+    }
+}
+
+/// Independent managed Session cleanup outcome — tracked separately from the
+/// Run's execution `status`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerSessionCleanupStatus {
+    NotApplicable,
+    Pending,
+    Reclaimed,
+    Retained,
+    DetachedKeepSession,
+    Failed,
+}
+
+impl TimerSessionCleanupStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplicable => "not_applicable",
+            Self::Pending => "pending",
+            Self::Reclaimed => "reclaimed",
+            Self::Retained => "retained",
+            Self::DetachedKeepSession => "detached_keep_session",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse_lossy(value: &str) -> Self {
+        match value {
+            "not_applicable" => Self::NotApplicable,
+            "pending" => Self::Pending,
+            "reclaimed" => Self::Reclaimed,
+            "retained" => Self::Retained,
+            "detached_keep_session" => Self::DetachedKeepSession,
+            "failed" => Self::Failed,
+            _ => Self::Retained,
+        }
+    }
+}
+
+/// Orthogonal Session origin classification (#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOrigin {
+    Manual,
+    Timer,
+    Controller,
+}
+
+/// Orthogonal provenance & managed lifecycle metadata for a Session created
+/// by a Timer Run (#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerSessionProvenance {
+    pub origin: SessionOrigin,
+    pub owner_ref: String,
+    pub timer_id: String,
+    pub run_id: String,
+    pub managed_policy: SessionCleanupPolicy,
+    pub managed_revision: u64,
+    #[serde(default)]
+    pub keep_session: bool,
+}
+
+/// Declared capability matrix entry for one supported Coding Agent provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimerProviderCapabilitySpec {
+    pub provider_id: &'static str,
+    pub supports_sandbox_override: bool,
+    pub supports_model_override: bool,
+    pub supports_account_ref: bool,
+    pub supports_read_only_enforcement: bool,
+}
+
+/// Single authoritative capability matrix for the P0 `session` v1 Executor.
+pub const fn supported_provider_capabilities(
+    provider_id: &str,
+) -> Option<TimerProviderCapabilitySpec> {
+    let bytes = provider_id.as_bytes();
+    if matches!(bytes, b"claude-code") {
+        Some(TimerProviderCapabilitySpec {
+            provider_id: "claude-code",
+            supports_sandbox_override: true,
+            supports_model_override: true,
+            supports_account_ref: true,
+            supports_read_only_enforcement: true,
+        })
+    } else if matches!(bytes, b"codex") {
+        Some(TimerProviderCapabilitySpec {
+            provider_id: "codex",
+            supports_sandbox_override: true,
+            supports_model_override: true,
+            supports_account_ref: true,
+            supports_read_only_enforcement: true,
+        })
+    } else if matches!(bytes, b"agy") {
+        Some(TimerProviderCapabilitySpec {
+            provider_id: "agy",
+            supports_sandbox_override: false,
+            supports_model_override: true,
+            supports_account_ref: true,
+            supports_read_only_enforcement: true,
+        })
+    } else {
+        None
+    }
+}
+
+/// Typed config schema for the P0 `session` v1 Executor (#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionExecutorConfig {
+    pub mode: SessionExecutorMode,
+    pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_conversation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_template: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_profile: Option<String>,
+    #[serde(default)]
+    pub permission_scope: SessionPermissionScope,
+    #[serde(default)]
+    pub cleanup_policy: SessionCleanupPolicy,
+}
+
+/// `server.timer.keep-session` request — atomically detach managed Session
+/// lifecycle and fence auto-reclaim (#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerKeepSessionPayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `server.timer.keep-session` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerKeepSessionResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `agent.timer.keep-session` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerKeepSessionPayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `agent.timer.keep-session` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerKeepSessionResponsePayload {
     pub accepted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<TimerRunRecord>,
@@ -1640,6 +1922,133 @@ pub fn validate_timer_run_record(record: &TimerRunRecord) -> Result<(), TimerVal
             )));
         }
         reject_raw_secrets(&Value::String(result_ref.clone()), "run.result_ref")?;
+    }
+    for (field, val) in [
+        ("run.session_name", &record.session_name),
+        ("run.session_instance_id", &record.session_instance_id),
+        ("run.provider_id", &record.provider_id),
+        ("run.conversation_id", &record.conversation_id),
+        ("run.native_turn_ref", &record.native_turn_ref),
+        ("run.event_cursor", &record.event_cursor),
+        ("run.business_outcome", &record.business_outcome),
+        ("run.attention_reason", &record.attention_reason),
+    ] {
+        if let Some(text) = val {
+            if text.chars().count() > TIMER_SUMMARY_MAX_CHARS {
+                return Err(TimerValidationError::invalid(format!(
+                    "{field} must be at most {TIMER_SUMMARY_MAX_CHARS} characters"
+                )));
+            }
+            reject_raw_secrets(&Value::String(text.clone()), field)?;
+        }
+    }
+    Ok(())
+}
+
+/// Validates a typed [`SessionExecutorConfig`] against capability matrix,
+/// cross-project ownership, secret hygiene, and mode invariants (#5675).
+pub fn validate_session_executor_config(
+    config: &SessionExecutorConfig,
+    owner_kind: &str,
+    owner_id: &str,
+) -> Result<(), TimerValidationError> {
+    let prompt = config.prompt.trim();
+    if prompt.is_empty() {
+        return Err(TimerValidationError::invalid(
+            "session executor prompt must not be empty",
+        ));
+    }
+    if prompt.chars().count() > SESSION_EXECUTOR_PROMPT_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "session executor prompt must be at most {SESSION_EXECUTOR_PROMPT_MAX_CHARS} characters"
+        )));
+    }
+    reject_raw_secrets(&Value::String(config.prompt.clone()), "config.prompt")?;
+    for (name, val) in [
+        ("target_session", &config.target_session),
+        ("target_instance_id", &config.target_instance_id),
+        ("expected_conversation_id", &config.expected_conversation_id),
+        ("project_id", &config.project_id),
+        ("workspace_template", &config.workspace_template),
+        ("provider_id", &config.provider_id),
+        ("model", &config.model),
+        ("account_ref", &config.account_ref),
+        ("env_profile", &config.env_profile),
+        ("sandbox_profile", &config.sandbox_profile),
+    ] {
+        if let Some(s) = val {
+            validate_non_empty_bounded(s, SESSION_EXECUTOR_REF_MAX_CHARS, name)?;
+            reject_raw_secrets(&Value::String(s.clone()), &format!("config.{name}"))?;
+        }
+    }
+
+    match config.mode {
+        SessionExecutorMode::ExistingSession => {
+            if config.target_session.is_none() || config.target_instance_id.is_none() {
+                return Err(TimerValidationError::invalid(
+                    "existing_session mode requires both target_session and target_instance_id",
+                ));
+            }
+            if config.cleanup_policy == SessionCleanupPolicy::ReclaimOnSuccess {
+                return Err(TimerValidationError::invalid(
+                    "existing_session mode borrows an existing Session and cannot use reclaim_on_success",
+                ));
+            }
+            if let Some(provider_id) = &config.provider_id {
+                if supported_provider_capabilities(provider_id).is_none() {
+                    return Err(TimerValidationError::invalid(format!(
+                        "unsupported provider_id `{provider_id}` for session v1 executor"
+                    )));
+                }
+            }
+        }
+        SessionExecutorMode::NewSession => {
+            let Some(project_id) = config.project_id.as_deref() else {
+                return Err(TimerValidationError::invalid(
+                    "new_session mode requires project_id",
+                ));
+            };
+            if owner_kind == "project" && project_id != owner_id {
+                return Err(TimerValidationError {
+                    kind: TimerErrorKind::Unauthorized,
+                    message: format!(
+                        "cross-project session creation refused: timer owner project `{owner_id}` cannot target `{project_id}`"
+                    ),
+                });
+            }
+            let Some(provider_id) = config.provider_id.as_deref() else {
+                return Err(TimerValidationError::invalid(
+                    "new_session mode requires provider_id",
+                ));
+            };
+            let Some(caps) = supported_provider_capabilities(provider_id) else {
+                return Err(TimerValidationError::invalid(format!(
+                    "unsupported provider_id `{provider_id}` for session v1 executor"
+                )));
+            };
+            if config.sandbox_profile.is_some() && !caps.supports_sandbox_override {
+                return Err(TimerValidationError::invalid(format!(
+                    "provider `{provider_id}` does not support sandbox_profile override"
+                )));
+            }
+            if config.model.is_some() && !caps.supports_model_override {
+                return Err(TimerValidationError::invalid(format!(
+                    "provider `{provider_id}` does not support model override"
+                )));
+            }
+            if config.account_ref.is_some() && !caps.supports_account_ref {
+                return Err(TimerValidationError::invalid(format!(
+                    "provider `{provider_id}` does not support account_ref override"
+                )));
+            }
+            if config.permission_scope == SessionPermissionScope::ReadOnly
+                && !caps.supports_read_only_enforcement
+            {
+                return Err(TimerValidationError::invalid(format!(
+                    "provider `{provider_id}` cannot enforce read_only permission scope"
+                )));
+            }
+        }
     }
     Ok(())
 }

@@ -129,6 +129,21 @@ The deterministic enforcement owner is `scripts/check-tmux-socket.sh`:
 
 Historical tmux specs/plans under `docs/superpowers/` are provenance, not a competing current runtime contract.
 
+## Timer Session Executor (#5675)
+
+- P0 registers exactly one versioned `session` v1 Executor inside `#3809`'s
+  single canonical `ExecutorRegistry` (`src/timer/session_executor.rs`). Never
+  add a second registry, scheduler, or event bus.
+- Execution delegates to canonical `SessionManager` and `CodingAgentEndpoint`;
+  completion consumes `#5581` events (with expired-cursor snapshot fallback) and
+  is never inferred from quiet terminal output.
+- Borrowed (`existing_session`) Sessions are never auto-reclaimed. Run-owned
+  (`new_session`) reclaim requires confirmed completion, durable `result_ref`,
+  matching `@nession_instance_id`, persisted history, no open attention, no
+  human takeover, no active dependent work, and `keep_session == false`.
+  `agent.timer.keep-session` persists the detach fence durably before
+  notifying the Executor.
+
 ## Runtime / concurrency
 
 - Preserve explicit ownership of connections, Sessions, pending work, and mutation ordering.

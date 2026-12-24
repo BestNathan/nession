@@ -1267,10 +1267,23 @@ impl ClientConnection {
         self.request(proto_msg(wire::SERVER_TIMER_CANCEL_RUN, payload))
             .await
     }
+
+    /// `server.timer.keep-session` — atomically detach managed Session lifecycle (#5675).
+    pub async fn timer_keep_session(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerKeepSessionPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_KEEP_SESSION, payload))
+            .await
+    }
 }
 
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCreatePayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerKeepSessionPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerKeepSessionResponsePayload;
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerGetPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerGetResponsePayload;

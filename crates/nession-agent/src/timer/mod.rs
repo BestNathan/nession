@@ -10,6 +10,7 @@
 pub mod executor;
 pub mod run_manager;
 pub mod scheduler;
+pub mod session_executor;
 pub mod trigger;
 
 use std::collections::BTreeMap;

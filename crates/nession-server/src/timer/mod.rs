@@ -1063,6 +1063,21 @@ impl TimerService {
     }
 
     /// Build an epoch-fenced authorization lease for an assigned Timer (#3809).
+    /// Returns the minimal explicit permissions authorized for a Timer's
+    /// bound Executor. P0 grants `timer.executor.session.run` only for the
+    /// canonical `session` v1 Executor; arbitrary extensions receive none.
+    pub fn authorized_permissions_for(def: &TimerDefinition) -> Vec<String> {
+        if def.executor.executor_type
+            == nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_TYPE
+            && def.executor.executor_version
+                == nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_VERSION
+        {
+            vec![nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_PERMISSION.into()]
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn build_lease(
         definition: &TimerDefinition,
         agent_id: &str,
@@ -1138,8 +1153,12 @@ impl TimerService {
                         submission_receipt, result_ref, result_summary,
                         error_reason, possible_external_side_effect,
                         exactly_once_guaranteed, local_log_retained,
-                        next_due_at_ms, updated_at_ms
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                        next_due_at_ms, updated_at_ms,
+                        session_name, session_instance_id, provider_id,
+                        conversation_id, native_turn_ref, event_cursor,
+                        business_outcome, cleanup_status, keep_session,
+                        attention_reason
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(run_id) DO UPDATE SET
                         status = excluded.status,
                         attempt = excluded.attempt,
@@ -1153,7 +1172,17 @@ impl TimerService {
                         exactly_once_guaranteed = 0,
                         local_log_retained = excluded.local_log_retained,
                         next_due_at_ms = COALESCE(excluded.next_due_at_ms, timer_runs.next_due_at_ms),
-                        updated_at_ms = excluded.updated_at_ms",
+                        updated_at_ms = excluded.updated_at_ms,
+                        session_name = COALESCE(excluded.session_name, timer_runs.session_name),
+                        session_instance_id = COALESCE(excluded.session_instance_id, timer_runs.session_instance_id),
+                        provider_id = COALESCE(excluded.provider_id, timer_runs.provider_id),
+                        conversation_id = COALESCE(excluded.conversation_id, timer_runs.conversation_id),
+                        native_turn_ref = COALESCE(excluded.native_turn_ref, timer_runs.native_turn_ref),
+                        event_cursor = COALESCE(excluded.event_cursor, timer_runs.event_cursor),
+                        business_outcome = COALESCE(excluded.business_outcome, timer_runs.business_outcome),
+                        cleanup_status = COALESCE(excluded.cleanup_status, timer_runs.cleanup_status),
+                        keep_session = COALESCE(excluded.keep_session, timer_runs.keep_session),
+                        attention_reason = excluded.attention_reason",
                     [
                         run.run_id.clone().into(),
                         run.timer_id.clone().into(),
@@ -1179,6 +1208,16 @@ impl TimerService {
                         run.local_log_retained.into(),
                         DbValue::BigInt(run.next_due_at_ms),
                         run.updated_at_ms.into(),
+                        DbValue::String(run.session_name.clone()),
+                        DbValue::String(run.session_instance_id.clone()),
+                        DbValue::String(run.provider_id.clone()),
+                        DbValue::String(run.conversation_id.clone()),
+                        DbValue::String(run.native_turn_ref.clone()),
+                        DbValue::String(run.event_cursor.clone()),
+                        DbValue::String(run.business_outcome.clone()),
+                        DbValue::String(run.cleanup_status.map(|c| c.as_str().to_string())),
+                        DbValue::Bool(run.keep_session),
+                        DbValue::String(run.attention_reason.clone()),
                     ],
                 ))
                 .await
@@ -1279,7 +1318,7 @@ impl TimerService {
                     &def,
                     &assignment.agent_id,
                     assignment.epoch,
-                    Vec::new(),
+                    Self::authorized_permissions_for(&def),
                     now_ms,
                 );
                 desired.push(TimerDesiredItem {
@@ -1548,6 +1587,21 @@ fn decode_run_record(row: &QueryResult) -> std::result::Result<TimerRunRecord, T
         local_log_retained: row.try_get("", "local_log_retained").unwrap_or(false),
         next_due_at_ms: row.try_get("", "next_due_at_ms").ok().flatten(),
         updated_at_ms: row.try_get("", "updated_at_ms").unwrap_or(0),
+        session_name: row.try_get("", "session_name").ok().flatten(),
+        session_instance_id: row.try_get("", "session_instance_id").ok().flatten(),
+        provider_id: row.try_get("", "provider_id").ok().flatten(),
+        conversation_id: row.try_get("", "conversation_id").ok().flatten(),
+        native_turn_ref: row.try_get("", "native_turn_ref").ok().flatten(),
+        event_cursor: row.try_get("", "event_cursor").ok().flatten(),
+        business_outcome: row.try_get("", "business_outcome").ok().flatten(),
+        cleanup_status: row
+            .try_get::<Option<String>>("", "cleanup_status")
+            .ok()
+            .flatten()
+            .as_deref()
+            .map(nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::parse_lossy),
+        keep_session: row.try_get("", "keep_session").ok().flatten(),
+        attention_reason: row.try_get("", "attention_reason").ok().flatten(),
     })
 }
 
@@ -2123,6 +2177,17 @@ mod tests {
             },
         );
         let (def, _) = svc.create(&payload).await.unwrap();
+        assert_eq!(
+            TimerService::authorized_permissions_for(&def),
+            vec![nession_protocol::contracts::timer::v1::SESSION_EXECUTOR_PERMISSION.to_string()]
+        );
+        let mut other_def = def.clone();
+        other_def.executor.executor_type = "test.ext".into();
+        assert!(TimerService::authorized_permissions_for(&other_def).is_empty());
+        let mut wrong_ver = def.clone();
+        wrong_ver.executor.executor_version = 2;
+        assert!(TimerService::authorized_permissions_for(&wrong_ver).is_empty());
+
         let lease = TimerService::build_lease(&def, "agent-a", 1, vec!["ext.run".into()], 1_000);
         assert!(!lease.revoked);
         assert!(lease.expires_at_ms > lease.issued_at_ms);
@@ -2153,6 +2218,18 @@ mod tests {
             local_log_retained: true,
             next_due_at_ms: Some(65_000),
             updated_at_ms: 5_010,
+            session_name: Some("sess-1".into()),
+            session_instance_id: Some("inst-1".into()),
+            provider_id: Some("claude-code".into()),
+            conversation_id: Some("conv-1".into()),
+            native_turn_ref: Some("turn-1".into()),
+            event_cursor: Some("42".into()),
+            business_outcome: Some("audit passed".into()),
+            cleanup_status: Some(
+                nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::Reclaimed,
+            ),
+            keep_session: Some(false),
+            attention_reason: Some("confirm manually".into()),
         };
         // Foreign agent or wrong epoch is ignored.
         let ignored = svc
@@ -2178,6 +2255,20 @@ mod tests {
         let listed = svc.list_runs("timer-runs-unit", Some(10)).await.unwrap();
         assert_eq!(listed.runs.len(), 1);
         assert_eq!(listed.last_outcome, Some(TimerRunStatus::Completed));
+        let r = &listed.runs[0];
+        assert_eq!(r.session_name.as_deref(), Some("sess-1"));
+        assert_eq!(r.session_instance_id.as_deref(), Some("inst-1"));
+        assert_eq!(r.provider_id.as_deref(), Some("claude-code"));
+        assert_eq!(r.conversation_id.as_deref(), Some("conv-1"));
+        assert_eq!(r.native_turn_ref.as_deref(), Some("turn-1"));
+        assert_eq!(r.event_cursor.as_deref(), Some("42"));
+        assert_eq!(r.business_outcome.as_deref(), Some("audit passed"));
+        assert_eq!(
+            r.cleanup_status,
+            Some(nession_protocol::contracts::timer::v1::TimerSessionCleanupStatus::Reclaimed)
+        );
+        assert_eq!(r.keep_session, Some(false));
+        assert_eq!(r.attention_reason.as_deref(), Some("confirm manually"));
         let (_, assign) = svc.get("timer-runs-unit").await.unwrap().unwrap();
         assert_eq!(assign.unwrap().last_run_id.as_deref(), Some("run-u1"));
 

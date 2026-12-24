@@ -570,6 +570,30 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    let coding_agent = Arc::new(
+        crate::coding_agent::CodingAgentEndpoint::new(
+            &agent_id,
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&mutation_lane),
+            coding_agent_providers,
+            history_scopes,
+        )?
+        .with_event_producer(shared_event_producer),
+    );
+    let session_executor_adapter = Arc::new(
+        crate::timer::session_executor::LiveSessionRuntimeAdapter::new(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&coding_agent),
+            Arc::clone(&shared_event_outbox),
+        ),
+    );
+    let mut executor_builder = crate::timer::executor::ExecutorRegistryBuilder::new();
+    executor_builder
+        .register(Arc::new(
+            crate::timer::session_executor::SessionExecutor::new(session_executor_adapter),
+        ))
+        .context("register P0 session v1 Timer Executor")?;
+    let shared_executors = Arc::new(executor_builder.build());
     let (shared_timer_store, shared_timer_run_manager) =
         match nession_common::paths::ensure_runtime_dir() {
             Ok(dir) => {
@@ -599,14 +623,13 @@ pub async fn run(
                 let store = Arc::new(crate::timer::AgentTimerStore::open_with_scheduler(
                     timer_path, scheduler,
                 ));
-                let executors = Arc::new(crate::timer::executor::ExecutorRegistry::empty());
                 let checker = Arc::new(crate::timer::run_manager::LiveSessionInstanceChecker::new(
                     Arc::clone(&tmux_for_client),
                 ));
                 let mgr = Arc::new(crate::timer::run_manager::TimerRunManager::open(
                     agent_id.clone(),
                     Arc::clone(&store),
-                    executors,
+                    Arc::clone(&shared_executors),
                     checker,
                     Some(crate::timer::trigger::DurableTriggerQueue::new(trigger_dir)),
                     Some(journal_path),
@@ -627,7 +650,7 @@ pub async fn run(
                 let mgr = Arc::new(crate::timer::run_manager::TimerRunManager::in_memory(
                     agent_id.clone(),
                     Arc::clone(&store),
-                    Arc::new(crate::timer::executor::ExecutorRegistry::empty()),
+                    Arc::clone(&shared_executors),
                 ));
                 (store, mgr)
             }
@@ -644,16 +667,6 @@ pub async fn run(
         });
     }
 
-    let coding_agent = Arc::new(
-        crate::coding_agent::CodingAgentEndpoint::new(
-            &agent_id,
-            Arc::clone(&tmux_for_client),
-            Arc::clone(&mutation_lane),
-            coding_agent_providers,
-            history_scopes,
-        )?
-        .with_event_producer(shared_event_producer),
-    );
     let mut agent_server = AgentServer::new(
         &config.listen_address,
         &agent_id,
