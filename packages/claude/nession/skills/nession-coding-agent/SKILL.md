@@ -1,0 +1,109 @@
+---
+name: nession-coding-agent
+description: Provider-neutral SOP for observing, entering, submitting, canceling, exiting, and reading conversations of supported coding agents in Nession Sessions.
+---
+
+# Coding Agents in a Nession Session
+
+## Purpose and when to use
+
+Use this Skill to discover, launch, drive, and read conversations for any
+supported coding agent running inside a Nession Session through the shared
+`nession_coding_agent_*` MCP Tools.
+
+Read provider-specific Skills only when operating genuine provider differences:
+
+- Claude Code: `nession-claude` (`skill://nession-claude/SKILL.md`)
+- Antigravity CLI (`agy`): `nession-agy` (`skill://nession-agy/SKILL.md`)
+- Core Session & terminal fallback SOP: `nession` (`skill://nession/references/session.md`)
+
+## Prerequisites
+
+1. Discover the target `agent_id` via `nession_server_list_agents` and confirm
+   the Agent is `online`.
+2. For Project-scoped work, follow the core Project Session creation SOP
+   (`skill://nession/references/project.md`): resolve the Project ID, call
+   `nession_session_create` with Project scope and a stable attempt UUID, and
+   confirm the returned Session and `instance_id` in
+   `nession_server_project_session_list` before entering or submitting work.
+3. Inspect the advertised Tool schemas via `tools/list`; never assume an
+   unadvertised operation exists.
+
+## Standard operating procedure
+
+1. **Discover providers**: call `nession_coding_agent_list_providers` for the
+   owning `agent_id` to obtain registered provider IDs and display names.
+2. **Observe runtime status**: call `nession_coding_agent_status` with the
+   owning `agent_id` and canonical `session_id` (`agent_id:session_name`) to
+   verify the live runtime instance, activity, and bound conversation.
+3. **Enter or resume**: call `nession_coding_agent_enter` to start a new
+   interactive runtime or resume an explicit `conversation_ref`. Assign a
+   unique `operation_request_id` and retain it for reconciliation if a call
+   times out.
+4. **Submit, cancel, or exit**: address `nession_coding_agent_submit`,
+   `nession_coding_agent_cancel`, and `nession_coding_agent_exit` with the
+   verified Session incarnation, runtime instance, provider, and conversation.
+   Handle `unsupported` directly if the active provider adapter cannot perform
+   an operation.
+5. **Verify by read-back**:
+   - `input_dispatched` reports delivery only, not completion.
+   - Read provider evidence through `nession_coding_agent_get_conversation` to
+     confirm prompt acceptance or observed progress.
+   - After `nession_coding_agent_cancel`, confirm the turn stopped via status
+     read-back.
+   - After `nession_coding_agent_exit` or any process replacement, observe a
+     fresh runtime reference before further mutations.
+6. **Browse persistent history**: use `nession_coding_agent_list_conversations`
+   with the authorized default storage scope (or supply a Session context or an
+   opaque `storage_scope_id`) to locate inactive conversations, then read a
+   page using the exact `conversation_ref` returned by the list.
+
+## Recovery and timeout handling
+
+- **Timeout or uncertain result**: a timeout is not an undo. Keep the same
+  `operation_request_id` and reconcile via `nession_coding_agent_status` and
+  `nession_coding_agent_get_conversation` (or Project/Agent Session lists for
+  Session creation) before deciding whether to retry. Never blindly resend a
+  prompt.
+- **Refusal, conflict, or unbound runtime**: a refusal changes nothing. Re-read
+  status and conversation state rather than retrying with stale identities.
+- **Authorized terminal fallback**: prefer native submit and conversation read-back
+  whenever supported. When native control is unsupported and manual terminal
+  interaction is explicitly authorized, follow **Capture → Input → Capture** in
+  the core Session SOP (`skill://nession/references/session.md`): capture
+  before input and after every state-changing batch. PTY delivery does not
+  prove submission.
+  - Never use raw terminal input to bypass a native refusal, permission wait,
+    or held ControlLease.
+  - Verify a newly submitted message or explicit queue entry against the
+    baseline; `running` alone is insufficient.
+  - If the exact prompt remains unsubmitted in a verified ready composer,
+    follow the core Skill's one-submit-key recovery and capture again.
+  - When busy, waiting, or ambiguous, observe and stop without replay.
+
+## Codex provider notes
+
+- A visible Codex composer can hold text after Enter was delivered. Distinguish
+  that draft from a submitted turn or explicit queued prompt; send Enter only
+  for a verified ready composer under the bounded one-recovery rule above.
+- `enter` resolves the `codex` executable from the addressed Session at call
+  time with no static version allowlist. A missing executable fails `enter`,
+  while existing authorized history remains readable.
+- Discovery can report a manually started Codex TUI as running with unknown
+  activity and an unbound conversation. Use authorized terminal fallback only
+  when native control is unavailable and the core capture/read-back
+  prerequisites hold.
+- A managed TUI and its private App Server share the same Codex conversation.
+  Obtain a fresh runtime reference after exit, resume, or process replacement.
+- Codex history remains readable after the TUI and App Server stop, even if the
+  executable is unavailable. When manual and managed sessions use different
+  Codex homes, select the matching `storage_scope_id` or Session context and
+  keep the exact returned `conversation_ref` for resume.
+
+## Constraints
+
+- Always address calls to the owning `agent_id`; there is no implicit fallback
+  to another Agent.
+- Never bypass permission waits, control leases, or native refusals with raw
+  terminal input.
+- Never infer completion from process liveness or PTY delivery alone.
