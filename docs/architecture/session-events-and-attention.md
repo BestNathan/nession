@@ -287,6 +287,13 @@ not** enter `Needs attention`:
 
 ## 8. Explicitly deferred scope
 
+> **Consumer note (`#5675`):** Timer's P0 `session` v1 Executor
+> (`crates/nession-agent/src/timer/session_executor.rs`) consumes this
+> canonical Session Event pipeline by `event_cursor`, falling back to
+> authoritative snapshot reconciliation on expired cursors and never inferring
+> turn completion from quiet terminal output or introducing a parallel event
+> bus. See [`timer.md`](timer.md#5-p0-session-v1-executor--managed-session-lifecycle-5675).
+
 The following items are **out of scope** for `#5581` and remain separate future
 designs:
 

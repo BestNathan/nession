@@ -64,7 +64,7 @@ impl ConnectionHandler {
             &def,
             &assignment.agent_id,
             assignment.epoch,
-            Vec::new(),
+            TimerService::authorized_permissions_for(&def),
             now_ms,
         );
         let req = AgentTimerRunNowPayload {

@@ -40,6 +40,7 @@ describe('workspace capability providers', () => {
       'agent',
       'env',
       'sandbox',
+      'timers',
       'agy',
       'claude-code',
       'git',

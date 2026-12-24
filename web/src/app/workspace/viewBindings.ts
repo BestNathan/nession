@@ -1,4 +1,4 @@
-import { FileCog, FileText, FolderKanban, Settings2, Shield, UserRound, type LucideIcon } from 'lucide-react';
+import { Clock, FileCog, FileText, FolderKanban, Settings2, Shield, UserRound, type LucideIcon } from 'lucide-react';
 import { agyView } from '@/capabilities/agy';
 import { chromeView } from '@/capabilities/chrome';
 import { claudeCodeView } from '@/capabilities/claude-code';
@@ -35,6 +35,7 @@ const WORKSPACE_VIEWS: readonly {
   { id: 'agent', icon: UserRound },
   { id: 'env', icon: FileCog, appScroll: 'bounded' },
   { id: 'sandbox', icon: Shield },
+  { id: 'timers', icon: Clock },
 ];
 
 /**

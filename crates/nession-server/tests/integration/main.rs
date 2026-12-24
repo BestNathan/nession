@@ -23,6 +23,7 @@ mod session_events_system;
 mod session_registry;
 mod timer_definitions;
 mod timer_execution;
+mod timer_session_executor;
 mod websocket;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
