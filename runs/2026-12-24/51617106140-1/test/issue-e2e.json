@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "48fcdf2c66d8b8f80c45426fa52336070118e207",
+  "run_id": 51617106140,
+  "run_attempt": 1,
+  "plan_digest": "a7db9c3d10d2fe31331fe6f0f0f50e722ab95f9da70828b034fbef8fc3b736a1",
+  "artifact_digest": "sha256:4a12a59dd273f836315e966b1e546fe3b14ee92f972c6545cf34624dac548727",
+  "results": [
+    {
+      "id": "sandbox-workspace-capability",
+      "result": "Pass",
+      "discovered": 20,
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 268
+    },
+    {
+      "id": "timer-workspace",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 35
+    }
+  ]
+}
