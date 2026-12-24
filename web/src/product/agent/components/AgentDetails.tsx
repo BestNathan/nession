@@ -20,6 +20,13 @@ export interface AgentDetailsProps {
   snapshot: ProcessSnapshot | null;
   snapshotLoading: boolean;
   snapshotError: string | null;
+  /** Read-only Timer realizations assigned to this Agent (#3810). */
+  assignedTimers?: readonly {
+    timerId: string;
+    name: string;
+    status: string;
+    providerKind?: string | null;
+  }[];
 }
 
 /**
@@ -37,6 +44,7 @@ export function AgentDetails({
   snapshot,
   snapshotLoading,
   snapshotError,
+  assignedTimers,
 }: AgentDetailsProps) {
   const metadata = agent.metadata;
   const discovery = snapshot ? sessionDiscovery(snapshot) : null;
@@ -62,11 +70,11 @@ export function AgentDetails({
     <details data-testid="agent-details" className="group min-w-0">
       <summary
         className={cn(
-          'flex min-h-9 cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--nession-radius-control)] px-2 py-1.5 hover:bg-muted/60',
+          'flex min-h-[var(--nession-terminal-capsule-phys-key-height)] cursor-pointer list-none items-center justify-between gap-[var(--nession-shell-space-3)] rounded-[var(--nession-radius-control)] px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-2)] hover:bg-muted/60',
           '[&::-webkit-details-marker]:hidden',
         )}
       >
-        <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           <span className={cn('text-foreground', chromeSansRole('secondary'))}>Agent details</span>
           <span className={cn('truncate text-muted-foreground', chromeSansRole('caption'))}>
             Identity · connection · runtime · discovery
@@ -80,7 +88,7 @@ export function AgentDetails({
 
       <div
         data-testid="agent-details-content"
-        className="mt-2 grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+        className="mt-[var(--nession-shell-space-2)] grid min-w-0 gap-[var(--nession-shell-space-3)] sm:grid-cols-2 lg:grid-cols-3"
       >
         <DetailGroup title="Identity & connection">
           <DetailRow label="Agent ID" value={agent.agent_id} mono />
@@ -105,6 +113,7 @@ export function AgentDetails({
           <DetailRow label="Process discovery" value={discoveryValue} />
           <DetailRow label="Method" value={methods} />
           <DetailRow label="Reason code" value={reasons} />
+          <DetailRow label="Assigned Timers" value={assignedTimersSummary(assignedTimers)} />
         </DetailGroup>
       </div>
     </details>
@@ -115,11 +124,11 @@ function DetailGroup({ title, children }: { title: string; children: ReactNode }
   return (
     <section
       className={cn(
-        'flex min-w-0 flex-col gap-2 rounded-[var(--nession-radius-surface)] bg-muted/50 p-3',
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] bg-muted/50 p-[var(--nession-shell-space-3)]',
       )}
     >
       <h3 className={cn('text-muted-foreground', chromeLabelRole('metadata'))}>{title}</h3>
-      <dl className="flex min-w-0 flex-col gap-1.5">{children}</dl>
+      <dl className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]">{children}</dl>
     </section>
   );
 }
@@ -134,7 +143,7 @@ function DetailRow({
   mono?: boolean;
 }) {
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-3">
+    <div className="flex min-w-0 items-baseline justify-between gap-[var(--nession-shell-space-3)]">
       <dt className={cn('shrink-0 text-muted-foreground', chromeLabelRole('metadata'))}>{label}</dt>
       <dd
         className={cn(
@@ -169,4 +178,17 @@ function terminalCapability(agent: Agent): string {
   return attach.versions.length > 0
     ? `Available (v${attach.versions.join(', v')})`
     : 'Available';
+}
+
+function assignedTimersSummary(
+  assigned: AgentDetailsProps['assignedTimers'],
+): string {
+  if (!assigned) {
+    return 'Not loaded';
+  }
+  if (assigned.length === 0) {
+    return 'None assigned';
+  }
+  const ready = assigned.filter((t) => t.status === 'ready').length;
+  return `${ready} ready / ${assigned.length} assigned`;
 }

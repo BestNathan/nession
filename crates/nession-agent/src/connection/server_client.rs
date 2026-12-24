@@ -6200,6 +6200,38 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.timer.keep-session" => "agent.timer.keep-session" => 1 => Key(timer_by_id(&msg.payload)) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerKeepSessionPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => {
+                            let now_ms = chrono::Utc::now().timestamp_millis();
+                            agent
+                                .timer_run_manager
+                                .keep_session(&payload.timer_id, &payload.run_id, now_ms)
+                                .await
+                        }
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerKeepSessionResponsePayload {
+                            accepted: false,
+                            run: None,
+                            error: Some(format!("malformed agent.timer.keep-session payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.keep-session".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.session.env.binding.set" => "agent.session.env.binding.set" => 1 => Key(session_by_name(&msg.payload)) => {
                     let payload: ServerSessionEnvBindingSetPayload =
                         match serde_json::from_value(msg.payload.clone()) {

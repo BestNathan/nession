@@ -138,7 +138,85 @@ nession-agent: AgentTimerStore (0600 atomic state; Stage 2 adds SchedulerProvide
   facts over `server.agent.timer-runs` into SQLite `timer_runs` (`m018_timer_runs`),
   rejecting raw credential patterns and `exactly_once_guaranteed = true`.
   Clients inspect lineage via `server.timer.runs` and control runs via
-  `server.timer.trigger` and `server.timer.cancel-run`.
+  `server.timer.trigger`, `server.timer.cancel-run`, and
+  `server.timer.keep-session`.
 
-Stage 4 (`#5675`) registers the P0 `session` v1 Executor directly inside this
-single `ExecutorRegistry`.
+## 5. P0 `session` v1 Executor & managed Session lifecycle (#5675)
+
+`nession-agent` registers the P0 **`session` v1** Executor directly inside
+`#3809`'s single immutable `ExecutorRegistry`
+(`crates/nession-agent/src/timer/session_executor.rs`) — there is **no**
+second registry, scheduler, event bus, Kafka, or separate control plane.
+
+### 5.1 Provider capability matrix (authoritative in `supported_provider_capabilities`)
+
+| Provider (`provider_id`) | `model` override | `account_ref` | Explicit `sandbox_profile` override | Enforced `read_only` scope |
+|---|---|---|---|---|
+| `claude-code` | Yes | Yes | Yes | Yes |
+| `codex` | Yes | Yes | Yes | Yes |
+| `agy` | Yes | Yes | **No** (rejected fail-closed; provider-managed) | Yes |
+| Other / unknown | Rejected | Rejected | Rejected | Rejected |
+
+Unsupported overrides fail closed in `validate_session_executor_config` before
+any side effect executes.
+
+### 5.2 Execution modes & ownership
+
+- **`existing_session` (borrowed):** binds exact `(agent_id, target_session,
+  target_instance_id)` and optional `expected_conversation_id`. Re-verifies the
+  live incarnation before submit, refuses busy or manually controlled Sessions,
+  submits prompt only via the canonical `CodingAgentEndpoint`, and **never**
+  auto-reclaims (`cleanup_status = not_applicable`, `keep_session = true`).
+  Using `cleanup_policy = reclaim_on_success` with `existing_session` is
+  rejected at validation.
+- **`new_session` (Run-owned managed lifecycle):** requires explicit
+  `project_id` (cross-project ownership mismatch fails `Unauthorized`),
+  `provider_id`, `permission_scope` (`read_only` or `workspace_write`), and
+  `cleanup_policy` (`reclaim_on_success` or `retain_always`). Creates a Session
+  with orthogonal `TimerSessionProvenance { origin: Timer, owner_ref, timer_id,
+  run_id, managed_policy, managed_revision, keep_session }`, enters the
+  provider via `CodingAgentEndpoint::enter`, and submits via
+  `CodingAgentEndpoint::submit`. Read-only scope is enforced by the runtime
+  adapter before creation; prompt text is never treated as a security boundary.
+
+### 5.3 Recovery & `#5581` Session Event reconciliation
+
+- `SessionExecutor::observe` consumes canonical `#5581` Session Events by
+  `event_cursor`. An expired cursor triggers authoritative snapshot
+  reconciliation (`snapshot_session_state`).
+- **Quiet terminal output or plain shell idle never emits completion.**
+  Completion requires an explicit `execution.completed` event or confirmed
+  native turn outcome.
+- `SubmitOutcome::Indeterminate`, timeouts with ambiguous cancellation, and
+  Agent restarts after `submission_receipt` transition the Run to `unknown`
+  with `possible_external_side_effect = true` and `exactly_once_guaranteed =
+  false` — never blindly re-executed.
+- `business_outcome` is persisted independently of execution `status`.
+
+### 5.4 Race-safe managed Session reclaim & `keep_session` fence
+
+Auto-reclaim of a `new_session` managed Session runs in
+`SessionExecutor::try_reclaim_managed_session` **only** when all nine
+conditions hold:
+
+1. `mode == new_session` (borrowed Sessions never auto-reclaim).
+2. `cleanup_policy == reclaim_on_success`.
+3. Execution confirmed `completed` (failure/unknown/attention/ambiguity retain).
+4. Durable `result_ref` exists.
+5. No open attention request on the instance.
+6. No human takeover (`manually_controlled == false`).
+7. `keep_session == false` (checked atomically before terminate).
+8. Live `@nession_instance_id` still equals the owned `session_instance_id`
+   (replacement fenced).
+9. No active dependent/background work and conversation history persisted.
+
+`server.timer.keep-session` / `agent.timer.keep-session` atomically sets
+`keep_session = true` and `cleanup_status = detached_keep_session` in the
+Agent's `0600` journal before notifying the Executor, fencing any concurrent or
+future reclaim. Cleanup failure records `cleanup_status = failed` independently
+of execution `status = completed`; terminating a runtime never deletes
+workspace or conversation history.
+
+Server projection persists all nullable Session lineage columns in SQLite
+(`m019_timer_run_session_fields`) and authorizes only
+`timer.executor.session.run` on leases bound to `session` v1.

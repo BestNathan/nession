@@ -100,6 +100,7 @@ impl TimerExecutorHandler for MockExtExecutor {
             result_ref: Some(format!("ref-{}", ctx.run_id)),
             result_summary: Some(summary),
             raw_log: self.raw_log.clone(),
+            session_meta: None,
         })
     }
 
