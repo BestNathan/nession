@@ -1,13 +1,18 @@
 //! Agent-side durable Timer desired/tombstone store (#3807).
 //!
 //! Enforces strict `(epoch, revision)` monotonicity and tombstone
-//! non-resurrection across crashes and reconnects. Stage 2 (#3808) plugs
-//! OS-native `SchedulerProvider` realization beneath this owner; Stage 3
-//! (#3809) adds the generic `ExecutorRegistry` and durable `RunManager`.
+//! non-resurrection across crashes and reconnects, and realizes active Timers
+//! through the probed `SchedulerRegistry` (#3808: `systemd` user / `launchd`
+//! LaunchAgent / bounded `internal` fallback) pointing at the opaque trusted
+//! dispatcher (`nession-agent --timer-dispatch`). Stage 3 (#3809) adds the
+//! generic `ExecutorRegistry` and durable `RunManager`.
+
+pub mod scheduler;
+pub mod trigger;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use nession_protocol::contracts::timer::v1::{
@@ -18,7 +23,9 @@ use nession_protocol::contracts::timer::v1::{
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-pub const DEFAULT_PROVIDER_KIND: &str = "agent_store";
+use self::scheduler::{SchedulerError, SchedulerRegistry};
+
+pub const DEFAULT_PROVIDER_KIND: &str = "internal";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTimerEntry {
@@ -39,12 +46,19 @@ struct PersistedTimerState {
 /// Crash-safe, `0600` disk-backed store of Timer realizations for one Agent.
 pub struct AgentTimerStore {
     path: Option<PathBuf>,
+    registry: Arc<SchedulerRegistry>,
     inner: Mutex<PersistedTimerState>,
 }
 
 impl AgentTimerStore {
-    /// Open or initialize a durable Timer state file at `path`.
+    /// Open or initialize a durable Timer state file at `path` using the
+    /// default bounded in-memory `internal` scheduler provider.
     pub fn open(path: PathBuf) -> Self {
+        Self::open_with_scheduler(path, Arc::new(SchedulerRegistry::in_memory()))
+    }
+
+    /// Open or initialize a durable Timer state file backed by `registry`.
+    pub fn open_with_scheduler(path: PathBuf, registry: Arc<SchedulerRegistry>) -> Self {
         let state = match load_state(&path) {
             Ok(s) => s,
             Err(e) => {
@@ -57,16 +71,28 @@ impl AgentTimerStore {
         };
         Self {
             path: Some(path),
+            registry,
             inner: Mutex::new(state),
         }
     }
 
     /// Create an in-memory store (tests only).
     pub fn in_memory() -> Self {
+        Self::with_scheduler(Arc::new(SchedulerRegistry::in_memory()))
+    }
+
+    /// Create an in-memory store backed by `registry` (tests only).
+    pub fn with_scheduler(registry: Arc<SchedulerRegistry>) -> Self {
         Self {
             path: None,
+            registry,
             inner: Mutex::new(PersistedTimerState::default()),
         }
+    }
+
+    /// Access the composed `SchedulerRegistry`.
+    pub fn scheduler(&self) -> &Arc<SchedulerRegistry> {
+        &self.registry
     }
 
     /// Apply one desired Timer revision or tombstone idempotently under
@@ -86,8 +112,8 @@ impl AgentTimerStore {
         };
 
         let result = match (payload.desired, payload.tombstone) {
-            (Some(item), None) => apply_desired_locked(&mut guard, item, now_ms),
-            (None, Some(tomb)) => apply_tombstone_locked(&mut guard, tomb, now_ms),
+            (Some(item), None) => apply_desired_locked(&mut guard, item, now_ms, &self.registry),
+            (None, Some(tomb)) => apply_tombstone_locked(&mut guard, tomb, now_ms, &self.registry),
             _ => {
                 return AgentTimerApplyResponsePayload {
                     accepted: false,
@@ -140,10 +166,29 @@ impl AgentTimerStore {
         };
 
         for tomb in payload.tombstones {
-            let _ = apply_tombstone_locked(&mut guard, tomb, now_ms);
+            let _ = apply_tombstone_locked(&mut guard, tomb, now_ms, &self.registry);
         }
         for item in payload.desired {
-            let _ = apply_desired_locked(&mut guard, item, now_ms);
+            let _ = apply_desired_locked(&mut guard, item, now_ms, &self.registry);
+        }
+        // Sweep orphaned Nession-owned units/plists not backed by an enabled entry.
+        if let Ok(provider) = self.registry.select_active() {
+            if let Ok(owned) = provider.list_owned() {
+                for real in owned {
+                    let keep = guard
+                        .entries
+                        .get(&real.timer_id)
+                        .and_then(|e| e.desired.as_ref())
+                        .is_some_and(|d| {
+                            d.definition.enabled && d.definition.deleted_at_ms.is_none()
+                        });
+                    if !keep {
+                        if let Err(err) = provider.remove(&real.timer_id) {
+                            warn!("Failed to sweep orphaned timer `{}`: {err}", real.timer_id);
+                        }
+                    }
+                }
+            }
         }
 
         if let Some(path) = &self.path {
@@ -163,14 +208,22 @@ impl AgentTimerStore {
         }
     }
 
-    /// Query observed entries (all or filtered by `timer_id`).
+    /// Query observed entries (all or filtered by `timer_id`) and probed
+    /// `SchedulerProvider` diagnostics.
     pub fn status(&self, timer_id: Option<&str>) -> AgentTimerStatusResponsePayload {
+        let providers = self.registry.probe_all();
+        let active_provider = self
+            .registry
+            .select_active()
+            .ok()
+            .map(|p| p.kind().to_string());
         let Ok(guard) = self.inner.lock() else {
             return AgentTimerStatusResponsePayload {
                 success: false,
-                active_provider: Some(DEFAULT_PROVIDER_KIND.into()),
+                active_provider,
                 entries: Vec::new(),
                 error: Some("timer store mutex poisoned".into()),
+                providers,
             };
         };
         let entries = guard
@@ -181,9 +234,10 @@ impl AgentTimerStore {
             .collect();
         AgentTimerStatusResponsePayload {
             success: true,
-            active_provider: Some(DEFAULT_PROVIDER_KIND.into()),
+            active_provider,
             entries,
             error: None,
+            providers,
         }
     }
 
@@ -196,11 +250,22 @@ impl AgentTimerStore {
     }
 }
 
+fn realization_status_from_error(err: SchedulerError) -> (TimerDeploymentStatus, String) {
+    let msg = err.message.clone();
+    let status = if err.is_blocking() {
+        TimerDeploymentStatus::Blocked
+    } else {
+        TimerDeploymentStatus::Degraded
+    };
+    (status, msg)
+}
+
 /// Apply one desired entry; returns `(observed, stale_ignored)`.
 fn apply_desired_locked(
     state: &mut PersistedTimerState,
     item: TimerDesiredItem,
     now_ms: i64,
+    registry: &SchedulerRegistry,
 ) -> (TimerObservedEntry, bool) {
     let timer_id = item.definition.timer_id.clone();
     let incoming_epoch = item.epoch;
@@ -220,22 +285,69 @@ fn apply_desired_locked(
         }
     }
 
-    let status = if item.definition.deleted_at_ms.is_some() {
-        TimerDeploymentStatus::Tombstoned
-    } else if item.definition.enabled {
-        TimerDeploymentStatus::Ready
-    } else {
-        TimerDeploymentStatus::Disabled
-    };
+    let (status, provider_kind, next_due_at_ms, last_error) =
+        if item.definition.deleted_at_ms.is_some() {
+            match registry.select_active() {
+                Ok(p) => match p.remove(&timer_id) {
+                    Ok(()) => (
+                        TimerDeploymentStatus::Tombstoned,
+                        Some(p.kind().to_string()),
+                        None,
+                        None,
+                    ),
+                    Err(err) => {
+                        let (st, msg) = realization_status_from_error(err);
+                        (st, Some(p.kind().to_string()), None, Some(msg))
+                    }
+                },
+                Err(_) => (TimerDeploymentStatus::Tombstoned, None, None, None),
+            }
+        } else if item.definition.enabled {
+            match registry.select_active() {
+                Ok(p) => match p.install_or_update(&item) {
+                    Ok(real) => (
+                        TimerDeploymentStatus::Ready,
+                        Some(real.provider_kind),
+                        real.next_due_at_ms,
+                        None,
+                    ),
+                    Err(err) => {
+                        let (st, msg) = realization_status_from_error(err);
+                        (st, Some(p.kind().to_string()), None, Some(msg))
+                    }
+                },
+                Err(err) => {
+                    let (st, msg) = realization_status_from_error(err);
+                    (st, None, None, Some(msg))
+                }
+            }
+        } else {
+            match registry.select_active() {
+                Ok(p) => match p.remove(&timer_id) {
+                    Ok(()) => (
+                        TimerDeploymentStatus::Disabled,
+                        Some(p.kind().to_string()),
+                        None,
+                        None,
+                    ),
+                    Err(err) => {
+                        let (st, msg) = realization_status_from_error(err);
+                        (st, Some(p.kind().to_string()), None, Some(msg))
+                    }
+                },
+                Err(_) => (TimerDeploymentStatus::Disabled, None, None, None),
+            }
+        };
+
     let observed = TimerObservedEntry {
         timer_id: timer_id.clone(),
         epoch: incoming_epoch,
         applied_revision: incoming_rev,
         deployment_status: status,
-        provider_kind: Some(DEFAULT_PROVIDER_KIND.into()),
-        next_due_at_ms: None,
+        provider_kind,
+        next_due_at_ms,
         observed_at_ms: now_ms,
-        last_error: None,
+        last_error,
         tombstoned: item.definition.deleted_at_ms.is_some(),
     };
     state.entries.insert(
@@ -256,6 +368,7 @@ fn apply_tombstone_locked(
     state: &mut PersistedTimerState,
     tomb: TimerTombstone,
     now_ms: i64,
+    registry: &SchedulerRegistry,
 ) -> (TimerObservedEntry, bool) {
     let timer_id = tomb.timer_id.clone();
     if let Some(existing) = state.entries.get(&timer_id) {
@@ -265,15 +378,25 @@ fn apply_tombstone_locked(
             return (existing.observed.clone(), true);
         }
     }
+    let mut last_error = None;
+    let provider_kind = match registry.select_active() {
+        Ok(p) => {
+            if let Err(err) = p.remove(&timer_id) {
+                last_error = Some(err.message);
+            }
+            Some(p.kind().to_string())
+        }
+        Err(_) => None,
+    };
     let observed = TimerObservedEntry {
         timer_id: timer_id.clone(),
         epoch: tomb.epoch,
         applied_revision: tomb.revision,
         deployment_status: TimerDeploymentStatus::Tombstoned,
-        provider_kind: Some(DEFAULT_PROVIDER_KIND.into()),
+        provider_kind,
         next_due_at_ms: None,
         observed_at_ms: now_ms,
-        last_error: None,
+        last_error,
         tombstoned: true,
     };
     state.entries.insert(
@@ -461,5 +584,101 @@ mod tests {
 
         assert_eq!(store.status(None).entries.len(), 1);
         assert_eq!(store.observed_snapshot().len(), 1);
+    }
+
+    #[test]
+    fn store_converges_with_scheduler_sweeps_orphans_and_surfaces_blocked() {
+        use self::scheduler::{
+            CommandOutput, CommandRunner, SchedulerProvider, SystemdUserProvider,
+        };
+
+        struct OkRunner;
+        impl CommandRunner for OkRunner {
+            fn run(
+                &self,
+                _program: &str,
+                _args: &[&str],
+                _env: &[(&str, &str)],
+            ) -> std::io::Result<CommandOutput> {
+                Ok(CommandOutput {
+                    status: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let unit_dir = dir.path().join("units");
+        let triggers_dir = dir.path().join("triggers");
+        let state_path = dir.path().join("timers-state.json");
+        let provider = Arc::new(SystemdUserProvider::new(
+            "agent-a".into(),
+            unit_dir.clone(),
+            triggers_dir,
+            PathBuf::from("/usr/local/bin/nession-agent"),
+            vec![],
+            Arc::new(OkRunner),
+        ));
+        let registry = Arc::new(SchedulerRegistry::new(vec![provider.clone()], None));
+        let store = AgentTimerStore::open_with_scheduler(state_path, Arc::clone(&registry));
+
+        // Seed an orphan Nession-owned unit and a foreign unit.
+        provider
+            .install_or_update(&sample_item("orphan", 1, 1, true))
+            .unwrap();
+        let foreign = unit_dir.join("nession-timer-foreign.timer");
+        std::fs::write(&foreign, "[Timer]\nOnBootSec=10s\n").unwrap();
+
+        // Create -> update -> pause -> reconcile sweeps orphan and leaves foreign untouched.
+        let r1 = store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("job", 1, 1, true)),
+            tombstone: None,
+        });
+        assert_eq!(
+            r1.observed.unwrap().deployment_status,
+            TimerDeploymentStatus::Ready
+        );
+        assert!(unit_dir.join("nession-timer-job.timer").exists());
+
+        let r2 = store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("job", 1, 2, false)),
+            tombstone: None,
+        });
+        assert_eq!(
+            r2.observed.unwrap().deployment_status,
+            TimerDeploymentStatus::Disabled
+        );
+        assert!(!unit_dir.join("nession-timer-job.timer").exists());
+
+        let rec = store.reconcile(AgentTimerReconcilePayload {
+            agent_id: "agent-a".into(),
+            desired: vec![sample_item("job", 1, 3, true)],
+            tombstones: vec![],
+        });
+        assert!(rec.success);
+        assert!(unit_dir.join("nession-timer-job.timer").exists());
+        assert!(!unit_dir.join("nession-timer-orphan.timer").exists());
+        assert!(foreign.exists());
+
+        let st = store.status(None);
+        assert_eq!(st.active_provider.as_deref(), Some("systemd"));
+        assert_eq!(st.providers.len(), 1);
+
+        // Unavailable requested provider marks Blocked, never Ready.
+        let blocked_reg = Arc::new(SchedulerRegistry::new(
+            vec![provider],
+            Some("missing-provider".into()),
+        ));
+        let blocked_store = AgentTimerStore::with_scheduler(blocked_reg);
+        let rb = blocked_store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("job-b", 1, 1, true)),
+            tombstone: None,
+        });
+        assert_eq!(
+            rb.observed.unwrap().deployment_status,
+            TimerDeploymentStatus::Blocked
+        );
+        assert!(blocked_store.status(None).active_provider.is_none());
     }
 }

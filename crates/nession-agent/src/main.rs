@@ -24,6 +24,13 @@ fn main() -> Result<()> {
         println!("nession-agent {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    // Trusted opaque Timer dispatcher (#3808): invoked by user-scope systemd
+    // timers and launchd LaunchAgents; enqueues a durable trigger record only.
+    if nession_agent::timer::trigger::is_timer_dispatch_invocation(&arguments) {
+        std::process::exit(nession_agent::timer::trigger::run_timer_dispatch_from_args(
+            &arguments,
+        ));
+    }
     tokio::runtime::Runtime::new()?.block_on(async_main())
 }
 

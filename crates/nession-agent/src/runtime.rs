@@ -582,7 +582,20 @@ pub async fn run(
                 let _ = write!(suffix, "{byte:02x}");
             }
             let timer_path = dir.join(format!("timers-state-{suffix}.json"));
-            Arc::new(crate::timer::AgentTimerStore::open(timer_path))
+            let trigger_dir = dir.join(format!("timer-triggers-{suffix}"));
+            let dispatcher_bin = std::env::current_exe()
+                .unwrap_or_else(|_| std::path::PathBuf::from("nession-agent"));
+            let scheduler = Arc::new(
+                crate::timer::scheduler::SchedulerRegistry::discover_default(
+                    agent_id.clone(),
+                    trigger_dir,
+                    dispatcher_bin,
+                    None,
+                ),
+            );
+            Arc::new(crate::timer::AgentTimerStore::open_with_scheduler(
+                timer_path, scheduler,
+            ))
         }
         Err(error) => {
             warn!("Agent Timer store is running in-memory (runtime dir unavailable): {error}");

@@ -66,3 +66,35 @@ nession-agent: AgentTimerStore (0600 atomic state; Stage 2 adds SchedulerProvide
   `agent_id` at the exact current `epoch` with monotonic `applied_revision <=
   desired_revision`, and never lets a non-tombstoned observation overwrite a
   tombstone.
+
+## 3. Agent scheduler realization & opaque dispatcher (#3808)
+
+`nession-agent` composes probed `SchedulerProvider` implementations beneath
+`AgentTimerStore` via `SchedulerRegistry`:
+
+- **`systemd` (Linux user-scope)**: writes `nession-timer-<id>.{service,timer}`
+  under `$XDG_CONFIG_HOME/systemd/user` (or `~/.config/systemd/user`). Never
+  escalates to system scope and never invokes `loginctl enable-linger`.
+  `Persistent=true` is emitted only for `missed_slot = bounded_catch_up`;
+  `survives_reboot` reflects read-only `Linger=yes`.
+- **`launchd` (macOS user-scope)**: writes `com.nession.timer.<id>.plist` under
+  `~/Library/LaunchAgents` and bootstraps into `gui/<uid>` (fallback
+  `user/<uid>`). Surfaces honest sleep/logout/local-timezone limits and never
+  claims systemd `Persistent` equivalence.
+- **`internal` (bounded fallback)**: in-memory scheduler capped at
+  `TIMER_RECONCILE_MAX_ENTRIES`, explicitly reporting
+  `survives_agent_restart = false` and `survives_reboot = false`. An explicitly
+  requested provider that is unknown or unavailable fails closed (`Blocked`)
+  with zero silent fallback.
+- **Ownership markers & orphan sweep**: every generated unit/plist embeds
+  `X-Nession-Managed-Timer`. Mutating or deleting a file without that marker
+  fails closed with `OwnershipViolation`; foreign OS units are never touched.
+  Full `reconcile` removes only Nession-owned orphaned realizations.
+- **Opaque trusted dispatcher (`nession-agent --timer-dispatch`)**: native
+  scheduler units invoke `nession-agent --timer-dispatch` with opaque identity
+  flags only (`--trigger-dir`, `--agent-id`, `--timer-id`, `--epoch`,
+  `--revision`, `--provider`, optional `--planned-slot`). No raw shell commands,
+  prompts, or secrets enter OS unit/plist files. The dispatcher validates inputs
+  and atomically writes a `0600` `TimerTriggerRecord` under
+  `<trigger_dir>/pending/`. `agent.timer.status` reports probed
+  `TimerSchedulerProviderInfo` diagnostics alongside observed realizations.

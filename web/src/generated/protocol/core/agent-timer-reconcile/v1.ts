@@ -37,6 +37,8 @@ export type TimerAssignment = { timer_id: string, agent_id: string, epoch: numbe
 export type TimerTombstone = { timer_id: string, epoch: number, revision: number, deleted_at_ms: number, };
 export type TimerObservedEntry = { timer_id: string, epoch: number, applied_revision: number, deployment_status: TimerDeploymentStatus, provider_kind?: string | null, next_due_at_ms?: number | null, observed_at_ms: number, last_error?: string | null, tombstoned: boolean, };
 export type TimerDesiredItem = { definition: TimerDefinition, agent_id: string, epoch: number, };
+export type TimerProviderAvailability = "available" | "unsupported" | "denied" | "degraded";
+export type TimerSchedulerProviderInfo = { provider_kind: string, availability: TimerProviderAvailability, reason?: string | null, supported_schedules: Array<string>, survives_agent_restart: boolean, survives_reboot: boolean, timezone_dst_semantics: string, missed_trigger_semantics: string, permissions_required: string, user_manager_active: boolean, linger_enabled?: boolean | null, domain?: string | null, };
 export type AgentTimerReconcilePayload = { agent_id: string, desired: Array<TimerDesiredItem>, tombstones: Array<TimerTombstone>, };
 export type AgentTimerReconcileResponsePayload = { success: boolean, observed: Array<TimerObservedEntry>, error?: string | null, };
 

@@ -3,9 +3,10 @@ use serde_json::json;
 use super::v1::{
     validate_cron_expression, validate_execution_policy, validate_executor_binding,
     validate_placement_policy, validate_timer_id, validate_timer_schedule, validate_timezone,
-    TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus, TimerExecutionPolicy,
-    TimerExecutorBinding, TimerMissedSlotPolicy, TimerMissingTargetPolicy, TimerOverlapPolicy,
-    TimerOwner, TimerPlacementPolicy, TimerSchedule,
+    AgentTimerStatusResponsePayload, TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus,
+    TimerExecutionPolicy, TimerExecutorBinding, TimerMissedSlotPolicy, TimerMissingTargetPolicy,
+    TimerOverlapPolicy, TimerOwner, TimerPlacementPolicy, TimerProviderAvailability, TimerSchedule,
+    TimerSchedulerProviderInfo,
 };
 
 #[test]
@@ -191,4 +192,44 @@ fn timer_definition_serializes_snake_case() {
         TimerDeploymentStatus::parse_lossy("bogus"),
         TimerDeploymentStatus::Unknown
     );
+}
+
+#[test]
+fn status_response_backward_compatible_and_provider_info_snake_case() {
+    let legacy = json!({
+        "success": true,
+        "active_provider": "agent_store",
+        "entries": []
+    });
+    let parsed: AgentTimerStatusResponsePayload = serde_json::from_value(legacy).unwrap();
+    assert!(parsed.providers.is_empty());
+
+    let info = TimerSchedulerProviderInfo {
+        provider_kind: "systemd".into(),
+        availability: TimerProviderAvailability::Denied,
+        reason: Some("permission denied".into()),
+        supported_schedules: vec!["once".into(), "interval".into(), "cron".into()],
+        survives_agent_restart: true,
+        survives_reboot: false,
+        timezone_dst_semantics: "IANA".into(),
+        missed_trigger_semantics: "Persistent=true when bounded_catch_up".into(),
+        permissions_required: "user D-Bus manager".into(),
+        user_manager_active: false,
+        linger_enabled: Some(false),
+        domain: None,
+    };
+    assert_eq!(info.availability.as_str(), "denied");
+    let v = serde_json::to_value(&info).unwrap();
+    assert_eq!(v["availability"], "denied");
+    assert_eq!(v["provider_kind"], "systemd");
+    assert!(v.get("domain").is_none());
+    let encoded_resp = serde_json::to_value(&AgentTimerStatusResponsePayload {
+        success: true,
+        active_provider: Some("systemd".into()),
+        entries: vec![],
+        error: None,
+        providers: vec![info],
+    })
+    .unwrap();
+    assert_eq!(encoded_resp["providers"].as_array().unwrap().len(), 1);
 }
