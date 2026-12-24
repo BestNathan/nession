@@ -1523,3 +1523,185 @@ async fn agent_connection_image_mount_units_round_trip() {
 
     server.unwrap();
 }
+
+#[tokio::test]
+async fn timer_units_roundtrip_wire_and_payloads() {
+    use nession_protocol::contracts::timer::v1::{
+        TimerAssignmentsPayload, TimerCreatePayload, TimerDeletePayload, TimerExecutionPolicy,
+        TimerExecutorBinding, TimerGetPayload, TimerListPayload, TimerOwner, TimerPausePayload,
+        TimerPlacementPolicy, TimerResumePayload, TimerSchedule, TimerUpdatePayload,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let sample_timer = json!({
+        "timer_id": "timer-1",
+        "owner": { "kind": "user", "owner_id": "u1" },
+        "name": "Check",
+        "schedule": { "kind": "interval", "every_seconds": 60 },
+        "executor": {
+            "executor_type": "session",
+            "executor_version": 1,
+            "config_revision": 1,
+            "config": { "mode": "existing_session" }
+        },
+        "placement_policy": { "kind": "agent", "agent_id": "agent-a" },
+        "execution_policy": {
+            "connectivity_mode": { "kind": "online_required" },
+            "overlap": { "kind": "skip" },
+            "timeout_seconds": 60,
+            "max_retries": 0,
+            "missed_slot": "skip",
+            "missing_target": "block"
+        },
+        "enabled": true,
+        "revision": 1,
+        "created_at_ms": 1,
+        "updated_at_ms": 1
+    });
+    let sample_assignment = json!({
+        "timer_id": "timer-1",
+        "agent_id": "agent-a",
+        "epoch": 1,
+        "desired_revision": 1,
+        "applied_revision": 1,
+        "deployment_status": "ready",
+        "updated_at_ms": 1
+    });
+
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        let _ = handshake(&mut ws).await?;
+
+        for expected_reply in [
+            json!({ "success": true, "timer": sample_timer, "assignment": sample_assignment }),
+            json!({ "success": true, "timer": sample_timer, "assignment": sample_assignment }),
+            json!({ "timers": [{ "timer": sample_timer, "assignment": sample_assignment }] }),
+            json!({ "success": true, "timer": sample_timer, "assignment": sample_assignment }),
+            json!({ "success": true, "timer": sample_timer, "assignment": sample_assignment }),
+            json!({ "success": true, "timer": sample_timer, "assignment": sample_assignment }),
+            json!({
+                "success": true,
+                "tombstone": { "timer_id": "timer-1", "epoch": 2, "revision": 2, "deleted_at_ms": 10 }
+            }),
+            json!({ "assignments": [sample_assignment] }),
+        ] {
+            let req = next_request(&mut ws).await?;
+            answer(&mut ws, &req, expected_reply).await?;
+        }
+
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+
+    let (server, ()) = tokio::join!(server, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url, "t"))
+            .await
+            .unwrap();
+        let schedule = TimerSchedule::Interval {
+            every_seconds: 60,
+            start_at_ms: None,
+        };
+        let executor = TimerExecutorBinding {
+            executor_type: "session".into(),
+            executor_version: 1,
+            config_revision: 1,
+            config: json!({ "mode": "existing_session" }),
+        };
+        let placement_policy = TimerPlacementPolicy::Agent {
+            agent_id: "agent-a".into(),
+        };
+        let execution_policy = TimerExecutionPolicy::default();
+
+        let created = client
+            .timer_create(TimerCreatePayload {
+                timer_id: Some("timer-1".into()),
+                owner: TimerOwner::User {
+                    owner_id: "u1".into(),
+                },
+                name: "Check".into(),
+                description: None,
+                schedule: schedule.clone(),
+                executor: executor.clone(),
+                placement_policy: placement_policy.clone(),
+                execution_policy: execution_policy.clone(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        assert!(created.success);
+
+        let fetched = client
+            .timer_get(TimerGetPayload {
+                timer_id: "timer-1".into(),
+            })
+            .await
+            .unwrap();
+        assert!(fetched.success);
+        assert_eq!(fetched.timer.unwrap().timer_id, "timer-1");
+
+        let listed = client
+            .timer_list(TimerListPayload {
+                project_id: None,
+                agent_id: Some("agent-a".into()),
+                include_deleted: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.timers.len(), 1);
+
+        let updated = client
+            .timer_update(TimerUpdatePayload {
+                timer_id: "timer-1".into(),
+                expected_revision: 1,
+                name: "Check v2".into(),
+                description: None,
+                schedule,
+                executor,
+                placement_policy,
+                execution_policy,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        assert!(updated.success);
+
+        let paused = client
+            .timer_pause(TimerPausePayload {
+                timer_id: "timer-1".into(),
+                expected_revision: 1,
+            })
+            .await
+            .unwrap();
+        assert!(paused.success);
+
+        let resumed = client
+            .timer_resume(TimerResumePayload {
+                timer_id: "timer-1".into(),
+                expected_revision: 1,
+            })
+            .await
+            .unwrap();
+        assert!(resumed.success);
+
+        let deleted = client
+            .timer_delete(TimerDeletePayload {
+                timer_id: "timer-1".into(),
+                expected_revision: 1,
+            })
+            .await
+            .unwrap();
+        assert!(deleted.success);
+        assert_eq!(deleted.tombstone.unwrap().timer_id, "timer-1");
+
+        let assignments = client
+            .timer_assignments(TimerAssignmentsPayload {
+                timer_id: Some("timer-1".into()),
+                agent_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(assignments.assignments.len(), 1);
+    });
+
+    server.unwrap();
+}

@@ -1,0 +1,231 @@
+//! Server-owned Timer definitions and versioned Agent assignments (#3807).
+
+use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(TimerDefinitions::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(TimerDefinitions::TimerId)
+                            .string()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::OwnerKind)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::OwnerId)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(ColumnDef::new(TimerDefinitions::Name).string().not_null())
+                    .col(ColumnDef::new(TimerDefinitions::Description).text().null())
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ScheduleJson)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ExecutorType)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ExecutorVersion)
+                            .integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ConfigRevision)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ExecutorConfigJson)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::PlacementPolicyJson)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::ExecutionPolicyJson)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::Enabled)
+                            .boolean()
+                            .not_null()
+                            .default(true),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::Revision)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::DeletedAtMs)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::CreatedAtMs)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerDefinitions::UpdatedAtMs)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_timer_definitions_owner")
+                    .table(TimerDefinitions::Table)
+                    .col(TimerDefinitions::OwnerKind)
+                    .col(TimerDefinitions::OwnerId)
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table(TimerAssignments::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(TimerAssignments::TimerId)
+                            .string()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::AgentId)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::Epoch)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::DesiredRevision)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::AppliedRevision)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::DeploymentStatus)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::ProviderKind)
+                            .string()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::NextDueAtMs)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(TimerAssignments::ObservedAtMs)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(ColumnDef::new(TimerAssignments::LastError).text().null())
+                    .col(
+                        ColumnDef::new(TimerAssignments::UpdatedAtMs)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_timer_assignments_agent")
+                    .table(TimerAssignments::Table)
+                    .col(TimerAssignments::AgentId)
+                    .to_owned(),
+            )
+            .await?;
+
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table(TimerAssignments::Table).to_owned())
+            .await?;
+        manager
+            .drop_table(Table::drop().table(TimerDefinitions::Table).to_owned())
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(DeriveIden)]
+enum TimerDefinitions {
+    Table,
+    TimerId,
+    OwnerKind,
+    OwnerId,
+    Name,
+    Description,
+    ScheduleJson,
+    ExecutorType,
+    ExecutorVersion,
+    ConfigRevision,
+    ExecutorConfigJson,
+    PlacementPolicyJson,
+    ExecutionPolicyJson,
+    Enabled,
+    Revision,
+    DeletedAtMs,
+    CreatedAtMs,
+    UpdatedAtMs,
+}
+
+#[derive(DeriveIden)]
+enum TimerAssignments {
+    Table,
+    TimerId,
+    AgentId,
+    Epoch,
+    DesiredRevision,
+    AppliedRevision,
+    DeploymentStatus,
+    ProviderKind,
+    NextDueAtMs,
+    ObservedAtMs,
+    LastError,
+    UpdatedAtMs,
+}

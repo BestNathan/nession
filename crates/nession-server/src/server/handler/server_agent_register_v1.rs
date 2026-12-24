@@ -258,6 +258,9 @@ impl ConnectionHandler {
         // registration is the broker claim the websocket loop makes for it —
         // see `server/websocket.rs` on why ownership is keyed on the connection.
         self.registered_agent_id = Some(payload.agent_id.clone());
+        if let Ok(mut slot) = self.pending_timer_reconcile.lock() {
+            *slot = Some(payload.agent_id.clone());
+        }
 
         // Clear any sessions left over from a previous agent instance.
         // On reconnect the agent's tmux state is fresh — the SessionWatcher

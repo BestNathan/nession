@@ -2477,6 +2477,14 @@ async fn claim_agent_channel(
         broker
             .claim_agent(agent_id, handler.connection_generation(), sender.clone())
             .await;
+        if let Some(reconcile_agent_id) = handler.take_pending_timer_reconcile() {
+            let reconcile_handler = handler.clone();
+            tokio::spawn(async move {
+                reconcile_handler
+                    .reconcile_agent_timers(&reconcile_agent_id)
+                    .await;
+            });
+        }
     }
 }
 

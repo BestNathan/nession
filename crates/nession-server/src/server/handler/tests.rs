@@ -2054,6 +2054,7 @@ mod server_session_metadata_v1;
 mod server_session_processes_v1;
 mod server_session_project_v1;
 mod server_session_sandbox_v1;
+mod server_timer_v1;
 mod server_workspace_v1;
 
 // ── Scoped Session id resolution (#4601) ───────────────────────────────────

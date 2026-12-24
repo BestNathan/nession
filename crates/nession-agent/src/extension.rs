@@ -1547,9 +1547,11 @@ mod tests {
         // expose the Agent-wide shared physical image mount pool, Agent-owned
         // virtual aliases, and persisted operation readback on both the core
         // control channel and direct P2P management socket.
+        // Up by three for #3807: `agent.timer.{apply,reconcile,status}` own
+        // Agent-side Timer desired/tombstone convergence and live observation.
         assert_eq!(
             manifest.protocols.len(),
-            56,
+            59,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

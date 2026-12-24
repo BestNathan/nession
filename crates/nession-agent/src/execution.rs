@@ -54,6 +54,8 @@ pub enum ResourceKey {
     /// A distinct namespace from `Session` and `Env`: two workspaces may share
     /// a name across namespaces, and a workspace id is not a path.
     Workspace(String),
+    /// A Timer local realization, by `timer_id` (#3807/#3808).
+    Timer(String),
     /// The file sandbox as **one** resource, rather than a path within it.
     ///
     /// A deliberately coarse key. A path is not the whole of what a file
@@ -86,6 +88,7 @@ impl std::fmt::Display for ResourceKey {
             Self::Session(name) => write!(f, "session:{name}"),
             Self::Env(name) => write!(f, "env:{name}"),
             Self::Workspace(id) => write!(f, "workspace:{id}"),
+            Self::Timer(id) => write!(f, "timer:{id}"),
             Self::Filesystem => write!(f, "filesystem"),
             Self::Authority => write!(f, "authority"),
         }

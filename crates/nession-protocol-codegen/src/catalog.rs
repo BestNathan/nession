@@ -5503,5 +5503,293 @@ wires: &["agent.file.cwd"],
         // every runtime to handling all of them.
     ];
     result.extend(chrome_units(cfg));
+    result.extend(timer_units(cfg));
     result
+}
+
+/// Timer definition, placement, tombstone, and reconcile units (#3807).
+fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::timer::v1 as timer;
+    let common_decls = || {
+        vec![
+            decl_of::<timer::TimerErrorKind>(cfg),
+            decl_of::<timer::TimerOwner>(cfg),
+            decl_of::<timer::TimerSchedule>(cfg),
+            decl_of::<timer::TimerExecutorBinding>(cfg),
+            decl_of::<timer::TimerPlacementPolicy>(cfg),
+            decl_of::<timer::TimerConnectivityMode>(cfg),
+            decl_of::<timer::TimerOverlapPolicy>(cfg),
+            decl_of::<timer::TimerMissedSlotPolicy>(cfg),
+            decl_of::<timer::TimerMissingTargetPolicy>(cfg),
+            decl_of::<timer::TimerExecutionPolicy>(cfg),
+            decl_of::<timer::TimerDeploymentStatus>(cfg),
+            decl_of::<timer::TimerDefinition>(cfg),
+            decl_of::<timer::TimerAssignment>(cfg),
+            decl_of::<timer::TimerTombstone>(cfg),
+            decl_of::<timer::TimerObservedEntry>(cfg),
+            decl_of::<timer::TimerDesiredItem>(cfg),
+        ]
+    };
+    vec![
+        Unit {
+            owner: "core",
+            id: "server.timer.create",
+            version: 1,
+            wires: &["server.timer.create"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerCreatePayload>(cfg));
+                d.push(decl_of::<timer::TimerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerCreateCall",
+                timer::TimerCreatePayload::inline,
+                schema_of::<timer::TimerCreatePayload>,
+            )),
+            response: Some((
+                "TimerCreateReply",
+                timer::TimerMutationResponsePayload::inline,
+                schema_of::<timer::TimerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.get",
+            version: 1,
+            wires: &["server.timer.get"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerGetPayload>(cfg));
+                d.push(decl_of::<timer::TimerGetResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerGetCall",
+                timer::TimerGetPayload::inline,
+                schema_of::<timer::TimerGetPayload>,
+            )),
+            response: Some((
+                "TimerGetReply",
+                timer::TimerGetResponsePayload::inline,
+                schema_of::<timer::TimerGetResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.list",
+            version: 1,
+            wires: &["server.timer.list"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerListPayload>(cfg));
+                d.push(decl_of::<timer::TimerSummary>(cfg));
+                d.push(decl_of::<timer::TimerListResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerListCall",
+                timer::TimerListPayload::inline,
+                schema_of::<timer::TimerListPayload>,
+            )),
+            response: Some((
+                "TimerListReply",
+                timer::TimerListResponsePayload::inline,
+                schema_of::<timer::TimerListResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.update",
+            version: 1,
+            wires: &["server.timer.update"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerUpdatePayload>(cfg));
+                d.push(decl_of::<timer::TimerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerUpdateCall",
+                timer::TimerUpdatePayload::inline,
+                schema_of::<timer::TimerUpdatePayload>,
+            )),
+            response: Some((
+                "TimerUpdateReply",
+                timer::TimerMutationResponsePayload::inline,
+                schema_of::<timer::TimerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.delete",
+            version: 1,
+            wires: &["server.timer.delete"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerDeletePayload>(cfg));
+                d.push(decl_of::<timer::TimerDeleteResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerDeleteCall",
+                timer::TimerDeletePayload::inline,
+                schema_of::<timer::TimerDeletePayload>,
+            )),
+            response: Some((
+                "TimerDeleteReply",
+                timer::TimerDeleteResponsePayload::inline,
+                schema_of::<timer::TimerDeleteResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.pause",
+            version: 1,
+            wires: &["server.timer.pause"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerPausePayload>(cfg));
+                d.push(decl_of::<timer::TimerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerPauseCall",
+                timer::TimerPausePayload::inline,
+                schema_of::<timer::TimerPausePayload>,
+            )),
+            response: Some((
+                "TimerPauseReply",
+                timer::TimerMutationResponsePayload::inline,
+                schema_of::<timer::TimerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.resume",
+            version: 1,
+            wires: &["server.timer.resume"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerResumePayload>(cfg));
+                d.push(decl_of::<timer::TimerMutationResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerResumeCall",
+                timer::TimerResumePayload::inline,
+                schema_of::<timer::TimerResumePayload>,
+            )),
+            response: Some((
+                "TimerResumeReply",
+                timer::TimerMutationResponsePayload::inline,
+                schema_of::<timer::TimerMutationResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.assignments",
+            version: 1,
+            wires: &["server.timer.assignments"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerAssignmentsPayload>(cfg));
+                d.push(decl_of::<timer::TimerAssignmentsResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerAssignmentsCall",
+                timer::TimerAssignmentsPayload::inline,
+                schema_of::<timer::TimerAssignmentsPayload>,
+            )),
+            response: Some((
+                "TimerAssignmentsReply",
+                timer::TimerAssignmentsResponsePayload::inline,
+                schema_of::<timer::TimerAssignmentsResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agent.timer-observed",
+            version: 1,
+            wires: &["server.agent.timer-observed"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerObservedReportPayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerObservedReportCall",
+                timer::AgentTimerObservedReportPayload::inline,
+                schema_of::<timer::AgentTimerObservedReportPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.apply",
+            version: 1,
+            wires: &["agent.timer.apply"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerApplyPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerApplyResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerApplyCall",
+                timer::AgentTimerApplyPayload::inline,
+                schema_of::<timer::AgentTimerApplyPayload>,
+            )),
+            response: Some((
+                "AgentTimerApplyReply",
+                timer::AgentTimerApplyResponsePayload::inline,
+                schema_of::<timer::AgentTimerApplyResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.reconcile",
+            version: 1,
+            wires: &["agent.timer.reconcile"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerReconcilePayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerReconcileResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerReconcileCall",
+                timer::AgentTimerReconcilePayload::inline,
+                schema_of::<timer::AgentTimerReconcilePayload>,
+            )),
+            response: Some((
+                "AgentTimerReconcileReply",
+                timer::AgentTimerReconcileResponsePayload::inline,
+                schema_of::<timer::AgentTimerReconcileResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.status",
+            version: 1,
+            wires: &["agent.timer.status"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerStatusPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerStatusResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerStatusCall",
+                timer::AgentTimerStatusPayload::inline,
+                schema_of::<timer::AgentTimerStatusPayload>,
+            )),
+            response: Some((
+                "AgentTimerStatusReply",
+                timer::AgentTimerStatusResponsePayload::inline,
+                schema_of::<timer::AgentTimerStatusResponsePayload>,
+            )),
+        },
+    ]
 }

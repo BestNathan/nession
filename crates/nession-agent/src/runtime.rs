@@ -570,6 +570,25 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    let shared_timer_store = match nession_common::paths::ensure_runtime_dir() {
+        Ok(dir) => {
+            use sha2::{Digest, Sha256};
+            let mut hasher = Sha256::new();
+            hasher.update(agent_id.as_bytes());
+            let digest = hasher.finalize();
+            let mut suffix = String::with_capacity(16);
+            for byte in digest.iter().take(8) {
+                use std::fmt::Write as _;
+                let _ = write!(suffix, "{byte:02x}");
+            }
+            let timer_path = dir.join(format!("timers-state-{suffix}.json"));
+            Arc::new(crate::timer::AgentTimerStore::open(timer_path))
+        }
+        Err(error) => {
+            warn!("Agent Timer store is running in-memory (runtime dir unavailable): {error}");
+            Arc::new(crate::timer::AgentTimerStore::in_memory())
+        }
+    };
 
     let coding_agent = Arc::new(
         crate::coding_agent::CodingAgentEndpoint::new(
@@ -854,7 +873,8 @@ pub async fn run(
         // #4869: one filesystem view, shared with the P2P listener, so the
         // Server can relay bounded directory navigation to this Agent.
         .with_file_ops(shared_file_ops)
-        .with_event_outbox(shared_event_outbox);
+        .with_event_outbox(shared_event_outbox)
+        .with_timer_store(shared_timer_store);
         // A cooperative handoff ingress presents a private-CA certificate;
         // `AgentConfig::validate` already refused an unusable bundle before
         // readiness, so this only builds the connector the connection uses.

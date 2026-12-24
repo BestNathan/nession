@@ -279,6 +279,8 @@ pub mod msg_types {
     /// Durable Session Event publication (`#5581`, `#5658`), acknowledged by
     /// the Server with a `SessionEventPublishReceipt` under the same wire name.
     pub const AGENT_SESSION_EVENT_PUBLISH: &str = "server.session.event.publish";
+    /// One-way: the Agent reports observed Timer realization state (#3807).
+    pub const AGENT_TIMER_OBSERVED: &str = "server.agent.timer-observed";
     /// Server asks the agent for its live tmux session list. Used by the web
     /// UI's force-refresh so the server can rebuild its registry from the
     /// agent's actual state instead of waiting for the next watcher poll.
@@ -395,6 +397,8 @@ pub struct ServerClient {
     /// Durable disk-backed Session Event outbox (`#5581`, `#5658`), drained on
     /// connect/notify and retired only after `SessionEventPublishReceipt`.
     event_outbox: Arc<SessionEventOutbox>,
+    /// Durable Agent-side Timer desired/tombstone store (#3807).
+    timer_store: Arc<crate::timer::AgentTimerStore>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -839,6 +843,7 @@ impl ServerClient {
             .unwrap_or_else(|_| std::path::PathBuf::from(".nession/agent/envs"));
         let agent_id_str = agent_id.into();
         let event_outbox = SessionEventOutbox::in_memory(agent_id_str.clone());
+        let timer_store = Arc::new(crate::timer::AgentTimerStore::in_memory());
         Self {
             server_url: server_url.into(),
             connect_attempt_timeout: DEFAULT_CONNECT_ATTEMPT_TIMEOUT,
@@ -870,6 +875,7 @@ impl ServerClient {
             sessions: None,
             service: None,
             event_outbox,
+            timer_store,
         }
     }
 
@@ -938,6 +944,12 @@ impl ServerClient {
     /// Attach a disk-backed durable Session Event outbox (`#5581`, `#5658`).
     pub fn with_event_outbox(mut self, outbox: Arc<SessionEventOutbox>) -> Self {
         self.event_outbox = outbox;
+        self
+    }
+
+    /// Attach a disk-backed durable Agent Timer store (`#3807`).
+    pub fn with_timer_store(mut self, timer_store: Arc<crate::timer::AgentTimerStore>) -> Self {
+        self.timer_store = timer_store;
         self
     }
 
@@ -1290,6 +1302,19 @@ impl ServerClient {
             sink.send(WsMessage::Text(serde_json::to_string(&msg)?))
                 .await
                 .context("failed to report Session Environment Binding state")?;
+        }
+
+        // Report observed Timer realizations after registration (#3807).
+        let timer_entries = self.timer_store.observed_snapshot();
+        if !timer_entries.is_empty() {
+            let payload = nession_protocol::contracts::timer::v1::AgentTimerObservedReportPayload {
+                agent_id: self.agent_id.clone(),
+                entries: timer_entries,
+            };
+            let msg = new_message(msg_types::AGENT_TIMER_OBSERVED, payload);
+            sink.send(WsMessage::Text(serde_json::to_string(&msg)?))
+                .await
+                .context("failed to report Timer observed state")?;
         }
 
         Ok((sink, stream, interval))
@@ -5191,6 +5216,30 @@ esac"#,
 /// joined form to agree on. What the helper exists for is the *kind*: the
 /// envelope says `agent.session.kill`, and that is not what turns the string
 /// into a session key.
+/// Key one Timer mutation by its `timer_id` (falling back to the nested
+/// `desired.definition.timer_id` or `tombstone.timer_id`) (#3807).
+fn timer_by_id(payload: &serde_json::Value) -> ResourceKey {
+    let id = payload
+        .get("timer_id")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            payload
+                .get("desired")
+                .and_then(|d| d.get("definition"))
+                .and_then(|def| def.get("timer_id"))
+                .and_then(|v| v.as_str())
+        })
+        .or_else(|| {
+            payload
+                .get("tombstone")
+                .and_then(|t| t.get("timer_id"))
+                .and_then(|v| v.as_str())
+        })
+        .unwrap_or_default()
+        .to_string();
+    ResourceKey::Timer(id)
+}
+
 fn session_by_name(payload: &serde_json::Value) -> ResourceKey {
     ResourceKey::Session(str_field(payload, "name"))
 }
@@ -5902,6 +5951,86 @@ core_routes!(agent, msg, responses;
                             "success": success,
                             "error": error,
                         }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.timer.apply" => "agent.timer.apply" => 1 => Key(timer_by_id(&msg.payload)) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerApplyPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent.timer_store.apply(payload),
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerApplyResponsePayload {
+                            accepted: false,
+                            observed: None,
+                            stale_ignored: false,
+                            error: Some(format!("malformed agent.timer.apply payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.apply".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.timer.reconcile" => "agent.timer.reconcile" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerReconcilePayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent.timer_store.reconcile(payload),
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerReconcileResponsePayload {
+                            success: false,
+                            observed: Vec::new(),
+                            error: Some(format!("malformed agent.timer.reconcile payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.reconcile".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.timer.status" => "agent.timer.status" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match serde_json::from_value::<
+                        nession_protocol::contracts::timer::v1::AgentTimerStatusPayload,
+                    >(msg.payload.clone())
+                    {
+                        Ok(payload) => agent.timer_store.status(payload.timer_id.as_deref()),
+                        Err(e) => nession_protocol::contracts::timer::v1::AgentTimerStatusResponsePayload {
+                            success: false,
+                            active_provider: None,
+                            entries: Vec::new(),
+                            error: Some(format!("malformed agent.timer.status payload: {e}")),
+                        },
+                    };
+                    let mut body = serde_json::to_value(&reply).unwrap_or_default();
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert("request_id".into(), serde_json::Value::String(request_id));
+                        obj.insert("command".into(), serde_json::Value::String("timer.status".into()));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": body,
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }

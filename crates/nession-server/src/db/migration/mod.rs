@@ -22,6 +22,7 @@ mod m013_session_parent;
 mod m014_session_create_attempts;
 mod m015_session_events;
 mod m016_event_subscriptions;
+mod m017_timers;
 
 pub struct Migrator;
 
@@ -45,6 +46,7 @@ impl MigratorTrait for Migrator {
             Box::new(m014_session_create_attempts::Migration),
             Box::new(m015_session_events::Migration),
             Box::new(m016_event_subscriptions::Migration),
+            Box::new(m017_timers::Migration),
         ]
     }
 }

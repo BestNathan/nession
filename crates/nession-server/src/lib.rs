@@ -10,6 +10,7 @@ pub mod registry;
 pub mod runtime;
 mod runtime_handoff;
 pub mod server;
+pub mod timer;
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
