@@ -264,6 +264,7 @@ fn render(agent_id: &str, capture: SessionCaptureResponse) -> Result<ToolReply, 
         structured: reply_value(&CaptureOutput::new(agent_id, &capture))?,
         content: Vec::new(),
         is_error: false,
+        hints: Vec::new(),
     };
     // Text mode's readable representation: the captured screen and its
     // history as text blocks, never only JSON-escaped terminal text.

@@ -756,6 +756,70 @@ Origin policy, body size, concurrency and deadlines. A handler only validates
 arguments and executes the business operation through the injected
 `ToolContext`.
 
+## Compatibility Window Governance, Envelope Hints & Refresh (`#5677`)
+
+### Compatibility window & canonical non-bypass policy
+
+Replacing, renaming, or retiring any public MCP Tool retains a deprecated
+compatibility alias for **at least 2 consecutive minor releases** (deprecated in
+`v1.N`, retained in `v1.(N+1)`, eligible for retirement in `v1.(N+2)`).
+Accelerated removal before completing the window requires an explicit
+`security_exception` referencing an approved security Issue or GHSA advisory.
+`crates/nession-mcp/catalog/mcp-tool-lifecycle.v1.json` is the checked-in
+lifecycle ledger (`active` / `deprecated` / `retired`) enforced deterministically
+by `mcp-tool-compatibility` (`scripts/mcp-compat-gate.mjs`) and its selftest.
+
+- **Single canonical resolver (zero bypass):** every deprecated alias routes
+  through the exact same canonical resolver, validation pipeline, Project
+  Context Resolver, and authorization checks as its replacement. For example,
+  `nession_server_project_session_create` (deprecated `1.6.0` -> scheduled
+  removal `1.8.0`) translates its explicit `project_id` into
+  `scope: { kind: "project", project_id }` and delegates directly to
+  `nession_session_create`.
+- **Retirement tombstones:** retired identities stay in the ledger
+  (`nession_agent_create_session` under security exception `#5546`,
+  `nession_claude_get_transcript` under `#4767`, and the pre-1.0 `#3264`
+  removals). Calling a retired Tool returns `isError: true`,
+  `kind: "unsupported"`, `reason: "tool_retired"`, structured migration hints,
+  and no `structuredContent` — never an opaque `"unknown tool"`.
+
+### Standard MCP mapping (zero JSON-RPC top-level extensions)
+
+Non-business `ProtocolHint` and `DeprecationNotice` types live in
+`crates/nession-protocol/src/kernel/hints.rs` using canonical `snake_case`
+fields, leaving `Message<T>` framing (4 fields) and Tool `outputSchema` /
+`structuredContent` completely untouched. They project strictly onto standard
+MCP fields:
+
+| MCP surface | Standard field | Content |
+|---|---|---|
+| `tools/list` (`ListToolsResult`) | `result._meta` | `"nession/catalogRevision"` and content-addressed `"nession/catalogFingerprint"` (`sha256:...`) |
+| `tools/list` (`Tool`) | `tool._meta` | `"nession/deprecation"`: `DeprecationNotice` |
+| `tools/list` (`Tool`) | `tool.description` | `[DEPRECATED since <ver>; use `<replacement>`; scheduled removal in <ver>]` prefix |
+| `tools/call` success | `result._meta` | `"nession/hints"`: `Vec<ProtocolHint>` |
+| `tools/call` success | `result.structuredContent` | Pure business output ONLY (no `hints`) |
+| `tools/call` success | `result.content` | Business JSON text block plus readable `[DEPRECATION NOTICE]` text block |
+| `tools/call` error / retired | `result._meta` + `isError: true` | `"nession/hints"` with `structuredContent` omitted |
+| `initialize` | `capabilities.tools.listChanged` | `true` for stateful `2025-03-26` |
+
+### Discovery refresh across eras & cold-boot convergence
+
+- **Stateful `2025-03-26`:** advertises `capabilities.tools.listChanged: true`,
+  registers the session peer on `initialize` (so swaps arriving before the first
+  `tools/list` still notify), tolerates broadcast lag, and pushes SSE
+  `notifications/tools/list_changed` on explicit catalog swaps. Process restarts
+  invalidate in-memory sessions and ephemeral OAuth keys, triggering client
+  re-initialization and fresh `tools/list`.
+- **Stateless `2026-07-28`:** exposes bounded `ttlMs` (`TOOLS_LIST_TTL_MS =
+  60_000`) with `CacheScope::Private` and a content-addressed
+  `_meta["nession/catalogFingerprint"]` computed over sorted tool names,
+  normalized schemas, deprecation metadata, and behavior annotations so restarts
+  preserve identical fingerprints and any drift changes the fingerprint
+  deterministically.
+- **Standalone cold-boot convergence:** when no extension tools were present at
+  startup, `spawn_skill_refresh` uses bounded backoff (`1s, 2s, 4s, 8s`) before
+  settling to the steady-state `skill_refresh_secs` interval (default `60s`).
+
 ## Published product Skills (`#4579`)
 
 A Tool is an operational interface. A **Skill is the capability's cognitive entry

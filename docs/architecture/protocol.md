@@ -739,6 +739,26 @@ is broken by it.
    served. **Keep the descriptor** — a retired id that disappears is an id that
    comes back meaning something else.
 
+### Non-business envelope hints and deprecation metadata (`#5677`)
+
+Lifecycle and migration guidance travel **outside** business `data` / `result` /
+`structuredContent` payloads via canonical `snake_case` types in
+`crates/nession-protocol/src/kernel/hints.rs`:
+
+- `ProtocolHint` (`kind`, `code`, `subject`, optional `replacement`, `since`,
+  optional `removal_version`, `action`, `message`, optional
+  `security_exception`) rides additively as `hints: Vec<ProtocolHint>`
+  (`#[serde(default, skip_serializing_if = "Vec::is_empty")]`) on
+  `McpToolCallReply`.
+- `DeprecationNotice` (`deprecated`, optional `replacement`, `since`,
+  `removal_version`, `action`, `message`, optional `security_exception`) rides
+  additively as `deprecation: Option<DeprecationNotice>`
+  (`#[serde(default, skip_serializing_if = "Option::is_none")]`) on
+  `ContractSupport` and `McpToolDescriptor`.
+- Transport framing (`Message<T>` in `kernel/envelope.rs`) remains strictly
+  pinned to its 4 fields (`msg_type`, `id`, `timestamp`, `payload`). No
+  non-standard top-level JSON-RPC keys are introduced.
+
 ## Where the rules are enforced
 
 | Rule | Enforced by |

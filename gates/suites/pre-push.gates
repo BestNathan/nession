@@ -6,6 +6,8 @@ rust-test-unit
 web-typecheck
 web-test-unit
 protocol-integrity
+mcp-tool-compatibility
+mcp-tool-compatibility-selftest
 protocol-codegen-drift
 protocol-integrity-selftest
 websocket-route-inventory

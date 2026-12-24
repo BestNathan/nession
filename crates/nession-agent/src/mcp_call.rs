@@ -89,12 +89,14 @@ pub async fn execute_contributed_tool(
                 );
             }
             McpToolCallReply::success_with_content(reply.structured, content)
+                .with_hints(reply.hints)
         }
         Err(error) => McpToolCallReply::failure_with_reason(
             error.kind.as_str(),
             error.reason.clone(),
             error.message,
-        ),
+        )
+        .with_hints(error.hints),
     }
 }
 
@@ -339,6 +341,7 @@ mod tests {
                             mime_type: "image/png".to_string(),
                         }],
                         is_error: true,
+                        hints: Vec::new(),
                     })
                 }
                 _ => Err(ToolError::not_found("tab not found")),

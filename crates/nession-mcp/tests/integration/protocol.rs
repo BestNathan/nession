@@ -939,6 +939,7 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_project_get",
             "nession_server_project_session_list",
             "nession_session_create",
+            "nession_server_project_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -1083,21 +1084,45 @@ async fn modern_tool_calls_reach_the_semantic_backend() {
 #[tokio::test]
 async fn invalid_and_unknown_tool_calls_are_tool_errors_not_transport_errors() {
     let harness = start(Arc::default()).await;
-    for retired in [
-        "nession_server_get_info",
-        "nession_agent_create_session",
-        "nession_server_project_session_create",
-    ] {
-        let unknown = modern(
+    for retired in ["nession_server_get_info", "nession_agent_create_session"] {
+        let retired_resp = modern(
             harness.addr,
             "tools/call",
             tool_call_params(retired, json!({"agent_id":"agent-1","name":"old-client"})),
             Some(retired),
         )
         .await;
-        assert_eq!(unknown.status, 200, "{}", unknown.body);
-        assert_eq!(unknown.json()["result"]["isError"], true, "{retired}");
+        assert_eq!(retired_resp.status, 200, "{}", retired_resp.body);
+        let result = retired_resp.json()["result"].clone();
+        assert_eq!(result["isError"], true, "{retired}: {result}");
+        assert!(result.get("structuredContent").is_none(), "{retired}");
+        let err_json: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("error text"))
+                .expect("JSON error");
+        assert_eq!(err_json["error"]["kind"], "unsupported", "{retired}");
+        assert_eq!(err_json["error"]["reason"], "tool_retired", "{retired}");
+        let hints = result["_meta"]["nession/hints"]
+            .as_array()
+            .expect("hints array");
+        assert_eq!(hints[0]["kind"], "retirement");
+        assert_eq!(hints[0]["code"], "tool_retired");
+        assert_eq!(hints[0]["subject"], retired);
     }
+
+    let unknown = modern(
+        harness.addr,
+        "tools/call",
+        tool_call_params("nession_does_not_exist", json!({})),
+        Some("nession_does_not_exist"),
+    )
+    .await;
+    assert_eq!(unknown.status, 200, "{}", unknown.body);
+    let unknown_result = unknown.json()["result"].clone();
+    assert_eq!(unknown_result["isError"], true);
+    assert!(unknown_result["content"][0]["text"]
+        .as_str()
+        .expect("error")
+        .contains("unknown tool"));
 
     let empty_agent = modern(
         harness.addr,
@@ -1162,7 +1187,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 24);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -1536,7 +1561,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        23
+        24
     );
 
     let call = request(
@@ -2018,7 +2043,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 23);
+    assert_eq!(tools.tools.len(), 24);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -2053,7 +2078,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 23);
+    assert_eq!(tools.tools.len(), 24);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_session_create").with_arguments(
@@ -2263,4 +2288,390 @@ async fn mcp_apps_packaged_descriptors_and_resources_preserve_original_tools() {
         assert_eq!(anonymous.status, 401);
     }
     assert_eq!(resources.len(), if packaged { 6 } else { 0 });
+}
+
+fn assert_only_standard_jsonrpc_keys(response: &Value, context: &str) {
+    let obj = response.as_object().expect("JSON-RPC response object");
+    for key in obj.keys() {
+        assert!(
+            matches!(key.as_str(), "jsonrpc" | "id" | "result" | "error"),
+            "{context}: unexpected non-standard top-level JSON-RPC key `{key}` in {response}"
+        );
+    }
+}
+
+/// `#5677` SC-02/SC-03/SC-04: deprecated alias routes through the exact canonical
+/// resolver with zero bypass, emits `_meta["nession/hints"]` + readable text
+/// without touching `structuredContent`, exposes `_meta["nession/deprecation"]`
+/// and `[DEPRECATED ...]` prefix in `tools/list`, returns `tool_retired` tombstones
+/// for retired tools, and adds zero non-standard top-level JSON-RPC keys across
+/// both `2026-07-28` and `2025-03-26`.
+#[tokio::test]
+async fn compatibility_alias_deprecation_metadata_and_retirement_tombstones_dual_era() {
+    let harness = start(Arc::default()).await;
+    let project_id = "project-123e4567-e89b-42d3-a456-426614174000";
+
+    // Modern 2026-07-28: tools/list
+    let modern_list = modern(
+        harness.addr,
+        "tools/list",
+        json!({ "_meta": modern_meta(MODERN) }),
+        None,
+    )
+    .await;
+    assert_eq!(modern_list.status, 200);
+    let modern_list_json = modern_list.json();
+    assert_only_standard_jsonrpc_keys(&modern_list_json, "modern tools/list");
+    assert_eq!(
+        modern_list_json["result"]["ttlMs"],
+        json!(nession_mcp::protocol::TOOLS_LIST_TTL_MS)
+    );
+    assert_eq!(modern_list_json["result"]["cacheScope"], json!("private"));
+    let modern_fp = modern_list_json["result"]["_meta"]["nession/catalogFingerprint"]
+        .as_str()
+        .expect("modern catalogFingerprint")
+        .to_string();
+    assert!(modern_fp.starts_with("sha256:"), "{modern_fp}");
+    let modern_tools = modern_list_json["result"]["tools"]
+        .as_array()
+        .expect("tools");
+    assert!(
+        modern_tools
+            .iter()
+            .all(|t| t["name"] != "nession_agent_create_session"
+                && t["name"] != "nession_claude_get_transcript"),
+        "retired tools must never appear in tools/list"
+    );
+    let deprecated_tool = modern_tools
+        .iter()
+        .find(|t| t["name"] == "nession_server_project_session_create")
+        .expect("deprecated alias must be listed during compatibility window");
+    assert!(deprecated_tool["description"]
+        .as_str()
+        .expect("description")
+        .starts_with(
+            "[DEPRECATED since 1.6.0; use `nession_session_create`; scheduled removal in 1.8.0]"
+        ));
+    assert_eq!(
+        deprecated_tool["_meta"]["nession/deprecation"]["deprecated"],
+        json!(true)
+    );
+    assert_eq!(
+        deprecated_tool["_meta"]["nession/deprecation"]["replacement"],
+        json!("nession_session_create")
+    );
+    assert_eq!(
+        deprecated_tool["_meta"]["nession/deprecation"]["since"],
+        json!("1.6.0")
+    );
+    assert_eq!(
+        deprecated_tool["_meta"]["nession/deprecation"]["removal_version"],
+        json!("1.8.0")
+    );
+    assert!(deprecated_tool["outputSchema"]["properties"]
+        .get("hints")
+        .is_none());
+
+    // Modern 2026-07-28: deprecated alias success
+    let alias_ok = modern(
+        harness.addr,
+        "tools/call",
+        tool_call_params(
+            "nession_server_project_session_create",
+            json!({
+                "project_id": project_id,
+                "agent_id": "agent-1",
+                "name": "alias-work",
+                "target": { "kind": "existing", "working_dir": "/srv/project" }
+            }),
+        ),
+        Some("nession_server_project_session_create"),
+    )
+    .await;
+    assert_eq!(alias_ok.status, 200);
+    let alias_ok_json = alias_ok.json();
+    assert_only_standard_jsonrpc_keys(&alias_ok_json, "modern deprecated call success");
+    assert_eq!(alias_ok_json["result"]["isError"], json!(false));
+    assert_eq!(
+        alias_ok_json["result"]["structuredContent"]["session_id"],
+        json!("agent-1:alias-work")
+    );
+    assert_eq!(
+        alias_ok_json["result"]["structuredContent"]["project_id"],
+        json!(project_id)
+    );
+    assert!(alias_ok_json["result"]["structuredContent"]
+        .get("hints")
+        .is_none());
+    let ok_hints = alias_ok_json["result"]["_meta"]["nession/hints"]
+        .as_array()
+        .expect("deprecation hints");
+    assert_eq!(ok_hints[0]["kind"], json!("deprecation"));
+    assert_eq!(ok_hints[0]["code"], json!("tool_deprecated"));
+    assert_eq!(ok_hints[0]["replacement"], json!("nession_session_create"));
+    assert_eq!(ok_hints[0]["since"], json!("1.6.0"));
+    assert_eq!(ok_hints[0]["removal_version"], json!("1.8.0"));
+    let content_blocks = alias_ok_json["result"]["content"]
+        .as_array()
+        .expect("content blocks");
+    assert!(content_blocks.iter().any(|b| b["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("[DEPRECATION NOTICE]"))));
+    assert_eq!(
+        harness.recorder.calls(),
+        vec![format!(
+            "cluster.create_project_session:agent-1:alias-work:{project_id}"
+        )]
+    );
+
+    // Modern 2026-07-28: deprecated alias zero-bypass refusal
+    let alias_bad = modern(
+        harness.addr,
+        "tools/call",
+        tool_call_params(
+            "nession_server_project_session_create",
+            json!({
+                "project_id": "invalid-project",
+                "agent_id": "agent-1",
+                "name": "alias-bad",
+                "target": { "kind": "existing", "working_dir": "/srv/project" }
+            }),
+        ),
+        Some("nession_server_project_session_create"),
+    )
+    .await;
+    assert_eq!(alias_bad.status, 200);
+    let alias_bad_json = alias_bad.json();
+    assert_only_standard_jsonrpc_keys(&alias_bad_json, "modern deprecated call error");
+    assert_eq!(alias_bad_json["result"]["isError"], json!(true));
+    assert!(alias_bad_json["result"].get("structuredContent").is_none());
+    let bad_err: Value = serde_json::from_str(
+        alias_bad_json["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text"),
+    )
+    .expect("error JSON");
+    assert_eq!(bad_err["error"]["kind"], json!("invalid_argument"));
+    assert_eq!(
+        bad_err["error"]["reason"],
+        json!("PROJECT_CONTEXT_REQUIRED")
+    );
+    assert_eq!(
+        alias_bad_json["result"]["_meta"]["nession/hints"][0]["code"],
+        json!("tool_deprecated")
+    );
+    assert_eq!(
+        harness.recorder.calls().len(),
+        1,
+        "refused alias call must not reach the backend"
+    );
+
+    // Legacy 2025-03-26: initialize + tools/list + deprecated call + retired tombstone
+    let init = request(
+        harness.addr,
+        "POST",
+        &[
+            ("Authorization", format!("Bearer {TOKEN}")),
+            ("Accept", "application/json, text/event-stream".to_string()),
+        ],
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": LEGACY,
+                "capabilities": {},
+                "clientInfo": { "name": "compat-test", "version": "1.0" }
+            }
+        })
+        .to_string(),
+    )
+    .await;
+    assert_eq!(init.status, 200);
+    let session = init
+        .header("mcp-session-id")
+        .expect("session id")
+        .to_string();
+    let legacy_headers = [
+        ("Authorization", format!("Bearer {TOKEN}")),
+        ("Accept", "application/json, text/event-stream".to_string()),
+        ("Mcp-Session-Id", session),
+        ("MCP-Protocol-Version", LEGACY.to_string()),
+    ];
+    let legacy_list = request(
+        harness.addr,
+        "POST",
+        &legacy_headers,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }).to_string(),
+    )
+    .await
+    .json();
+    assert_only_standard_jsonrpc_keys(&legacy_list, "legacy tools/list");
+    assert_eq!(
+        legacy_list["result"]["_meta"]["nession/catalogFingerprint"],
+        json!(modern_fp)
+    );
+
+    for retired in [
+        "nession_agent_create_session",
+        "nession_claude_get_transcript",
+    ] {
+        let retired_json = request(
+            harness.addr,
+            "POST",
+            &legacy_headers,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": retired,
+                    "arguments": { "agent_id": "agent-1", "name": "old" }
+                }
+            })
+            .to_string(),
+        )
+        .await
+        .json();
+        assert_only_standard_jsonrpc_keys(&retired_json, "legacy retired call");
+        assert_eq!(retired_json["result"]["isError"], json!(true));
+        assert!(retired_json["result"].get("structuredContent").is_none());
+        let err: Value = serde_json::from_str(
+            retired_json["result"]["content"][0]["text"]
+                .as_str()
+                .expect("error text"),
+        )
+        .expect("error JSON");
+        assert_eq!(err["error"]["kind"], json!("unsupported"));
+        assert_eq!(err["error"]["reason"], json!("tool_retired"));
+        let hints = retired_json["result"]["_meta"]["nession/hints"]
+            .as_array()
+            .expect("retirement hints");
+        assert_eq!(hints[0]["kind"], json!("retirement"));
+        assert_eq!(hints[0]["code"], json!("tool_retired"));
+        assert!(hints[0]["replacement"].as_str().is_some());
+        assert!(hints[0]["since"].as_str().is_some());
+        assert!(hints[0]["removal_version"].as_str().is_some());
+    }
+
+    // Second freshly started service instance must emit the exact same
+    // content-addressed fingerprint (restart stability).
+    let restarted = start(Arc::default()).await;
+    let restarted_list = modern(
+        restarted.addr,
+        "tools/list",
+        json!({ "_meta": modern_meta(MODERN) }),
+        None,
+    )
+    .await
+    .json();
+    assert_eq!(
+        restarted_list["result"]["_meta"]["nession/catalogFingerprint"],
+        json!(modern_fp)
+    );
+}
+
+/// `#5677` SC-05: a `2025-03-26` session that only completed `initialize`
+/// (before any `tools/list`) still receives `notifications/tools/list_changed`
+/// on an explicit catalog swap.
+#[tokio::test]
+async fn legacy_session_receives_list_changed_immediately_after_initialize() {
+    let catalog = Arc::new(nession_mcp::McpCatalog::baseline().expect("baseline catalog"));
+    let service = Arc::new(
+        McpService::with_catalog(
+            ServiceConfig::new(TOKEN),
+            Arc::new(nession_mcp::UnavailableClusterBackend::new("no server")),
+            Arc::new(nession_mcp::UnavailableNodeBackend::new("no agent")),
+            Arc::clone(&catalog),
+        )
+        .expect("service"),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let serve_service = Arc::clone(&service);
+    let server_task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let service = Arc::clone(&serve_service);
+            tokio::spawn(async move {
+                if let Ok(Sniffed::Http { stream, .. }) =
+                    http::sniff(stream, http::DEFAULT_IO_TIMEOUT).await
+                {
+                    let _ = service.serve(stream).await;
+                }
+            });
+        }
+    });
+
+    #[derive(Clone)]
+    struct Watcher(tokio::sync::mpsc::UnboundedSender<()>);
+    impl rmcp::ClientHandler for Watcher {
+        async fn on_tool_list_changed(
+            &self,
+            _context: rmcp::service::NotificationContext<rmcp::RoleClient>,
+        ) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let client = Watcher(tx)
+        .serve_with_lifecycle(
+            StreamableHttpClientTransport::from_config(client_config(addr)),
+            ClientLifecycleMode::Initialize,
+        )
+        .await
+        .expect("legacy client");
+    assert_eq!(
+        client.peer_info().and_then(|info| info
+            .capabilities
+            .tools
+            .as_ref()
+            .and_then(|tools| tools.list_changed)),
+        Some(true)
+    );
+
+    let initial_fp = catalog.snapshot().fingerprint().to_string();
+    let manifest = nession_protocol::contracts::mcp::v1::McpToolManifest::new(vec![
+        nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+            name: "fixture_dynamic_tool".to_string(),
+            provider: "fixture".to_string(),
+            description: "Dynamic tool for refresh test".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["agent_id"],
+                "properties": { "agent_id": { "type": "string" } }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": { "ok": { "type": "boolean" } }
+            }),
+            routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
+            deprecation: None,
+        },
+    ]);
+    let snapshot = catalog
+        .reconfigure_from_manifest(&manifest, &[])
+        .expect("reconfigure");
+    assert_ne!(snapshot.fingerprint(), initial_fp);
+    service.notify_catalog_changed();
+
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("expected notifications/tools/list_changed without prior tools/list")
+        .expect("channel open");
+
+    let listed = client.list_tools(None).await.expect("tools/list");
+    assert_eq!(listed.tools.len(), 25);
+    assert_eq!(
+        listed
+            .meta
+            .as_ref()
+            .and_then(|m| m.0.get("nession/catalogFingerprint"))
+            .and_then(Value::as_str),
+        Some(snapshot.fingerprint())
+    );
+
+    client.cancel().await.expect("cancel");
+    server_task.abort();
 }

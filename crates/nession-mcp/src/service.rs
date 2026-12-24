@@ -329,7 +329,9 @@ impl McpService {
                         let stop = stop.clone();
                         workers.spawn(async move {
                             let notify = async {
-                                while changes.recv().await.is_ok() {
+                                while let Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) =
+                                    changes.recv().await
+                                {
                                     let peer = match peer_slot.read() {
                                         Ok(peer) => peer.clone(),
                                         Err(poisoned) => poisoned.into_inner().clone(),
@@ -554,6 +556,7 @@ impl ServerHandler for RegistryServer {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
+        self.remember_peer(&context);
         let mut result = self.negotiate_initialize(&request)?;
         if !serves_knowledge(Some(&result.protocol_version)) {
             result.capabilities.resources = None;
@@ -586,13 +589,20 @@ impl ServerHandler for RegistryServer {
         let mut result = ListToolsResult::with_all_items(tools)
             .with_ttl_ms(protocol::TOOLS_LIST_TTL_MS)
             .with_cache_scope(CacheScope::Private);
-        // The generation is observable even to a client that did not receive a
-        // list-change notification (a stateless modern request has no channel
-        // for one). `_meta` is the protocol's extension point for exactly this.
-        result.meta = Some(MetaObject(serde_json::Map::from_iter([(
-            "nession/catalogRevision".to_string(),
-            json!(snapshot.revision()),
-        )])));
+        // The generation and content-addressed fingerprint are observable even
+        // to a client that did not receive a list-change notification (a
+        // stateless modern request has no channel for one). `_meta` is the
+        // protocol's extension point for exactly this.
+        result.meta = Some(MetaObject(serde_json::Map::from_iter([
+            (
+                "nession/catalogRevision".to_string(),
+                json!(snapshot.revision()),
+            ),
+            (
+                "nession/catalogFingerprint".to_string(),
+                json!(snapshot.fingerprint()),
+            ),
+        ])));
         Ok(result)
     }
 
@@ -938,13 +948,15 @@ fn tool_reply_result(reply: &crate::tool::ToolReply) -> CallToolResult {
             }
         }
     }
-    if reply.is_error {
+    let mut result = if reply.is_error {
         CallToolResult::error(content)
     } else {
         let mut result = CallToolResult::success(content);
         result.structured_content = Some(reply.structured.clone());
         result
-    }
+    };
+    attach_hints_meta(&mut result, &reply.hints);
+    result
 }
 
 /// The stable structured error shape for a tool-level failure.
@@ -964,7 +976,24 @@ fn tool_error_result(error: &ToolError) -> CallToolResult {
     }
     let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
-    CallToolResult::error(vec![ContentBlock::text(text)])
+    let mut result = CallToolResult::error(vec![ContentBlock::text(text)]);
+    attach_hints_meta(&mut result, &error.hints);
+    result
+}
+
+/// Attach non-business protocol envelope hints to `result._meta["nession/hints"]`
+/// without altering `structuredContent` or top-level JSON-RPC fields (`#5677`).
+fn attach_hints_meta(result: &mut CallToolResult, hints: &[nession_protocol::ProtocolHint]) {
+    if hints.is_empty() {
+        return;
+    }
+    if let Ok(value) = serde_json::to_value(hints) {
+        result
+            .meta
+            .get_or_insert_with(MetaObject::new)
+            .0
+            .insert("nession/hints".to_string(), value);
+    }
 }
 
 /// Maximum tracked legacy MCP session identity bindings.
@@ -1313,6 +1342,7 @@ mod tests {
                 },
             ],
             is_error: false,
+            hints: Vec::new(),
         };
         let result = tool_reply_result(&reply);
         assert_eq!(result.is_error, Some(false));
@@ -1333,6 +1363,7 @@ mod tests {
             structured: json!({ "delivery": "refused" }),
             content: Vec::new(),
             is_error: true,
+            hints: Vec::new(),
         };
         let result = tool_reply_result(&refusal);
         assert_eq!(result.is_error, Some(true));

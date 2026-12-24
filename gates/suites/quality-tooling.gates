@@ -68,6 +68,7 @@ gate-router-contract
 # Deterministic known-violation fixtures for the custom blocking detectors.
 protocol-integrity
 protocol-integrity-selftest
+mcp-tool-compatibility-selftest
 test-isolation-selftest
 tmux-socket-isolation
 tmux-socket-isolation-selftest

@@ -30,6 +30,7 @@
 pub mod descriptor;
 pub mod envelope;
 pub mod error;
+pub mod hints;
 pub mod identity;
 pub mod manifest;
 pub mod resolver;
@@ -37,6 +38,7 @@ pub mod resolver;
 pub use descriptor::{ContractDescriptor, DescriptorError, Lifecycle, ProtocolDescriptor};
 pub use envelope::{Message, ProtocolMessage};
 pub use error::ProtocolError;
+pub use hints::{DeprecationNotice, ProtocolHint, ProtocolHintKind};
 pub use identity::{ContractVersion, IdentityError, ProtocolId, MAX_ID_LEN};
 pub use manifest::{CompositionError, ContractSupport, ProtocolManifest};
 pub use resolver::{resolve, select_version};

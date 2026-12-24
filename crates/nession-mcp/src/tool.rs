@@ -15,12 +15,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use rmcp::model::Tool;
+use rmcp::model::{MetaObject, Tool};
 use serde_json::{Map, Value};
 
 use crate::backend::{ClusterBackend, NodeBackend};
 use crate::error::ToolError;
 use nession_protocol::contracts::mcp::v1::{McpToolContentBlock, McpToolRouting};
+use nession_protocol::{DeprecationNotice, ProtocolHint};
 
 /// The semantic backends a Tool may use.
 ///
@@ -85,6 +86,9 @@ pub struct ToolReply {
     pub structured: Value,
     pub content: Vec<ToolContent>,
     pub is_error: bool,
+    /// Non-business protocol envelope hints carried strictly outside
+    /// `structured` (`#5677`).
+    pub hints: Vec<ProtocolHint>,
 }
 
 impl ToolReply {
@@ -94,12 +98,25 @@ impl ToolReply {
             is_error: reply_is_error(&value),
             structured: value,
             content: Vec::new(),
+            hints: Vec::new(),
         }
     }
 
     /// Attach one extra content block.
     pub fn with_content(mut self, content: ToolContent) -> Self {
         self.content.push(content);
+        self
+    }
+
+    /// Attach a single non-business protocol envelope hint.
+    pub fn with_hint(mut self, hint: ProtocolHint) -> Self {
+        self.hints.push(hint);
+        self
+    }
+
+    /// Attach multiple non-business protocol envelope hints.
+    pub fn with_hints(mut self, hints: Vec<ProtocolHint>) -> Self {
+        self.hints.extend(hints);
         self
     }
 }
@@ -134,6 +151,12 @@ pub trait ToolHandler: Send + Sync {
         McpToolRouting::Agent
     }
 
+    /// Structured deprecation metadata when this Tool is retained in a
+    /// compatibility window (`#5677`).
+    fn deprecation(&self) -> Option<DeprecationNotice> {
+        crate::lifecycle::ToolLifecycleLedger::builtin().deprecation_for(self.name())
+    }
+
     /// Validate the arguments, execute the business operation and return the
     /// owner's reply.
     ///
@@ -165,13 +188,23 @@ pub trait ToolHandler: Send + Sync {
     /// Both schemas ride on the same definition, so `tools/list`, the
     /// source-pinned exporter and the runtime handler cannot disagree.
     fn definition(&self) -> Tool {
-        Tool::new(
-            self.name().to_string(),
-            self.description().to_string(),
-            self.input_schema(),
-        )
-        .with_raw_output_schema(Arc::new(self.output_schema()))
-        .with_annotations(crate::annotations::for_tool(self.name()))
+        let deprecation = self.deprecation();
+        let description = match deprecation.as_ref() {
+            Some(notice) => notice.format_description(self.description()),
+            None => self.description().to_string(),
+        };
+        let mut tool = Tool::new(self.name().to_string(), description, self.input_schema())
+            .with_raw_output_schema(Arc::new(self.output_schema()))
+            .with_annotations(crate::annotations::for_tool(self.name()));
+        if let Some(notice) = deprecation {
+            if let Ok(value) = serde_json::to_value(&notice) {
+                tool.meta
+                    .get_or_insert_with(MetaObject::new)
+                    .0
+                    .insert("nession/deprecation".to_string(), value);
+            }
+        }
+        tool
     }
 }
 

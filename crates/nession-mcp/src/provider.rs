@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
+use nession_protocol::DeprecationNotice;
 use serde_json::{Map, Value};
 
 use crate::distributed;
@@ -70,6 +71,7 @@ impl McpToolContribution {
             input_schema: Value::Object(handler.input_schema()),
             output_schema: Value::Object(handler.output_schema()),
             routing: handler.routing(),
+            deprecation: handler.deprecation(),
         };
         Self {
             descriptor,
@@ -177,6 +179,12 @@ impl ToolHandler for RoutedTool {
         schema_object(&self.descriptor.output_schema)
     }
 
+    fn deprecation(&self) -> Option<DeprecationNotice> {
+        self.descriptor.deprecation.clone().or_else(|| {
+            crate::lifecycle::ToolLifecycleLedger::builtin().deprecation_for(&self.descriptor.name)
+        })
+    }
+
     async fn call(
         &self,
         context: &ToolContext,
@@ -274,6 +282,12 @@ impl ToolHandler for DistributedResourceTool {
 
     fn routing(&self) -> McpToolRouting {
         self.descriptor.routing
+    }
+
+    fn deprecation(&self) -> Option<DeprecationNotice> {
+        self.descriptor.deprecation.clone().or_else(|| {
+            crate::lifecycle::ToolLifecycleLedger::builtin().deprecation_for(&self.descriptor.name)
+        })
     }
 
     async fn call(
