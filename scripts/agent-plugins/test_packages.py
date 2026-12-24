@@ -228,8 +228,8 @@ class ProductPackages(unittest.TestCase):
             const blank = {plugin_version: '', plugin_source: ''};
             const exact = {plugin_version: '1.2.3', plugin_source: '1'.repeat(40)};
             const eligible = (github, release, changed, inputs = blank, stopped = false,
-                              versionCheck = 'success') =>
-              condition(github, {version_check: {result: versionCheck, outputs: {version_changed: changed}},
+                              versionCheck = 'success', macosRecovery = 'false') =>
+              condition(github, {version_check: {result: versionCheck, outputs: {version_changed: changed, macos_recovery: macosRecovery}},
                         create_release: {result: release}}, inputs, () => stopped);
             assert.equal(eligible(push, 'success', 'true'), true);
             for (const result of ['failure', 'cancelled', 'skipped'])
@@ -239,6 +239,10 @@ class ProductPackages(unittest.TestCase):
             assert.equal(eligible({...push, event_name: 'pull_request'}, 'success', 'true'), false);
             assert.equal(eligible({...push, ref: 'refs/heads/staging'}, 'success', 'true'), false);
             assert.equal(eligible({...push, repository: 'fork/nession'}, 'success', 'true'), false);
+            assert.equal(eligible(retry, 'success', 'false', blank, false, 'success', 'true'), true);
+            assert.equal(eligible(retry, 'skipped', 'false', blank, false, 'success', 'true'), false);
+            assert.equal(eligible(retry, 'failure', 'false', blank, false, 'success', 'true'), false);
+            assert.equal(eligible({...retry, actor: 'other'}, 'success', 'false', blank, false, 'success', 'true'), false);
             assert.equal(eligible(retry, 'skipped', 'false', exact), true);
             assert.equal(eligible(retry, 'skipped', 'false', exact, false, 'failure'), false);
             assert.equal(eligible(retry, 'failure', 'false', exact), false);
@@ -248,6 +252,49 @@ class ProductPackages(unittest.TestCase):
             assert.equal(eligible({...retry, actor: 'other'}, 'skipped', 'false', exact), false);
             assert.equal(eligible({...retry, ref: 'refs/heads/orphan'}, 'skipped', 'false', exact), false);
         """, condition], check=True)
+
+    def test_release_main_allows_owner_recovery_create_only_and_keeps_reserve_push_only(self):
+        import release
+
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        ancestor = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=ROOT, text=True).strip()
+        base_env = {
+            "GITHUB_REPOSITORY": release.REPO,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": head,
+            "GH_TOKEN": "reader",
+        }
+
+        # reserve refuses workflow_dispatch
+        with patch.dict("os.environ", {**base_env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "BestNathan"}, clear=True), \
+             patch("sys.argv", ["release.py", "reserve", ancestor, "1.6.0"]), \
+             self.assertRaisesRegex(ValueError, "trusted push"):
+            release.main()
+
+        # create accepts owner-authorized workflow_dispatch for an ancestor SHA
+        with patch.dict("os.environ", {**base_env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "BestNathan"}, clear=True), \
+             patch("sys.argv", ["release.py", "create", ancestor, "1.6.0", "--assets", "/tmp/a", "--checksums", "/tmp/c"]), \
+             patch.object(release, "create_release") as create_mock:
+            release.main()
+            create_mock.assert_called_once_with(Path("/tmp/a"), Path("/tmp/c"), ancestor, "1.6.0", "reader", "reader")
+
+        # create refuses workflow_dispatch from non-owner
+        with patch.dict("os.environ", {**base_env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "other"}, clear=True), \
+             patch("sys.argv", ["release.py", "create", ancestor, "1.6.0", "--assets", "/tmp/a", "--checksums", "/tmp/c"]), \
+             self.assertRaisesRegex(ValueError, "repository owner"):
+            release.main()
+
+        # create refuses workflow_dispatch for non-ancestor SHA
+        with patch.dict("os.environ", {**base_env, "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_ACTOR": "BestNathan"}, clear=True), \
+             patch("sys.argv", ["release.py", "create", "0" * 40, "1.6.0", "--assets", "/tmp/a", "--checksums", "/tmp/c"]), \
+             self.assertRaises(subprocess.CalledProcessError):
+            release.main()
+
+        # create refuses unexpected events
+        with patch.dict("os.environ", {**base_env, "GITHUB_EVENT_NAME": "pull_request", "GITHUB_ACTOR": "BestNathan"}, clear=True), \
+             patch("sys.argv", ["release.py", "create", head, "1.6.0", "--assets", "/tmp/a", "--checksums", "/tmp/c"]), \
+             self.assertRaisesRegex(ValueError, "trusted push"):
+            release.main()
 
     def test_release_asset_metadata_must_have_positive_size(self):
         from release import check_remote_assets

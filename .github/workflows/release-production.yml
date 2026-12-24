@@ -19,13 +19,22 @@ on:
       plugin_source:
         description: 'Full commit SHA of the published source tag'
         type: string
+      release_version:
+        description: 'Recover incomplete macOS build and GitHub Release for a reserved version (e.g. 1.6.0)'
+        type: string
+      release_source:
+        description: 'Full 40-char commit SHA of the reserved release tag'
+        type: string
+      release_source_run_id:
+        description: 'Release / Production push run ID supplying verified Linux/plugin/Chrome artifacts'
+        type: string
 
 # Serialize releases. promote-production writes the gitops branch; the
 # gitops-writer concurrency group (shared across workflows) plus the
 # rebase-retry loop in scripts/gitops-commit.sh handle cross-workflow races.
 # Never cancel: a half-finished release can have pushed images but no deploy.
 concurrency:
-  group: release-main
+  group: ${{ github.event_name == 'workflow_dispatch' && inputs.release_version != '' && format('release-recovery-{0}', inputs.release_version) || 'release-main' }}
   cancel-in-progress: false
 
 jobs:
@@ -35,8 +44,15 @@ jobs:
   version-check:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       version_changed: ${{ steps.check.outputs.version_changed }}
+      macos_recovery: ${{ steps.recovery.outputs.macos_recovery || 'false' }}
+      release_version: ${{ steps.recovery.outputs.release_version || steps.check.outputs.rust_version }}
+      release_source: ${{ steps.recovery.outputs.release_source || github.sha }}
+      release_source_run_id: ${{ steps.recovery.outputs.release_source_run_id || '' }}
       repair_version: ${{ steps.repair.outputs.version }}
       rust_version: ${{ steps.check.outputs.rust_version }}
       web_version: ${{ steps.check.outputs.web_version }}
@@ -101,9 +117,99 @@ jobs:
           echo "::error::Plugin distribution retry requires the repository owner, a version and the full source SHA"
           exit 1
 
+      - name: Validate macOS release recovery request
+        id: recovery
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.release_version != '' || inputs.release_source != '' || inputs.release_source_run_id != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_SOURCE: ${{ inputs.release_source }}
+          SOURCE_RUN_ID: ${{ inputs.release_source_run_id }}
+          PLUGIN_VERSION: ${{ inputs.plugin_version }}
+          PLUGIN_SOURCE: ${{ inputs.plugin_source }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" != "BestNathan/nession" || "$GITHUB_ACTOR" != "BestNathan" ]]; then
+            echo "::error::macOS release recovery requires the repository owner"
+            exit 1
+          fi
+          if [[ -n "$PLUGIN_VERSION" || -n "$PLUGIN_SOURCE" ]]; then
+            echo "::error::macOS release recovery cannot be combined with plugin retry inputs"
+            exit 1
+          fi
+          [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid release_version"; exit 1; }
+          [[ "$RELEASE_SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid release_source SHA"; exit 1; }
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::Invalid release_source_run_id"; exit 1; }
+
+          TAG="v${RELEASE_VERSION}"
+          tagged="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
+          if [[ "$tagged" != "$RELEASE_SOURCE" ]]; then
+            echo "::error::Tag ${TAG} resolves to ${tagged}, expected ${RELEASE_SOURCE}"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$RELEASE_SOURCE" HEAD || {
+            echo "::error::Release source ${RELEASE_SOURCE} is not an ancestor of main HEAD"
+            exit 1
+          }
+
+          set +e
+          release_resp="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" 2>&1)"
+          release_rc=$?
+          set -e
+          if [[ "$release_rc" -eq 0 ]]; then
+            is_draft="$(jq -r '.draft' <<< "$release_resp")"
+            if [[ "$is_draft" != "true" ]]; then
+              echo "::error::Release ${TAG} is already published"
+              exit 1
+            fi
+          elif ! grep -q "HTTP 404" <<< "$release_resp"; then
+            echo "::error::Failed to inspect Release ${TAG}: ${release_resp}"
+            exit 1
+          fi
+
+          run_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}")"
+          jq -e --arg sha "$RELEASE_SOURCE" \
+            '.path == ".github/workflows/release-production.yml" and .event == "push" and .head_branch == "main" and .head_sha == $sha' \
+            <<< "$run_json" >/dev/null || {
+              echo "::error::Source run ${SOURCE_RUN_ID} does not match trusted main push for ${RELEASE_SOURCE}"
+              exit 1
+            }
+
+          jobs_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}/jobs?per_page=100")"
+          for required_job in \
+            "regression-ready" \
+            "reserve-release-source" \
+            "rust-check" \
+            "web-check" \
+            "build-web" \
+            "build-linux-amd64" \
+            "build-linux-arm64" \
+            "build-agent-plugins / build" \
+            "merge"; do
+            jq -e --arg name "$required_job" \
+              '[.[].jobs[] | select(.name == $name and .status == "completed" and .conclusion == "success")] | length >= 1' \
+              <<< "$jobs_json" >/dev/null || {
+                echo "::error::Required prerequisite job '${required_job}' did not succeed in run ${SOURCE_RUN_ID}"
+                exit 1
+              }
+          done
+
+          {
+            echo "macos_recovery=true"
+            echo "release_version=${RELEASE_VERSION}"
+            echo "release_source=${RELEASE_SOURCE}"
+            echo "release_source_run_id=${SOURCE_RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Detect existing production version drift
         id: repair
-        if: steps.check.outputs.version_changed == 'false' && inputs.plugin_version == '' && inputs.plugin_source == ''
+        if: >-
+          steps.check.outputs.version_changed == 'false' &&
+          inputs.plugin_version == '' && inputs.plugin_source == '' &&
+          inputs.release_version == '' && inputs.release_source == '' && inputs.release_source_run_id == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -830,84 +936,192 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   native-macos-check:
     needs: version-check
-    if: needs.version-check.outputs.version_changed == 'true'
-    runs-on: macos-latest
+    if: needs.version-check.outputs.version_changed == 'true' || needs.version-check.outputs.macos_recovery == 'true'
+    runs-on: [self-hosted, macOS, ARM64, hs-mac]
     timeout-minutes: 45
     env:
       RUSTC_WRAPPER: ""
+      CARGO_INCREMENTAL: "0"
+      TMPDIR: /tmp
     steps:
+      - name: Verify trusted target and isolated self-hosted runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ needs.version-check.outputs.release_source }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_REPOSITORY}" == "BestNathan/nession" ]] || { echo "::error::Unexpected repository on self-hosted runner" >&2; exit 1; }
+          [[ "${RUNNER_ENVIRONMENT}" == "self-hosted" ]] || { echo "::error::Expected a self-hosted runner" >&2; exit 1; }
+          [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || { echo "::error::Expected macOS ARM64 self-hosted runner" >&2; exit 1; }
+          [[ "${GITHUB_WORKFLOW_REF}" == "BestNathan/nession/.github/workflows/release-production.yml@refs/heads/main" ]] \
+            || { echo "::error::Self-hosted release requires trusted main workflow definition" >&2; exit 1; }
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::Self-hosted release only runs on refs/heads/main" >&2; exit 1; }
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            [[ "${TARGET_SHA}" == "${GITHUB_SHA}" ]] || { echo "::error::Push target must equal GITHUB_SHA" >&2; exit 1; }
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            [[ "${GITHUB_ACTOR}" == "BestNathan" ]] || { echo "::error::Recovery dispatch requires repository owner" >&2; exit 1; }
+            [[ "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Recovery target must be lowercase exact SHA" >&2; exit 1; }
+            compare="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${TARGET_SHA}...main" --jq '[.status, .base_commit.sha] | @tsv')"
+            IFS=$'\t' read -r status base_sha <<< "${compare}"
+            if [[ "${status}" != "ahead" && "${status}" != "identical" ]] || [[ "${base_sha}" != "${TARGET_SHA}" ]]; then
+              echo "::error::Recovery target must be trusted main history" >&2
+              exit 1
+            fi
+          else
+            echo "::error::Unsupported self-hosted release event ${EVENT_NAME}" >&2
+            exit 1
+          fi
+          echo "Verified isolated self-hosted target ${TARGET_SHA} on ${RUNNER_NAME:-self-hosted}"
+      - name: Ensure Homebrew and Cargo toolchain PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "${HOME}/.cargo/bin"; do
+            if [[ -d "${dir}" ]]; then echo "${dir}" >> "${GITHUB_PATH}"; fi
+          done
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.version-check.outputs.release_source }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ".", cache-all-crates: "true" }
+      # Do not enable setup-node caching on the persistent self-hosted runner (#5394).
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Record target OS and architecture
+      - name: Verify preinstalled host toolchain and disk space
+        shell: bash
         run: |
+          set -euo pipefail
           echo "uname: $(uname -srm)"
           test "$(uname -s)" = "Darwin"
           test "$(uname -m)" = "arm64"
-      - name: Ensure tmux
-        run: command -v tmux >/dev/null || brew install tmux
+          command -v rustc >/dev/null || { echo "::error::rustc must be preinstalled on the self-hosted macOS runner" >&2; exit 1; }
+          command -v cargo >/dev/null || { echo "::error::cargo must be preinstalled on the self-hosted macOS runner" >&2; exit 1; }
+          command -v tmux >/dev/null || { echo "::error::tmux must be preinstalled on the self-hosted macOS runner" >&2; exit 1; }
+          rustc --version
+          cargo --version
+          tmux -V
+          node --version
+          df -h .
       - name: Execute canonical native macOS qualification Gates
         run: ./gates/run --suite quality-native
       - name: Upload native diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: native-macos-release-diagnostics-${{ github.sha }}
+          name: native-macos-release-diagnostics-${{ needs.version-check.outputs.release_source }}
           path: /tmp/nession-native-*/
           if-no-files-found: warn
           retention-days: 30
+      - name: Clean workspace target directory
+        if: always()
+        run: rm -rf target
 
   # ═══════════════════════════════════════════════════════════════════
   # Native binaries — macOS (arm64 native + amd64 cross-compile)
   # ═══════════════════════════════════════════════════════════════════
   build-macos:
     needs: [version-check, rust-check, web-check, native-macos-check]
-    if: needs.version-check.outputs.version_changed == 'true'
-    runs-on: macos-latest
+    if: >-
+      !cancelled() && needs.version-check.result == 'success' && needs.native-macos-check.result == 'success' &&
+      ((needs.version-check.outputs.version_changed == 'true' && needs.rust-check.result == 'success' && needs.web-check.result == 'success') ||
+       (needs.version-check.outputs.macos_recovery == 'true' && needs.rust-check.result == 'skipped' && needs.web-check.result == 'skipped'))
+    runs-on: [self-hosted, macOS, ARM64, hs-mac]
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: ""
+      CARGO_INCREMENTAL: "0"
+      TMPDIR: /tmp
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ".", cache-all-crates: "true" }
-
-      - name: Build (arm64)
-        run: cargo build --release --target aarch64-apple-darwin --bin nession-server --bin nession-agent --bin nession
-
-      - name: Build (amd64)
-        run: cargo build --release --target x86_64-apple-darwin --bin nession-server --bin nession-agent --bin nession
-
-      - name: Package arm64
+      - name: Verify trusted target and isolated self-hosted runner
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ needs.version-check.outputs.release_source }}
         run: |
-          V="${{ needs.version-check.outputs.rust_version }}"
+          set -euo pipefail
+          [[ "${GITHUB_REPOSITORY}" == "BestNathan/nession" ]] || { echo "::error::Unexpected repository on self-hosted runner" >&2; exit 1; }
+          [[ "${RUNNER_ENVIRONMENT}" == "self-hosted" ]] || { echo "::error::Expected a self-hosted runner" >&2; exit 1; }
+          [[ "$(uname -s)" == "Darwin" && "$(uname -m)" == "arm64" ]] || { echo "::error::Expected macOS ARM64 self-hosted runner" >&2; exit 1; }
+          [[ "${GITHUB_WORKFLOW_REF}" == "BestNathan/nession/.github/workflows/release-production.yml@refs/heads/main" ]] \
+            || { echo "::error::Self-hosted release requires trusted main workflow definition" >&2; exit 1; }
+          [[ "${GITHUB_REF}" == "refs/heads/main" ]] || { echo "::error::Self-hosted release only runs on refs/heads/main" >&2; exit 1; }
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            [[ "${TARGET_SHA}" == "${GITHUB_SHA}" ]] || { echo "::error::Push target must equal GITHUB_SHA" >&2; exit 1; }
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            [[ "${GITHUB_ACTOR}" == "BestNathan" ]] || { echo "::error::Recovery dispatch requires repository owner" >&2; exit 1; }
+            [[ "${TARGET_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Recovery target must be lowercase exact SHA" >&2; exit 1; }
+            compare="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${TARGET_SHA}...main" --jq '[.status, .base_commit.sha] | @tsv')"
+            IFS=$'\t' read -r status base_sha <<< "${compare}"
+            if [[ "${status}" != "ahead" && "${status}" != "identical" ]] || [[ "${base_sha}" != "${TARGET_SHA}" ]]; then
+              echo "::error::Recovery target must be trusted main history" >&2
+              exit 1
+            fi
+          else
+            echo "::error::Unsupported self-hosted release event ${EVENT_NAME}" >&2
+            exit 1
+          fi
+          echo "Verified isolated self-hosted target ${TARGET_SHA} on ${RUNNER_NAME:-self-hosted}"
+      - name: Ensure Homebrew and Cargo toolchain PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin "${HOME}/.cargo/bin"; do
+            if [[ -d "${dir}" ]]; then echo "${dir}" >> "${GITHUB_PATH}"; fi
+          done
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version-check.outputs.release_source }}
+          persist-credentials: false
+      - name: Ensure Rust macOS targets and report disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v rustup >/dev/null || { echo "::error::rustup must be preinstalled on the self-hosted macOS runner" >&2; exit 1; }
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustc --version
+          cargo --version
+          df -h .
+
+      - name: Build and package (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${{ needs.version-check.outputs.release_version }}"
+          cargo build --release --target aarch64-apple-darwin --bin nession-server --bin nession-agent --bin nession
           mkdir -p dist-arm64
           for bin in nession-server nession-agent nession; do
             cp "target/aarch64-apple-darwin/release/${bin}" "dist-arm64/${bin}"
           done
           tar -czf "nession-${V}-darwin-arm64.tar.gz" -C dist-arm64 .
+          rm -rf target/aarch64-apple-darwin dist-arm64
+          df -h .
 
-      - name: Package amd64
+      - name: Build and package (amd64)
+        shell: bash
         run: |
-          V="${{ needs.version-check.outputs.rust_version }}"
+          set -euo pipefail
+          V="${{ needs.version-check.outputs.release_version }}"
+          cargo build --release --target x86_64-apple-darwin --bin nession-server --bin nession-agent --bin nession
           mkdir -p dist-amd64
           for bin in nession-server nession-agent nession; do
             cp "target/x86_64-apple-darwin/release/${bin}" "dist-amd64/${bin}"
           done
           tar -czf "nession-${V}-darwin-amd64.tar.gz" -C dist-amd64 .
+          rm -rf target/x86_64-apple-darwin dist-amd64
+          df -h .
 
       - name: Generate checksums
+        shell: bash
         run: |
-          sha256sum nession-*-darwin-arm64.tar.gz > checksums-darwin-arm64.txt
-          sha256sum nession-*-darwin-amd64.tar.gz > checksums-darwin-amd64.txt
+          set -euo pipefail
+          sha256_cmd() {
+            if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+          }
+          sha256_cmd nession-*-darwin-arm64.tar.gz > checksums-darwin-arm64.txt
+          sha256_cmd nession-*-darwin-amd64.tar.gz > checksums-darwin-amd64.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -920,6 +1134,10 @@ jobs:
           name: checksums-macos
           path: checksums-darwin-*.txt
           retention-days: 7
+
+      - name: Clean build outputs
+        if: always()
+        run: rm -rf target dist-arm64 dist-amd64
 
   # ═══════════════════════════════════════════════════════════════════
   # Create GitHub Release
@@ -955,37 +1173,102 @@ jobs:
     needs:
       [version-check, regression-ready, reserve-release-source, merge, build-agent-plugins,
        build-linux-amd64, build-linux-arm64, build-macos]
-    if: needs.version-check.outputs.version_changed == 'true'
+    if: >-
+      !cancelled() && needs.version-check.result == 'success' && needs.build-macos.result == 'success' &&
+      ((needs.version-check.outputs.version_changed == 'true' &&
+        needs.regression-ready.result == 'success' &&
+        needs.reserve-release-source.result == 'success' &&
+        needs.merge.result == 'success' &&
+        needs.build-agent-plugins.result == 'success' &&
+        needs.build-linux-amd64.result == 'success' &&
+        needs.build-linux-arm64.result == 'success') ||
+       (needs.version-check.outputs.macos_recovery == 'true' &&
+        needs.regression-ready.result == 'skipped' &&
+        needs.reserve-release-source.result == 'skipped' &&
+        needs.merge.result == 'skipped' &&
+        needs.build-agent-plugins.result == 'skipped' &&
+        needs.build-linux-amd64.result == 'skipped' &&
+        needs.build-linux-arm64.result == 'skipped'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - if: needs.version-check.outputs.version_changed == 'true'
+        uses: actions/download-artifact@v4
         with:
           pattern: binaries-*
           path: release-assets
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - if: needs.version-check.outputs.version_changed == 'true'
+        uses: actions/download-artifact@v4
         with:
           pattern: checksums-*
           path: release-checksums
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - if: needs.version-check.outputs.version_changed == 'true'
+        uses: actions/download-artifact@v4
         with:
           name: ${{ needs.build-agent-plugins.outputs.artifact }}
           path: release-assets
-      - uses: actions/download-artifact@v4
+      - if: needs.version-check.outputs.version_changed == 'true'
+        uses: actions/download-artifact@v4
         with:
           name: chrome-extension-${{ github.sha }}
+          path: release-assets
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: binaries-macos
+          path: release-assets
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: checksums-macos
+          path: release-checksums
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ needs.version-check.outputs.release_source_run_id }}
+          pattern: binaries-linux-*
+          path: release-assets
+          merge-multiple: true
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ needs.version-check.outputs.release_source_run_id }}
+          pattern: checksums-linux-*
+          path: release-checksums
+          merge-multiple: true
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ needs.version-check.outputs.release_source_run_id }}
+          pattern: agent-plugins-${{ needs.version-check.outputs.release_source }}-*
+          path: release-assets
+          merge-multiple: true
+      - if: needs.version-check.outputs.macos_recovery == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ needs.version-check.outputs.release_source_run_id }}
+          name: chrome-extension-${{ needs.version-check.outputs.release_source }}
           path: release-assets
       - name: Verify packages and publish the exact source Release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.version-check.outputs.rust_version }}
+          VERSION: ${{ needs.version-check.outputs.release_version }}
+          RELEASE_SOURCE: ${{ needs.version-check.outputs.release_source }}
+          MACOS_RECOVERY: ${{ needs.version-check.outputs.macos_recovery }}
+          REPO_OWNER: ${{ github.repository_owner }}
           RELEASE_IMAGE_NOTES: |
             ### Container images
 
@@ -994,8 +1277,16 @@ jobs:
             - `ghcr.io/${{ github.repository_owner }}/nession:mcp-${{ needs.version-check.outputs.rust_version }}`
             - `ghcr.io/${{ github.repository_owner }}/nession:ui-${{ needs.version-check.outputs.web_version }}`
         run: |
-          cp scripts/install.sh release-assets/install.sh
-          python3 -B scripts/agent-plugins/release.py create "$GITHUB_SHA" "$VERSION" \
+          if [[ "$MACOS_RECOVERY" == "true" ]]; then
+            export RELEASE_IMAGE_NOTES="### Container images
+
+          - \`ghcr.io/${REPO_OWNER}/nession:server-${VERSION}\`
+          - \`ghcr.io/${REPO_OWNER}/nession:agent-${VERSION}\`
+          - \`ghcr.io/${REPO_OWNER}/nession:mcp-${VERSION}\`
+          - \`ghcr.io/${REPO_OWNER}/nession:ui-${VERSION}\`"
+          fi
+          git show "${RELEASE_SOURCE}:scripts/install.sh" > release-assets/install.sh
+          python3 -B scripts/agent-plugins/release.py create "$RELEASE_SOURCE" "$VERSION" \
             --assets release-assets --checksums release-checksums
 
   distribute-agent-plugins:
@@ -1007,6 +1298,9 @@ jobs:
         (github.event_name == 'push' && needs.version-check.outputs.version_changed == 'true' &&
          needs.create-release.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && github.actor == 'BestNathan' &&
+         needs.version-check.outputs.macos_recovery == 'true' &&
+         needs.create-release.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && github.actor == 'BestNathan' &&
          needs.create-release.result == 'skipped' &&
          inputs.plugin_version != '' && inputs.plugin_source != '')
       )
@@ -1016,8 +1310,8 @@ jobs:
       contents: read
     env:
       GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ inputs.plugin_version || needs.version-check.outputs.rust_version }}
-      SOURCE: ${{ inputs.plugin_source || github.sha }}
+      VERSION: ${{ inputs.plugin_version || needs.version-check.outputs.release_version }}
+      SOURCE: ${{ inputs.plugin_source || needs.version-check.outputs.release_source }}
     steps:
       - uses: actions/checkout@v4
         with:
