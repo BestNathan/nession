@@ -46,12 +46,19 @@ export type TimerExecutorDescriptor = { executor_type: string, executor_version:
 export type TimerRunStatus = "scheduled" | "preparing" | "starting" | "running" | "waiting_attention" | "finalizing" | "completed" | "failed" | "cancelled" | "skipped" | "blocked" | "unknown";
 export type TimerTriggerSource = "native_scheduler" | "manual" | "catch_up";
 export type TimerExecutionLease = { timer_id: string, agent_id: string, epoch: number, desired_revision: number, mode: TimerConnectivityMode, authorized_permissions: Array<string>, issued_at_ms: number, expires_at_ms: number, revoked: boolean, };
+export type TimerSessionCleanupStatus = "not_applicable" | "pending" | "reclaimed" | "retained" | "detached_keep_session" | "failed";
+export type SessionExecutorMode = "existing_session" | "new_session";
+export type SessionPermissionScope = "read_only" | "workspace_write";
+export type SessionCleanupPolicy = "reclaim_on_success" | "retain_always";
+export type SessionOrigin = "manual" | "timer" | "controller";
+export type TimerSessionProvenance = { origin: SessionOrigin, owner_ref: string, timer_id: string, run_id: string, managed_policy: SessionCleanupPolicy, managed_revision: number, keep_session: boolean, };
+export type SessionExecutorConfig = { mode: SessionExecutorMode, prompt: string, target_session?: string | null, target_instance_id?: string | null, expected_conversation_id?: string | null, project_id?: string | null, workspace_template?: string | null, provider_id?: string | null, model?: string | null, account_ref?: string | null, env_profile?: string | null, sandbox_profile?: string | null, permission_scope: SessionPermissionScope, cleanup_policy: SessionCleanupPolicy, };
 export type TimerRunRecord = { run_id: string, timer_id: string, agent_id: string, epoch: number, desired_revision: number, config_revision: number, planned_slot_ms: number, idempotency_key: string, trigger_source: TimerTriggerSource, executor_type: string, executor_version: number, status: TimerRunStatus, attempt: number, created_at_ms: number, started_at_ms?: number | null, finished_at_ms?: number | null, submission_receipt?: string | null, result_ref?: string | null, result_summary?: string | null, error_reason?: string | null, possible_external_side_effect: boolean, 
 /**
  * Always `false`: Timer Run Manager never claims exactly-once external
  * execution across crashes or ambiguous exits.
  */
-exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: number | null, updated_at_ms: number, };
+exactly_once_guaranteed: boolean, local_log_retained: boolean, next_due_at_ms?: number | null, updated_at_ms: number, session_name?: string | null, session_instance_id?: string | null, provider_id?: string | null, conversation_id?: string | null, native_turn_ref?: string | null, event_cursor?: string | null, business_outcome?: string | null, cleanup_status?: TimerSessionCleanupStatus | null, keep_session?: boolean | null, attention_reason?: string | null, };
 export type AgentTimerCancelRunPayload = { timer_id: string, run_id: string, };
 export type AgentTimerCancelRunResponsePayload = { accepted: boolean, run?: TimerRunRecord | null, error?: string | null, };
 

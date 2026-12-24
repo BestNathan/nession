@@ -13,6 +13,7 @@ import { codingAgentApi } from '@/capabilities/coding-agent';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
+import { timersApi } from '@/capabilities/timers';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { chromeApi } from '@/capabilities/chrome';
 import { projectsApi } from '@/product/project';
@@ -55,6 +56,7 @@ const SERVER_PLUGINS = [
   terminalServerApi,
   sandboxApi,
   workspaceApi,
+  timersApi,
 ];
 
 class AuthenticationRejectedError extends Error {

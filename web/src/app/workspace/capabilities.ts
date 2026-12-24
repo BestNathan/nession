@@ -34,6 +34,7 @@ import {
 import { PROJECT_CAPABILITY_ID, PROJECT_CAPABILITY_TITLE, resolveProjectCapabilityState } from '@/capabilities/project';
 import { CHROME_CAPABILITY_ID, CHROME_TITLE, resolveChromeState } from '@/capabilities/chrome';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
+import { TIMERS_CAPABILITY_ID, TIMERS_TITLE } from '@/capabilities/timers';
 import type { WorkspaceContext } from './workspaceContext';
 
 export function workspaceCapabilityContext(ctx: WorkspaceContext): CapabilityContext {
@@ -94,6 +95,11 @@ const WORKSPACE_CAPABILITY_PROVIDERS: readonly WorkspaceCapabilityProvider[] = [
     id: SANDBOX_CAPABILITY_ID,
     title: SANDBOX_TITLE,
     available: (ctx) => ctx.session !== null,
+  },
+  {
+    id: TIMERS_CAPABILITY_ID,
+    title: TIMERS_TITLE,
+    available: () => true,
   },
 ];
 

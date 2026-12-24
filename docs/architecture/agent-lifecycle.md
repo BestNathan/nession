@@ -29,9 +29,9 @@ All wire units are generated from Rust contracts in `crates/nession-protocol/src
 
 Web bindings live in `web/src/product/agent/AgentsPlugin.ts` and re-export generated types from `web/src/generated/protocol/core/server-agent-{get,remove-preview,remove,reenroll}/v1.ts`.
 
-## 3. SQLite Schema (`m019_agent_lifecycle_tombstones`)
+## 3. SQLite Schema (`m020_agent_lifecycle_tombstones`)
 
-Defined in `crates/nession-server/src/db/migration/m019_agent_lifecycle_tombstones.rs` and owned by `crates/nession-server/src/db/agent_lifecycle.rs`:
+Defined in `crates/nession-server/src/db/migration/m020_agent_lifecycle_tombstones.rs` and owned by `crates/nession-server/src/db/agent_lifecycle.rs`:
 
 1. `agent_lifecycle_state` — Durable lifecycle row per `agent_id`:
    - `registry_revision` (monotonic CAS revision bumped on registration, metadata/rename updates, removal, and re-enroll authorization)

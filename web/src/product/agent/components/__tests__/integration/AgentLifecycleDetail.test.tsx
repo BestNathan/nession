@@ -202,4 +202,119 @@ describe('AgentLifecycleDetail', () => {
     expect(banner).toHaveTextContent('retired-box removed from the Server registry');
     expect(banner).toHaveTextContent('idempotent replay');
   });
+
+  it('renders missing agent state when agent is null without committed removal', () => {
+    render(
+      <AgentLifecycleDetail
+        agent={null}
+        agentId="ghost-box"
+        sessions={sessions}
+        staleAgentIds={[]}
+        openRemovalPreview={false}
+        committedRemoval={null}
+        committedAgentLabel={null}
+        onViewSessions={vi.fn()}
+        onPreviewRemove={vi.fn()}
+        onConfirmRemove={vi.fn()}
+        onCancelRemove={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('agent-lifecycle-detail')).toHaveTextContent('ghost-box');
+    expect(screen.getByTestId('agent-lifecycle-detail')).toHaveTextContent('no longer present');
+  });
+
+  it('shows online capabilities, disables Remove, and triggers View sessions', async () => {
+    const user = userEvent.setup();
+    const onViewSessions = vi.fn();
+    const onlineAgent: Agent = {
+      ...offlineAgent,
+      agent_id: 'devbox-01',
+      status: 'online',
+      protocols: {
+        provider: 'devbox-01',
+        protocols: {
+          'git.status': { versions: [1], wire: ['git.status'] },
+        },
+      },
+    };
+
+    render(
+      <AgentLifecycleDetail
+        agent={onlineAgent}
+        agentId="devbox-01"
+        sessions={[
+          {
+            session_id: 'devbox-01:s1',
+            agent_id: 'devbox-01',
+            session_name: 's1',
+            status: 'active',
+            window_count: 1,
+            attached_clients: 0,
+            last_activity: '2026-09-01T10:00:00Z',
+          },
+        ]}
+        staleAgentIds={[]}
+        openRemovalPreview={false}
+        committedRemoval={null}
+        committedAgentLabel={null}
+        onViewSessions={onViewSessions}
+        onPreviewRemove={vi.fn()}
+        onConfirmRemove={vi.fn()}
+        onCancelRemove={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('agent-detail-status')).toHaveTextContent('Online');
+    expect(screen.getByTestId('agent-detail-remove')).toBeDisabled();
+    expect(screen.getByText('git.status')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('agent-detail-view-sessions'));
+    expect(onViewSessions).toHaveBeenCalledWith(onlineAgent);
+  });
+
+  it('renders all blocker kind labels, supports refresh preview, and shows preview errors', async () => {
+    const user = userEvent.setup();
+    const allKindsPreview: AgentRemovePreviewResponse = {
+      ...blockedPreview,
+      blockers: [
+        { kind: 'connectivity', code: 'c', ref_id: '1', display_name: 'Online node', remediation: 'r', redacted: false },
+        { kind: 'session', code: 's', ref_id: '2', display_name: 'Live session', remediation: 'r', redacted: false },
+        { kind: 'attention', code: 'a', ref_id: '3', display_name: 'Pending attn', remediation: 'r', redacted: false },
+        { kind: 'project_location', code: 'p', ref_id: '4', display_name: 'Proj loc', remediation: 'r', redacted: false },
+        { kind: 'timer', code: 't', ref_id: '5', display_name: 'Timer ref', remediation: 'r', redacted: false },
+        { kind: 'pending_dispatch', code: 'd', ref_id: '6', display_name: 'Dispatch ref', remediation: 'r', redacted: false },
+        { kind: 'other', code: 'o', ref_id: '7', display_name: 'Other ref', remediation: 'r', redacted: false },
+      ],
+    };
+    const onPreviewRemove = vi
+      .fn()
+      .mockResolvedValueOnce(allKindsPreview)
+      .mockRejectedValueOnce(new Error('Preview network error'));
+
+    render(
+      <AgentLifecycleDetail
+        agent={{ ...offlineAgent, status: 'degraded' }}
+        agentId={offlineAgent.agent_id}
+        sessions={sessions}
+        staleAgentIds={['retired-box']}
+        openRemovalPreview
+        committedRemoval={null}
+        committedAgentLabel={null}
+        onViewSessions={vi.fn()}
+        onPreviewRemove={onPreviewRemove}
+        onConfirmRemove={vi.fn()}
+        onCancelRemove={vi.fn()}
+      />,
+    );
+
+    const list = await screen.findByTestId('removal-blocker-list');
+    for (const label of ['Connectivity', 'Session', 'Attention', 'Project Location', 'Timer', 'Pending Dispatch', 'Reference']) {
+      expect(within(list).getByText(label)).toBeInTheDocument();
+    }
+    expect(screen.getByTestId('agent-detail-status')).toHaveTextContent('Unknown · stale');
+
+    await user.click(screen.getByRole('button', { name: 'Refresh preview' }));
+    expect(await screen.findByTestId('removal-error-alert')).toHaveTextContent('Preview network error');
+  });
 });

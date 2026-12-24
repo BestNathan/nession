@@ -275,3 +275,4 @@ pub const SERVER_TIMER_ASSIGNMENTS: &str = "server.timer.assignments";
 pub const SERVER_TIMER_RUNS: &str = "server.timer.runs";
 pub const SERVER_TIMER_TRIGGER: &str = "server.timer.trigger";
 pub const SERVER_TIMER_CANCEL_RUN: &str = "server.timer.cancel-run";
+pub const SERVER_TIMER_KEEP_SESSION: &str = "server.timer.keep-session";

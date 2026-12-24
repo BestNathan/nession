@@ -969,3 +969,376 @@ impl Database {
         Ok(out)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn setup_db() -> Database {
+        Database::new(":memory:").await.unwrap()
+    }
+
+    async fn exec(db: &Database, sql: &str) {
+        db.connection()
+            .execute_raw(Statement::from_sql_and_values(
+                db.connection().get_database_backend(),
+                sql,
+                vec![],
+            ))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn blockers_redacted_cover_all_sources_and_statuses() {
+        let db = setup_db().await;
+        let agent_id = "agent-all";
+
+        exec(
+            &db,
+            "INSERT INTO sessions (session_id, agent_id, session_name, created_at, last_activity, status, window_count, attached_clients) \
+             VALUES ('s-db', 'agent-all', 'db-sess', 1, 1, 'active', 1, 0)",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO session_execution_projections \
+             (instance_id, agent_id, session_id, lifecycle, execution, provenance, updated_at_ms, last_meaningful_at_ms) \
+             VALUES ('inst-proj', 'agent-all', 's-proj', 'active', 'running', 'native', 1, 1)",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO session_attention_requests \
+             (instance_id, attention_ref, agent_id, session_id, source_json, reason, severity, title, summary, revision, created_at_ms, updated_at_ms, status) \
+             VALUES ('inst-att', 'att-ack', 'agent-all', 's-db', '{}', 'approval', 'urgent', 'Approve', 'Check', 1, 1, 1, 'acknowledged')",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO projects (project_id, name, locations_json, created_at, updated_at) \
+             VALUES ('p1', 'proj-1', '[{\"agent_id\":\"agent-all\",\"path\":\"/repo\"}]', 1, 1)",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO timer_assignments \
+             (timer_id, agent_id, epoch, desired_revision, deployment_status, updated_at_ms) \
+             VALUES ('t-1', 'agent-all', 1, 1, 'pending', 1)",
+        )
+        .await;
+        exec(
+            &db,
+            "INSERT INTO session_create_attempts \
+             (attempt_id, intent_hash, agent_id, command_id, effective_hash, binding_baseline, bindings_committed, outcome) \
+             VALUES ('att-create', 'h1', 'agent-all', 'cmd-1', 'eh1', '{}', 0, NULL)",
+        )
+        .await;
+
+        let redacted_online = AgentRemovalLiveContext {
+            status: Some(AgentStatus::Online),
+            live_session_ids: vec!["s-live".to_string()],
+            pending_command_count: 2,
+            redact_restricted: true,
+        };
+        let blockers = db
+            .collect_agent_removal_blockers(agent_id, &redacted_online)
+            .await
+            .unwrap();
+        assert_eq!(
+            blockers.len(),
+            9,
+            "expected all 9 blocker entries: {blockers:?}"
+        );
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Connectivity
+                && b.display_name.contains("Online")));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Session
+                && b.redacted
+                && b.display_name.contains("Restricted Session")));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Session
+                && b.redacted
+                && b.display_name.contains("projection")));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Attention && b.redacted));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::ProjectLocation
+                && b.redacted
+                && b.ref_id.is_none()));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Timer && b.redacted));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::PendingDispatch && b.redacted));
+        assert!(blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::PendingDispatch
+                && b.code == "pending_broker_commands"));
+
+        let degraded = AgentRemovalLiveContext {
+            status: Some(AgentStatus::Degraded),
+            live_session_ids: vec![],
+            pending_command_count: 0,
+            redact_restricted: false,
+        };
+        let degraded_blockers = db
+            .collect_agent_removal_blockers(agent_id, &degraded)
+            .await
+            .unwrap();
+        assert!(degraded_blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::Connectivity
+                && b.display_name.contains("Degraded")));
+        assert!(degraded_blockers
+            .iter()
+            .any(|b| b.kind == AgentRemovalBlockerKind::PendingDispatch
+                && b.display_name.contains("att-create")));
+    }
+
+    #[tokio::test]
+    async fn lifecycle_state_revision_audit_and_commit_refusal_paths() {
+        let db = setup_db().await;
+        let agent_id = "agent-life";
+
+        assert!(db
+            .get_agent_lifecycle_state("missing")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(db
+            .authorize_agent_reenroll("missing", "tester")
+            .await
+            .unwrap()
+            .is_none());
+        let missing_outcome = db
+            .commit_agent_removal_atomic(
+                "missing",
+                1,
+                0,
+                "k-missing",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            missing_outcome,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::NotFound,
+                ..
+            }
+        ));
+
+        let init = db
+            .ensure_agent_lifecycle_state(agent_id, Some("Node A"), Some("node-a"))
+            .await
+            .unwrap();
+        assert_eq!(init.registry_revision, 1);
+
+        let bumped = db.bump_agent_registry_revision(agent_id).await.unwrap();
+        assert_eq!(bumped, 2);
+
+        db.record_agent_lifecycle_audit("tester", "rename", agent_id, "ok", "renamed")
+            .await
+            .unwrap();
+        let audits = db.list_agent_lifecycle_audit(agent_id).await.unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].action, "rename");
+
+        // Stale connectivity generation refusal
+        let stale_gen = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                2,
+                99,
+                "k-gen",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            stale_gen,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::StaleConnectivityGeneration,
+                ..
+            }
+        ));
+
+        // Stale revision refusal
+        let stale_rev = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                99,
+                0,
+                "k-rev",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            stale_rev,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::StaleRevision,
+                ..
+            }
+        ));
+
+        // Online refusal -> AgentNotOffline
+        let online_refused = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                2,
+                0,
+                "k-online",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Online),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            online_refused,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::AgentNotOffline,
+                ..
+            }
+        ));
+
+        // Non-connectivity blocker refusal -> BlockersPresent
+        let blocked = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                2,
+                0,
+                "k-blocked",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec!["s1".to_string()],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            blocked,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::BlockersPresent,
+                ..
+            }
+        ));
+
+        // Commit removal -> replay -> already_removed -> re-enroll authorization
+        let committed = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                2,
+                0,
+                "k-commit",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            committed,
+            AgentRemoveCommitOutcome::Committed(AgentRemoveResponse {
+                replayed: false,
+                committed_revision: 3,
+                ..
+            })
+        ));
+
+        let replayed = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                2,
+                0,
+                "k-commit",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            replayed,
+            AgentRemoveCommitOutcome::Committed(AgentRemoveResponse {
+                replayed: true,
+                committed_revision: 3,
+                ..
+            })
+        ));
+
+        let already = db
+            .commit_agent_removal_atomic(
+                agent_id,
+                3,
+                0,
+                "k-second",
+                "tester",
+                &AgentRemovalLiveContext {
+                    status: Some(AgentStatus::Offline),
+                    live_session_ids: vec![],
+                    pending_command_count: 0,
+                    redact_restricted: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            already,
+            AgentRemoveCommitOutcome::Refused {
+                code: AgentLifecycleErrorCode::AlreadyRemoved,
+                ..
+            }
+        ));
+
+        let reenrolled = db
+            .authorize_agent_reenroll(agent_id, "tester")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(reenrolled.reenroll_authorized);
+        assert_eq!(reenrolled.registry_revision, 4);
+    }
+}

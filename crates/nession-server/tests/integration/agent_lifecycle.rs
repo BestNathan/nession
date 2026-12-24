@@ -606,3 +606,129 @@ async fn sc05_legacy_delete_fails_closed_stale_cas_tombstone_survives_restart_an
     let _ = dummy_agent_info;
     Ok(())
 }
+
+#[tokio::test]
+async fn handler_auth_validation_and_refusal_paths() -> anyhow::Result<()> {
+    let f = Fixture::new().await?;
+    let mut unauth = f.raw_client()?;
+
+    for (wire, payload) in [
+        ("server.agent.get", json!({ "agent_id": "a1" })),
+        ("server.agent.remove.preview", json!({ "agent_id": "a1" })),
+        (
+            "server.agent.remove",
+            json!({
+                "agent_id": "a1",
+                "expected_revision": 1,
+                "expected_connectivity_generation": 0,
+                "idempotency_key": "k1"
+            }),
+        ),
+        ("server.agent.reenroll", json!({ "agent_id": "a1" })),
+    ] {
+        let reply = parse_reply(unauth.handle_message(msg(wire, payload)).await?)?;
+        assert_eq!(
+            reply["payload"]["code"], "not_authenticated",
+            "{wire}: {reply}"
+        );
+    }
+
+    let mut client = f.client().await?;
+    for (wire, payload) in [
+        ("server.agent.get", json!({ "agent_id": "   " })),
+        ("server.agent.remove.preview", json!({ "agent_id": "" })),
+        (
+            "server.agent.remove",
+            json!({
+                "agent_id": "",
+                "expected_revision": 1,
+                "expected_connectivity_generation": 0,
+                "idempotency_key": "k1"
+            }),
+        ),
+        (
+            "server.agent.remove",
+            json!({
+                "agent_id": "a1",
+                "expected_revision": 1,
+                "expected_connectivity_generation": 0,
+                "idempotency_key": "  "
+            }),
+        ),
+        ("server.agent.reenroll", json!({ "agent_id": "" })),
+    ] {
+        let reply = parse_reply(client.handle_message(msg(wire, payload)).await?)?;
+        assert_eq!(
+            reply["payload"]["code"], "invalid_request",
+            "{wire}: {reply}"
+        );
+    }
+
+    for (wire, payload) in [
+        ("server.agent.get", json!({ "agent_id": "nope" })),
+        ("server.agent.remove.preview", json!({ "agent_id": "nope" })),
+        (
+            "server.agent.remove",
+            json!({
+                "agent_id": "nope",
+                "expected_revision": 1,
+                "expected_connectivity_generation": 0,
+                "idempotency_key": "k-nope"
+            }),
+        ),
+        ("server.agent.reenroll", json!({ "agent_id": "nope" })),
+    ] {
+        let reply = parse_reply(client.handle_message(msg(wire, payload)).await?)?;
+        assert_eq!(reply["payload"]["code"], "not_found", "{wire}: {reply}");
+    }
+
+    // Register an online agent and verify online remove + live reenroll refusals.
+    let mut agent_conn = f.agent_conn()?;
+    let reg = parse_reply(
+        agent_conn
+            .handle_message(msg("server.agent.register", register_payload("live-box")))
+            .await?,
+    )?;
+    assert_eq!(reg["payload"]["status"], "accepted", "{reg}");
+
+    let preview = parse_reply(
+        client
+            .handle_message(msg(
+                "server.agent.remove.preview",
+                json!({ "agent_id": "live-box" }),
+            ))
+            .await?,
+    )?;
+    assert_eq!(preview["payload"]["permitted"], false, "{preview}");
+    let rev = preview["payload"]["registry_revision"].as_u64().unwrap();
+    let gen = preview["payload"]["connectivity_generation"]
+        .as_u64()
+        .unwrap();
+
+    let remove_online = parse_reply(
+        client
+            .handle_message(msg(
+                "server.agent.remove",
+                json!({
+                    "agent_id": "live-box",
+                    "expected_revision": rev,
+                    "expected_connectivity_generation": gen,
+                    "idempotency_key": "k-live"
+                }),
+            ))
+            .await?,
+    )?;
+    assert_eq!(remove_online["payload"]["code"], "agent_not_offline");
+
+    let reenroll_live = parse_reply(
+        client
+            .handle_message(msg(
+                "server.agent.reenroll",
+                json!({ "agent_id": "live-box" }),
+            ))
+            .await?,
+    )?;
+    assert_eq!(reenroll_live["payload"]["success"], true, "{reenroll_live}");
+    assert_eq!(reenroll_live["payload"]["registry_revision"], rev + 1);
+    Ok(())
+}

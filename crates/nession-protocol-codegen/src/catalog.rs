@@ -5648,6 +5648,13 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<timer::TimerRunStatus>(cfg),
             decl_of::<timer::TimerTriggerSource>(cfg),
             decl_of::<timer::TimerExecutionLease>(cfg),
+            decl_of::<timer::TimerSessionCleanupStatus>(cfg),
+            decl_of::<timer::SessionExecutorMode>(cfg),
+            decl_of::<timer::SessionPermissionScope>(cfg),
+            decl_of::<timer::SessionCleanupPolicy>(cfg),
+            decl_of::<timer::SessionOrigin>(cfg),
+            decl_of::<timer::TimerSessionProvenance>(cfg),
+            decl_of::<timer::SessionExecutorConfig>(cfg),
             decl_of::<timer::TimerRunRecord>(cfg),
         ]
     };
@@ -6059,6 +6066,50 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "AgentTimerCancelRunReply",
                 timer::AgentTimerCancelRunResponsePayload::inline,
                 schema_of::<timer::AgentTimerCancelRunResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.timer.keep-session",
+            version: 1,
+            wires: &["server.timer.keep-session"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::TimerKeepSessionPayload>(cfg));
+                d.push(decl_of::<timer::TimerKeepSessionResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "TimerKeepSessionCall",
+                timer::TimerKeepSessionPayload::inline,
+                schema_of::<timer::TimerKeepSessionPayload>,
+            )),
+            response: Some((
+                "TimerKeepSessionReply",
+                timer::TimerKeepSessionResponsePayload::inline,
+                schema_of::<timer::TimerKeepSessionResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.timer.keep-session",
+            version: 1,
+            wires: &["agent.timer.keep-session"],
+            decls: {
+                let mut d = common_decls();
+                d.push(decl_of::<timer::AgentTimerKeepSessionPayload>(cfg));
+                d.push(decl_of::<timer::AgentTimerKeepSessionResponsePayload>(cfg));
+                d
+            },
+            request: Some((
+                "AgentTimerKeepSessionCall",
+                timer::AgentTimerKeepSessionPayload::inline,
+                schema_of::<timer::AgentTimerKeepSessionPayload>,
+            )),
+            response: Some((
+                "AgentTimerKeepSessionReply",
+                timer::AgentTimerKeepSessionResponsePayload::inline,
+                schema_of::<timer::AgentTimerKeepSessionResponsePayload>,
             )),
         },
     ]

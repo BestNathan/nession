@@ -18,6 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nession_protocol::contracts::timer::v1::{
     TimerExecutorAvailability, TimerExecutorBinding, TimerExecutorDescriptor, TimerExecutorKey,
+    TimerSessionCleanupStatus,
 };
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -55,6 +56,22 @@ pub struct ExecutorPrepareReceipt {
     pub prepared_ref: Option<String>,
 }
 
+/// Optional Session & managed-lifecycle lineage returned by Session-aware
+/// Executors (#5675) and persisted durably on [`TimerRunRecord`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExecutorSessionMeta {
+    pub session_name: Option<String>,
+    pub session_instance_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub native_turn_ref: Option<String>,
+    pub event_cursor: Option<String>,
+    pub business_outcome: Option<String>,
+    pub cleanup_status: Option<TimerSessionCleanupStatus>,
+    pub keep_session: Option<bool>,
+    pub attention_reason: Option<String>,
+}
+
 /// Outcome returned by [`TimerExecutorHandler::start`].
 #[derive(Debug, Clone)]
 pub enum ExecutorStartReceipt {
@@ -64,11 +81,13 @@ pub enum ExecutorStartReceipt {
         result_ref: Option<String>,
         result_summary: Option<String>,
         raw_log: Option<String>,
+        session_meta: Option<ExecutorSessionMeta>,
     },
     /// Execution has been durably submitted and continues asynchronously.
     InFlight {
         submission_receipt: String,
         external_ref: Option<String>,
+        session_meta: Option<ExecutorSessionMeta>,
     },
 }
 
@@ -79,26 +98,37 @@ pub struct ExecutorObserveContext {
     pub timer_id: String,
     pub submission_receipt: Option<String>,
     pub external_ref: Option<String>,
+    pub event_cursor: Option<String>,
+    pub session_name: Option<String>,
+    pub session_instance_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub native_turn_ref: Option<String>,
 }
 
 /// Observation reported by [`TimerExecutorHandler::observe`].
 #[derive(Debug, Clone)]
 pub enum ExecutorObservation {
-    Running,
+    Running {
+        session_meta: Option<ExecutorSessionMeta>,
+    },
     WaitingAttention {
         reason: String,
+        session_meta: Option<ExecutorSessionMeta>,
     },
     Completed {
         result_ref: Option<String>,
         result_summary: Option<String>,
         raw_log: Option<String>,
+        session_meta: Option<ExecutorSessionMeta>,
     },
     Failed {
         reason: String,
         raw_log: Option<String>,
+        session_meta: Option<ExecutorSessionMeta>,
     },
     Unknown {
         reason: String,
+        session_meta: Option<ExecutorSessionMeta>,
     },
 }
 
@@ -109,6 +139,10 @@ pub struct ExecutorCancelContext {
     pub timer_id: String,
     pub submission_receipt: Option<String>,
     pub reason: String,
+    pub session_name: Option<String>,
+    pub session_instance_id: Option<String>,
+    pub provider_id: Option<String>,
+    pub native_turn_ref: Option<String>,
 }
 
 /// Outcome returned by [`TimerExecutorHandler::cancel`].
@@ -125,6 +159,16 @@ pub struct ExecutorFinalizeContext {
     pub timer_id: String,
     pub submission_receipt: Option<String>,
     pub succeeded: bool,
+    pub result_ref: Option<String>,
+    pub keep_session: bool,
+}
+
+/// Outcome of [`TimerExecutorHandler::finalize`] carrying optional independent
+/// cleanup status (#5675).
+#[derive(Debug, Clone, Default)]
+pub struct ExecutorFinalizeReceipt {
+    pub cleanup_status: Option<TimerSessionCleanupStatus>,
+    pub cleanup_note: Option<String>,
 }
 
 /// Structured error returned by a [`TimerExecutorHandler`].
@@ -202,6 +246,7 @@ pub trait TimerExecutorHandler: Send + Sync {
     ) -> Result<ExecutorObservation, ExecutorError> {
         Ok(ExecutorObservation::Unknown {
             reason: "executor does not implement async observation".into(),
+            session_meta: None,
         })
     }
 
@@ -214,7 +259,16 @@ pub trait TimerExecutorHandler: Send + Sync {
         })
     }
 
-    async fn finalize(&self, _ctx: &ExecutorFinalizeContext) -> Result<(), ExecutorError> {
+    async fn finalize(
+        &self,
+        _ctx: &ExecutorFinalizeContext,
+    ) -> Result<ExecutorFinalizeReceipt, ExecutorError> {
+        Ok(ExecutorFinalizeReceipt::default())
+    }
+
+    /// Atomically detach a managed resource (e.g. `keep_session = true`) and
+    /// fence any concurrent or future auto-reclaim (#5675).
+    async fn on_keep_session(&self, _run_id: &str) -> Result<(), ExecutorError> {
         Ok(())
     }
 }
@@ -561,6 +615,7 @@ pub mod tests {
                 result_ref: Some(format!("res-{}", ctx.run_id)),
                 result_summary: Some("test action completed".into()),
                 raw_log: Some("raw local output".into()),
+                session_meta: None,
             })
         }
 

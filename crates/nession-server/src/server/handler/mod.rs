@@ -1800,6 +1800,7 @@ mod server_timer_cancel_run_v1;
 mod server_timer_create_v1;
 mod server_timer_delete_v1;
 mod server_timer_get_v1;
+mod server_timer_keep_session_v1;
 mod server_timer_list_v1;
 mod server_timer_pause_v1;
 mod server_timer_resume_v1;
