@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "ae93210fcb7c4951f38f5e454b93d1b592d19244d36761c90d904525066b9eea",
+  "run_id": 51528462237,
+  "run_attempt": 1,
+  "issue": 3807,
+  "criterion": "SC-03",
+  "criterion_text": "After Server/Agent reconnect, a bounded full desired/observed reconciliation converges created, updated, disabled and tombstoned Timers; failed/unreachable apply remains visible as pending/degraded, never fictitiously Ready.",
+  "stage": "post-merge",
+  "target_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "contract_sha256": "5f392b3a2cd07e17873deb0fd8f3d988f74e2283fa27437c4761e41214bf7ae7",
+  "case_revision": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "case_tree_sha": "23aa9d227e0ecc9230d24616b2c992f694288a95",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T06:46:24.925Z",
+  "finished_at": "2026-12-24T06:48:34.425Z",
+  "duration_ms": 129500,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Server and Agent Timer lifecycle converges created, updated, disabled, and tombstoned entries across reload and reconnect.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::create_cas_update_pause_resume_and_tombstone_prevent_resurrection verified Server CAS lifecycle, reconcile snapshot, and tombstone persistence."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::apply_enforces_epoch_revision_and_tombstone_non_resurrection verified Agent durable store reload, reconcile convergence, and tombstone non-resurrection."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer_definitions::timer_sc03_reconnect_reconcile_converges_and_offline_never_ready verified real Server restart, offline degraded status, and reconnect reconcile convergence with tombstone persistence."
+        }
+      ],
+      "duration_ms": 123591,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51528462237,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "record_path": "runs/2026-12-24/51528462237-1/3807/SC-03.json",
+    "source_result_sha256": "313cf591caad35aeab846458c87236bac399d6ea53cc7f0c057a5a6d1340cd6a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51528462237-1",
+    "sha256": "313cf591caad35aeab846458c87236bac399d6ea53cc7f0c057a5a6d1340cd6a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "durability": "time-limited; object archival not configured"
+  }
+}

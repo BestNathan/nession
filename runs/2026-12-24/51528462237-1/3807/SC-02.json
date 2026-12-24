@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "d95c8cd9946282baf7f207a379fbb32a3ac394aefba51a0e6de5c78dde5c5453",
+  "run_id": 51528462237,
+  "run_attempt": 1,
+  "issue": 3807,
+  "criterion": "SC-02",
+  "criterion_text": "Explicit Agent and Session/Project Location affinity resolve to the correct Agent, including a multi-Location Project; absent/ambiguous/foreign target and unavailable required capability fail closed, with no cross-Agent fallback.",
+  "stage": "post-merge",
+  "target_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "contract_sha256": "5f392b3a2cd07e17873deb0fd8f3d988f74e2283fa27437c4761e41214bf7ae7",
+  "case_revision": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "case_tree_sha": "af7b8e419bdb1f5cf59b9abea7c0a51919e7ed64",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T06:42:53.545Z",
+  "finished_at": "2026-12-24T06:46:24.924Z",
+  "duration_ms": 211378,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Timer placement resolves exact Agent/Location/Session affinity and fails closed without cross-Agent fallback.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::placement_fails_closed_for_multi_location_and_stale_session_instance verified multi-location ambiguity, exact resolution, foreign Project refusal, Session instance fencing, and capability_unavailable fail-closed behavior."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer_definitions::timer_sc02_two_agents_multi_location_and_capability_fail_closed verified real WebSocket Server + two Agents + multi-Location Project + Session instance fencing + capability_unavailable with no cross-Agent fallback."
+        }
+      ],
+      "duration_ms": 205419,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51528462237,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "record_path": "runs/2026-12-24/51528462237-1/3807/SC-02.json",
+    "source_result_sha256": "b2a883c2be1149b950a725cb86d061d22d7a4edcf838a7586856c56c5dd1743d"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51528462237-1",
+    "sha256": "b2a883c2be1149b950a725cb86d061d22d7a4edcf838a7586856c56c5dd1743d",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "durability": "time-limited; object archival not configured"
+  }
+}

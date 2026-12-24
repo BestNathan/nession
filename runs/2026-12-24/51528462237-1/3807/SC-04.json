@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "c24ac622be7f0bb228c529fd6378db9ac9e7136806fab34885b829ea88d6f4fd",
+  "run_id": 51528462237,
+  "run_attempt": 1,
+  "issue": 3807,
+  "criterion": "SC-04",
+  "criterion_text": "A stale revision/assignment epoch/ACK or concurrent conflicting writer cannot reinstall, restore, or mark a superseded Timer current; assignment cannot silently migrate on loss of Agent heartbeat.",
+  "stage": "post-merge",
+  "target_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "contract_sha256": "5f392b3a2cd07e17873deb0fd8f3d988f74e2283fa27437c4761e41214bf7ae7",
+  "case_revision": "05be9e1160c708c4722390431892ea9953ea4b5b",
+  "case_tree_sha": "1f6cda6466a4484cc7e75a5d9c409c1a03c22dc9",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T06:48:34.426Z",
+  "finished_at": "2026-12-24T06:48:42.716Z",
+  "duration_ms": 8290,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Stale epoch/revision observations and competing CAS writers cannot overwrite or migrate current Timer state.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::stale_epoch_or_revision_observation_is_rejected verified stale epoch, foreign Agent, and older revision observations are ignored without silent migration."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::stale_applied_revision_observation_never_marks_ready verified stale applied_revision < desired_revision never marks Ready."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer::tests::concurrent_cas_writers_allow_exactly_one_winner verified competing CAS writers produce exactly one winner and one revision_conflict."
+        },
+        {
+          "type": "runtime",
+          "value": "05be9e1160c708c4722390431892ea9953ea4b5b: timer_definitions::timer_sc04_fencing_reordered_ack_and_concurrent_cas_no_silent_migration verified real WS concurrent CAS, stale Ready observation fencing, and no silent migration on Agent disconnect."
+        }
+      ],
+      "duration_ms": 2384,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51528462237,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "05be9e1160c708c4722390431892ea9953ea4b5b",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "record_path": "runs/2026-12-24/51528462237-1/3807/SC-04.json",
+    "source_result_sha256": "26b5f7677a26954b98e27c127f3759250cedab2bd9fe8066a2e239186bf73d70"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51528462237-1",
+    "sha256": "26b5f7677a26954b98e27c127f3759250cedab2bd9fe8066a2e239186bf73d70",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51528462237",
+    "durability": "time-limited; object archival not configured"
+  }
+}
