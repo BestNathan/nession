@@ -419,4 +419,47 @@ mod tests {
             TimerDeploymentStatus::Tombstoned
         );
     }
+
+    #[test]
+    fn apply_malformed_and_status_all_and_observed_snapshot() {
+        let store = AgentTimerStore::in_memory();
+
+        let empty = store.apply(AgentTimerApplyPayload {
+            desired: None,
+            tombstone: None,
+        });
+        assert!(!empty.accepted);
+        assert!(empty.error.is_some());
+
+        let both = store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("t2", 1, 1, true)),
+            tombstone: Some(TimerTombstone {
+                timer_id: "t2".into(),
+                epoch: 1,
+                revision: 2,
+                deleted_at_ms: 10,
+            }),
+        });
+        assert!(!both.accepted);
+        assert!(both.error.is_some());
+
+        let first = store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("t2", 1, 1, false)),
+            tombstone: None,
+        });
+        assert!(first.accepted && !first.stale_ignored);
+        assert_eq!(
+            first.observed.unwrap().deployment_status,
+            TimerDeploymentStatus::Disabled
+        );
+
+        let dup = store.apply(AgentTimerApplyPayload {
+            desired: Some(sample_item("t2", 1, 1, false)),
+            tombstone: None,
+        });
+        assert!(dup.accepted && !dup.stale_ignored);
+
+        assert_eq!(store.status(None).entries.len(), 1);
+        assert_eq!(store.observed_snapshot().len(), 1);
+    }
 }
