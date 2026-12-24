@@ -1551,9 +1551,11 @@ mod tests {
         // Agent-side Timer desired/tombstone convergence and live observation.
         // Up by three for #3809: `agent.timer.{executors,run-now,cancel-run}`
         // expose the canonical Executor Registry and Run Manager controls.
+        // Up by one for #5675: `agent.timer.keep-session` atomically detaches
+        // managed Session lifecycle and fences auto-reclaim.
         assert_eq!(
             manifest.protocols.len(),
-            62,
+            63,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

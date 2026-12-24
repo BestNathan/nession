@@ -310,6 +310,20 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
       { route: 'detail', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/project' },
     ],
   },
+  {
+    capability: 'timers',
+    routes: [
+      { route: 'list', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/timers' },
+      { route: 'detail', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/timers-detail' },
+      {
+        route: 'form',
+        mode: 'document',
+        scrollers: PAGE,
+        fixed: ['timer-form-footer'],
+        scenario: 'fixture-app/timers-form',
+      },
+    ],
+  },
 ];
 
 /**
