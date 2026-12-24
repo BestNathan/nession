@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "9e207e409ccd6dc7a74d541307bab9aa5cba72d69e673f232292f5b1110256d0",
+  "run_id": 51619490788,
+  "run_attempt": 1,
+  "issue": 3810,
+  "criterion": "SC-04",
+  "criterion_text": "Responsive Web/App interactions keep focus, scroll and action availability correct at 1180/1024 and 390/375; after Web→App→Web, controls and selected content remain functional with no unrelated Session/Agent navigation regression.",
+  "stage": "post-merge",
+  "target_sha": "907b20a6400862487bf12832252c02c3181c4573",
+  "contract_sha256": "b67dae68d56c2e7da9e66f6d45a43f620c71343a8fa299c65656e301c20d5c5e",
+  "case_revision": "907b20a6400862487bf12832252c02c3181c4573",
+  "case_tree_sha": "2d959203dce4cebd67b063156b835ffc165b0a9a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T16:00:51.814Z",
+  "finished_at": "2026-12-24T16:01:02.161Z",
+  "duration_ms": 10347,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.ts",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=5"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 5
+      },
+      "duration_ms": 4429,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51619490788,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "907b20a6400862487bf12832252c02c3181c4573",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "record_path": "runs/2026-12-24/51619490788-1/3810/SC-04.json",
+    "source_result_sha256": "6c8f4fd444419b630bb8e839fc757859bbadfeabc6c70bb4ad5082e2713ed734"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51619490788-1",
+    "sha256": "6c8f4fd444419b630bb8e839fc757859bbadfeabc6c70bb4ad5082e2713ed734",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "durability": "time-limited; object archival not configured"
+  }
+}

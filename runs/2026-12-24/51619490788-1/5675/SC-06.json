@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8e4b266425b253446cd1b0c513990217df7edf20610e08df32857dea078e7bcc",
+  "run_id": 51619490788,
+  "run_attempt": 1,
+  "issue": 5675,
+  "criterion": "SC-06",
+  "criterion_text": "Permission, secret redaction, offline lease and cross-project/agent negative cases verified; actual read-only constraints enforced.",
+  "stage": "post-merge",
+  "target_sha": "907b20a6400862487bf12832252c02c3181c4573",
+  "contract_sha256": "b547b3f3078253818668bef068b8091bedf714cea0dbfbb37df9d17e7b2a5649",
+  "case_revision": "907b20a6400862487bf12832252c02c3181c4573",
+  "case_tree_sha": "dd10642897d8dca519809bd4289bfce2487f0a6b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T16:03:57.350Z",
+  "finished_at": "2026-12-24T16:04:03.664Z",
+  "duration_ms": 6314,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Permission, secret redaction, offline lease, read_only enforcement, provider capability, and cross-project negative cases fail closed.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "907b20a6400862487bf12832252c02c3181c4573: timer_session_executor::timer_5675_sc06_permissions_secrets_readonly_and_cross_project verified unauthorized lease refusal, secret redaction in prompt and run records, read_only enforcement refusal, agy sandbox_profile capability refusal, and cross-project owner refusal."
+        }
+      ],
+      "duration_ms": 392,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51619490788,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "907b20a6400862487bf12832252c02c3181c4573",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "record_path": "runs/2026-12-24/51619490788-1/5675/SC-06.json",
+    "source_result_sha256": "92d84f81adc997c6affa04a102a2603478b7415e74fef87f50fd0c0e5b1e6adc"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51619490788-1",
+    "sha256": "92d84f81adc997c6affa04a102a2603478b7415e74fef87f50fd0c0e5b1e6adc",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "durability": "time-limited; object archival not configured"
+  }
+}

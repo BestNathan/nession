@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e015d1f39cb68572cac218b6bd05469d86d2feacd85bc308acecddbfb451a1d5",
+  "run_id": 51619490788,
+  "run_attempt": 1,
+  "issue": 5675,
+  "criterion": "SC-02",
+  "criterion_text": "Existing Session receives one prompt per admitted slot, retains context, skips busy/manual control and never auto-reclaims; stale instance rejected.",
+  "stage": "post-merge",
+  "target_sha": "907b20a6400862487bf12832252c02c3181c4573",
+  "contract_sha256": "b547b3f3078253818668bef068b8091bedf714cea0dbfbb37df9d17e7b2a5649",
+  "case_revision": "907b20a6400862487bf12832252c02c3181c4573",
+  "case_tree_sha": "474dce72643cc14ae8de0363f67d4f3d7669dbef",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T16:01:02.161Z",
+  "finished_at": "2026-12-24T16:03:37.740Z",
+  "duration_ms": 155579,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Existing Session receives one prompt per admitted slot, skips busy/manual control, rejects stale instance, and never auto-reclaims.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "907b20a6400862487bf12832252c02c3181c4573: timer_session_executor::timer_5675_sc02_existing_session_borrow_skip_and_no_reclaim verified existing_session mode submits one prompt per admitted slot, rejects stale instance/conversation, skips busy/manual sessions, and never auto-reclaims."
+        }
+      ],
+      "duration_ms": 149642,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51619490788,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "907b20a6400862487bf12832252c02c3181c4573",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "record_path": "runs/2026-12-24/51619490788-1/5675/SC-02.json",
+    "source_result_sha256": "610d9cb2af5e9151fe146e5ea5749d327accd6df1aa31fc1d449377a337b6a00"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51619490788-1",
+    "sha256": "610d9cb2af5e9151fe146e5ea5749d327accd6df1aa31fc1d449377a337b6a00",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "1b2a8ea1162305eb8b12762395d30c9c0fe41c7b65359ff37e517d33efc5d206",
+  "run_id": 51619490788,
+  "run_attempt": 1,
+  "issue": 5675,
+  "criterion": "SC-03",
+  "criterion_text": "New Session uses authorized project/provider/template/config, one logical Run per slot; exact identity and result lineage visible.",
+  "stage": "post-merge",
+  "target_sha": "907b20a6400862487bf12832252c02c3181c4573",
+  "contract_sha256": "b547b3f3078253818668bef068b8091bedf714cea0dbfbb37df9d17e7b2a5649",
+  "case_revision": "907b20a6400862487bf12832252c02c3181c4573",
+  "case_tree_sha": "1d8d5b2b2bc84d7d76f48d923b119c86240396d0",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T16:03:37.741Z",
+  "finished_at": "2026-12-24T16:03:44.455Z",
+  "duration_ms": 6714,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "New Session uses authorized project/provider config with one logical Run per slot and exact identity/result lineage persisted on Server.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "907b20a6400862487bf12832252c02c3181c4573: timer_session_executor::timer_5675_sc03_new_session_lineage_and_server_projection verified new_session mode creates one managed Session per logical slot, persists exact session/provider/conversation/turn lineage in SQLite m019, and separates execution outcome from business_outcome."
+        }
+      ],
+      "duration_ms": 785,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51619490788,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "907b20a6400862487bf12832252c02c3181c4573",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "record_path": "runs/2026-12-24/51619490788-1/5675/SC-03.json",
+    "source_result_sha256": "c9ea4c46743e0daeaf4cd00afc45d8bb9eb589dca6da24a3e07d99dd5f3f8106"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51619490788-1",
+    "sha256": "c9ea4c46743e0daeaf4cd00afc45d8bb9eb589dca6da24a3e07d99dd5f3f8106",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "durability": "time-limited; object archival not configured"
+  }
+}

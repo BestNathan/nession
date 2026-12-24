@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8ac2d0956ea8c70c669c662147260db35409004ee2c05931681f7a1c3c9b64f5",
+  "run_id": 51619490788,
+  "run_attempt": 1,
+  "issue": 5675,
+  "criterion": "SC-04",
+  "criterion_text": "Restart, duplicate trigger, ambiguous submission, disconnect, expired cursor, timeout and cancellation reconcile without blind duplicate execution or fabricated success.",
+  "stage": "post-merge",
+  "target_sha": "907b20a6400862487bf12832252c02c3181c4573",
+  "contract_sha256": "b547b3f3078253818668bef068b8091bedf714cea0dbfbb37df9d17e7b2a5649",
+  "case_revision": "907b20a6400862487bf12832252c02c3181c4573",
+  "case_tree_sha": "d47c89b66aedd95f698ce6eea14b9c65f6931364",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T16:03:44.456Z",
+  "finished_at": "2026-12-24T16:03:50.781Z",
+  "duration_ms": 6325,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Restart, duplicate trigger, ambiguous submit, expired cursor, quiet terminal, and cancel reconcile without blind retry or fabricated success.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "907b20a6400862487bf12832252c02c3181c4573: timer_session_executor::timer_5675_sc04_recovery_expired_cursor_and_indeterminate verified quiet terminal never completes, expired cursor triggers snapshot reconciliation, indeterminate submit maps to unknown, duplicate trigger deduplicates, and ambiguous cancel preserves unknown."
+        }
+      ],
+      "duration_ms": 404,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51619490788,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "907b20a6400862487bf12832252c02c3181c4573",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "record_path": "runs/2026-12-24/51619490788-1/5675/SC-04.json",
+    "source_result_sha256": "28b7ba14af701ad702d3251ddf159a8cda4f86c7da202aac02f4ef47364842f4"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51619490788-1",
+    "sha256": "28b7ba14af701ad702d3251ddf159a8cda4f86c7da202aac02f4ef47364842f4",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51619490788",
+    "durability": "time-limited; object archival not configured"
+  }
+}
