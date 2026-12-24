@@ -140,6 +140,8 @@ function fixtureSidebarProps({
   onConfigure,
   onRefresh,
   refreshingSessions,
+  onRefreshAgents,
+  refreshingAgents,
 }: {
   agents: Agent[];
   filteredSessions: Session[];
@@ -163,6 +165,8 @@ function fixtureSidebarProps({
   onConfigure: (session: Session) => void;
   onRefresh?: () => void;
   refreshingSessions?: boolean;
+  onRefreshAgents?: () => void;
+  refreshingAgents?: boolean;
 }) {
   return {
     onAssociateProject,
@@ -189,6 +193,8 @@ function fixtureSidebarProps({
     onCreate,
     onRefresh: onRefresh ?? (() => {}),
     refreshingSessions,
+    onRefreshAgents,
+    refreshingAgents,
     onConfigure,
     onKill: () => {},
     onViewDetails: sessionDetails.onViewDetails,
@@ -383,11 +389,16 @@ function useFixtureAppSurfaces(search: string): void {
  */
 function useFixtureRefresh() {
   const [refreshingSessions, setRefreshingSessions] = useState(false);
+  const [refreshingAgents, setRefreshingAgents] = useState(false);
   const onRefresh = useCallback(() => {
     setRefreshingSessions(true);
     setTimeout(() => setRefreshingSessions(false), 250);
   }, []);
-  return { refreshingSessions, onRefresh };
+  const onRefreshAgents = useCallback(() => {
+    setRefreshingAgents(true);
+    setTimeout(() => setRefreshingAgents(false), 250);
+  }, []);
+  return { refreshingSessions, onRefresh, refreshingAgents, onRefreshAgents };
 }
 
 function useFixtureAppStubs(search: string): void {
@@ -416,7 +427,12 @@ export function FixtureApp() {
   const agents = useMemo(() => withFixtureChromeAgents(fixtureAgents(search), search), [search]);
   const sessionDetails = useFixtureSessionDetails(agents, staleAgents);
   const connectionStatus = fixtureConnection(search);
-  const { refreshingSessions, onRefresh: handleFixtureRefresh } = useFixtureRefresh();
+  const {
+    refreshingSessions,
+    onRefresh: handleFixtureRefresh,
+    refreshingAgents,
+    onRefreshAgents: handleFixtureRefreshAgents,
+  } = useFixtureRefresh();
 
   const filteredSessions = useMemo(
     () => filterSessions(sessions, agents, { statusFilter, searchQuery, sortField, sortDirection }),
@@ -436,6 +452,7 @@ export function FixtureApp() {
     agents, filteredSessions, sessions, staleAgents, selectedId, searchQuery, setSearchQuery,
     statusFilter, setStatusFilter, sortField, sortDirection, toggleSort, isSearchActive,
     connectionStatus, domain, sessionDetails, onRefresh: handleFixtureRefresh, refreshingSessions,
+    onRefreshAgents: handleFixtureRefreshAgents, refreshingAgents,
     projectShell: projectLayer.projectShell,
     onAssociateProject: (session) => projectBinding.open(session),
     onCreate: () => setCreateOpen(true),

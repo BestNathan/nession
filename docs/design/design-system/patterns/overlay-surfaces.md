@@ -117,7 +117,7 @@ the role, decides on a small viewport. Roles do not imply a fixed height.
 | Substantial create/edit/configuration | **Full-height operation page** with exactly one header/Back |
 | Destructive confirmation | Small accessible **confirmation** surface |
 | Anchored choice | Menu/Select over the current layer, at the App control band |
-| Non-modal filter facets (#5658) | Unified **anchored non-modal Popover** (`280×360` clamped to viewport, internal body scroll, no backdrop/sheet/modal focus trap) over the `Sessions` layer at the App 44px control band |
+| Session filter facets (#5658, #5670) | **Web**: unified anchored non-modal Popover (`280×360` clamped to viewport, internal body scroll, no backdrop/sheet/modal focus trap). **App** (#5670): bottom **sheet** (`Dialog variant="sheet"`, `AppSessionsFilterSheet`) over the `Sessions` layer with scrim, Escape/scrim/Done close, focus restoration, internal body scroll, sort, relationships toggle, and manual refresh so `844×390` landscape never squeezes the list. |
 
 The Experience, not the viewport alone, selects the presentation. `?experience=app`
 on a wide viewport keeps the App operation/page behavior; `?experience=web` on a
@@ -205,7 +205,7 @@ focus. A change to one must not silently re-specify the other.
 | Project/Agent/Session delete | AlertDialog confirmation | Confirmation | Owner flow |
 | Files create/rename/delete | Compact dialog or AlertDialog | Simple dialog / confirmation | Files capability |
 | Env selection/edit | Select/popover + compact dialog | Anchored choice / simple dialog | Env capability |
-| SessionList multi-select filters (#5658) | Unified Web & App anchored non-modal Popover (`experience.*.overlay.filterPopoverWidth` / `filterPopoverMaxHeight`, fixed header/footer + scrollable facet body, dismiss on outside click / trigger / Done / `×` / Escape / owning list scroll) | Popover | `SessionFiltersPopover` (`web/src/app/patterns/`) |
+| SessionList filters (#5658, #5670) | Web: anchored non-modal Popover (`experience.web.overlay.filterPopoverWidth` / `filterPopoverMaxHeight`, fixed header/footer + scrollable facet body). App (#5670): bottom sheet (`Dialog variant="sheet"`, `AppSessionsFilterSheet`) with Project/Agent/Agent status/Session status/Provider facets, Sort, Relationships toggle, Refresh, Clear all, Done, and focus return to trigger. | Popover (Web) / Sheet (App) | `SessionFiltersPopover` / `AppSessionsFilterSheet` |
 | Workspace context menus | Anchored menu/Select | Anchored choice | Workspace composition |
 | Tooltips on chrome controls | Tooltip | Tooltip | Shell/pattern owner |
 

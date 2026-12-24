@@ -216,10 +216,16 @@ for (const viewport of [
       expect(Math.round(box!.height)).toBeGreaterThanOrEqual(44);
     }
 
-    // Open non-modal Filters Popover on App and verify bounds + multi-select filtering.
+    // Open Bottom Sheet filters on App (#5670) and verify bounds + multi-select filtering.
     await page.getByTestId('session-list-filters').click();
-    await assertNonModalPopoverGeometry(page, viewport);
     const panel = page.getByTestId('session-list-filters-panel');
+    await expect(panel).toBeVisible();
+    const sheetBox = await panel.boundingBox();
+    expect(sheetBox).not.toBeNull();
+    expect(Math.round(sheetBox!.width)).toBeGreaterThanOrEqual(viewport.width - 2);
+    expect(Math.round(sheetBox!.y + sheetBox!.height)).toBeGreaterThanOrEqual(
+      viewport.height - 2,
+    );
     await panel.getByRole('button', { name: 'Completed', exact: true }).click();
     await expect(panel.getByTestId('session-filters-matching')).toHaveText(
       '1 matching',

@@ -83,6 +83,16 @@ Sessions ← Terminal → Workspace
 
 Swipe-right may accelerate access, but a visible non-gesture control is required.
 
+The App Sessions layer (#5670) shares the same `List` / `By Project` / `By Agent`
+views, cross-field multi-term search, `Current session` locator, and symmetric
+collapsible `Projects` / `Agents` resource sections (placed in the list scrollport
+footer, collapsed by default with Server-scoped persistence and `···` action menus).
+It keeps two-line touch-readable rows (`16px` display title + `12px` `workload · agent`
+metadata, omitting row recency when time-grouped) and presents filters, four-way sort,
+`Show session relationships` (in `List` view), and manual `Refresh sessions` in a
+bottom sheet (`AppSessionsFilterSheet`, `Dialog variant="sheet"`) with external 44px
+removable active chips so short landscape viewports (`844×390`) never squeeze the list.
+
 ## States
 
 SessionList itself has container states. Per-row Agent/location, Session lifecycle, and attachment state belong to SessionItem / ConnectionStatus.
@@ -177,7 +187,9 @@ flat and history-grouped; a declared association adds at most one quiet
 secondary line to its row (“Started from …”). It is not an Agent grouping and
 does not make the parent a navigation level.
 
-The List view exposes **Show session relationships** alongside filters. The App can offer its own **flat / relationship** switch. In
+The Web List view exposes **Show session relationships** inside its Filters Popover,
+and the App List view exposes the same toggle inside its Filters bottom sheet (#5670),
+with a removable `Relationships` chip while active. In
 relationship mode the same rows group by the exact parent **incarnation**
 (`session_id` + `instance_id`):
 
@@ -227,11 +239,11 @@ Rules:
   The current Web column and the App's Sessions layer both use this history
   presentation; a one-bucket list stays flat.
 
-A secondary navigation entry that belongs *below* history — the App's Agents
-entry (#1083) — is part of the list's scroll content rather than chrome. It is
-the last thing in the viewport, so it scrolls with the rows and anything it
-expands into is the scroll container's business rather than a second region
-competing with the list for a short viewport's height.
+Secondary navigation entries that belong *below* history — the App's symmetric
+collapsible `Projects` and `Agents` sections (#1083, #5670) — are part of the list's
+scroll content rather than fixed chrome. They sit at the end of the viewport, so they
+scroll with the rows and anything they expand into is the scroll container's business
+rather than a second region competing with the list for a short viewport's height.
 
 ## Tokens
 
