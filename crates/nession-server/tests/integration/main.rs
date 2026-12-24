@@ -20,6 +20,7 @@ mod runtime_telemetry;
 mod session_command;
 mod session_events_system;
 mod session_registry;
+mod timer_definitions;
 mod websocket;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────

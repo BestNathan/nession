@@ -1,0 +1,1173 @@
+//! `timer` v1 contracts — Server-owned Timer definitions, versioned Agent
+//! placement, durable tombstones, and Agent reconcile/observed protocol (#3807).
+//!
+//! Ownership boundaries:
+//! - Server owns desired [`TimerDefinition`], resolved [`TimerAssignment`],
+//!   durable revision CAS, and tombstones.
+//! - Agent owns local scheduler realization and emits [`TimerObservedEntry`]
+//!   evidence; observed state never overrides Server desired intent.
+//! - Each Timer binds exactly one versioned [`TimerExecutorBinding`]. The
+//!   single canonical Executor Registry lives in #3809; P0 delivers only the
+//!   Session Executor (#5675).
+//!
+//! Every Nession wire field is `snake_case`. Every `Option` field carries
+//! `#[serde(default, skip_serializing_if = "Option::is_none")]` so TypeScript
+//! codegen emits optional properties matching the wire.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+// ── Bounds & Constants ──────────────────────────────────────────────────
+
+pub const TIMER_ID_MAX_CHARS: usize = 64;
+pub const TIMER_NAME_MAX_CHARS: usize = 120;
+pub const TIMER_DESCRIPTION_MAX_CHARS: usize = 2000;
+pub const TIMER_EXECUTOR_TYPE_MAX_CHARS: usize = 64;
+pub const TIMER_CONFIG_MAX_BYTES: usize = 64 * 1024;
+pub const TIMER_AGENT_ID_MAX_CHARS: usize = 128;
+pub const TIMER_SESSION_NAME_MAX_CHARS: usize = 128;
+pub const TIMER_INSTANCE_ID_MAX_CHARS: usize = 128;
+pub const TIMER_PROJECT_ID_MAX_CHARS: usize = 128;
+pub const TIMER_PATH_MAX_CHARS: usize = 4096;
+pub const TIMER_TIMEZONE_MAX_CHARS: usize = 64;
+pub const TIMER_CRON_MAX_CHARS: usize = 128;
+pub const TIMER_MIN_INTERVAL_SECONDS: u64 = 10;
+pub const TIMER_MAX_INTERVAL_SECONDS: u64 = 365 * 24 * 3600;
+pub const TIMER_MIN_TIMEOUT_SECONDS: u64 = 5;
+pub const TIMER_MAX_TIMEOUT_SECONDS: u64 = 24 * 3600;
+pub const TIMER_MAX_RETRIES_LIMIT: u32 = 10;
+pub const TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS: u64 = 7 * 24 * 3600;
+pub const TIMER_MAX_QUEUE_DEPTH: u32 = 64;
+pub const TIMER_MAX_CATCH_UP: u32 = 64;
+pub const TIMER_RECONCILE_MAX_ENTRIES: usize = 512;
+pub const TIMER_ID_PREFIX: &str = "timer-";
+
+/// Canonical wire strings for Server-side notification pushes (identity,
+/// revision and coarse status only — never raw config or secrets).
+pub const TIMERS_CHANGED_EVENT_VERSION: u32 = 1;
+
+// ── Validation Error ────────────────────────────────────────────────────
+
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerErrorKind {
+    Invalid,
+    NotFound,
+    Duplicate,
+    RevisionConflict,
+    Unauthorized,
+    Unavailable,
+    AmbiguousPlacement,
+    CapabilityUnavailable,
+    Tombstoned,
+}
+
+impl TimerErrorKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid",
+            Self::NotFound => "not_found",
+            Self::Duplicate => "duplicate",
+            Self::RevisionConflict => "revision_conflict",
+            Self::Unauthorized => "unauthorized",
+            Self::Unavailable => "unavailable",
+            Self::AmbiguousPlacement => "ambiguous_placement",
+            Self::CapabilityUnavailable => "capability_unavailable",
+            Self::Tombstoned => "tombstoned",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimerValidationError {
+    pub kind: TimerErrorKind,
+    pub message: String,
+}
+
+impl TimerValidationError {
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            kind: TimerErrorKind::Invalid,
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for TimerValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for TimerValidationError {}
+
+// ── Core Domain Types ───────────────────────────────────────────────────
+
+/// Owner of a Timer definition. A Project may own/reference a Timer without
+/// owning a second scheduler.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimerOwner {
+    User { owner_id: String },
+    Project { project_id: String },
+}
+
+impl TimerOwner {
+    pub fn owner_kind(&self) -> &'static str {
+        match self {
+            Self::User { .. } => "user",
+            Self::Project { .. } => "project",
+        }
+    }
+
+    pub fn owner_id(&self) -> &str {
+        match self {
+            Self::User { owner_id } => owner_id,
+            Self::Project { project_id } => project_id,
+        }
+    }
+}
+
+/// Portable schedule definition. OS-specific unit/plist syntax is forbidden in
+/// Server desired state.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimerSchedule {
+    Once {
+        run_at_ms: i64,
+    },
+    Interval {
+        every_seconds: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_at_ms: Option<i64>,
+    },
+    Cron {
+        expression: String,
+        timezone: String,
+    },
+}
+
+/// Versioned binding to exactly one registered Timer Executor (#5675).
+///
+/// The Server persists the opaque typed config JSON (after secret-key checks)
+/// without embedding provider CLI logic; the Agent's single Executor Registry
+/// (#3809) resolves `(executor_type, executor_version)` and validates against
+/// its schema at execution time.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerExecutorBinding {
+    pub executor_type: String,
+    pub executor_version: u32,
+    pub config_revision: u64,
+    #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
+    pub config: Value,
+}
+
+/// Desired placement constraint (#3807 P0: explicit Agent or Session /
+/// Project Location affinity only — selector/pool scheduling is deferred).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimerPlacementPolicy {
+    Agent {
+        agent_id: String,
+    },
+    SessionAffinity {
+        agent_id: String,
+        session_name: String,
+        instance_id: String,
+    },
+    ProjectLocationAffinity {
+        project_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+}
+
+/// Partition/offline authorization policy.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimerConnectivityMode {
+    OnlineRequired,
+    OfflineAllowed { lease_ttl_seconds: u64 },
+}
+
+/// Overlap handling policy owned by Run Manager (#3809).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TimerOverlapPolicy {
+    Skip,
+    Queue { max_depth: u32 },
+    BoundedCatchUp { max_catch_up: u32 },
+}
+
+/// Missed-slot handling policy.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerMissedSlotPolicy {
+    Skip,
+    RunOnce,
+    BoundedCatchUp,
+}
+
+/// Behavior when a pinned target (e.g. Session instance) is missing or stale.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerMissingTargetPolicy {
+    Block,
+    Fail,
+}
+
+/// Common scheduling & failure policy owned by Run Manager (#3807/#3809/#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerExecutionPolicy {
+    pub connectivity_mode: TimerConnectivityMode,
+    pub overlap: TimerOverlapPolicy,
+    pub timeout_seconds: u64,
+    pub max_retries: u32,
+    pub missed_slot: TimerMissedSlotPolicy,
+    pub missing_target: TimerMissingTargetPolicy,
+}
+
+impl Default for TimerExecutionPolicy {
+    fn default() -> Self {
+        Self {
+            connectivity_mode: TimerConnectivityMode::OnlineRequired,
+            overlap: TimerOverlapPolicy::Skip,
+            timeout_seconds: 300,
+            max_retries: 0,
+            missed_slot: TimerMissedSlotPolicy::Skip,
+            missing_target: TimerMissingTargetPolicy::Block,
+        }
+    }
+}
+
+/// Factual scheduler deployment state, independent of `enabled` and Agent
+/// connectivity. A stale observation must never be treated as `Ready`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerDeploymentStatus {
+    Pending,
+    Ready,
+    Degraded,
+    Blocked,
+    Disabled,
+    Tombstoned,
+    Unknown,
+}
+
+impl TimerDeploymentStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Degraded => "degraded",
+            Self::Blocked => "blocked",
+            Self::Disabled => "disabled",
+            Self::Tombstoned => "tombstoned",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse_lossy(value: &str) -> Self {
+        match value {
+            "pending" => Self::Pending,
+            "ready" => Self::Ready,
+            "degraded" => Self::Degraded,
+            "blocked" => Self::Blocked,
+            "disabled" => Self::Disabled,
+            "tombstoned" => Self::Tombstoned,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// Server-owned desired Timer definition.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerDefinition {
+    pub timer_id: String,
+    pub owner: TimerOwner,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub schedule: TimerSchedule,
+    pub executor: TimerExecutorBinding,
+    pub placement_policy: TimerPlacementPolicy,
+    pub execution_policy: TimerExecutionPolicy,
+    pub enabled: bool,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Server-resolved placement and observed realization state for one Timer.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerAssignment {
+    pub timer_id: String,
+    pub agent_id: String,
+    pub epoch: u64,
+    pub desired_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_revision: Option<u64>,
+    pub deployment_status: TimerDeploymentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+/// Durable tombstone entry sent during reconcile so reconnects cannot
+/// resurrect a deleted Timer.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerTombstone {
+    pub timer_id: String,
+    pub epoch: u64,
+    pub revision: u64,
+    pub deleted_at_ms: i64,
+}
+
+/// One Agent-origin observed state fact. Never overrides Server desired state.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerObservedEntry {
+    pub timer_id: String,
+    pub epoch: u64,
+    pub applied_revision: u64,
+    pub deployment_status: TimerDeploymentStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+    pub observed_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub tombstoned: bool,
+}
+
+/// Desired item delivered to an assigned Agent via `agent.timer.apply` or
+/// `agent.timer.reconcile`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerDesiredItem {
+    pub definition: TimerDefinition,
+    pub agent_id: String,
+    pub epoch: u64,
+}
+
+// ── Server Operations ───────────────────────────────────────────────────
+
+/// `server.timer.create` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerCreatePayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_id: Option<String>,
+    pub owner: TimerOwner,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub schedule: TimerSchedule,
+    pub executor: TimerExecutorBinding,
+    pub placement_policy: TimerPlacementPolicy,
+    #[serde(default)]
+    pub execution_policy: TimerExecutionPolicy,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// `server.timer.update` request (CAS on `expected_revision`).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerUpdatePayload {
+    pub timer_id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub schedule: TimerSchedule,
+    pub executor: TimerExecutorBinding,
+    pub placement_policy: TimerPlacementPolicy,
+    pub execution_policy: TimerExecutionPolicy,
+    pub enabled: bool,
+}
+
+/// `server.timer.pause` request (CAS on `expected_revision`).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerPausePayload {
+    pub timer_id: String,
+    pub expected_revision: u64,
+}
+
+/// `server.timer.resume` request (CAS on `expected_revision`).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerResumePayload {
+    pub timer_id: String,
+    pub expected_revision: u64,
+}
+
+/// `server.timer.delete` request (CAS on `expected_revision`; creates a
+/// durable tombstone).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerDeletePayload {
+    pub timer_id: String,
+    pub expected_revision: u64,
+}
+
+/// Shared reply for `create`, `update`, `pause`, `resume`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerMutationResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<TimerDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<TimerAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `server.timer.delete` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerDeleteResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone: Option<TimerTombstone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `server.timer.get` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerGetPayload {
+    pub timer_id: String,
+}
+
+/// `server.timer.get` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerGetResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer: Option<TimerDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<TimerAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `server.timer.list` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerListPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub include_deleted: bool,
+}
+
+/// Combined Timer definition and assignment projection for list views.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerSummary {
+    pub timer: TimerDefinition,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<TimerAssignment>,
+}
+
+/// `server.timer.list` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerListResponsePayload {
+    pub timers: Vec<TimerSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `server.timer.assignments` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerAssignmentsPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
+/// `server.timer.assignments` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerAssignmentsResponsePayload {
+    pub assignments: Vec<TimerAssignment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One-way Agent → Server report (`server.agent.timer-observed`).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerObservedReportPayload {
+    pub agent_id: String,
+    pub entries: Vec<TimerObservedEntry>,
+}
+
+// ── Agent Operations ────────────────────────────────────────────────────
+
+/// `agent.timer.apply` request — apply a single desired Timer revision or
+/// tombstone idempotently under `(timer_id, epoch, revision)`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerApplyPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired: Option<TimerDesiredItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone: Option<TimerTombstone>,
+}
+
+/// `agent.timer.apply` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerApplyResponsePayload {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<TimerObservedEntry>,
+    #[serde(default)]
+    pub stale_ignored: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent.timer.reconcile` request — bounded full desired snapshot plus
+/// tombstones pushed on reconnect.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerReconcilePayload {
+    pub agent_id: String,
+    pub desired: Vec<TimerDesiredItem>,
+    pub tombstones: Vec<TimerTombstone>,
+}
+
+/// `agent.timer.reconcile` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerReconcileResponsePayload {
+    pub success: bool,
+    pub observed: Vec<TimerObservedEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent.timer.status` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerStatusPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timer_id: Option<String>,
+}
+
+/// `agent.timer.status` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerStatusResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_provider: Option<String>,
+    pub entries: Vec<TimerObservedEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+// ── Deterministic Validators ────────────────────────────────────────────
+
+/// Canonical Timer ID validator: lowercase ASCII slug matching
+/// `^[a-z0-9][a-z0-9._-]{0,63}$`.
+pub fn validate_timer_id(timer_id: &str) -> Result<(), TimerValidationError> {
+    if timer_id.is_empty() || timer_id.len() > TIMER_ID_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "timer_id must be 1..={TIMER_ID_MAX_CHARS} ASCII characters"
+        )));
+    }
+    let mut chars = timer_id.chars();
+    let Some(first) = chars.next() else {
+        return Err(TimerValidationError::invalid("timer_id must not be empty"));
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(TimerValidationError::invalid(
+            "timer_id must start with a lowercase letter or digit",
+        ));
+    }
+    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(TimerValidationError::invalid(
+            "timer_id may contain only lowercase letters, digits, '.', '_' and '-'",
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_timer_name(name: &str) -> Result<String, TimerValidationError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(TimerValidationError::invalid(
+            "Timer name must not be empty",
+        ));
+    }
+    if trimmed.chars().count() > TIMER_NAME_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "Timer name must be at most {TIMER_NAME_MAX_CHARS} characters"
+        )));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(TimerValidationError::invalid(
+            "Timer name must not contain control characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_timer_description(
+    description: Option<&str>,
+) -> Result<Option<String>, TimerValidationError> {
+    let Some(desc) = description else {
+        return Ok(None);
+    };
+    let trimmed = desc.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > TIMER_DESCRIPTION_MAX_CHARS {
+        return Err(TimerValidationError::invalid(format!(
+            "Timer description must be at most {TIMER_DESCRIPTION_MAX_CHARS} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+pub fn validate_timer_owner(owner: &TimerOwner) -> Result<(), TimerValidationError> {
+    let id = owner.owner_id().trim();
+    if id.is_empty() || id.chars().count() > TIMER_PROJECT_ID_MAX_CHARS {
+        return Err(TimerValidationError::invalid(
+            "Timer owner identifier must be non-empty and bounded",
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a portable 5-field cron expression (`min hour dom month dow`) and
+/// rejects OS-specific aliases or malformed tokens.
+pub fn validate_cron_expression(expr: &str) -> Result<(), TimerValidationError> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.len() > TIMER_CRON_MAX_CHARS {
+        return Err(TimerValidationError::invalid(
+            "cron expression must be non-empty and at most 128 bytes",
+        ));
+    }
+    let fields: Vec<&str> = trimmed.split_whitespace().collect();
+    if fields.len() != 5 {
+        return Err(TimerValidationError::invalid(
+            "cron expression must have exactly 5 fields (minute hour day-of-month month day-of-week)",
+        ));
+    }
+    let specs: [(u32, u32, &str); 5] = [
+        (0, 59, "minute"),
+        (0, 23, "hour"),
+        (1, 31, "day-of-month"),
+        (1, 12, "month"),
+        (0, 7, "day-of-week"),
+    ];
+    for (field, (min, max, label)) in fields.iter().zip(specs.iter()) {
+        validate_cron_field(field, *min, *max, label)?;
+    }
+    Ok(())
+}
+
+fn validate_cron_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    label: &str,
+) -> Result<(), TimerValidationError> {
+    if field.is_empty() {
+        return Err(TimerValidationError::invalid(format!(
+            "empty cron {label} field"
+        )));
+    }
+    for part in field.split(',') {
+        if part.is_empty() {
+            return Err(TimerValidationError::invalid(format!(
+                "empty list item in cron {label} field"
+            )));
+        }
+        let (range_part, step_part) = match part.split_once('/') {
+            Some((r, s)) => {
+                if s.is_empty() || s.contains('/') {
+                    return Err(TimerValidationError::invalid(format!(
+                        "invalid step in cron {label} field: {part}"
+                    )));
+                }
+                (r, Some(s))
+            }
+            None => (part, None),
+        };
+        if let Some(step) = step_part {
+            let step_val: u32 = step.parse().map_err(|_| {
+                TimerValidationError::invalid(format!("invalid step value in cron {label}: {step}"))
+            })?;
+            if step_val == 0 || step_val > (max - min + 1) {
+                return Err(TimerValidationError::invalid(format!(
+                    "cron {label} step out of range: {step_val}"
+                )));
+            }
+        }
+        if range_part == "*" {
+            continue;
+        }
+        if let Some((start_s, end_s)) = range_part.split_once('-') {
+            let start = parse_cron_num(start_s, min, max, label)?;
+            let end = parse_cron_num(end_s, min, max, label)?;
+            if start > end {
+                return Err(TimerValidationError::invalid(format!(
+                    "cron {label} range start {start} exceeds end {end}"
+                )));
+            }
+        } else {
+            let _ = parse_cron_num(range_part, min, max, label)?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_cron_num(raw: &str, min: u32, max: u32, label: &str) -> Result<u32, TimerValidationError> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TimerValidationError::invalid(format!(
+            "invalid cron {label} value: {raw}"
+        )));
+    }
+    let val: u32 = raw.parse().map_err(|_| {
+        TimerValidationError::invalid(format!("invalid cron {label} number: {raw}"))
+    })?;
+    if val < min || val > max {
+        return Err(TimerValidationError::invalid(format!(
+            "cron {label} value {val} out of range {min}..={max}"
+        )));
+    }
+    Ok(val)
+}
+
+/// Validates an IANA timezone identifier against known canonical zones.
+/// Rejects arbitrary strings, whitespace, control characters and unknown zones.
+pub fn validate_timezone(timezone: &str) -> Result<(), TimerValidationError> {
+    let tz = timezone.trim();
+    if tz.is_empty() || tz.len() > TIMER_TIMEZONE_MAX_CHARS {
+        return Err(TimerValidationError::invalid(
+            "timezone must be non-empty and at most 64 bytes",
+        ));
+    }
+    if KNOWN_IANA_TIMEZONES.binary_search(&tz).is_err() {
+        return Err(TimerValidationError::invalid(format!(
+            "unsupported or invalid IANA timezone: {tz}"
+        )));
+    }
+    Ok(())
+}
+
+// Sorted canonical IANA timezone allowlist (subset covering all major global
+// regions; strictly sorted for binary_search).
+const KNOWN_IANA_TIMEZONES: &[&str] = &[
+    "Africa/Cairo",
+    "Africa/Johannesburg",
+    "Africa/Lagos",
+    "Africa/Nairobi",
+    "America/Anchorage",
+    "America/Argentina/Buenos_Aires",
+    "America/Bogota",
+    "America/Chicago",
+    "America/Denver",
+    "America/Halifax",
+    "America/Los_Angeles",
+    "America/Mexico_City",
+    "America/New_York",
+    "America/Phoenix",
+    "America/Santiago",
+    "America/Sao_Paulo",
+    "America/Toronto",
+    "America/Vancouver",
+    "Asia/Bangkok",
+    "Asia/Dhaka",
+    "Asia/Dubai",
+    "Asia/Ho_Chi_Minh",
+    "Asia/Hong_Kong",
+    "Asia/Jakarta",
+    "Asia/Jerusalem",
+    "Asia/Karachi",
+    "Asia/Kolkata",
+    "Asia/Kuala_Lumpur",
+    "Asia/Manila",
+    "Asia/Seoul",
+    "Asia/Shanghai",
+    "Asia/Singapore",
+    "Asia/Taipei",
+    "Asia/Tehran",
+    "Asia/Tokyo",
+    "Atlantic/Reykjavik",
+    "Australia/Adelaide",
+    "Australia/Brisbane",
+    "Australia/Melbourne",
+    "Australia/Perth",
+    "Australia/Sydney",
+    "Etc/GMT",
+    "Etc/UTC",
+    "Europe/Amsterdam",
+    "Europe/Athens",
+    "Europe/Berlin",
+    "Europe/Brussels",
+    "Europe/Copenhagen",
+    "Europe/Dublin",
+    "Europe/Helsinki",
+    "Europe/Istanbul",
+    "Europe/Lisbon",
+    "Europe/London",
+    "Europe/Madrid",
+    "Europe/Moscow",
+    "Europe/Oslo",
+    "Europe/Paris",
+    "Europe/Prague",
+    "Europe/Rome",
+    "Europe/Stockholm",
+    "Europe/Vienna",
+    "Europe/Warsaw",
+    "Europe/Zurich",
+    "GMT",
+    "Pacific/Auckland",
+    "Pacific/Honolulu",
+    "UTC",
+];
+
+pub fn validate_timer_schedule(schedule: &TimerSchedule) -> Result<(), TimerValidationError> {
+    match schedule {
+        TimerSchedule::Once { run_at_ms } => {
+            if *run_at_ms <= 0 {
+                return Err(TimerValidationError::invalid(
+                    "once schedule run_at_ms must be a positive epoch millisecond timestamp",
+                ));
+            }
+        }
+        TimerSchedule::Interval {
+            every_seconds,
+            start_at_ms,
+        } => {
+            if *every_seconds < TIMER_MIN_INTERVAL_SECONDS
+                || *every_seconds > TIMER_MAX_INTERVAL_SECONDS
+            {
+                return Err(TimerValidationError::invalid(format!(
+                    "interval every_seconds must be in {TIMER_MIN_INTERVAL_SECONDS}..={TIMER_MAX_INTERVAL_SECONDS}"
+                )));
+            }
+            if let Some(start) = start_at_ms {
+                if *start <= 0 {
+                    return Err(TimerValidationError::invalid(
+                        "interval start_at_ms must be positive when specified",
+                    ));
+                }
+            }
+        }
+        TimerSchedule::Cron {
+            expression,
+            timezone,
+        } => {
+            validate_cron_expression(expression)?;
+            validate_timezone(timezone)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_placement_policy(
+    policy: &TimerPlacementPolicy,
+) -> Result<(), TimerValidationError> {
+    match policy {
+        TimerPlacementPolicy::Agent { agent_id } => {
+            validate_non_empty_bounded(agent_id, TIMER_AGENT_ID_MAX_CHARS, "placement.agent_id")
+        }
+        TimerPlacementPolicy::SessionAffinity {
+            agent_id,
+            session_name,
+            instance_id,
+        } => {
+            validate_non_empty_bounded(agent_id, TIMER_AGENT_ID_MAX_CHARS, "placement.agent_id")?;
+            validate_non_empty_bounded(
+                session_name,
+                TIMER_SESSION_NAME_MAX_CHARS,
+                "placement.session_name",
+            )?;
+            validate_non_empty_bounded(
+                instance_id,
+                TIMER_INSTANCE_ID_MAX_CHARS,
+                "placement.instance_id",
+            )
+        }
+        TimerPlacementPolicy::ProjectLocationAffinity {
+            project_id,
+            agent_id,
+            path,
+        } => {
+            validate_non_empty_bounded(
+                project_id,
+                TIMER_PROJECT_ID_MAX_CHARS,
+                "placement.project_id",
+            )?;
+            if let Some(agent_id) = agent_id {
+                validate_non_empty_bounded(
+                    agent_id,
+                    TIMER_AGENT_ID_MAX_CHARS,
+                    "placement.agent_id",
+                )?;
+            }
+            if let Some(path) = path {
+                validate_non_empty_bounded(path, TIMER_PATH_MAX_CHARS, "placement.path")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn validate_execution_policy(
+    policy: &TimerExecutionPolicy,
+) -> Result<(), TimerValidationError> {
+    if let TimerConnectivityMode::OfflineAllowed { lease_ttl_seconds } = policy.connectivity_mode {
+        if lease_ttl_seconds == 0 || lease_ttl_seconds > TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS {
+            return Err(TimerValidationError::invalid(format!(
+                "offline_allowed lease_ttl_seconds must be in 1..={TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS}"
+            )));
+        }
+    }
+    match policy.overlap {
+        TimerOverlapPolicy::Skip => {}
+        TimerOverlapPolicy::Queue { max_depth } => {
+            if max_depth == 0 || max_depth > TIMER_MAX_QUEUE_DEPTH {
+                return Err(TimerValidationError::invalid(format!(
+                    "overlap queue max_depth must be in 1..={TIMER_MAX_QUEUE_DEPTH}"
+                )));
+            }
+        }
+        TimerOverlapPolicy::BoundedCatchUp { max_catch_up } => {
+            if max_catch_up == 0 || max_catch_up > TIMER_MAX_CATCH_UP {
+                return Err(TimerValidationError::invalid(format!(
+                    "overlap bounded_catch_up max_catch_up must be in 1..={TIMER_MAX_CATCH_UP}"
+                )));
+            }
+        }
+    }
+    if policy.timeout_seconds < TIMER_MIN_TIMEOUT_SECONDS
+        || policy.timeout_seconds > TIMER_MAX_TIMEOUT_SECONDS
+    {
+        return Err(TimerValidationError::invalid(format!(
+            "timeout_seconds must be in {TIMER_MIN_TIMEOUT_SECONDS}..={TIMER_MAX_TIMEOUT_SECONDS}"
+        )));
+    }
+    if policy.max_retries > TIMER_MAX_RETRIES_LIMIT {
+        return Err(TimerValidationError::invalid(format!(
+            "max_retries must be at most {TIMER_MAX_RETRIES_LIMIT}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates a [`TimerExecutorBinding`] and rejects embedded raw secrets or
+/// oversized/non-object config blobs.
+pub fn validate_executor_binding(
+    binding: &TimerExecutorBinding,
+) -> Result<(), TimerValidationError> {
+    let exec_type = binding.executor_type.trim();
+    if exec_type.is_empty()
+        || exec_type.len() > TIMER_EXECUTOR_TYPE_MAX_CHARS
+        || !exec_type.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.')
+        })
+    {
+        return Err(TimerValidationError::invalid(
+            "executor_type must be a non-empty lowercase identifier",
+        ));
+    }
+    if binding.executor_version == 0 {
+        return Err(TimerValidationError::invalid(
+            "executor_version must be >= 1",
+        ));
+    }
+    if binding.config_revision == 0 {
+        return Err(TimerValidationError::invalid(
+            "config_revision must be >= 1",
+        ));
+    }
+    if !binding.config.is_object() {
+        return Err(TimerValidationError::invalid(
+            "executor config must be a JSON object",
+        ));
+    }
+    let serialized = serde_json::to_vec(&binding.config)
+        .map_err(|_| TimerValidationError::invalid("executor config is not serializable"))?;
+    if serialized.len() > TIMER_CONFIG_MAX_BYTES {
+        return Err(TimerValidationError::invalid(format!(
+            "executor config exceeds {TIMER_CONFIG_MAX_BYTES} byte limit"
+        )));
+    }
+    reject_raw_secrets(&binding.config, "executor.config")?;
+    Ok(())
+}
+
+fn validate_non_empty_bounded(
+    value: &str,
+    max_chars: usize,
+    field: &str,
+) -> Result<(), TimerValidationError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(TimerValidationError::invalid(format!(
+            "{field} must not be empty"
+        )));
+    }
+    if trimmed.chars().count() > max_chars {
+        return Err(TimerValidationError::invalid(format!(
+            "{field} must be at most {max_chars} characters"
+        )));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(TimerValidationError::invalid(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_raw_secrets(value: &Value, path: &str) -> Result<(), TimerValidationError> {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "password"
+                        | "secret"
+                        | "api_key"
+                        | "apikey"
+                        | "access_token"
+                        | "auth_token"
+                        | "private_key"
+                        | "authorization"
+                        | "bearer"
+                        | "client_secret"
+                        | "raw_command"
+                        | "shell_command"
+                ) {
+                    return Err(TimerValidationError::invalid(format!(
+                        "raw credential or forbidden key `{k}` is not permitted in {path}"
+                    )));
+                }
+                reject_raw_secrets(v, &format!("{path}.{k}"))?;
+            }
+        }
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                reject_raw_secrets(item, &format!("{path}[{idx}]"))?;
+            }
+        }
+        Value::String(s) => {
+            for prefix in [
+                "sk-",
+                "ghp_",
+                "github_pat_",
+                "glpat-",
+                "xoxb-",
+                "xoxp-",
+                "AKIA",
+            ] {
+                if s.contains(prefix) {
+                    return Err(TimerValidationError::invalid(format!(
+                        "raw credential pattern detected in {path}"
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

@@ -43,6 +43,10 @@ pub const ENV_CHANGED: &str = "server.env.changed";
 /// carries identity and revisions/status only; clients re-read
 /// `server.session.env.binding.get` and `server.session.env.effective.get`.
 pub const SESSION_ENV_CHANGED: &str = "server.session.env.changed";
+/// A Server-owned Timer definition or observed realization changed (#3807).
+/// Carries identity, epoch, revision and coarse status only — never secrets or
+/// executor config payloads.
+pub const TIMERS_CHANGED: &str = "server.timers.changed";
 
 /// The connection's ownership of one broadcast forwarder task.
 ///
@@ -302,6 +306,37 @@ impl WebClientRegistry {
     /// Identity, revisions and the coarse observed status only. Key names,
     /// values and profile content never travel here; a client that needs them
     /// asks the Session-scoped units.
+    pub fn broadcast_timers_changed(
+        &self,
+        timer_id: &str,
+        agent_id: Option<&str>,
+        epoch: Option<u64>,
+        revision: Option<u64>,
+        status: Option<&str>,
+    ) {
+        let payload = serde_json::json!({
+            "msg_type": TIMERS_CHANGED,
+            "id": "",
+            "timestamp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            "payload": {
+                "timer_id": timer_id,
+                "agent_id": agent_id,
+                "epoch": epoch,
+                "revision": revision,
+                "status": status,
+            }
+        });
+        match serde_json::to_string(&payload) {
+            Ok(json) => {
+                let _ = self.tx.send(json);
+            }
+            Err(e) => error!("Failed to serialize {TIMERS_CHANGED}: {e}"),
+        }
+    }
+
     pub fn broadcast_session_env_changed(
         &self,
         session_id: &str,

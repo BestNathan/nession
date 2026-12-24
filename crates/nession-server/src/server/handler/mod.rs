@@ -174,6 +174,8 @@ pub struct ConnectionHandler {
     /// that does not carry this id leaves the Agent naming every browser, and
     /// the Server itself, `unknown-client`.
     browser_client_id: Option<String>,
+    /// Agent ID awaiting its post-registration Timer reconcile push (#3807).
+    pending_timer_reconcile: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 /// A clone is a **snapshot of one connection's identity at one moment** — what
@@ -220,6 +222,7 @@ impl Clone for ConnectionHandler {
             attached_session_id: self.attached_session_id.clone(),
             attached_client_id: self.attached_client_id.clone(),
             browser_client_id: self.browser_client_id.clone(),
+            pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 }
@@ -323,6 +326,7 @@ impl ConnectionHandler {
             attached_session_id: None,
             attached_client_id: None,
             browser_client_id: None,
+            pending_timer_reconcile: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -346,6 +350,14 @@ impl ConnectionHandler {
 
     pub fn registered_agent_id(&self) -> Option<&String> {
         self.registered_agent_id.as_ref()
+    }
+
+    /// Consume any post-registration Timer reconcile target (#3807).
+    pub(crate) fn take_pending_timer_reconcile(&self) -> Option<String> {
+        self.pending_timer_reconcile
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     /// Whether this connection has proven a credential.
@@ -1705,6 +1717,7 @@ mod server_agent_session_activity_v1;
 mod server_agent_session_env_binding_v1;
 mod server_agent_session_update_v1;
 mod server_agent_terminal_resize_v1;
+mod server_agent_timer_observed_v1;
 mod server_auth_v1;
 mod server_commands_add_v1;
 mod server_commands_list_v1;
@@ -1777,11 +1790,20 @@ mod server_session_sandbox_images;
 mod server_session_sandbox_preflight_v1;
 mod server_session_sandbox_return_to_native_v1;
 mod server_session_sandbox_workspace;
+mod server_timer_assignments_v1;
+mod server_timer_create_v1;
+mod server_timer_delete_v1;
+mod server_timer_get_v1;
+mod server_timer_list_v1;
+mod server_timer_pause_v1;
+mod server_timer_resume_v1;
+mod server_timer_update_v1;
 mod server_workspace_create_v1;
 mod server_workspace_delete_v1;
 mod server_workspace_list_v1;
 #[cfg(test)]
 mod tests;
+mod timer;
 
 // ── Session metadata unit adapters (#2789) ─────────────────────────────────
 //

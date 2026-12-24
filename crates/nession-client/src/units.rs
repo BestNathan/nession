@@ -1159,4 +1159,107 @@ impl ClientConnection {
         self.request(proto_msg(wire::SERVER_SESSION_IMAGE_MOUNTS, payload))
             .await
     }
+
+    /// `server.timer.create` — create a Server-owned Timer definition (#3807).
+    pub async fn timer_create(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerCreatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_CREATE, payload))
+            .await
+    }
+
+    /// `server.timer.get` — read one Timer definition and its assignment (#3807).
+    pub async fn timer_get(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerGetPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerGetResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_TIMER_GET, payload))
+            .await
+    }
+
+    /// `server.timer.list` — list Server-owned Timers (#3807).
+    pub async fn timer_list(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerListResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_TIMER_LIST, payload))
+            .await
+    }
+
+    /// `server.timer.update` — CAS update a Timer definition (#3807).
+    pub async fn timer_update(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerUpdatePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_UPDATE, payload))
+            .await
+    }
+
+    /// `server.timer.delete` — CAS tombstone-delete a Timer definition (#3807).
+    pub async fn timer_delete(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerDeletePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerDeleteResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_DELETE, payload))
+            .await
+    }
+
+    /// `server.timer.pause` — CAS pause a Timer (#3807).
+    pub async fn timer_pause(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerPausePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_PAUSE, payload))
+            .await
+    }
+
+    /// `server.timer.resume` — CAS resume a Timer (#3807).
+    pub async fn timer_resume(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerResumePayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerMutationResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_RESUME, payload))
+            .await
+    }
+
+    /// `server.timer.assignments` — list resolved Timer assignments (#3807).
+    pub async fn timer_assignments(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerAssignmentsPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_ASSIGNMENTS, payload))
+            .await
+    }
+}
+
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCreatePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerGetPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerGetResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerListPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerListResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerUpdatePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerDeletePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerDeleteResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerPausePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerResumePayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerMutationResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerAssignmentsPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload;
 }

@@ -250,3 +250,13 @@ pub const CHROME_VIEW_SUBSCRIBE: &str = "chrome.view-subscribe";
 pub const CHROME_VIEW_UNSUBSCRIBE: &str = "chrome.view-unsubscribe";
 pub const CHROME_VIEW_FRAME: &str = "chrome.view-frame";
 pub const CHROME_EVENTS: &str = "chrome.events";
+
+/// Server-owned Timer definition and placement units (#3807).
+pub const SERVER_TIMER_CREATE: &str = "server.timer.create";
+pub const SERVER_TIMER_GET: &str = "server.timer.get";
+pub const SERVER_TIMER_LIST: &str = "server.timer.list";
+pub const SERVER_TIMER_UPDATE: &str = "server.timer.update";
+pub const SERVER_TIMER_DELETE: &str = "server.timer.delete";
+pub const SERVER_TIMER_PAUSE: &str = "server.timer.pause";
+pub const SERVER_TIMER_RESUME: &str = "server.timer.resume";
+pub const SERVER_TIMER_ASSIGNMENTS: &str = "server.timer.assignments";

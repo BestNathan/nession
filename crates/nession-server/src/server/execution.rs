@@ -214,6 +214,8 @@ pub enum ResourceKey {
     Env(String),
     /// A Project declaration, by its Server-minted `project_id` (#3021).
     Project(String),
+    /// A Server-owned Timer definition and assignment, by `timer_id` (#3807).
+    Timer(String),
 }
 
 impl std::fmt::Display for ResourceKey {
@@ -222,6 +224,7 @@ impl std::fmt::Display for ResourceKey {
             Self::Session(id) => write!(f, "session:{id}"),
             Self::Env(id) => write!(f, "env:{id}"),
             Self::Project(id) => write!(f, "project:{id}"),
+            Self::Timer(id) => write!(f, "timer:{id}"),
         }
     }
 }

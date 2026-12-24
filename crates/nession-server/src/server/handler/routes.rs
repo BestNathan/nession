@@ -97,6 +97,17 @@ pub(super) fn project_by_id(payload: &Value) -> ResourceKey {
     )
 }
 
+/// The Server-owned Timer a payload names by its `timer_id` (#3807).
+pub(super) fn timer_by_id(payload: &Value) -> ResourceKey {
+    ResourceKey::Timer(
+        payload
+            .get("timer_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 server_routes!(handler, msg, payload;
     "server.agent.register" => "server.agent.register" => 1 => Ordered => handler.handle_agent_register(msg).await,
     // `control.heartbeat` is deliberately **not** an arm here. It is a control
@@ -231,6 +242,16 @@ server_routes!(handler, msg, payload;
     "server.project.create" => "server.project.create" => 1 => Inline => handler.handle_client_project_create(msg).await,
     "server.project.update" => "server.project.update" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_update(msg).await,
     "server.project.delete" => "server.project.delete" => 1 => Key(project_by_id(payload)) => handler.handle_client_project_delete(msg).await,
+    // Server-owned Timer definitions, placement, CAS and observed state (#3807).
+    "server.timer.create" => "server.timer.create" => 1 => Inline => handler.handle_client_timer_create(msg).await,
+    "server.timer.get" => "server.timer.get" => 1 => Query => handler.handle_client_timer_get(msg).await,
+    "server.timer.list" => "server.timer.list" => 1 => Query => handler.handle_client_timer_list(msg).await,
+    "server.timer.update" => "server.timer.update" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_update(msg).await,
+    "server.timer.delete" => "server.timer.delete" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_delete(msg).await,
+    "server.timer.pause" => "server.timer.pause" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_pause(msg).await,
+    "server.timer.resume" => "server.timer.resume" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_resume(msg).await,
+    "server.timer.assignments" => "server.timer.assignments" => 1 => Query => handler.handle_client_timer_assignments(msg).await,
+    "server.agent.timer-observed" => "server.agent.timer-observed" => 1 => Inline => handler.handle_agent_timer_observed(msg).await,
     // Global image manager (#3022). Build is a bounded worker on the
     // connection's inline lane; reads are queries; a grant is a small write.
     "server.image.build" => "server.image.build" => 1 => Inline => handler.handle_client_image_build(msg).await,
