@@ -28,7 +28,7 @@ configMapGenerator:
   name: nession-mcp-settings
 
 images:
-- digest: sha256:aa99c64d83d94c5d4cab0214e11a38da64d515665c98959883d2f50daf313a20
+- digest: sha256:4df55ac85955318477c658211749f1ab68b901505c47aa497f6f779ead1cfed3
   name: ghcr.io/bestnathan/nession-mcp
   newName: ghcr.io/bestnathan/nession
-  newTag: mcp-snapshot-be7b6400d0b20a8212453a0d97d1962889e1d3b6-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
+  newTag: mcp-snapshot-af82a4b9a9aa66f2f1bff6fd455dc90e4151ce78-8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879
