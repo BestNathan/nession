@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| Agent Lifecycle Management & Registry Removal · anchored non-modal row menu, Details/Back preserving Session & filters, online/offline/unknown/stale snapshots, server-fenced removal preview with blockers & redaction, confirmation, idempotency & tombstone convergence · Web / App | [#5660](https://github.com/BestNathan/nession/issues/5660) | [Interactive HTML](agent-lifecycle-5660/index.html) · [Scenario & fidelity](agent-lifecycle-5660/README.md) |
+
 | App Sessions Spatial Layer · icon-first header, on-demand 16px search, List / By Project / By Agent views, Filter & Sort bottom sheet, Current session locator, symmetric collapsible Projects & Agents in scroll footer, 844×390 landscape preservation · App | [#5670](https://github.com/BestNathan/nession/issues/5670) | [Interactive HTML](app-sessions-5670/index.html) · [Scenario & fidelity](app-sessions-5670/README.md) |
 
 | AGY Account Manager · discovery-first Accounts tab, explicit import consent, Verified vs Provisional identity, separated counts, tombstone non-resurrection, Agent scope fencing · Web / App | [#5624](https://github.com/BestNathan/nession/issues/5624) | [Interactive HTML](agy-account-manager-5624/index.html) · [Scenario & fidelity](agy-account-manager-5624/README.md) |

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Nession · Agent Lifecycle Management &amp; Registry Removal · #5660</title>
+  <link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="../prototype-frame-2758/frame.js" defer></script>
+  <script src="./app.js" defer></script>
+</head>
+<body data-nession-prototype-frame="v1">
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-panel-left" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15.2 15.2 4.3 4.3"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="6.5" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6.5" rx="1.5"/><path d="M7 7.2h.1M7 16.7h.1"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.1M4.5 12h.1M4.5 18h.1"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8c0-.5.4-.8.8-.8h3.4c.5 0 .8.3.8.8V7M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0 2 5.3"/><path d="M20 4v7h-7"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</svg>
+
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">← Nession / Prototypes</a>
+      <span>·</span>
+      <span>Requirement #5660 · Web &amp; App</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #5660 · AGENT LIFECYCLE &amp; REGISTRY REMOVAL</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Agent lifecycle management &amp; registry removal</h1>
+        <p class="np-subtitle">Contextual row menu, non-destructive Details/Back navigation, honest stale &amp; unavailable snapshots, and server-fenced registry removal preview with blockers, confirmation, idempotency, and tombstone convergence across Web and App.</p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5660" target="_blank" rel="noopener noreferrer">Issue #5660</a>
+        <a href="https://github.com/BestNathan/nession/issues/5658" target="_blank" rel="noopener noreferrer">Sidebar #5658</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface: <strong>Web Sidebar + ShellMain · App Sessions + Pushed Detail</strong></span>
+      <span>Baseline: <strong>main 05be9e1160</strong></span>
+      <span>Tokens: <strong>design/generated/web.css</strong></span>
+      <span>Fidelity: <strong>1:1 CSS px interactive mock</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive product preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive preview</h2>
+          <p data-np-current-size>1180 CSS px · 1:1</p>
+        </div>
+        <div class="np-preview-toolbar" aria-label="Viewport presets">
+          <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button type="button" data-np-size="1024">Web 1024</button>
+          <button type="button" data-np-size="390">App 390</button>
+          <button type="button" data-np-size="375">App 375</button>
+          <button type="button" data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="np-scenario-bar" aria-label="External server simulation controls">
+        <span class="np-bar-label">Simulate server events (outside product):</span>
+        <button type="button" id="sim-reconnect">Reconnect retired-box</button>
+        <button type="button" id="sim-blocker">Add Timer blocker to retired-box</button>
+        <button type="button" id="sim-error" aria-pressed="false">Fail next remove (503)</button>
+        <button type="button" id="sim-idempotent">Replay last idempotency key</button>
+        <button type="button" id="sim-stale-event">Send stale heartbeat to tombstoned</button>
+        <button type="button" id="sim-scoped-acl" aria-pressed="false">Scoped viewer (redact restricted)</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-width:1180px;--np-device-height:760px">
+          <div class="product" id="product-root" data-testid="web-layout" data-experience="web" data-app-layer="sessions">
+            <!-- Web 56px Collapsed Navigation Rail -->
+            <nav class="web-rail" id="web-rail" data-testid="web-sidebar-rail" aria-label="Collapsed navigation" hidden>
+              <button type="button" class="rail-btn" id="btn-rail-expand" aria-label="Expand sidebar" title="Expand sidebar">
+                <svg class="glyph" aria-hidden="true"><use href="#i-panel-left"/></svg>
+              </button>
+              <button type="button" class="rail-btn" id="btn-rail-search" aria-label="Search sessions" title="Search sessions">
+                <svg class="glyph" aria-hidden="true"><use href="#i-search"/></svg>
+              </button>
+              <div class="rail-spacer"></div>
+              <span class="rail-status-dot" title="Server connected" aria-label="Server connected"></span>
+            </nav>
+
+            <!-- Web Sidebar / App Sessions Spatial Layer -->
+            <aside class="sidebar" id="sidebar" data-testid="web-sidebar" aria-label="Session navigation">
+              <header class="app-header" data-testid="app-sessions-header">
+                <h1>Sessions</h1>
+                <button type="button" class="icon-btn" id="btn-app-search" aria-label="Search sessions">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-search"/></svg>
+                </button>
+                <button type="button" class="icon-btn" id="btn-app-terminal" aria-label="Return to current terminal">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+              </header>
+
+              <div class="sidebar-top">
+                <button type="button" class="icon-btn" id="btn-sidebar-collapse" aria-label="Collapse sidebar" title="Collapse sidebar">
+                  <svg class="glyph" aria-hidden="true"><use href="#i-panel-left"/></svg>
+                </button>
+                <div class="sidebar-top-actions">
+                  <button type="button" class="icon-btn" id="btn-search-toggle" aria-label="Search sessions" title="Search sessions">
+                    <svg class="glyph" aria-hidden="true"><use href="#i-search"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="search-box" id="search-box" hidden>
+                <input class="search-input" id="search-input" type="search" placeholder="Filter sessions…" aria-label="Filter sessions">
+              </div>
+
+              <div class="sidebar-scroll" id="sidebar-scroll">
+                <!-- Persistent Needs Attention Queue (#5658) -->
+                <section class="attention-section" data-testid="needs-attention-section" aria-label="Needs attention">
+                  <div class="section-head-row">
+                    <span>Needs attention</span>
+                    <span class="attention-badge tabular" id="attention-count">2</span>
+                  </div>
+                  <div id="attention-list"></div>
+                </section>
+
+                <!-- Flat Ordinary Sessions -->
+                <section class="sessions-section" data-testid="sessions-section" aria-label="Sessions">
+                  <div class="section-head-row">
+                    <span>Sessions</span>
+                    <span class="tabular" id="sessions-count">4</span>
+                  </div>
+                  <div class="filter-chips" id="filter-chips" hidden></div>
+                  <div id="session-list"></div>
+                </section>
+
+                <!-- Collapsible Projects -->
+                <div class="resource-region" data-testid="sidebar-projects-region">
+                  <button type="button" class="resource-head" id="projects-toggle" aria-expanded="false" aria-controls="projects-panel">
+                    <svg class="glyph" aria-hidden="true"><use href="#i-folder"/></svg>
+                    <span class="resource-head-label">Projects</span>
+                    <span class="resource-head-count tabular" id="projects-count">2</span>
+                    <svg class="glyph chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  </button>
+                  <div class="resource-panel" id="projects-panel" hidden></div>
+                </div>
+
+                <!-- Collapsible Agents (#5660 entry point) -->
+                <div class="resource-region" data-testid="sidebar-agents-region">
+                  <button type="button" class="resource-head" id="agents-toggle" aria-expanded="true" aria-controls="agents-panel">
+                    <svg class="glyph" aria-hidden="true"><use href="#i-server"/></svg>
+                    <span class="resource-head-label">Agents</span>
+                    <span class="resource-head-count tabular" id="agents-count">4 · 1 online</span>
+                    <svg class="glyph chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+                  </button>
+                  <div class="resource-panel" id="agents-panel">
+                    <ul class="agent-list" id="agent-list" data-testid="sidebar-agents"></ul>
+                  </div>
+                </div>
+              </div>
+
+              <footer class="sidebar-footer" data-testid="sidebar-footer">
+                <span class="rail-status-dot" aria-hidden="true"></span>
+                <span id="server-status-label">Server connected</span>
+              </footer>
+            </aside>
+
+            <!-- ShellMain: Active Session Terminal OR Agent Details Sibling/Pushed Layer -->
+            <section class="shell-main" id="shell-main" data-testid="shell-main" aria-label="Work surface">
+              <!-- Active Session Terminal (remains mounted underneath in App) -->
+              <div class="terminal-surface" id="terminal-surface" data-testid="app-layer-terminal">
+                <header class="terminal-header">
+                  <button type="button" class="icon-btn" id="btn-terminal-to-sessions" aria-label="Sessions" hidden>
+                    <svg class="glyph" aria-hidden="true"><use href="#i-menu"/></svg>
+                  </button>
+                  <div class="terminal-title-group">
+                    <h2 class="terminal-title" id="terminal-title">fix-terminal-reconnect</h2>
+                    <p class="terminal-subtitle" id="terminal-subtitle">devbox-01 · Claude Code · attached</p>
+                  </div>
+                </header>
+                <div class="terminal-body" id="terminal-body"></div>
+                <div class="terminal-capsule" aria-label="Terminal interaction capsule">
+                  <span>Ask or run in session…</span>
+                </div>
+              </div>
+
+              <!-- Agent Details Route (Web sibling destination / App pushed layer with single Back) -->
+              <div class="agent-detail-route" id="agent-detail-route" data-testid="agent-detail-route" hidden>
+                <header class="detail-header" id="agent-detail-header" data-testid="agent-detail-header">
+                  <button type="button" class="back-btn" id="btn-detail-back" data-testid="agent-detail-back">
+                    <svg class="glyph" aria-hidden="true"><use href="#i-back"/></svg>
+                    <span id="detail-back-label">Back to session</span>
+                  </button>
+                  <div class="detail-header-title">
+                    <h2 id="detail-header-name">Agent</h2>
+                    <p id="detail-header-sub">Server registry detail</p>
+                  </div>
+                </header>
+                <div class="detail-scroll" id="detail-scroll"></div>
+              </div>
+            </section>
+
+            <!-- Anchored Non-Modal Ellipsis Menu (NO backdrop, clamped inside product viewport) -->
+            <div class="agent-menu" id="agent-menu" data-testid="agent-row-menu" role="menu" aria-modal="false" aria-label="Agent actions" hidden></div>
+          </div>
+        </div>
+      </div>
+      <p class="np-stage-label">All product controls inside the frame are interactive; simulation triggers above stay outside the product.</p>
+    </section>
+
+    <section class="np-details" aria-label="Functional design and verification">
+      <h2>Design contract, fidelity &amp; simulated server inspector</h2>
+      <p class="np-details-lede">This prototype tests the UX and server-fenced removal semantics for Requirement #5660 prior to P0 implementation.</p>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Interaction walkthrough</h3>
+          <ol class="np-steps">
+            <li>Click <code>···</code> on <strong>devbox-01</strong> (Online) or <strong>macbook-pro</strong> (Unknown/stale): <em>Remove agent</em> is disabled with an inline explanation. Choose <em>View sessions</em> to filter ordinary Sessions while <strong>Needs attention</strong> stays unaffected.</li>
+            <li>Open <em>Details</em> on any Agent, inspect identity, platform/version, connectivity, last heartbeat, explicit <em>Unavailable</em> resource metrics (<code>#4851</code>), session summary, and capabilities, then click <em>Back</em> to confirm the selected Session and filters are preserved.</li>
+            <li>Click <code>···</code> → <em>Remove agent</em> on <strong>gpu-remote-03</strong> (Offline with blockers): inspect server-owned blockers (unconfirmed Session, Project Location, Timer assignment, pending dispatch) with remediation text and disabled confirmation. Toggle <em>Scoped viewer</em> to verify restricted reference redaction.</li>
+            <li>Click <code>···</code> → <em>Remove agent</em> on <strong>retired-box</strong> (Offline, 0 blockers): review exact identity, revision/generation, and preserved historical records; test <em>Cancel</em>, then <em>Confirm removal</em> to see pending duplicate-submit lock, durable tombstone commit, and synchronized list/facet convergence.</li>
+            <li>Use external simulation controls to trigger concurrent reconnect (<code>409</code>), concurrent new blocker (<code>409</code>), transient error (<code>503</code>) + preview refresh, idempotent replay, and stale heartbeat fencing.</li>
+          </ol>
+        </article>
+
+        <article class="np-detail">
+          <h3>Ownership &amp; fidelity boundaries</h3>
+          <p><strong>Web:</strong> <code>WebLayout → Sidebar (Needs attention + flat Sessions + collapsible Projects/Agents) + ShellMain (Active Terminal OR Agent Details sibling)</code>. Sidebar collapses to the 56px in-flow rail without losing state.</p>
+          <p><strong>App:</strong> <code>AppLayout → AppLayers (mounted Terminal root + Sessions layer OR single-header pushed AppAgentDetail)</code>. Exactly one host-owned Back button per depth; touch targets ≥ 44px.</p>
+          <p><strong>Mock only:</strong> Server protocol calls (<code>server.agent.get</code>, <code>server.agent.remove.preview</code>, <code>server.agent.remove</code>), blocker checks, tombstones, and audit records run in an in-memory mock state machine. No real registry mutation, network call, or production Acceptance is claimed.</p>
+          <details class="np-inspector" id="inspector-details">
+            <summary>Simulated protocol log, tombstones &amp; audit trail (<span id="inspector-count">0</span> events)</summary>
+            <pre id="inspector-output">No protocol mutations recorded yet.</pre>
+          </details>
+        </article>
+      </div>
+
+      <p class="np-footer">Prototype #5660 · Shared frame <code>prototype-frame-2758</code> · Baseline <code>origin/main 05be9e1160</code></p>
+    </section>
+  </main>
+</div>
+</body>
+</html>
