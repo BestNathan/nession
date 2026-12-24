@@ -14,6 +14,7 @@ const pairs = [
   ['dev-workspace-commit', ['dev-workspace-selftest'], 'tooling'],
   ['dev-workspace-push', ['dev-workspace-selftest'], 'tooling'],
   ['protocol-integrity', ['protocol-integrity-selftest'], 'tooling'],
+  ['mcp-tool-compatibility', ['mcp-tool-compatibility-selftest'], 'tooling'],
   ['test-isolation', ['test-isolation-selftest'], 'tooling'],
   ['tmux-socket-isolation', ['tmux-socket-isolation-selftest'], 'tooling'],
   ['server-handler-locality', ['server-handler-locality-selftest', 'server-handler-concurrency-selftest'], 'tooling'],

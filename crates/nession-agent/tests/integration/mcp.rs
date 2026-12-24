@@ -764,8 +764,17 @@ async fn agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcr
         obsolete["isError"], true,
         "the removed raw Transcript Tool is still callable: {obsolete}"
     );
+    assert!(obsolete.get("structuredContent").is_none(), "{obsolete}");
     let text = obsolete["content"][0]["text"].as_str().expect("error text");
-    assert!(text.contains("unknown tool"), "{text}");
+    let parsed: Value = serde_json::from_str(text).expect("valid error JSON");
+    assert_eq!(parsed["error"]["kind"], "unsupported", "{parsed}");
+    assert_eq!(parsed["error"]["reason"], "tool_retired", "{parsed}");
+    let hints = obsolete["_meta"]["nession/hints"]
+        .as_array()
+        .expect("retirement hints in _meta");
+    assert_eq!(hints[0]["kind"], "retirement");
+    assert_eq!(hints[0]["code"], "tool_retired");
+    assert_eq!(hints[0]["replacement"], "nession_claude_get_conversation");
 
     let name = unique_session_name("claude-read");
     let created = create_fixture_session(addr, &name).await;

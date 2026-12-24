@@ -1,0 +1,468 @@
+{
+  "schema_version": 1,
+  "default_compatibility_window_releases": 2,
+  "tools": [
+    {
+      "name": "nession_server_list_agents",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_project_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_project_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_project_session_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_session_create",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.6.0"
+    },
+    {
+      "name": "nession_server_env_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_env_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_env_write",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_env_delete",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_session_env_binding_get",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_session_env_binding_set",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_session_env_binding_reapply",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_image_list",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_image_pull",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_list_sessions",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_kill_session",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_session_capture",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_session_input",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_get_session_metadata",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_update_session_metadata",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_mount",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_mounts",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_agent_unmount",
+      "owner": "baseline",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_server_project_session_create",
+      "owner": "baseline",
+      "status": "deprecated",
+      "replacement": "nession_session_create",
+      "since": "1.6.0",
+      "removal_version": "1.8.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Tool `nession_server_project_session_create` is deprecated since 1.6.0 and scheduled for removal in 1.8.0; refresh tools/list and migrate to `nession_session_create` with explicit `scope`."
+    },
+    {
+      "name": "nession_agent_create_session",
+      "owner": "baseline",
+      "status": "retired",
+      "replacement": "nession_session_create",
+      "since": "1.6.0",
+      "removal_version": "1.6.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Tool `nession_agent_create_session` was retired in 1.6.0 under security exception #5546 to prevent unscoped Session creation bypassing Project context; refresh tools/list and use `nession_session_create` with explicit `scope`.",
+      "security_exception": "https://github.com/BestNathan/nession/issues/5546"
+    },
+    {
+      "name": "nession_server_list_sessions",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; refresh tools/list and use `nession_agent_list_sessions` with an explicit `agent_id`.",
+      "replacement": "nession_agent_list_sessions"
+    },
+    {
+      "name": "nession_server_get_info",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; Server diagnostics stay on the Web/CLI."
+    },
+    {
+      "name": "nession_server_capture_session_preview",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; refresh tools/list and use `nession_agent_session_capture` with explicit `agent_id`, `name`, and `expected_instance_id`.",
+      "replacement": "nession_agent_session_capture"
+    },
+    {
+      "name": "nession_server_get_session_attach_info",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; attach is an interactive terminal action on the Web/CLI."
+    },
+    {
+      "name": "nession_server_create_session",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; refresh tools/list and use `nession_session_create` with explicit `scope`.",
+      "replacement": "nession_session_create"
+    },
+    {
+      "name": "nession_server_kill_session",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; refresh tools/list and use `nession_agent_kill_session` with explicit `agent_id` and `expected_instance_id`.",
+      "replacement": "nession_agent_kill_session"
+    },
+    {
+      "name": "nession_server_rename_agent",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; Agent rename is not exposed via MCP."
+    },
+    {
+      "name": "nession_server_delete_agent",
+      "owner": "baseline",
+      "status": "retired",
+      "since": "0.33.0",
+      "removal_version": "0.35.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Removed in #3264; Agent deletion is not exposed via MCP."
+    },
+    {
+      "name": "nession_claude_status",
+      "owner": "claude-code",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_claude_enter",
+      "owner": "claude-code",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_claude_submit",
+      "owner": "claude-code",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_claude_list_conversations",
+      "owner": "claude-code",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_claude_get_conversation",
+      "owner": "claude-code",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_list_providers",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_status",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_enter",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_submit",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_cancel",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_exit",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_list_conversations",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_coding_agent_get_conversation",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_list",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_status",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_create",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_start",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_stop",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_delete",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_disconnect",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_tabs",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_tab_open",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_tab_close",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_tab_activate",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_navigate",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_reload",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_back",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_forward",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_snapshot",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_screenshot",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_click",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_type",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_press",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_scroll",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_lease_acquire",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_chrome_lease_release",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.0.0"
+    },
+    {
+      "name": "nession_claude_get_transcript",
+      "owner": "claude-code",
+      "status": "retired",
+      "replacement": "nession_claude_get_conversation",
+      "since": "1.5.0",
+      "removal_version": "1.5.0",
+      "action": "refresh_tools_and_migrate",
+      "message": "Tool `nession_claude_get_transcript` was retired in 1.5.0 under #4767; refresh tools/list and use `nession_claude_get_conversation`.",
+      "security_exception": "https://github.com/BestNathan/nession/issues/4767"
+    }
+  ]
+}
