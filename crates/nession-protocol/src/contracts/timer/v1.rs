@@ -643,6 +643,52 @@ pub struct AgentTimerStatusPayload {
     pub timer_id: Option<String>,
 }
 
+/// Probed availability of one Agent-local `SchedulerProvider` (#3808).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerProviderAvailability {
+    Available,
+    Unsupported,
+    Denied,
+    Degraded,
+}
+
+impl TimerProviderAvailability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Unsupported => "unsupported",
+            Self::Denied => "denied",
+            Self::Degraded => "degraded",
+        }
+    }
+}
+
+/// Capabilities and probed health evidence for one Agent-local
+/// `SchedulerProvider` (#3808). Never guessed from OS name alone.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerSchedulerProviderInfo {
+    pub provider_kind: String,
+    pub availability: TimerProviderAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub supported_schedules: Vec<String>,
+    pub survives_agent_restart: bool,
+    pub survives_reboot: bool,
+    pub timezone_dst_semantics: String,
+    pub missed_trigger_semantics: String,
+    pub permissions_required: String,
+    pub user_manager_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linger_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
 /// `agent.timer.status` reply.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -654,6 +700,8 @@ pub struct AgentTimerStatusResponsePayload {
     pub entries: Vec<TimerObservedEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<TimerSchedulerProviderInfo>,
 }
 
 // ── Deterministic Validators ────────────────────────────────────────────

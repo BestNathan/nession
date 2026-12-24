@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2237,
-    "references": 1445,
+    "entries": 2242,
+    "references": 1451,
     "unresolved": 0
   },
   "crates": [
@@ -217,7 +217,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1522
+      "line": 1535
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -427,7 +427,19 @@
       "file": "crates/nession-agent/src/timer/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 322
+      "line": 445
+    },
+    {
+      "file": "crates/nession-agent/src/timer/scheduler.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1687
+    },
+    {
+      "file": "crates/nession-agent/src/timer/trigger.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 283
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
@@ -7429,6 +7441,21 @@
     },
     {
       "file": "e2e/acceptance/cases/3807/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-04/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -20610,6 +20637,60 @@
       "effect": "delete",
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(dir, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-02/verify.cjs",
+      "line": 30,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'n3808-sc02-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-02/verify.cjs",
+      "line": 64,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-03/verify.cjs",
+      "line": 46,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'n3808-sc03-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-03/verify.cjs",
+      "line": 127,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-04/verify.cjs",
+      "line": 63,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'n3808-sc04-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/3808/SC-04/verify.cjs",
+      "line": 139,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(tmp, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {

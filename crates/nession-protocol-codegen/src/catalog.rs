@@ -5528,6 +5528,8 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             decl_of::<timer::TimerTombstone>(cfg),
             decl_of::<timer::TimerObservedEntry>(cfg),
             decl_of::<timer::TimerDesiredItem>(cfg),
+            decl_of::<timer::TimerProviderAvailability>(cfg),
+            decl_of::<timer::TimerSchedulerProviderInfo>(cfg),
         ]
     };
     vec![

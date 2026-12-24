@@ -6019,6 +6019,7 @@ core_routes!(agent, msg, responses;
                             active_provider: None,
                             entries: Vec::new(),
                             error: Some(format!("malformed agent.timer.status payload: {e}")),
+                            providers: Vec::new(),
                         },
                     };
                     let mut body = serde_json::to_value(&reply).unwrap_or_default();
