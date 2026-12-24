@@ -260,3 +260,6 @@ pub const SERVER_TIMER_DELETE: &str = "server.timer.delete";
 pub const SERVER_TIMER_PAUSE: &str = "server.timer.pause";
 pub const SERVER_TIMER_RESUME: &str = "server.timer.resume";
 pub const SERVER_TIMER_ASSIGNMENTS: &str = "server.timer.assignments";
+pub const SERVER_TIMER_RUNS: &str = "server.timer.runs";
+pub const SERVER_TIMER_TRIGGER: &str = "server.timer.trigger";
+pub const SERVER_TIMER_CANCEL_RUN: &str = "server.timer.cancel-run";

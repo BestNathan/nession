@@ -163,6 +163,30 @@ impl ConnectionHandler {
             }
         }
     }
+
+    /// Query the versioned Executor descriptors registered on an Agent (#3809).
+    #[allow(dead_code)]
+    pub(super) async fn query_agent_timer_executors(
+        &self,
+        agent_id: &str,
+    ) -> Vec<nession_protocol::contracts::timer::v1::TimerExecutorDescriptor> {
+        let Ok(reply_json) = self
+            .agent_command_with_timeout(
+                agent_id,
+                "agent.timer.executors",
+                json!({}),
+                std::time::Duration::from_secs(3),
+            )
+            .await
+        else {
+            return Vec::new();
+        };
+        serde_json::from_value::<
+            nession_protocol::contracts::timer::v1::AgentTimerExecutorsResponsePayload,
+        >(reply_json)
+        .map(|reply| reply.executors)
+        .unwrap_or_default()
+    }
 }
 
 pub(super) fn parse_timer_payload<T: serde::de::DeserializeOwned>(
@@ -199,6 +223,14 @@ pub(super) fn timer_error_reply(
 
 pub(super) fn timer_unauthenticated_reply(id: &str, wire: &str) -> HandlerAction {
     timer_error_reply(id, wire, TimerErrorKind::Unauthorized, "Not authenticated")
+}
+
+pub(super) fn timer_reply<T: serde::Serialize>(id: &str, wire: &str, body: &T) -> HandlerAction {
+    super::reply_json(
+        id,
+        wire,
+        serde_json::to_value(body).unwrap_or_else(|_| json!({ "success": false })),
+    )
 }
 
 pub(super) fn timer_mutation_ok(

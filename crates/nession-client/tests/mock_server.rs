@@ -1705,3 +1705,85 @@ async fn timer_units_roundtrip_wire_and_payloads() {
 
     server.unwrap();
 }
+
+#[tokio::test]
+async fn timer_run_units_roundtrip_wire_and_payloads() {
+    use nession_protocol::contracts::timer::v1::{
+        TimerCancelRunPayload, TimerRunStatus, TimerRunsListPayload, TimerTriggerNowPayload,
+        TimerTriggerSource,
+    };
+    let (listener, url) = bind().await.unwrap();
+    let sample_run = json!({
+        "run_id": "run-1",
+        "timer_id": "timer-1",
+        "agent_id": "agent-a",
+        "epoch": 1,
+        "desired_revision": 1,
+        "config_revision": 1,
+        "planned_slot_ms": 1000,
+        "idempotency_key": "manual:timer-1:1:k1",
+        "trigger_source": "manual",
+        "executor_type": "test.ext",
+        "executor_version": 1,
+        "status": "completed",
+        "attempt": 1,
+        "created_at_ms": 1000,
+        "possible_external_side_effect": false,
+        "exactly_once_guaranteed": false,
+        "local_log_retained": true,
+        "updated_at_ms": 1005
+    });
+
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        let _auth = handshake(&mut ws).await?;
+        for expected in [
+            json!({ "success": true, "runs": [sample_run], "last_outcome": "completed" }),
+            json!({ "success": true, "run": sample_run }),
+            json!({ "success": true, "run": sample_run }),
+        ] {
+            let req = next_request(&mut ws).await?;
+            answer(&mut ws, &req, expected).await?;
+        }
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+
+    let (server, ()) = tokio::join!(server, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url, "t"))
+            .await
+            .unwrap();
+        let listed = client
+            .timer_runs(TimerRunsListPayload {
+                timer_id: "timer-1".into(),
+                limit: Some(10),
+            })
+            .await
+            .unwrap();
+        assert!(listed.success);
+        assert_eq!(listed.runs.len(), 1);
+        assert_eq!(listed.runs[0].trigger_source, TimerTriggerSource::Manual);
+        assert_eq!(listed.last_outcome, Some(TimerRunStatus::Completed));
+
+        let triggered = client
+            .timer_trigger(TimerTriggerNowPayload {
+                timer_id: "timer-1".into(),
+                idempotency_key: "k1".into(),
+            })
+            .await
+            .unwrap();
+        assert!(triggered.success);
+        assert_eq!(triggered.run.unwrap().run_id, "run-1");
+
+        let cancelled = client
+            .timer_cancel_run(TimerCancelRunPayload {
+                timer_id: "timer-1".into(),
+                run_id: "run-1".into(),
+            })
+            .await
+            .unwrap();
+        assert!(cancelled.success);
+    });
+
+    server.unwrap();
+}

@@ -1237,6 +1237,36 @@ impl ClientConnection {
         self.request(proto_msg(wire::SERVER_TIMER_ASSIGNMENTS, payload))
             .await
     }
+
+    /// `server.timer.runs` — list sanitized durable run history (#3809).
+    pub async fn timer_runs(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerRunsListPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_RUNS, payload))
+            .await
+    }
+
+    /// `server.timer.trigger` — manually trigger one Timer run (#3809).
+    pub async fn timer_trigger(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerTriggerNowPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_TRIGGER, payload))
+            .await
+    }
+
+    /// `server.timer.cancel-run` — cancel one active Timer run (#3809).
+    pub async fn timer_cancel_run(
+        &mut self,
+        payload: nession_protocol::contracts::timer::v1::TimerCancelRunPayload,
+    ) -> Result<nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_TIMER_CANCEL_RUN, payload))
+            .await
+    }
 }
 
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCreatePayload {
@@ -1262,4 +1292,13 @@ impl UnitRequest for nession_protocol::contracts::timer::v1::TimerResumePayload 
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerAssignmentsPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerAssignmentsResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerRunsListPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerRunsListResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerTriggerNowPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerTriggerNowResponsePayload;
+}
+impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCancelRunPayload {
+    type Reply = nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload;
 }

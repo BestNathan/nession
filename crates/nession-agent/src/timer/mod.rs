@@ -7,6 +7,8 @@
 //! dispatcher (`nession-agent --timer-dispatch`). Stage 3 (#3809) adds the
 //! generic `ExecutorRegistry` and durable `RunManager`.
 
+pub mod executor;
+pub mod run_manager;
 pub mod scheduler;
 pub mod trigger;
 
@@ -224,6 +226,7 @@ impl AgentTimerStore {
                 entries: Vec::new(),
                 error: Some("timer store mutex poisoned".into()),
                 providers,
+                executors: Vec::new(),
             };
         };
         let entries = guard
@@ -238,7 +241,18 @@ impl AgentTimerStore {
             entries,
             error: None,
             providers,
+            executors: Vec::new(),
         }
+    }
+
+    /// Return the current desired Timer item (if present and non-tombstoned).
+    pub fn get_desired(&self, timer_id: &str) -> Option<TimerDesiredItem> {
+        let guard = self.inner.lock().ok()?;
+        let entry = guard.entries.get(timer_id)?;
+        if entry.tombstone.is_some() {
+            return None;
+        }
+        entry.desired.clone()
     }
 
     /// Snapshot all observed entries for reconnect reporting to Server.
@@ -482,6 +496,7 @@ mod tests {
             },
             agent_id: "agent-a".into(),
             epoch,
+            lease: None,
         }
     }
 
