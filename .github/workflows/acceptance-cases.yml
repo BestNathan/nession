@@ -508,14 +508,14 @@ jobs:
       # Main-owned setup on a disposable GitHub-hosted machine.
       - name: Prepare native systemd user manager
         if: >-
-          steps.select.outputs.both_count != '0' && github.event_name == 'push' &&
+          steps.select.outputs.count != '0' && github.event_name == 'push' &&
           (github.ref == 'refs/heads/staging' ||
           (github.ref == 'refs/heads/main' && steps.target.outputs.target_sha == github.sha))
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
-            'any(.[]; (.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both")' \
+            'any(.[]; ((.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both") or (.issue == 3808 and .criterion == "SC-03" and .platform == "linux"))' \
             "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
             exit 0
           fi
@@ -1306,9 +1306,11 @@ jobs:
       # Ubuntu job before the batch starts.
       - name: Install tmux
         if: steps.select.outputs.count != '0'
-        timeout-minutes: 45
+        timeout-minutes: 60
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
         run: |
           set -euo pipefail
           if ! command -v tmux >/dev/null; then
@@ -1344,14 +1346,14 @@ jobs:
 
       - name: Authorize isolated native launchd Case
         if: >-
-          steps.select.outputs.both_count != '0' && github.event_name == 'push' &&
+          steps.select.outputs.count != '0' && github.event_name == 'push' &&
           (github.ref == 'refs/heads/staging' ||
           (github.ref == 'refs/heads/main' && steps.target.outputs.target_sha == github.sha))
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/heads/main ]] && ! jq -e \
-            'any(.[]; (.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both")' \
+            'any(.[]; ((.issue == 5086 or .issue == 5178) and .criterion == "SC-05" and .platform == "both") or (.issue == 3808 and .criterion == "SC-04" and .platform == "macos"))' \
             "$RUNNER_TEMP/selected-cases.json" >/dev/null; then
             exit 0
           fi

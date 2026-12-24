@@ -688,6 +688,44 @@ ok(() => {
   ]) {
     assert.deepEqual(nativeManagerEnvironment({ ...installerRequest, ...override }, host, 'darwin'), {});
   }
+  const timerLinuxRequest = {
+    issueNumber: 3808, criterion: 'SC-03', stage: 'post-merge', targetSha,
+    verifierLane: 'standard', verifierType: 'runtime',
+  };
+  const timerLinux = nativeManagerEnvironment(timerLinuxRequest, host, 'linux');
+  assert.equal(timerLinux.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1001/bus');
+  assert.equal(timerLinux.NESSION_ACCEPTANCE_MANAGER_HOME, '/runner/home');
+  assert.equal(timerLinux.GH_TOKEN, undefined);
+  assert.equal(timerLinux.HOME, undefined);
+  assert.deepEqual(nativeManagerEnvironment(timerLinuxRequest, host, 'darwin'), {});
+  for (const override of [
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment(timerLinuxRequest, { ...host, ...override }, 'linux'), {});
+  }
+  assert.deepEqual(nativeManagerEnvironment({ ...timerLinuxRequest, criterion: 'SC-02' }, host, 'linux'), {});
+
+  const timerMacRequest = {
+    issueNumber: 3808, criterion: 'SC-04', stage: 'post-merge', targetSha,
+    verifierLane: 'standard', verifierType: 'runtime',
+  };
+  assert.deepEqual(nativeManagerEnvironment(timerMacRequest, host, 'darwin'), {
+    NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER: '1', GITHUB_ACTIONS: 'true',
+    RUNNER_TEMP: '/runner/tmp', NESSION_ACCEPTANCE_MANAGER_HOME: '/runner/home',
+  });
+  assert.deepEqual(nativeManagerEnvironment(timerMacRequest, host, 'linux'), {});
+  for (const override of [
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_EVENT_NAME: 'pull_request' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { GITHUB_SHA: 'b'.repeat(40) },
+  ]) {
+    assert.deepEqual(nativeManagerEnvironment(timerMacRequest, { ...host, ...override }, 'darwin'), {});
+  }
+  assert.deepEqual(nativeManagerEnvironment({ ...timerMacRequest, criterion: 'SC-02' }, host, 'darwin'), {});
 });
 
 ok(() => {

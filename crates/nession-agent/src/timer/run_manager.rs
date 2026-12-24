@@ -1,0 +1,1868 @@
+//! Durable Agent-side Timer Run Manager & Journal (#3809).
+//!
+//! Responsibilities:
+//! - Consume opaque triggers from [`DurableTriggerQueue`] and manual run
+//!   requests through one fenced, idempotent execution pipeline.
+//! - Persist durable journal state (`0600` atomic write) covering runs,
+//!   persisted authorization leases, and pending Server report IDs.
+//! - Keep raw execution logs strictly local on the Agent (`0600`, bounded
+//!   retention); only sanitized [`TimerRunRecord`] facts cross the wire to
+//!   the Server.
+//! - Enforce epoch fencing, `online_required` vs time-bounded
+//!   `offline_allowed` leases, overlap policies (`skip | queue | bounded_catch_up`),
+//!   missed-slot policies, stale Session instance refusal, timeouts, and
+//!   cancellation.
+//! - Never falsely promise exactly-once external effects: any crash, restart,
+//!   or timeout after a `submission_receipt` exists transitions the Run to
+//!   `unknown` with `possible_external_side_effect = true` and refuses blind
+//!   re-execution.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use nession_protocol::contracts::timer::v1::{
+    AgentTimerCancelRunResponsePayload, AgentTimerRunNowPayload, AgentTimerRunNowResponsePayload,
+    TimerConnectivityMode, TimerDesiredItem, TimerExecutionLease, TimerMissedSlotPolicy,
+    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerPlacementPolicy, TimerRunRecord,
+    TimerRunStatus, TimerTriggerSource, TIMER_RUN_ID_PREFIX, TIMER_SUMMARY_MAX_CHARS,
+};
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use super::executor::{
+    ExecutorCancelContext, ExecutorCancelOutcome, ExecutorFinalizeContext,
+    ExecutorInvocationContext, ExecutorRegistry, ExecutorStartReceipt, ExecutorValidationContext,
+};
+use super::trigger::{DurableTriggerQueue, TimerTriggerRecord};
+use super::AgentTimerStore;
+
+/// Checks whether a pinned `(agent_id, session_name, instance_id)` incarnation
+/// is still live on this Agent (#3809).
+///
+/// Stage 4 (`#5675`) wires the canonical Session runtime here; tests inject a
+/// deterministic fixture.
+#[async_trait]
+pub trait SessionInstanceChecker: Send + Sync {
+    async fn verify_session_instance(
+        &self,
+        agent_id: &str,
+        session_name: &str,
+        expected_instance_id: &str,
+    ) -> std::result::Result<(), String>;
+}
+
+/// Default checker when no Session runtime is composed: refuses pinned
+/// Session targets fail-closed rather than assuming they exist.
+pub struct UnwiredSessionInstanceChecker;
+
+#[async_trait]
+impl SessionInstanceChecker for UnwiredSessionInstanceChecker {
+    async fn verify_session_instance(
+        &self,
+        _agent_id: &str,
+        session_name: &str,
+        expected_instance_id: &str,
+    ) -> std::result::Result<(), String> {
+        Err(format!(
+            "cannot verify Session `{session_name}` instance `{expected_instance_id}`: no Session registry attached"
+        ))
+    }
+}
+
+/// Adapter verifying a live tmux Session's `@nession_instance_id` via the
+/// canonical `SessionManager` owner.
+pub struct LiveSessionInstanceChecker {
+    tmux: Arc<crate::tmux::manager::SessionManager>,
+}
+
+impl LiveSessionInstanceChecker {
+    pub fn new(tmux: Arc<crate::tmux::manager::SessionManager>) -> Self {
+        Self { tmux }
+    }
+}
+
+#[async_trait]
+impl SessionInstanceChecker for LiveSessionInstanceChecker {
+    async fn verify_session_instance(
+        &self,
+        _agent_id: &str,
+        session_name: &str,
+        expected_instance_id: &str,
+    ) -> std::result::Result<(), String> {
+        match self.tmux.session_instance_id(session_name).await {
+            Ok(actual) if actual == expected_instance_id => Ok(()),
+            Ok(actual) => Err(format!(
+                "stale Session instance for `{session_name}`: expected `{expected_instance_id}`, live is `{actual}`"
+            )),
+            Err(err) => Err(format!(
+                "target Session `{session_name}` instance `{expected_instance_id}` is missing or unreachable: {err}"
+            )),
+        }
+    }
+}
+
+const MAX_JOURNAL_RUNS: usize = 2048;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PersistedJournal {
+    /// Logical runs keyed by `run_id`.
+    runs: BTreeMap<String, TimerRunRecord>,
+    /// Deduplication index: `idempotency_key` -> `run_id`.
+    idempotency_index: BTreeMap<String, String>,
+    /// Persisted authorization leases keyed by `timer_id`.
+    leases: BTreeMap<String, TimerExecutionLease>,
+    /// Run IDs whose latest sanitized state has not yet been sent to Server.
+    pending_reports: BTreeSet<String>,
+}
+
+/// Durable Agent-side Run Manager consuming triggers and executing registered
+/// versioned Executors (#3809).
+pub struct TimerRunManager {
+    agent_id: String,
+    timer_store: Arc<AgentTimerStore>,
+    executors: Arc<ExecutorRegistry>,
+    session_checker: Arc<dyn SessionInstanceChecker>,
+    trigger_queue: Option<DurableTriggerQueue>,
+    journal_path: Option<PathBuf>,
+    log_dir: Option<PathBuf>,
+    server_connected: AtomicBool,
+    inner: Mutex<PersistedJournal>,
+}
+
+impl TimerRunManager {
+    /// Open or initialize a durable Run Manager backed by `0600` journal and
+    /// local raw log directory.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        agent_id: String,
+        timer_store: Arc<AgentTimerStore>,
+        executors: Arc<ExecutorRegistry>,
+        session_checker: Arc<dyn SessionInstanceChecker>,
+        trigger_queue: Option<DurableTriggerQueue>,
+        journal_path: Option<PathBuf>,
+        log_dir: Option<PathBuf>,
+    ) -> Self {
+        let state = match &journal_path {
+            Some(path) => match load_journal(path) {
+                Ok(j) => j,
+                Err(err) => {
+                    warn!(
+                        "Failed to read Timer run journal at {}: {err:#}; starting empty",
+                        path.display()
+                    );
+                    PersistedJournal::default()
+                }
+            },
+            None => PersistedJournal::default(),
+        };
+        if let Some(dir) = &log_dir {
+            let _ = fs::create_dir_all(dir);
+        }
+        Self {
+            agent_id,
+            timer_store,
+            executors,
+            session_checker,
+            trigger_queue,
+            journal_path,
+            log_dir,
+            server_connected: AtomicBool::new(false),
+            inner: Mutex::new(state),
+        }
+    }
+
+    /// Create an in-memory Run Manager (default for `ServerClient::new` and unit tests).
+    pub fn in_memory(
+        agent_id: String,
+        timer_store: Arc<AgentTimerStore>,
+        executors: Arc<ExecutorRegistry>,
+    ) -> Self {
+        Self::open(
+            agent_id,
+            timer_store,
+            executors,
+            Arc::new(UnwiredSessionInstanceChecker),
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub fn executors(&self) -> &Arc<ExecutorRegistry> {
+        &self.executors
+    }
+
+    pub fn set_server_connected(&self, connected: bool) {
+        self.server_connected.store(connected, Ordering::SeqCst);
+    }
+
+    pub fn is_server_connected(&self) -> bool {
+        self.server_connected.load(Ordering::SeqCst)
+    }
+
+    /// Persist or update a Server-issued authorization lease for one Timer.
+    pub fn update_lease(&self, lease: TimerExecutionLease) {
+        if lease.agent_id != self.agent_id {
+            return;
+        }
+        if let Ok(mut guard) = self.inner.lock() {
+            let replace = match guard.leases.get(&lease.timer_id) {
+                Some(existing) => {
+                    lease.epoch > existing.epoch
+                        || (lease.epoch == existing.epoch
+                            && lease.desired_revision >= existing.desired_revision)
+                }
+                None => true,
+            };
+            if replace {
+                guard.leases.insert(lease.timer_id.clone(), lease);
+                self.persist_locked(&guard);
+            }
+        }
+    }
+
+    /// Revoke any persisted authorization lease for `timer_id` (e.g. on tombstone
+    /// or explicit revoke).
+    pub fn revoke_lease(&self, timer_id: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            if let Some(lease) = guard.leases.get_mut(timer_id) {
+                lease.revoked = true;
+                self.persist_locked(&guard);
+            }
+        }
+    }
+
+    /// Synchronize leases and tombstones from an `AgentTimerStore` apply/reconcile.
+    pub fn sync_desired_and_tombstone(
+        &self,
+        desired: Option<&TimerDesiredItem>,
+        tombstone_timer_id: Option<&str>,
+    ) {
+        if let Some(tid) = tombstone_timer_id {
+            self.revoke_lease(tid);
+        }
+        if let Some(item) = desired {
+            if item.definition.deleted_at_ms.is_some() || !item.definition.enabled {
+                self.revoke_lease(&item.definition.timer_id);
+            } else if let Some(lease) = &item.lease {
+                self.update_lease(lease.clone());
+            }
+        }
+    }
+
+    /// Crash recovery on Agent startup:
+    /// - Runs interrupted in `Preparing` (no `submission_receipt`) become `Failed`.
+    /// - Runs interrupted after a `submission_receipt` exists become **`Unknown`**
+    ///   with `possible_external_side_effect = true` and are **never** re-executed.
+    pub fn recover_after_restart(&self, now_ms: i64) -> Vec<TimerRunRecord> {
+        let mut recovered = Vec::new();
+        if let Ok(mut guard) = self.inner.lock() {
+            let ids: Vec<String> = guard
+                .runs
+                .iter()
+                .filter(|(_, r)| r.status.is_active())
+                .map(|(id, _)| id.clone())
+                .collect();
+            for run_id in ids {
+                if let Some(run) = guard.runs.get_mut(&run_id) {
+                    if run.submission_receipt.is_some() {
+                        run.status = TimerRunStatus::Unknown;
+                        run.possible_external_side_effect = true;
+                        run.exactly_once_guaranteed = false;
+                        run.error_reason = Some(
+                            "agent restarted after submission receipt; external effect unknown (not blindly re-executed)".into(),
+                        );
+                    } else {
+                        run.status = TimerRunStatus::Failed;
+                        run.error_reason =
+                            Some("agent restarted before submission receipt was recorded".into());
+                    }
+                    run.finished_at_ms = Some(now_ms);
+                    run.updated_at_ms = now_ms;
+                    recovered.push(run.clone());
+                    guard.pending_reports.insert(run_id);
+                }
+            }
+            if !recovered.is_empty() {
+                self.persist_locked(&guard);
+            }
+        }
+        recovered
+    }
+
+    /// Drain all currently pending durable trigger records, executing each
+    /// idempotently and acknowledging removal only after journal commit.
+    pub async fn drain_trigger_queue(&self, now_ms: i64) -> Vec<TimerRunRecord> {
+        let Some(queue) = &self.trigger_queue else {
+            return Vec::new();
+        };
+        let pending = match queue.list_pending() {
+            Ok(list) => list,
+            Err(err) => {
+                warn!("Failed to list pending Timer triggers: {err}");
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::with_capacity(pending.len());
+        for trig in pending {
+            let run = self.dispatch_trigger(&trig, now_ms).await;
+            if let Err(err) = queue.ack_remove(&trig.trigger_id) {
+                warn!("Failed to ack Timer trigger `{}`: {err}", trig.trigger_id);
+            }
+            out.push(run);
+        }
+        out
+    }
+
+    /// Evaluate missed slots according to the Timer's declared
+    /// `TimerMissedSlotPolicy` (`skip` | `run_once` | `bounded_catch_up`).
+    pub async fn apply_missed_slots(
+        &self,
+        timer_id: &str,
+        missed_slots_ms: &[i64],
+        now_ms: i64,
+    ) -> Vec<TimerRunRecord> {
+        if missed_slots_ms.is_empty() {
+            return Vec::new();
+        }
+        let Some(desired) = self.timer_store.get_desired(timer_id) else {
+            return Vec::new();
+        };
+        let policy = desired.definition.execution_policy.missed_slot;
+        let selected: Vec<i64> = match policy {
+            TimerMissedSlotPolicy::Skip => Vec::new(),
+            TimerMissedSlotPolicy::RunOnce => missed_slots_ms.last().copied().into_iter().collect(),
+            TimerMissedSlotPolicy::BoundedCatchUp => {
+                let cap = match desired.definition.execution_policy.overlap {
+                    TimerOverlapPolicy::BoundedCatchUp { max_catch_up } => max_catch_up as usize,
+                    _ => 1,
+                };
+                missed_slots_ms
+                    .iter()
+                    .rev()
+                    .take(cap)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect()
+            }
+        };
+        let mut out = Vec::with_capacity(selected.len());
+        for slot_ms in selected {
+            let trig = TimerTriggerRecord {
+                trigger_id: format!("catchup-{timer_id}-{slot_ms}"),
+                agent_id: self.agent_id.clone(),
+                timer_id: timer_id.to_string(),
+                epoch: desired.epoch,
+                revision: desired.definition.revision,
+                planned_slot_ms: slot_ms,
+                enqueued_at_ms: now_ms,
+                provider_kind: "catch_up".into(),
+            };
+            out.push(
+                self.dispatch_with_source(&trig, TimerTriggerSource::CatchUp, None, now_ms)
+                    .await,
+            );
+        }
+        out
+    }
+
+    /// Execute one opaque native scheduler trigger through the full fenced,
+    /// idempotent pipeline.
+    pub async fn dispatch_trigger(
+        &self,
+        trigger: &TimerTriggerRecord,
+        now_ms: i64,
+    ) -> TimerRunRecord {
+        self.dispatch_with_source(trigger, TimerTriggerSource::NativeScheduler, None, now_ms)
+            .await
+    }
+
+    /// Execute one manual run request with an independent caller-supplied
+    /// idempotency key.
+    pub async fn dispatch_manual(
+        &self,
+        payload: AgentTimerRunNowPayload,
+        now_ms: i64,
+    ) -> AgentTimerRunNowResponsePayload {
+        self.update_lease(payload.lease.clone());
+        let trig = TimerTriggerRecord {
+            trigger_id: format!("manual-{}", payload.idempotency_key),
+            agent_id: self.agent_id.clone(),
+            timer_id: payload.timer_id.clone(),
+            epoch: payload.epoch,
+            revision: payload.desired_revision,
+            planned_slot_ms: now_ms,
+            enqueued_at_ms: now_ms,
+            provider_kind: "manual".into(),
+        };
+        let key = format!(
+            "manual:{}:{}:{}",
+            payload.timer_id, payload.epoch, payload.idempotency_key
+        );
+        let run = self
+            .dispatch_with_source(&trig, TimerTriggerSource::Manual, Some(key), now_ms)
+            .await;
+        AgentTimerRunNowResponsePayload {
+            accepted: !matches!(run.status, TimerRunStatus::Blocked),
+            error: run.error_reason.clone(),
+            run: Some(run),
+        }
+    }
+
+    /// Cancel an active run and record confirmed `cancelled` vs ambiguous `unknown`.
+    pub async fn cancel_run(
+        &self,
+        timer_id: &str,
+        run_id: &str,
+        now_ms: i64,
+    ) -> AgentTimerCancelRunResponsePayload {
+        let existing = {
+            let Ok(guard) = self.inner.lock() else {
+                return AgentTimerCancelRunResponsePayload {
+                    accepted: false,
+                    run: None,
+                    error: Some("timer run journal mutex poisoned".into()),
+                };
+            };
+            match guard.runs.get(run_id) {
+                Some(r) if r.timer_id == timer_id => r.clone(),
+                _ => {
+                    return AgentTimerCancelRunResponsePayload {
+                        accepted: false,
+                        run: None,
+                        error: Some(format!("run `{run_id}` not found for timer `{timer_id}`")),
+                    };
+                }
+            }
+        };
+
+        if existing.status.is_terminal() {
+            return AgentTimerCancelRunResponsePayload {
+                accepted: true,
+                run: Some(existing),
+                error: None,
+            };
+        }
+
+        let handler = self
+            .executors
+            .get(&existing.executor_type, existing.executor_version);
+        let (next_status, reason, possible_effect) = match handler {
+            Some(h) => match h
+                .cancel(&ExecutorCancelContext {
+                    run_id: existing.run_id.clone(),
+                    timer_id: existing.timer_id.clone(),
+                    submission_receipt: existing.submission_receipt.clone(),
+                    reason: "cancelled by user/server".into(),
+                })
+                .await
+            {
+                Ok(ExecutorCancelOutcome::Stopped { reason }) => {
+                    (TimerRunStatus::Cancelled, reason, false)
+                }
+                Ok(ExecutorCancelOutcome::Ambiguous { reason }) => (
+                    TimerRunStatus::Unknown,
+                    Some(reason),
+                    existing.submission_receipt.is_some(),
+                ),
+                Err(err) => (
+                    TimerRunStatus::Unknown,
+                    Some(err.message),
+                    err.possible_external_side_effect || existing.submission_receipt.is_some(),
+                ),
+            },
+            None => (
+                TimerRunStatus::Unknown,
+                Some("executor unavailable during cancel".into()),
+                existing.submission_receipt.is_some(),
+            ),
+        };
+
+        let updated = self.update_run(run_id, |r| {
+            r.status = next_status;
+            r.error_reason = sanitize_text(reason.as_deref());
+            r.possible_external_side_effect = possible_effect;
+            r.finished_at_ms = Some(now_ms);
+            r.updated_at_ms = now_ms;
+        });
+
+        AgentTimerCancelRunResponsePayload {
+            accepted: updated.is_some(),
+            error: updated.as_ref().and_then(|r| r.error_reason.clone()),
+            run: updated,
+        }
+    }
+
+    /// Snapshot pending unsent sanitized run reports for Agent → Server flush.
+    pub fn pending_reports(&self) -> Vec<TimerRunRecord> {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        guard
+            .pending_reports
+            .iter()
+            .filter_map(|id| guard.runs.get(id).cloned())
+            .collect()
+    }
+
+    /// Mark run IDs as delivered to Server (only call after successful send/ack).
+    pub fn ack_reported(&self, run_ids: &[String]) {
+        if let Ok(mut guard) = self.inner.lock() {
+            let mut changed = false;
+            for id in run_ids {
+                if guard.pending_reports.remove(id) {
+                    changed = true;
+                }
+            }
+            if changed {
+                self.persist_locked(&guard);
+            }
+        }
+    }
+
+    /// Local-only diagnostic raw log path for a run (never sent raw to Server).
+    pub fn local_log_path(&self, run_id: &str) -> Option<PathBuf> {
+        let dir = self.log_dir.as_ref()?;
+        let path = dir.join(format!("{run_id}.log"));
+        if path.exists() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+
+    /// Inspect a single durable run record from the Agent journal.
+    pub fn get_run(&self, run_id: &str) -> Option<TimerRunRecord> {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|g| g.runs.get(run_id).cloned())
+    }
+
+    /// List durable runs for `timer_id` (newest first).
+    pub fn list_runs(&self, timer_id: &str) -> Vec<TimerRunRecord> {
+        let Ok(guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut items: Vec<TimerRunRecord> = guard
+            .runs
+            .values()
+            .filter(|r| r.timer_id == timer_id)
+            .cloned()
+            .collect();
+        items.sort_by_key(|b| std::cmp::Reverse(b.created_at_ms));
+        items
+    }
+
+    async fn dispatch_with_source(
+        &self,
+        trigger: &TimerTriggerRecord,
+        source: TimerTriggerSource,
+        custom_idempotency_key: Option<String>,
+        now_ms: i64,
+    ) -> TimerRunRecord {
+        let idempotency_key = custom_idempotency_key.unwrap_or_else(|| {
+            format!(
+                "slot:{}:{}:{}",
+                trigger.timer_id, trigger.epoch, trigger.planned_slot_ms
+            )
+        });
+
+        // 1. Unique slot / manual idempotency dedupe.
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(existing_id) = guard.idempotency_index.get(&idempotency_key) {
+                if let Some(existing) = guard.runs.get(existing_id) {
+                    return existing.clone();
+                }
+            }
+        }
+
+        // 2. Load desired definition from AgentTimerStore.
+        let desired_opt = self.timer_store.get_desired(&trigger.timer_id);
+        let Some(desired) = desired_opt else {
+            return self.record_terminal_short_circuit(
+                trigger,
+                source,
+                idempotency_key,
+                "unknown".into(),
+                1,
+                1,
+                TimerRunStatus::Blocked,
+                "timer definition not present on Agent (missing or tombstoned)",
+                now_ms,
+            );
+        };
+        let def = &desired.definition;
+        if def.deleted_at_ms.is_some() {
+            return self.record_terminal_short_circuit(
+                trigger,
+                source,
+                idempotency_key,
+                def.executor.executor_type.clone(),
+                def.executor.executor_version,
+                def.executor.config_revision,
+                TimerRunStatus::Blocked,
+                "timer is tombstoned",
+                now_ms,
+            );
+        }
+        if !def.enabled {
+            return self.record_terminal_short_circuit(
+                trigger,
+                source,
+                idempotency_key,
+                def.executor.executor_type.clone(),
+                def.executor.executor_version,
+                def.executor.config_revision,
+                TimerRunStatus::Skipped,
+                "timer is paused/disabled",
+                now_ms,
+            );
+        }
+
+        // 3. Epoch fence (stale assignment epoch refuses dispatch).
+        if trigger.agent_id != self.agent_id || trigger.epoch != desired.epoch {
+            return self.record_terminal_short_circuit(
+                trigger,
+                source,
+                idempotency_key,
+                def.executor.executor_type.clone(),
+                def.executor.executor_version,
+                def.executor.config_revision,
+                TimerRunStatus::Blocked,
+                "stale assignment epoch or mismatched agent_id",
+                now_ms,
+            );
+        }
+
+        // 4. Connectivity mode & persisted lease check.
+        let lease_opt = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.leases.get(&trigger.timer_id).cloned())
+            .or_else(|| desired.lease.clone());
+        let online = self.is_server_connected();
+        let granted_permissions = match check_connectivity_and_lease(
+            &def.execution_policy.connectivity_mode,
+            lease_opt.as_ref(),
+            desired.epoch,
+            &self.agent_id,
+            online,
+            now_ms,
+        ) {
+            Ok(perms) => perms,
+            Err(reason) => {
+                return self.record_terminal_short_circuit(
+                    trigger,
+                    source,
+                    idempotency_key,
+                    def.executor.executor_type.clone(),
+                    def.executor.executor_version,
+                    def.executor.config_revision,
+                    TimerRunStatus::Blocked,
+                    &reason,
+                    now_ms,
+                );
+            }
+        };
+
+        // 5. Stale Session instance check (never silently recreate or retarget).
+        if let TimerPlacementPolicy::SessionAffinity {
+            agent_id,
+            session_name,
+            instance_id,
+        } = &def.placement_policy
+        {
+            if let Err(err) = self
+                .session_checker
+                .verify_session_instance(agent_id, session_name, instance_id)
+                .await
+            {
+                let status = match def.execution_policy.missing_target {
+                    TimerMissingTargetPolicy::Block => TimerRunStatus::Blocked,
+                    TimerMissingTargetPolicy::Fail => TimerRunStatus::Failed,
+                };
+                return self.record_terminal_short_circuit(
+                    trigger,
+                    source,
+                    idempotency_key,
+                    def.executor.executor_type.clone(),
+                    def.executor.executor_version,
+                    def.executor.config_revision,
+                    status,
+                    &err,
+                    now_ms,
+                );
+            }
+        }
+
+        // 6. Overlap policy check against active runs for this Timer.
+        let (active_count, queued_count) = self
+            .inner
+            .lock()
+            .map(|g| {
+                let mut active = 0usize;
+                let mut queued = 0usize;
+                for r in g.runs.values() {
+                    if r.timer_id == trigger.timer_id {
+                        if r.status.is_active() {
+                            active += 1;
+                        } else if r.status == TimerRunStatus::Scheduled {
+                            queued += 1;
+                        }
+                    }
+                }
+                (active, queued)
+            })
+            .unwrap_or((0, 0));
+
+        if active_count > 0 {
+            match def.execution_policy.overlap {
+                TimerOverlapPolicy::Skip => {
+                    return self.record_terminal_short_circuit(
+                        trigger,
+                        source,
+                        idempotency_key,
+                        def.executor.executor_type.clone(),
+                        def.executor.executor_version,
+                        def.executor.config_revision,
+                        TimerRunStatus::Skipped,
+                        "previous run still active (overlap policy: skip)",
+                        now_ms,
+                    );
+                }
+                TimerOverlapPolicy::Queue { max_depth } => {
+                    if queued_count >= max_depth as usize {
+                        return self.record_terminal_short_circuit(
+                            trigger,
+                            source,
+                            idempotency_key,
+                            def.executor.executor_type.clone(),
+                            def.executor.executor_version,
+                            def.executor.config_revision,
+                            TimerRunStatus::Skipped,
+                            "overlap queue is full",
+                            now_ms,
+                        );
+                    }
+                    return self.record_terminal_short_circuit(
+                        trigger,
+                        source,
+                        idempotency_key,
+                        def.executor.executor_type.clone(),
+                        def.executor.executor_version,
+                        def.executor.config_revision,
+                        TimerRunStatus::Scheduled,
+                        "queued behind active run",
+                        now_ms,
+                    );
+                }
+                TimerOverlapPolicy::BoundedCatchUp { max_catch_up } => {
+                    if queued_count >= max_catch_up as usize {
+                        return self.record_terminal_short_circuit(
+                            trigger,
+                            source,
+                            idempotency_key,
+                            def.executor.executor_type.clone(),
+                            def.executor.executor_version,
+                            def.executor.config_revision,
+                            TimerRunStatus::Skipped,
+                            "bounded catch-up queue is full",
+                            now_ms,
+                        );
+                    }
+                }
+            }
+        }
+
+        // 7. Resolve, authorize, and schema-validate executor fail-closed.
+        let val_ctx = ExecutorValidationContext {
+            agent_id: self.agent_id.clone(),
+            timer_id: def.timer_id.clone(),
+            owner_kind: def.owner.owner_kind().into(),
+            owner_id: def.owner.owner_id().into(),
+            granted_permissions: granted_permissions.clone(),
+        };
+        let handler = match self.executors.validate_and_authorize(
+            &def.executor,
+            &granted_permissions,
+            &val_ctx,
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                return self.record_terminal_short_circuit(
+                    trigger,
+                    source,
+                    idempotency_key,
+                    def.executor.executor_type.clone(),
+                    def.executor.executor_version,
+                    def.executor.config_revision,
+                    TimerRunStatus::Blocked,
+                    &err.to_string(),
+                    now_ms,
+                );
+            }
+        };
+
+        // 8. Durably create Preparing record before calling prepare/start.
+        let run_id = format!("{TIMER_RUN_ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let initial = TimerRunRecord {
+            run_id: run_id.clone(),
+            timer_id: def.timer_id.clone(),
+            agent_id: self.agent_id.clone(),
+            epoch: desired.epoch,
+            desired_revision: def.revision,
+            config_revision: def.executor.config_revision,
+            planned_slot_ms: trigger.planned_slot_ms,
+            idempotency_key: idempotency_key.clone(),
+            trigger_source: source,
+            executor_type: def.executor.executor_type.clone(),
+            executor_version: def.executor.executor_version,
+            status: TimerRunStatus::Preparing,
+            attempt: 1,
+            created_at_ms: now_ms,
+            started_at_ms: Some(now_ms),
+            finished_at_ms: None,
+            submission_receipt: None,
+            result_ref: None,
+            result_summary: None,
+            error_reason: None,
+            possible_external_side_effect: false,
+            exactly_once_guaranteed: false,
+            local_log_retained: false,
+            next_due_at_ms: None,
+            updated_at_ms: now_ms,
+        };
+        if let Some(existing) = self.insert_run_if_absent(initial.clone()) {
+            return existing;
+        }
+
+        let inv_ctx = ExecutorInvocationContext {
+            run_id: run_id.clone(),
+            timer_id: def.timer_id.clone(),
+            agent_id: self.agent_id.clone(),
+            epoch: desired.epoch,
+            desired_revision: def.revision,
+            config_revision: def.executor.config_revision,
+            planned_slot_ms: trigger.planned_slot_ms,
+            attempt: 1,
+            idempotency_key,
+            config: def.executor.config.clone(),
+            granted_permissions,
+            fencing_token: format!("{}:{}:{}", self.agent_id, desired.epoch, def.revision),
+        };
+
+        if let Err(err) = handler.prepare(&inv_ctx).await {
+            let local_log = self.write_local_log(&run_id, err.raw_log.as_deref());
+            let end_ms = chrono::Utc::now().timestamp_millis();
+            return self
+                .update_run(&run_id, |r| {
+                    r.status = if err.blocking {
+                        TimerRunStatus::Blocked
+                    } else {
+                        TimerRunStatus::Failed
+                    };
+                    r.error_reason = sanitize_text(Some(&err.message));
+                    r.possible_external_side_effect = err.possible_external_side_effect;
+                    r.local_log_retained = local_log;
+                    r.finished_at_ms = Some(end_ms);
+                    r.updated_at_ms = end_ms;
+                })
+                .unwrap_or(initial);
+        }
+
+        let _ = self.update_run(&run_id, |r| {
+            r.status = TimerRunStatus::Starting;
+            r.updated_at_ms = chrono::Utc::now().timestamp_millis();
+        });
+
+        let timeout = Duration::from_secs(def.execution_policy.timeout_seconds.max(1));
+        let start_res = tokio::time::timeout(timeout, handler.start(&inv_ctx)).await;
+        let end_ms = chrono::Utc::now().timestamp_millis();
+
+        match start_res {
+            Ok(Ok(ExecutorStartReceipt::Completed {
+                submission_receipt,
+                result_ref,
+                result_summary,
+                raw_log,
+            })) => {
+                let retained = self.write_local_log(&run_id, raw_log.as_deref());
+                let _ = handler
+                    .finalize(&ExecutorFinalizeContext {
+                        run_id: run_id.clone(),
+                        timer_id: def.timer_id.clone(),
+                        submission_receipt: Some(submission_receipt.clone()),
+                        succeeded: true,
+                    })
+                    .await;
+                self.update_run(&run_id, |r| {
+                    r.submission_receipt = Some(submission_receipt);
+                    r.result_ref = sanitize_text(result_ref.as_deref());
+                    r.result_summary = sanitize_text(result_summary.as_deref());
+                    r.local_log_retained = retained;
+                    r.status = TimerRunStatus::Completed;
+                    r.finished_at_ms = Some(end_ms);
+                    r.updated_at_ms = end_ms;
+                })
+                .unwrap_or(initial)
+            }
+            Ok(Ok(ExecutorStartReceipt::InFlight {
+                submission_receipt,
+                external_ref,
+            })) => self
+                .update_run(&run_id, |r| {
+                    r.submission_receipt = Some(submission_receipt);
+                    r.result_ref = sanitize_text(external_ref.as_deref());
+                    r.status = TimerRunStatus::Running;
+                    r.updated_at_ms = end_ms;
+                })
+                .unwrap_or(initial),
+            Ok(Err(err)) => {
+                let retained = self.write_local_log(&run_id, err.raw_log.as_deref());
+                let status = if err.possible_external_side_effect {
+                    TimerRunStatus::Unknown
+                } else if err.blocking {
+                    TimerRunStatus::Blocked
+                } else {
+                    TimerRunStatus::Failed
+                };
+                self.update_run(&run_id, |r| {
+                    r.status = status;
+                    r.error_reason = sanitize_text(Some(&err.message));
+                    r.possible_external_side_effect = err.possible_external_side_effect;
+                    r.local_log_retained = retained;
+                    r.finished_at_ms = Some(end_ms);
+                    r.updated_at_ms = end_ms;
+                })
+                .unwrap_or(initial)
+            }
+            Err(_) => {
+                // Timeout: attempt cancel, never assume stopped unless confirmed.
+                let cancel_outcome = handler
+                    .cancel(&ExecutorCancelContext {
+                        run_id: run_id.clone(),
+                        timer_id: def.timer_id.clone(),
+                        submission_receipt: None,
+                        reason: format!(
+                            "execution timed out after {}s",
+                            def.execution_policy.timeout_seconds
+                        ),
+                    })
+                    .await;
+                let (status, reason, possible_effect) = match cancel_outcome {
+                    Ok(ExecutorCancelOutcome::Stopped { reason }) => (
+                        TimerRunStatus::Failed,
+                        reason.unwrap_or_else(|| "timed out and cancelled".into()),
+                        false,
+                    ),
+                    Ok(ExecutorCancelOutcome::Ambiguous { reason }) => (
+                        TimerRunStatus::Unknown,
+                        format!("timed out; cancel ambiguous: {reason}"),
+                        true,
+                    ),
+                    Err(err) => (
+                        TimerRunStatus::Unknown,
+                        format!("timed out; cancel error: {}", err.message),
+                        true,
+                    ),
+                };
+                self.update_run(&run_id, |r| {
+                    r.status = status;
+                    r.error_reason = sanitize_text(Some(&reason));
+                    r.possible_external_side_effect = possible_effect;
+                    r.finished_at_ms = Some(end_ms);
+                    r.updated_at_ms = end_ms;
+                })
+                .unwrap_or(initial)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_terminal_short_circuit(
+        &self,
+        trigger: &TimerTriggerRecord,
+        source: TimerTriggerSource,
+        idempotency_key: String,
+        executor_type: String,
+        executor_version: u32,
+        config_revision: u64,
+        status: TimerRunStatus,
+        reason: &str,
+        now_ms: i64,
+    ) -> TimerRunRecord {
+        let run = TimerRunRecord {
+            run_id: format!("{TIMER_RUN_ID_PREFIX}{}", uuid::Uuid::new_v4().simple()),
+            timer_id: trigger.timer_id.clone(),
+            agent_id: self.agent_id.clone(),
+            epoch: trigger.epoch,
+            desired_revision: trigger.revision,
+            config_revision,
+            planned_slot_ms: trigger.planned_slot_ms,
+            idempotency_key,
+            trigger_source: source,
+            executor_type,
+            executor_version,
+            status,
+            attempt: 1,
+            created_at_ms: now_ms,
+            started_at_ms: None,
+            finished_at_ms: if status.is_terminal() {
+                Some(now_ms)
+            } else {
+                None
+            },
+            submission_receipt: None,
+            result_ref: None,
+            result_summary: None,
+            error_reason: sanitize_text(Some(reason)),
+            possible_external_side_effect: false,
+            exactly_once_guaranteed: false,
+            local_log_retained: false,
+            next_due_at_ms: None,
+            updated_at_ms: now_ms,
+        };
+        if let Some(existing) = self.insert_run_if_absent(run.clone()) {
+            return existing;
+        }
+        run
+    }
+
+    fn insert_run_if_absent(&self, run: TimerRunRecord) -> Option<TimerRunRecord> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        if let Some(existing_id) = guard.idempotency_index.get(&run.idempotency_key) {
+            if let Some(existing) = guard.runs.get(existing_id) {
+                return Some(existing.clone());
+            }
+        }
+        let id = run.run_id.clone();
+        guard
+            .idempotency_index
+            .insert(run.idempotency_key.clone(), id.clone());
+        guard.runs.insert(id.clone(), run);
+        guard.pending_reports.insert(id);
+        prune_journal_locked(&mut guard);
+        self.persist_locked(&guard);
+        None
+    }
+
+    fn update_run<F>(&self, run_id: &str, f: F) -> Option<TimerRunRecord>
+    where
+        F: FnOnce(&mut TimerRunRecord),
+    {
+        let mut guard = self.inner.lock().ok()?;
+        let rec = guard.runs.get_mut(run_id)?;
+        f(rec);
+        let cloned = rec.clone();
+        guard.pending_reports.insert(run_id.to_string());
+        self.persist_locked(&guard);
+        Some(cloned)
+    }
+
+    fn write_local_log(&self, run_id: &str, raw_log: Option<&str>) -> bool {
+        let (Some(dir), Some(content)) = (&self.log_dir, raw_log) else {
+            return false;
+        };
+        if fs::create_dir_all(dir).is_err() {
+            return false;
+        }
+        let path = dir.join(format!("{run_id}.log"));
+        let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+        else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(content.as_bytes()).is_ok()
+    }
+
+    fn persist_locked(&self, state: &PersistedJournal) {
+        if let Some(path) = &self.journal_path {
+            if let Err(err) = persist_journal(path, state) {
+                warn!(
+                    "Failed to persist Timer run journal at {}: {err:#}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+fn check_connectivity_and_lease(
+    mode: &TimerConnectivityMode,
+    lease: Option<&TimerExecutionLease>,
+    expected_epoch: u64,
+    expected_agent_id: &str,
+    online: bool,
+    now_ms: i64,
+) -> std::result::Result<Vec<String>, String> {
+    match mode {
+        TimerConnectivityMode::OnlineRequired => {
+            if !online {
+                return Err("online_required: Server unreachable; dispatch refused".into());
+            }
+            let Some(lease) = lease else {
+                return Err("online_required: missing Server authorization lease".into());
+            };
+            validate_lease_match(lease, expected_epoch, expected_agent_id, now_ms)?;
+            Ok(lease.authorized_permissions.clone())
+        }
+        TimerConnectivityMode::OfflineAllowed { .. } => {
+            let Some(lease) = lease else {
+                return Err("offline_allowed: missing persisted authorization lease".into());
+            };
+            validate_lease_match(lease, expected_epoch, expected_agent_id, now_ms)?;
+            Ok(lease.authorized_permissions.clone())
+        }
+    }
+}
+
+fn validate_lease_match(
+    lease: &TimerExecutionLease,
+    expected_epoch: u64,
+    expected_agent_id: &str,
+    now_ms: i64,
+) -> std::result::Result<(), String> {
+    if lease.revoked {
+        return Err("authorization lease has been revoked".into());
+    }
+    if lease.agent_id != expected_agent_id || lease.epoch != expected_epoch {
+        return Err("authorization lease epoch or agent_id mismatch".into());
+    }
+    if now_ms >= lease.expires_at_ms {
+        return Err("offline lease expired".into());
+    }
+    Ok(())
+}
+
+/// Sanitize summaries/error strings before persistence/wire projection: strip
+/// known credential prefixes and enforce length bounds.
+pub fn sanitize_text(input: Option<&str>) -> Option<String> {
+    let raw = input?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let mut sanitized = raw.to_string();
+    for prefix in [
+        "sk-",
+        "ghp_",
+        "github_pat_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+    ] {
+        while let Some(idx) = sanitized.find(prefix) {
+            let end = sanitized[idx..]
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+                .map_or(sanitized.len(), |offset| idx + offset);
+            sanitized.replace_range(idx..end, "[REDACTED]");
+        }
+    }
+    if sanitized.chars().count() > TIMER_SUMMARY_MAX_CHARS {
+        sanitized = sanitized.chars().take(TIMER_SUMMARY_MAX_CHARS).collect();
+    }
+    Some(sanitized)
+}
+
+fn prune_journal_locked(state: &mut PersistedJournal) {
+    while state.runs.len() > MAX_JOURNAL_RUNS {
+        let Some(oldest_id) = state
+            .runs
+            .iter()
+            .filter(|(_, r)| r.status.is_terminal())
+            .min_by_key(|(_, r)| r.created_at_ms)
+            .map(|(id, _)| id.clone())
+        else {
+            break;
+        };
+        if let Some(removed) = state.runs.remove(&oldest_id) {
+            state.idempotency_index.remove(&removed.idempotency_key);
+            state.pending_reports.remove(&oldest_id);
+        }
+    }
+}
+
+fn load_journal(path: &Path) -> Result<PersistedJournal> {
+    if !path.exists() {
+        return Ok(PersistedJournal::default());
+    }
+    let bytes =
+        fs::read(path).with_context(|| format!("reading timer journal {}", path.display()))?;
+    let state: PersistedJournal =
+        serde_json::from_slice(&bytes).context("decoding timer journal JSON")?;
+    Ok(state)
+}
+
+fn persist_journal(path: &Path, state: &PersistedJournal) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating timer journal dir {}", parent.display()))?;
+    }
+    let encoded = serde_json::to_vec_pretty(state).context("encoding timer journal")?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .with_context(|| format!("creating temp journal {}", tmp.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(&encoded)
+            .with_context(|| format!("writing temp journal {}", tmp.display()))?;
+        f.sync_all()
+            .with_context(|| format!("syncing temp journal {}", tmp.display()))?;
+    }
+    fs::rename(&tmp, path)
+        .with_context(|| format!("renaming {} -> {}", tmp.display(), path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::executor::{ExecutorError, ExecutorRegistryBuilder, TimerExecutorHandler};
+    use super::*;
+    use async_trait::async_trait;
+    use nession_protocol::contracts::timer::v1::{
+        AgentTimerApplyPayload, TimerDefinition, TimerExecutionPolicy, TimerExecutorAvailability,
+        TimerExecutorBinding, TimerExecutorDescriptor, TimerExecutorSideEffect, TimerOwner,
+        TimerSchedule,
+    };
+    use serde_json::json;
+    use std::sync::atomic::AtomicUsize;
+
+    struct StaticSessionChecker(std::result::Result<(), String>);
+
+    #[async_trait]
+    impl SessionInstanceChecker for StaticSessionChecker {
+        async fn verify_session_instance(
+            &self,
+            _agent_id: &str,
+            _session_name: &str,
+            _expected_instance_id: &str,
+        ) -> std::result::Result<(), String> {
+            self.0.clone()
+        }
+    }
+
+    struct SlowOrFlakyExecutor {
+        count: Arc<AtomicUsize>,
+        delay_ms: u64,
+        cancel_ambiguous: bool,
+        raw_secret_log: Option<String>,
+    }
+
+    #[async_trait]
+    impl TimerExecutorHandler for SlowOrFlakyExecutor {
+        fn descriptor(&self) -> TimerExecutorDescriptor {
+            TimerExecutorDescriptor {
+                executor_type: "test.ext".into(),
+                executor_version: 1,
+                owner: "test-ext".into(),
+                description: "Slow/flaky test executor".into(),
+                input_schema: json!({"type": "object"}),
+                output_schema: json!({"type": "object"}),
+                portability: vec!["linux".into()],
+                availability: TimerExecutorAvailability::Available,
+                availability_reason: None,
+                required_permissions: vec!["ext.run".into()],
+                side_effect: TimerExecutorSideEffect::External,
+                supports_idempotent_replay: false,
+                supports_cancellation: !self.cancel_ambiguous,
+            }
+        }
+
+        async fn start(
+            &self,
+            ctx: &ExecutorInvocationContext,
+        ) -> std::result::Result<ExecutorStartReceipt, ExecutorError> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            if self.delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
+            }
+            Ok(ExecutorStartReceipt::Completed {
+                submission_receipt: format!("rcpt-{}", ctx.run_id),
+                result_ref: Some("res-1".into()),
+                result_summary: Some("ok sk-secret12345".into()),
+                raw_log: self.raw_secret_log.clone(),
+            })
+        }
+
+        async fn cancel(
+            &self,
+            _ctx: &ExecutorCancelContext,
+        ) -> std::result::Result<ExecutorCancelOutcome, ExecutorError> {
+            if self.cancel_ambiguous {
+                Ok(ExecutorCancelOutcome::Ambiguous {
+                    reason: "remote process still draining".into(),
+                })
+            } else {
+                Ok(ExecutorCancelOutcome::Stopped {
+                    reason: Some("stopped".into()),
+                })
+            }
+        }
+    }
+
+    fn seed_timer(
+        store: &AgentTimerStore,
+        timer_id: &str,
+        agent_id: &str,
+        epoch: u64,
+        policy: TimerExecutionPolicy,
+        placement: TimerPlacementPolicy,
+        lease: Option<TimerExecutionLease>,
+    ) {
+        let item = TimerDesiredItem {
+            definition: TimerDefinition {
+                timer_id: timer_id.into(),
+                owner: TimerOwner::User {
+                    owner_id: "u1".into(),
+                },
+                name: "Test".into(),
+                description: None,
+                schedule: TimerSchedule::Interval {
+                    every_seconds: 60,
+                    start_at_ms: None,
+                },
+                executor: TimerExecutorBinding {
+                    executor_type: "test.ext".into(),
+                    executor_version: 1,
+                    config_revision: 1,
+                    config: json!({}),
+                },
+                placement_policy: placement,
+                execution_policy: policy,
+                enabled: true,
+                revision: 1,
+                deleted_at_ms: None,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+            },
+            agent_id: agent_id.into(),
+            epoch,
+            lease,
+        };
+        assert!(
+            store
+                .apply(AgentTimerApplyPayload {
+                    desired: Some(item),
+                    tombstone: None,
+                })
+                .accepted
+        );
+    }
+
+    fn lease(
+        timer_id: &str,
+        agent_id: &str,
+        epoch: u64,
+        mode: TimerConnectivityMode,
+        expires_at_ms: i64,
+    ) -> TimerExecutionLease {
+        TimerExecutionLease {
+            timer_id: timer_id.into(),
+            agent_id: agent_id.into(),
+            epoch,
+            desired_revision: 1,
+            mode,
+            authorized_permissions: vec!["ext.run".into()],
+            issued_at_ms: 100,
+            expires_at_ms,
+            revoked: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_trigger_creates_single_run_and_sanitizes_server_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let exec_count = Arc::new(AtomicUsize::new(0));
+        let mut builder = ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(SlowOrFlakyExecutor {
+                count: Arc::clone(&exec_count),
+                delay_ms: 0,
+                cancel_ambiguous: false,
+                raw_secret_log: Some("full raw diagnostic log line".into()),
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::open(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+            Arc::new(UnwiredSessionInstanceChecker),
+            Some(DurableTriggerQueue::new(dir.path().join("triggers"))),
+            Some(dir.path().join("journal.json")),
+            Some(dir.path().join("logs")),
+        );
+        mgr.set_server_connected(true);
+        let l = lease(
+            "timer-d",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OnlineRequired,
+            10_000,
+        );
+        seed_timer(
+            &store,
+            "timer-d",
+            "agent-a",
+            1,
+            TimerExecutionPolicy::default(),
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            Some(l),
+        );
+
+        let trig = TimerTriggerRecord {
+            trigger_id: "t1".into(),
+            agent_id: "agent-a".into(),
+            timer_id: "timer-d".into(),
+            epoch: 1,
+            revision: 1,
+            planned_slot_ms: 500,
+            enqueued_at_ms: 501,
+            provider_kind: "systemd".into(),
+        };
+        let r1 = mgr.dispatch_trigger(&trig, 502).await;
+        let r2 = mgr.dispatch_trigger(&trig, 505).await;
+        assert_eq!(r1.run_id, r2.run_id);
+        assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+        assert_eq!(r1.status, TimerRunStatus::Completed);
+        assert!(!r1.exactly_once_guaranteed);
+        assert_eq!(r1.result_summary.as_deref(), Some("ok [REDACTED]"));
+        assert!(r1.local_log_retained);
+        assert_eq!(
+            fs::read_to_string(mgr.local_log_path(&r1.run_id).unwrap()).unwrap(),
+            "full raw diagnostic log line"
+        );
+        assert_eq!(mgr.pending_reports().len(), 1);
+        mgr.ack_reported(std::slice::from_ref(&r1.run_id));
+        assert!(mgr.pending_reports().is_empty());
+    }
+
+    #[tokio::test]
+    async fn timeout_with_ambiguous_cancel_marks_unknown_and_never_retries() {
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let exec_count = Arc::new(AtomicUsize::new(0));
+        let mut builder = ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(SlowOrFlakyExecutor {
+                count: Arc::clone(&exec_count),
+                delay_ms: 2500,
+                cancel_ambiguous: true,
+                raw_secret_log: None,
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::in_memory(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+        );
+        mgr.set_server_connected(true);
+        let l = lease(
+            "timer-to",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OnlineRequired,
+            10_000,
+        );
+        seed_timer(
+            &store,
+            "timer-to",
+            "agent-a",
+            1,
+            TimerExecutionPolicy {
+                timeout_seconds: 1,
+                ..TimerExecutionPolicy::default()
+            },
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            Some(l),
+        );
+        let trig = TimerTriggerRecord {
+            trigger_id: "t-to".into(),
+            agent_id: "agent-a".into(),
+            timer_id: "timer-to".into(),
+            epoch: 1,
+            revision: 1,
+            planned_slot_ms: 1000,
+            enqueued_at_ms: 1000,
+            provider_kind: "internal".into(),
+        };
+        let run = mgr.dispatch_trigger(&trig, 1000).await;
+        assert_eq!(run.status, TimerRunStatus::Unknown);
+        assert!(run.possible_external_side_effect);
+        assert!(!run.exactly_once_guaranteed);
+        assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn crash_after_submission_receipt_recovers_as_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpath = dir.path().join("journal.json");
+        let mut j = PersistedJournal::default();
+        j.runs.insert(
+            "run-inflight".into(),
+            TimerRunRecord {
+                run_id: "run-inflight".into(),
+                timer_id: "timer-c".into(),
+                agent_id: "agent-a".into(),
+                epoch: 1,
+                desired_revision: 1,
+                config_revision: 1,
+                planned_slot_ms: 200,
+                idempotency_key: "slot:timer-c:1:200".into(),
+                trigger_source: TimerTriggerSource::NativeScheduler,
+                executor_type: "test.ext".into(),
+                executor_version: 1,
+                status: TimerRunStatus::Running,
+                attempt: 1,
+                created_at_ms: 200,
+                started_at_ms: Some(200),
+                finished_at_ms: None,
+                submission_receipt: Some("rcpt-99".into()),
+                result_ref: None,
+                result_summary: None,
+                error_reason: None,
+                possible_external_side_effect: false,
+                exactly_once_guaranteed: false,
+                local_log_retained: false,
+                next_due_at_ms: None,
+                updated_at_ms: 200,
+            },
+        );
+        persist_journal(&jpath, &j).unwrap();
+
+        let mgr = TimerRunManager::open(
+            "agent-a".into(),
+            Arc::new(AgentTimerStore::in_memory()),
+            Arc::new(ExecutorRegistry::empty()),
+            Arc::new(UnwiredSessionInstanceChecker),
+            None,
+            Some(jpath),
+            None,
+        );
+        let rec = mgr.recover_after_restart(999);
+        assert_eq!(rec.len(), 1);
+        assert_eq!(rec[0].status, TimerRunStatus::Unknown);
+        assert!(rec[0].possible_external_side_effect);
+        assert_eq!(mgr.pending_reports().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn offline_required_refuses_offline_and_offline_allowed_expires_and_stale_session_blocks()
+    {
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let mut builder = ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(SlowOrFlakyExecutor {
+                count: Arc::new(AtomicUsize::new(0)),
+                delay_ms: 0,
+                cancel_ambiguous: false,
+                raw_secret_log: None,
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::open(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+            Arc::new(StaticSessionChecker(Err("stale instance id".into()))),
+            None,
+            None,
+            None,
+        );
+        // Online-required while offline
+        let l_on = lease(
+            "timer-on",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OnlineRequired,
+            5_000,
+        );
+        seed_timer(
+            &store,
+            "timer-on",
+            "agent-a",
+            1,
+            TimerExecutionPolicy::default(),
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            Some(l_on),
+        );
+        let r_on = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t1".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-on".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 1000,
+                    enqueued_at_ms: 1000,
+                    provider_kind: "internal".into(),
+                },
+                1000,
+            )
+            .await;
+        assert_eq!(r_on.status, TimerRunStatus::Blocked);
+
+        // Offline-allowed before expiry succeeds, after expiry blocks
+        let l_off = lease(
+            "timer-off",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OfflineAllowed {
+                lease_ttl_seconds: 60,
+            },
+            2_000,
+        );
+        seed_timer(
+            &store,
+            "timer-off",
+            "agent-a",
+            1,
+            TimerExecutionPolicy {
+                connectivity_mode: TimerConnectivityMode::OfflineAllowed {
+                    lease_ttl_seconds: 60,
+                },
+                ..TimerExecutionPolicy::default()
+            },
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            Some(l_off),
+        );
+        let ok = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t2".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-off".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 1500,
+                    enqueued_at_ms: 1500,
+                    provider_kind: "internal".into(),
+                },
+                1500,
+            )
+            .await;
+        assert_eq!(ok.status, TimerRunStatus::Completed);
+        let expired = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t3".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-off".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 2500,
+                    enqueued_at_ms: 2500,
+                    provider_kind: "internal".into(),
+                },
+                2500,
+            )
+            .await;
+        assert_eq!(expired.status, TimerRunStatus::Blocked);
+
+        // Stale Session instance blocks fail-closed
+        let l_sess = lease(
+            "timer-sess",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OnlineRequired,
+            5_000,
+        );
+        seed_timer(
+            &store,
+            "timer-sess",
+            "agent-a",
+            1,
+            TimerExecutionPolicy::default(),
+            TimerPlacementPolicy::SessionAffinity {
+                agent_id: "agent-a".into(),
+                session_name: "work".into(),
+                instance_id: "old-inst".into(),
+            },
+            Some(l_sess),
+        );
+        mgr.set_server_connected(true);
+        let r_sess = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t4".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-sess".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 1200,
+                    enqueued_at_ms: 1200,
+                    provider_kind: "internal".into(),
+                },
+                1200,
+            )
+            .await;
+        assert_eq!(r_sess.status, TimerRunStatus::Blocked);
+        assert!(r_sess
+            .error_reason
+            .unwrap_or_default()
+            .contains("stale instance"));
+    }
+
+    #[tokio::test]
+    async fn manual_cancel_missed_slots_overlap_and_revoke_lease_paths() {
+        let store = Arc::new(AgentTimerStore::in_memory());
+        let exec_count = Arc::new(AtomicUsize::new(0));
+        let mut builder = ExecutorRegistryBuilder::new();
+        builder
+            .register(Arc::new(SlowOrFlakyExecutor {
+                count: Arc::clone(&exec_count),
+                delay_ms: 0,
+                cancel_ambiguous: false,
+                raw_secret_log: None,
+            }))
+            .unwrap();
+        let mgr = TimerRunManager::in_memory(
+            "agent-a".into(),
+            Arc::clone(&store),
+            Arc::new(builder.build()),
+        );
+        mgr.set_server_connected(true);
+
+        let l = lease(
+            "timer-ops",
+            "agent-a",
+            1,
+            TimerConnectivityMode::OnlineRequired,
+            50_000,
+        );
+        seed_timer(
+            &store,
+            "timer-ops",
+            "agent-a",
+            1,
+            TimerExecutionPolicy {
+                missed_slot: TimerMissedSlotPolicy::BoundedCatchUp,
+                overlap: TimerOverlapPolicy::BoundedCatchUp { max_catch_up: 2 },
+                ..TimerExecutionPolicy::default()
+            },
+            TimerPlacementPolicy::Agent {
+                agent_id: "agent-a".into(),
+            },
+            Some(l.clone()),
+        );
+
+        // Manual run with idempotency key deduplicates on repeat.
+        let m1 = mgr
+            .dispatch_manual(
+                AgentTimerRunNowPayload {
+                    timer_id: "timer-ops".into(),
+                    epoch: 1,
+                    desired_revision: 1,
+                    idempotency_key: "manual-k1".into(),
+                    lease: l,
+                },
+                1_000,
+            )
+            .await;
+        let m2 = mgr
+            .dispatch_manual(
+                AgentTimerRunNowPayload {
+                    timer_id: "timer-ops".into(),
+                    epoch: 1,
+                    desired_revision: 1,
+                    idempotency_key: "manual-k1".into(),
+                    lease: lease(
+                        "timer-ops",
+                        "agent-a",
+                        1,
+                        TimerConnectivityMode::OnlineRequired,
+                        50_000,
+                    ),
+                },
+                1_001,
+            )
+            .await;
+        assert!(m1.accepted);
+        assert_eq!(m1.run.as_ref().unwrap().run_id, m2.run.unwrap().run_id);
+        assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+
+        // Bounded catch-up picks only the latest 2 missed slots.
+        let catchup = mgr
+            .apply_missed_slots("timer-ops", &[100, 200, 300, 400], 2_000)
+            .await;
+        assert_eq!(catchup.len(), 2);
+        assert_eq!(catchup[0].planned_slot_ms, 300);
+        assert_eq!(catchup[1].planned_slot_ms, 400);
+        assert_eq!(mgr.list_runs("timer-ops").len(), 3);
+
+        // Cancelling a terminal run returns accepted=true without mutating it.
+        let already_id = m1.run.unwrap().run_id;
+        let c_done = mgr.cancel_run("timer-ops", &already_id, 2_500).await;
+        assert!(c_done.accepted);
+        assert_eq!(c_done.run.unwrap().status, TimerRunStatus::Completed);
+
+        // Cancelling an active run transitions it to Cancelled.
+        let active_id = "run-active-cancel".to_string();
+        let mut active_rec = mgr.get_run(&already_id).unwrap();
+        active_rec.run_id = active_id.clone();
+        active_rec.idempotency_key = "manual:timer-ops:1:active".into();
+        active_rec.status = TimerRunStatus::Running;
+        active_rec.finished_at_ms = None;
+        if let Ok(mut guard) = mgr.inner.lock() {
+            guard.runs.insert(active_id.clone(), active_rec);
+        }
+        let c_act = mgr.cancel_run("timer-ops", &active_id, 2_600).await;
+        assert!(c_act.accepted);
+        assert_eq!(c_act.run.unwrap().status, TimerRunStatus::Cancelled);
+
+        // Revoking lease blocks subsequent runs.
+        mgr.revoke_lease("timer-ops");
+        let after_revoke = mgr
+            .dispatch_trigger(
+                &TimerTriggerRecord {
+                    trigger_id: "t-rev".into(),
+                    agent_id: "agent-a".into(),
+                    timer_id: "timer-ops".into(),
+                    epoch: 1,
+                    revision: 1,
+                    planned_slot_ms: 9_000,
+                    enqueued_at_ms: 9_000,
+                    provider_kind: "internal".into(),
+                },
+                9_000,
+            )
+            .await;
+        assert_eq!(after_revoke.status, TimerRunStatus::Blocked);
+    }
+}

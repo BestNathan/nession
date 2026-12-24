@@ -40,7 +40,13 @@ pub const TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS: u64 = 7 * 24 * 3600;
 pub const TIMER_MAX_QUEUE_DEPTH: u32 = 64;
 pub const TIMER_MAX_CATCH_UP: u32 = 64;
 pub const TIMER_RECONCILE_MAX_ENTRIES: usize = 512;
+pub const TIMER_RUN_ID_MAX_CHARS: usize = 64;
+pub const TIMER_IDEMPOTENCY_KEY_MAX_CHARS: usize = 192;
+pub const TIMER_SUMMARY_MAX_CHARS: usize = 1024;
+pub const TIMER_RUNS_REPORT_MAX_BATCH: usize = 200;
+pub const TIMER_RUNS_LIST_MAX_LIMIT: u32 = 200;
 pub const TIMER_ID_PREFIX: &str = "timer-";
+pub const TIMER_RUN_ID_PREFIX: &str = "run-";
 
 /// Canonical wire strings for Server-side notification pushes (identity,
 /// revision and coarse status only — never raw config or secrets).
@@ -350,6 +356,14 @@ pub struct TimerAssignment {
     pub observed_at_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_status: Option<TimerRunStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_error: Option<String>,
     pub updated_at_ms: i64,
 }
 
@@ -394,6 +408,8 @@ pub struct TimerDesiredItem {
     pub definition: TimerDefinition,
     pub agent_id: String,
     pub epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<TimerExecutionLease>,
 }
 
 // ── Server Operations ───────────────────────────────────────────────────
@@ -643,6 +659,52 @@ pub struct AgentTimerStatusPayload {
     pub timer_id: Option<String>,
 }
 
+/// Probed availability of one Agent-local `SchedulerProvider` (#3808).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerProviderAvailability {
+    Available,
+    Unsupported,
+    Denied,
+    Degraded,
+}
+
+impl TimerProviderAvailability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Unsupported => "unsupported",
+            Self::Denied => "denied",
+            Self::Degraded => "degraded",
+        }
+    }
+}
+
+/// Capabilities and probed health evidence for one Agent-local
+/// `SchedulerProvider` (#3808). Never guessed from OS name alone.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerSchedulerProviderInfo {
+    pub provider_kind: String,
+    pub availability: TimerProviderAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub supported_schedules: Vec<String>,
+    pub survives_agent_restart: bool,
+    pub survives_reboot: bool,
+    pub timezone_dst_semantics: String,
+    pub missed_trigger_semantics: String,
+    pub permissions_required: String,
+    pub user_manager_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linger_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+}
+
 /// `agent.timer.status` reply.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -652,6 +714,402 @@ pub struct AgentTimerStatusResponsePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_provider: Option<String>,
     pub entries: Vec<TimerObservedEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<TimerSchedulerProviderInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub executors: Vec<TimerExecutorDescriptor>,
+}
+
+// ── Executor Registry & Durable Run Types (#3809) ───────────────────────
+
+/// Side-effect classification declared by a registered Timer Executor (#3809).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerExecutorSideEffect {
+    ReadOnly,
+    Mutating,
+    External,
+}
+
+impl TimerExecutorSideEffect {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Mutating => "mutating",
+            Self::External => "external",
+        }
+    }
+}
+
+/// Availability state of a registered Timer Executor (#3809).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerExecutorAvailability {
+    Available,
+    Disabled,
+    Unavailable,
+}
+
+impl TimerExecutorAvailability {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Disabled => "disabled",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Unique `(executor_type, executor_version)` key inside the single canonical
+/// Agent Executor Registry (#3809).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TimerExecutorKey {
+    pub executor_type: String,
+    pub executor_version: u32,
+}
+
+/// Immutable descriptor contributed by a schedulable Action / Executor owner.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerExecutorDescriptor {
+    pub executor_type: String,
+    pub executor_version: u32,
+    pub owner: String,
+    pub description: String,
+    #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
+    pub input_schema: Value,
+    #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
+    pub output_schema: Value,
+    pub portability: Vec<String>,
+    pub availability: TimerExecutorAvailability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub availability_reason: Option<String>,
+    pub required_permissions: Vec<String>,
+    pub side_effect: TimerExecutorSideEffect,
+    pub supports_idempotent_replay: bool,
+    pub supports_cancellation: bool,
+}
+
+/// Durable lifecycle state for one logical Timer Run (#3809/#5675).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerRunStatus {
+    Scheduled,
+    Preparing,
+    Starting,
+    Running,
+    WaitingAttention,
+    Finalizing,
+    Completed,
+    Failed,
+    Cancelled,
+    Skipped,
+    Blocked,
+    Unknown,
+}
+
+impl TimerRunStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "scheduled",
+            Self::Preparing => "preparing",
+            Self::Starting => "starting",
+            Self::Running => "running",
+            Self::WaitingAttention => "waiting_attention",
+            Self::Finalizing => "finalizing",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Skipped => "skipped",
+            Self::Blocked => "blocked",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse_lossy(value: &str) -> Self {
+        match value {
+            "scheduled" => Self::Scheduled,
+            "preparing" => Self::Preparing,
+            "starting" => Self::Starting,
+            "running" => Self::Running,
+            "waiting_attention" => Self::WaitingAttention,
+            "finalizing" => Self::Finalizing,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            "skipped" => Self::Skipped,
+            "blocked" => Self::Blocked,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed
+                | Self::Failed
+                | Self::Cancelled
+                | Self::Skipped
+                | Self::Blocked
+                | Self::Unknown
+        )
+    }
+
+    pub const fn is_active(self) -> bool {
+        matches!(
+            self,
+            Self::Preparing
+                | Self::Starting
+                | Self::Running
+                | Self::WaitingAttention
+                | Self::Finalizing
+        )
+    }
+}
+
+/// Origin of a Timer Run.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimerTriggerSource {
+    NativeScheduler,
+    Manual,
+    CatchUp,
+}
+
+impl TimerTriggerSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NativeScheduler => "native_scheduler",
+            Self::Manual => "manual",
+            Self::CatchUp => "catch_up",
+        }
+    }
+
+    pub fn parse_lossy(value: &str) -> Self {
+        match value {
+            "manual" => Self::Manual,
+            "catch_up" => Self::CatchUp,
+            _ => Self::NativeScheduler,
+        }
+    }
+}
+
+/// Bounded, epoch-fenced authorization lease issued by Server to the assigned
+/// Agent for `online_required` or `offline_allowed` execution (#3809).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerExecutionLease {
+    pub timer_id: String,
+    pub agent_id: String,
+    pub epoch: u64,
+    pub desired_revision: u64,
+    pub mode: TimerConnectivityMode,
+    pub authorized_permissions: Vec<String>,
+    pub issued_at_ms: i64,
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+/// Sanitized durable Run fact shared from Agent → Server for history views.
+/// Raw execution logs remain strictly local on the Agent and never travel
+/// inside this contract.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunRecord {
+    pub run_id: String,
+    pub timer_id: String,
+    pub agent_id: String,
+    pub epoch: u64,
+    pub desired_revision: u64,
+    pub config_revision: u64,
+    pub planned_slot_ms: i64,
+    pub idempotency_key: String,
+    pub trigger_source: TimerTriggerSource,
+    pub executor_type: String,
+    pub executor_version: u32,
+    pub status: TimerRunStatus,
+    pub attempt: u32,
+    pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submission_receipt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_reason: Option<String>,
+    #[serde(default)]
+    pub possible_external_side_effect: bool,
+    /// Always `false`: Timer Run Manager never claims exactly-once external
+    /// execution across crashes or ambiguous exits.
+    #[serde(default)]
+    pub exactly_once_guaranteed: bool,
+    #[serde(default)]
+    pub local_log_retained: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+    pub updated_at_ms: i64,
+}
+
+/// One-way Agent → Server sanitized run-history report (`server.agent.timer-runs`).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunsReportPayload {
+    pub agent_id: String,
+    pub runs: Vec<TimerRunRecord>,
+}
+
+/// `server.timer.runs` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunsListPayload {
+    pub timer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// `server.timer.runs` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerRunsListResponsePayload {
+    pub success: bool,
+    pub runs: Vec<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<TimerRunStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `server.timer.trigger` request — manual one-shot run with caller-supplied
+/// idempotency key.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerTriggerNowPayload {
+    pub timer_id: String,
+    pub idempotency_key: String,
+}
+
+/// `server.timer.trigger` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerTriggerNowResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `server.timer.cancel-run` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerCancelRunPayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `server.timer.cancel-run` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerCancelRunResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<TimerErrorKind>,
+}
+
+/// `agent.timer.executors` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerExecutorsPayload {}
+
+/// `agent.timer.executors` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerExecutorsResponsePayload {
+    pub success: bool,
+    pub executors: Vec<TimerExecutorDescriptor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent.timer.run-now` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunNowPayload {
+    pub timer_id: String,
+    pub epoch: u64,
+    pub desired_revision: u64,
+    pub idempotency_key: String,
+    pub lease: TimerExecutionLease,
+}
+
+/// `agent.timer.run-now` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerRunNowResponsePayload {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent.timer.cancel-run` request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerCancelRunPayload {
+    pub timer_id: String,
+    pub run_id: String,
+}
+
+/// `agent.timer.cancel-run` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimerCancelRunResponsePayload {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<TimerRunRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -1091,6 +1549,98 @@ pub fn validate_executor_binding(
         )));
     }
     reject_raw_secrets(&binding.config, "executor.config")?;
+    Ok(())
+}
+
+/// Validates an execution authorization lease (#3809).
+pub fn validate_execution_lease(lease: &TimerExecutionLease) -> Result<(), TimerValidationError> {
+    validate_timer_id(&lease.timer_id)?;
+    validate_non_empty_bounded(&lease.agent_id, TIMER_AGENT_ID_MAX_CHARS, "agent_id")?;
+    if lease.epoch == 0 {
+        return Err(TimerValidationError::invalid("lease.epoch must be >= 1"));
+    }
+    if lease.desired_revision == 0 {
+        return Err(TimerValidationError::invalid(
+            "lease.desired_revision must be >= 1",
+        ));
+    }
+    if lease.expires_at_ms <= lease.issued_at_ms {
+        return Err(TimerValidationError::invalid(
+            "lease.expires_at_ms must be greater than lease.issued_at_ms",
+        ));
+    }
+    if let TimerConnectivityMode::OfflineAllowed { lease_ttl_seconds } = lease.mode {
+        if lease_ttl_seconds == 0 || lease_ttl_seconds > TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS {
+            return Err(TimerValidationError::invalid(format!(
+                "offline lease_ttl_seconds must be in 1..={TIMER_MAX_OFFLINE_LEASE_TTL_SECONDS}"
+            )));
+        }
+        let max_ms = i64::try_from(lease_ttl_seconds.saturating_mul(1000)).unwrap_or(i64::MAX);
+        if lease.expires_at_ms.saturating_sub(lease.issued_at_ms) > max_ms {
+            return Err(TimerValidationError::invalid(
+                "lease duration exceeds declared offline lease_ttl_seconds",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a sanitized [`TimerRunRecord`] before persistence/projection (#3809).
+/// Refuses claims of `exactly_once_guaranteed == true`, embedded raw secrets,
+/// and oversized strings.
+pub fn validate_timer_run_record(record: &TimerRunRecord) -> Result<(), TimerValidationError> {
+    validate_non_empty_bounded(&record.run_id, TIMER_RUN_ID_MAX_CHARS, "run_id")?;
+    validate_timer_id(&record.timer_id)?;
+    validate_non_empty_bounded(&record.agent_id, TIMER_AGENT_ID_MAX_CHARS, "agent_id")?;
+    validate_non_empty_bounded(
+        &record.idempotency_key,
+        TIMER_IDEMPOTENCY_KEY_MAX_CHARS,
+        "idempotency_key",
+    )?;
+    validate_non_empty_bounded(
+        &record.executor_type,
+        TIMER_EXECUTOR_TYPE_MAX_CHARS,
+        "executor_type",
+    )?;
+    if record.epoch == 0 || record.desired_revision == 0 || record.config_revision == 0 {
+        return Err(TimerValidationError::invalid(
+            "run epoch, desired_revision, and config_revision must be >= 1",
+        ));
+    }
+    if record.executor_version == 0 {
+        return Err(TimerValidationError::invalid(
+            "run executor_version must be >= 1",
+        ));
+    }
+    if record.exactly_once_guaranteed {
+        return Err(TimerValidationError::invalid(
+            "Timer runs must never claim exactly_once_guaranteed=true",
+        ));
+    }
+    if let Some(summary) = &record.result_summary {
+        if summary.chars().count() > TIMER_SUMMARY_MAX_CHARS {
+            return Err(TimerValidationError::invalid(format!(
+                "result_summary must be at most {TIMER_SUMMARY_MAX_CHARS} characters"
+            )));
+        }
+        reject_raw_secrets(&Value::String(summary.clone()), "run.result_summary")?;
+    }
+    if let Some(reason) = &record.error_reason {
+        if reason.chars().count() > TIMER_SUMMARY_MAX_CHARS {
+            return Err(TimerValidationError::invalid(format!(
+                "error_reason must be at most {TIMER_SUMMARY_MAX_CHARS} characters"
+            )));
+        }
+        reject_raw_secrets(&Value::String(reason.clone()), "run.error_reason")?;
+    }
+    if let Some(result_ref) = &record.result_ref {
+        if result_ref.chars().count() > TIMER_SUMMARY_MAX_CHARS {
+            return Err(TimerValidationError::invalid(format!(
+                "result_ref must be at most {TIMER_SUMMARY_MAX_CHARS} characters"
+            )));
+        }
+        reject_raw_secrets(&Value::String(result_ref.clone()), "run.result_ref")?;
+    }
     Ok(())
 }
 

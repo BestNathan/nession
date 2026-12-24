@@ -251,7 +251,11 @@ server_routes!(handler, msg, payload;
     "server.timer.pause" => "server.timer.pause" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_pause(msg).await,
     "server.timer.resume" => "server.timer.resume" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_resume(msg).await,
     "server.timer.assignments" => "server.timer.assignments" => 1 => Query => handler.handle_client_timer_assignments(msg).await,
+    "server.timer.runs" => "server.timer.runs" => 1 => Query => handler.handle_client_timer_runs(msg).await,
+    "server.timer.trigger" => "server.timer.trigger" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_trigger(msg).await,
+    "server.timer.cancel-run" => "server.timer.cancel-run" => 1 => Key(timer_by_id(payload)) => handler.handle_client_timer_cancel_run(msg).await,
     "server.agent.timer-observed" => "server.agent.timer-observed" => 1 => Inline => handler.handle_agent_timer_observed(msg).await,
+    "server.agent.timer-runs" => "server.agent.timer-runs" => 1 => Inline => handler.handle_agent_timer_runs(msg).await,
     // Global image manager (#3022). Build is a bounded worker on the
     // connection's inline lane; reads are queries; a grant is a small write.
     "server.image.build" => "server.image.build" => 1 => Inline => handler.handle_client_image_build(msg).await,

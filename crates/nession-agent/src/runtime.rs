@@ -570,25 +570,79 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
-    let shared_timer_store = match nession_common::paths::ensure_runtime_dir() {
-        Ok(dir) => {
-            use sha2::{Digest, Sha256};
-            let mut hasher = Sha256::new();
-            hasher.update(agent_id.as_bytes());
-            let digest = hasher.finalize();
-            let mut suffix = String::with_capacity(16);
-            for byte in digest.iter().take(8) {
-                use std::fmt::Write as _;
-                let _ = write!(suffix, "{byte:02x}");
+    let (shared_timer_store, shared_timer_run_manager) =
+        match nession_common::paths::ensure_runtime_dir() {
+            Ok(dir) => {
+                use sha2::{Digest, Sha256};
+                let mut hasher = Sha256::new();
+                hasher.update(agent_id.as_bytes());
+                let digest = hasher.finalize();
+                let mut suffix = String::with_capacity(16);
+                for byte in digest.iter().take(8) {
+                    use std::fmt::Write as _;
+                    let _ = write!(suffix, "{byte:02x}");
+                }
+                let timer_path = dir.join(format!("timers-state-{suffix}.json"));
+                let trigger_dir = dir.join(format!("timer-triggers-{suffix}"));
+                let journal_path = dir.join(format!("timer-journal-{suffix}.json"));
+                let log_dir = dir.join(format!("timer-logs-{suffix}"));
+                let dispatcher_bin = std::env::current_exe()
+                    .unwrap_or_else(|_| std::path::PathBuf::from("nession-agent"));
+                let scheduler = Arc::new(
+                    crate::timer::scheduler::SchedulerRegistry::discover_default(
+                        agent_id.clone(),
+                        trigger_dir.clone(),
+                        dispatcher_bin,
+                        None,
+                    ),
+                );
+                let store = Arc::new(crate::timer::AgentTimerStore::open_with_scheduler(
+                    timer_path, scheduler,
+                ));
+                let executors = Arc::new(crate::timer::executor::ExecutorRegistry::empty());
+                let checker = Arc::new(crate::timer::run_manager::LiveSessionInstanceChecker::new(
+                    Arc::clone(&tmux_for_client),
+                ));
+                let mgr = Arc::new(crate::timer::run_manager::TimerRunManager::open(
+                    agent_id.clone(),
+                    Arc::clone(&store),
+                    executors,
+                    checker,
+                    Some(crate::timer::trigger::DurableTriggerQueue::new(trigger_dir)),
+                    Some(journal_path),
+                    Some(log_dir),
+                ));
+                let recovered = mgr.recover_after_restart(chrono::Utc::now().timestamp_millis());
+                if !recovered.is_empty() {
+                    warn!(
+                    "Recovered {} interrupted Timer runs after restart (in-flight marked unknown)",
+                    recovered.len()
+                );
+                }
+                (store, mgr)
             }
-            let timer_path = dir.join(format!("timers-state-{suffix}.json"));
-            Arc::new(crate::timer::AgentTimerStore::open(timer_path))
-        }
-        Err(error) => {
-            warn!("Agent Timer store is running in-memory (runtime dir unavailable): {error}");
-            Arc::new(crate::timer::AgentTimerStore::in_memory())
-        }
-    };
+            Err(error) => {
+                warn!("Agent Timer store is running in-memory (runtime dir unavailable): {error}");
+                let store = Arc::new(crate::timer::AgentTimerStore::in_memory());
+                let mgr = Arc::new(crate::timer::run_manager::TimerRunManager::in_memory(
+                    agent_id.clone(),
+                    Arc::clone(&store),
+                    Arc::new(crate::timer::executor::ExecutorRegistry::empty()),
+                ));
+                (store, mgr)
+            }
+        };
+    {
+        let drain_mgr = Arc::clone(&shared_timer_run_manager);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
+            loop {
+                ticker.tick().await;
+                let now_ms = chrono::Utc::now().timestamp_millis();
+                let _ = drain_mgr.drain_trigger_queue(now_ms).await;
+            }
+        });
+    }
 
     let coding_agent = Arc::new(
         crate::coding_agent::CodingAgentEndpoint::new(
@@ -874,7 +928,8 @@ pub async fn run(
         // Server can relay bounded directory navigation to this Agent.
         .with_file_ops(shared_file_ops)
         .with_event_outbox(shared_event_outbox)
-        .with_timer_store(shared_timer_store);
+        .with_timer_store(shared_timer_store)
+        .with_timer_run_manager(shared_timer_run_manager);
         // A cooperative handoff ingress presents a private-CA certificate;
         // `AgentConfig::validate` already refused an unusable bundle before
         // readiness, so this only builds the connector the connection uses.

@@ -43,6 +43,13 @@ impl ConnectionHandler {
                     definition: timer.clone(),
                     agent_id: assignment.agent_id.clone(),
                     epoch: assignment.epoch,
+                    lease: Some(crate::timer::TimerService::build_lease(
+                        &timer,
+                        &assignment.agent_id,
+                        assignment.epoch,
+                        Vec::new(),
+                        chrono::Utc::now().timestamp_millis(),
+                    )),
                 }),
                 None,
             )

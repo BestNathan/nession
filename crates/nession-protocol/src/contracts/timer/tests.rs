@@ -1,11 +1,15 @@
 use serde_json::json;
 
 use super::v1::{
-    validate_cron_expression, validate_execution_policy, validate_executor_binding,
-    validate_placement_policy, validate_timer_id, validate_timer_schedule, validate_timezone,
-    TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus, TimerExecutionPolicy,
-    TimerExecutorBinding, TimerMissedSlotPolicy, TimerMissingTargetPolicy, TimerOverlapPolicy,
-    TimerOwner, TimerPlacementPolicy, TimerSchedule,
+    validate_cron_expression, validate_execution_lease, validate_execution_policy,
+    validate_executor_binding, validate_placement_policy, validate_timer_id,
+    validate_timer_run_record, validate_timer_schedule, validate_timezone,
+    AgentTimerStatusResponsePayload, TimerConnectivityMode, TimerDefinition, TimerDeploymentStatus,
+    TimerExecutionLease, TimerExecutionPolicy, TimerExecutorAvailability, TimerExecutorBinding,
+    TimerExecutorDescriptor, TimerExecutorSideEffect, TimerMissedSlotPolicy,
+    TimerMissingTargetPolicy, TimerOverlapPolicy, TimerOwner, TimerPlacementPolicy,
+    TimerProviderAvailability, TimerRunRecord, TimerRunStatus, TimerSchedule,
+    TimerSchedulerProviderInfo, TimerTriggerSource,
 };
 
 #[test]
@@ -190,5 +194,140 @@ fn timer_definition_serializes_snake_case() {
     assert_eq!(
         TimerDeploymentStatus::parse_lossy("bogus"),
         TimerDeploymentStatus::Unknown
+    );
+}
+
+#[test]
+fn status_response_backward_compatible_and_provider_info_snake_case() {
+    let legacy = json!({
+        "success": true,
+        "active_provider": "agent_store",
+        "entries": []
+    });
+    let parsed: AgentTimerStatusResponsePayload = serde_json::from_value(legacy).unwrap();
+    assert!(parsed.providers.is_empty());
+
+    let info = TimerSchedulerProviderInfo {
+        provider_kind: "systemd".into(),
+        availability: TimerProviderAvailability::Denied,
+        reason: Some("permission denied".into()),
+        supported_schedules: vec!["once".into(), "interval".into(), "cron".into()],
+        survives_agent_restart: true,
+        survives_reboot: false,
+        timezone_dst_semantics: "IANA".into(),
+        missed_trigger_semantics: "Persistent=true when bounded_catch_up".into(),
+        permissions_required: "user D-Bus manager".into(),
+        user_manager_active: false,
+        linger_enabled: Some(false),
+        domain: None,
+    };
+    assert_eq!(info.availability.as_str(), "denied");
+    let v = serde_json::to_value(&info).unwrap();
+    assert_eq!(v["availability"], "denied");
+    assert_eq!(v["provider_kind"], "systemd");
+    assert!(v.get("domain").is_none());
+    let encoded_resp = serde_json::to_value(&AgentTimerStatusResponsePayload {
+        success: true,
+        active_provider: Some("systemd".into()),
+        entries: vec![],
+        error: None,
+        providers: vec![info],
+        executors: vec![],
+    })
+    .unwrap();
+    assert_eq!(encoded_resp["providers"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn run_record_and_lease_validation_enforce_honesty_and_secret_bounds() {
+    let valid_lease = TimerExecutionLease {
+        timer_id: "timer-run-test".into(),
+        agent_id: "agent-a".into(),
+        epoch: 1,
+        desired_revision: 1,
+        mode: TimerConnectivityMode::OfflineAllowed {
+            lease_ttl_seconds: 60,
+        },
+        authorized_permissions: vec!["timer.action.execute".into()],
+        issued_at_ms: 1_000,
+        expires_at_ms: 61_000,
+        revoked: false,
+    };
+    assert!(validate_execution_lease(&valid_lease).is_ok());
+    assert!(validate_execution_lease(&TimerExecutionLease {
+        expires_at_ms: 1_000,
+        ..valid_lease.clone()
+    })
+    .is_err());
+    assert!(validate_execution_lease(&TimerExecutionLease {
+        expires_at_ms: 62_000,
+        ..valid_lease
+    })
+    .is_err());
+
+    let valid_run = TimerRunRecord {
+        run_id: "run-001".into(),
+        timer_id: "timer-run-test".into(),
+        agent_id: "agent-a".into(),
+        epoch: 1,
+        desired_revision: 1,
+        config_revision: 1,
+        planned_slot_ms: 1_700_000_000_000,
+        idempotency_key: "slot:timer-run-test:1:1700000000000".into(),
+        trigger_source: TimerTriggerSource::NativeScheduler,
+        executor_type: "test.ext".into(),
+        executor_version: 1,
+        status: TimerRunStatus::Unknown,
+        attempt: 1,
+        created_at_ms: 100,
+        started_at_ms: Some(105),
+        finished_at_ms: Some(200),
+        submission_receipt: Some("rcpt-1".into()),
+        result_ref: None,
+        result_summary: Some("ok".into()),
+        error_reason: Some("restart after receipt".into()),
+        possible_external_side_effect: true,
+        exactly_once_guaranteed: false,
+        local_log_retained: true,
+        next_due_at_ms: None,
+        updated_at_ms: 200,
+    };
+    assert!(validate_timer_run_record(&valid_run).is_ok());
+    assert!(validate_timer_run_record(&TimerRunRecord {
+        exactly_once_guaranteed: true,
+        ..valid_run.clone()
+    })
+    .is_err());
+    assert!(validate_timer_run_record(&TimerRunRecord {
+        result_summary: Some("leaked sk-1234567890".into()),
+        ..valid_run
+    })
+    .is_err());
+    assert_eq!(
+        TimerRunStatus::parse_lossy("unknown"),
+        TimerRunStatus::Unknown
+    );
+    assert!(TimerRunStatus::Unknown.is_terminal());
+    assert!(TimerRunStatus::Running.is_active());
+    assert_eq!(TimerExecutorSideEffect::External.as_str(), "external");
+    assert_eq!(TimerExecutorAvailability::Disabled.as_str(), "disabled");
+    let desc = TimerExecutorDescriptor {
+        executor_type: "test.ext".into(),
+        executor_version: 1,
+        owner: "ext".into(),
+        description: "Test action".into(),
+        input_schema: json!({"type": "object"}),
+        output_schema: json!({"type": "object"}),
+        portability: vec!["linux".into(), "macos".into()],
+        availability: TimerExecutorAvailability::Available,
+        availability_reason: None,
+        required_permissions: vec!["action.run".into()],
+        side_effect: TimerExecutorSideEffect::ReadOnly,
+        supports_idempotent_replay: true,
+        supports_cancellation: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&desc).unwrap()["side_effect"],
+        "read_only"
     );
 }

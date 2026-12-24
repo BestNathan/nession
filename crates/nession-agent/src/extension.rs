@@ -1549,9 +1549,11 @@ mod tests {
         // control channel and direct P2P management socket.
         // Up by three for #3807: `agent.timer.{apply,reconcile,status}` own
         // Agent-side Timer desired/tombstone convergence and live observation.
+        // Up by three for #3809: `agent.timer.{executors,run-now,cancel-run}`
+        // expose the canonical Executor Registry and Run Manager controls.
         assert_eq!(
             manifest.protocols.len(),
-            59,
+            62,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );
