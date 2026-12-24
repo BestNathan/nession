@@ -524,6 +524,8 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 decl_of::<nession_coding_agent::Binding>(cfg),
                 decl_of::<nession_coding_agent::ObservationSource>(cfg),
                 decl_of::<nession_coding_agent::Freshness>(cfg),
+                decl_of::<nession_coding_agent::RuntimeControlMode>(cfg),
+                decl_of::<nession_coding_agent::RecoveryHint>(cfg),
                 decl_of::<nession_coding_agent::ConversationRef>(cfg),
                 decl_of::<nession_coding_agent::HistoryScope>(cfg),
             ],

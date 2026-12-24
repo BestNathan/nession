@@ -937,3 +937,51 @@ fn a_real_isolated_session_redacts_a_leading_hyphen_secret_in_its_snapshot() {
     assert!(!result.panes.is_empty(), "ordinary discovery stays usable");
     assert!(result.panes.iter().any(|pane| !pane.processes.is_empty()));
 }
+
+#[test]
+fn collapse_pane_descendants_deduplicates_chains_preserves_siblings_and_guards_cycles() {
+    let mut map = HashMap::new();
+    // Shell (10) -> agy parent (20) -> direct helper (21)
+    //                              -> subshell (22) -> indirect helper (23)
+    // Shell (10) -> sibling agy (30)
+    // Cycle: 40 -> 41 -> 40
+    map.insert(10, facts(1));
+    map.insert(20, facts(10));
+    map.insert(21, facts(20));
+    map.insert(22, facts(20));
+    map.insert(23, facts(22));
+    map.insert(30, facts(10));
+    map.insert(40, facts(41));
+    map.insert(41, facts(40));
+    let table = ProcessTable(map);
+
+    let entry = |pid: u32, ppid: Option<u32>, start: (u64, u64)| PaneExecutable {
+        pid,
+        ppid,
+        start,
+        path: std::path::PathBuf::from("/usr/local/bin/agy"),
+    };
+
+    // Direct + indirect descendants collapse to root 20; sibling 30 survives.
+    let collapsed = table.collapse_pane_descendants(vec![
+        entry(23, Some(22), (3, 0)),
+        entry(30, Some(10), (2, 0)),
+        entry(21, Some(20), (4, 0)),
+        entry(20, Some(10), (1, 0)),
+    ]);
+    let pids: Vec<u32> = collapsed.into_iter().map(|e| e.pid).collect();
+    assert_eq!(pids, vec![20, 30]);
+
+    // Unrelated siblings sharing the same non-matched shell stay Ambiguous (>1), sorted by (start, pid).
+    let siblings = table.collapse_pane_descendants(vec![
+        entry(30, Some(10), (2, 0)),
+        entry(20, Some(10), (2, 0)),
+    ]);
+    let sibling_pids: Vec<u32> = siblings.into_iter().map(|e| e.pid).collect();
+    assert_eq!(sibling_pids, vec![20, 30]);
+
+    // Cyclic ppid chains terminate cleanly instead of looping infinitely.
+    let cyclic = table.collapse_pane_descendants(vec![entry(40, Some(41), (5, 0))]);
+    assert_eq!(cyclic.len(), 1);
+    assert_eq!(cyclic[0].pid, 40);
+}

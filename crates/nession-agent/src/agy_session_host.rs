@@ -542,13 +542,20 @@ impl AgyHost for AgySessionHost {
                         complete = false;
                         continue;
                     }
-                    for proc_exec in executables {
+                    let matched = executables
+                        .into_iter()
+                        .filter(|proc_exec| {
+                            proc_exec
+                                .path
+                                .file_name()
+                                .and_then(OsStr::to_str)
+                                .is_some_and(is_agy_command)
+                        })
+                        .collect();
+                    for proc_exec in table.collapse_pane_descendants(matched) {
                         let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
                             continue;
                         };
-                        if !is_agy_command(name) {
-                            continue;
-                        }
                         let runtime_ref = agy_runtime_reference(
                             &session,
                             &instance,
@@ -566,7 +573,7 @@ impl AgyHost for AgySessionHost {
                         found.push(AgyObservedProcess {
                             process: ObservedAgyProcess {
                                 pid: proc_exec.pid,
-                                ppid: Some(window.pid),
+                                ppid: proc_exec.ppid.or(Some(window.pid)),
                                 start_time_ms,
                                 command_name: name.to_string(),
                                 os_user: os_user.clone(),
@@ -1391,5 +1398,252 @@ mod tests {
             "original Session shell must remain intact"
         );
         let _ = tmux.kill_session(&sess_name).await;
+    }
+
+    #[tokio::test]
+    async fn agy_stale_control_mode_env_doc_and_manual_descendant_collapse_refusal() {
+        use nession_coding_agent::{
+            CodingAgentService, Discovery, GuardedRuntime, MutationAuthority, RuntimeControlMode,
+        };
+        use nession_common::extension::AgentExtension;
+        use nession_tmux::ops::NewWindow;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let work_dir = dir.path().join("work");
+        let bin_dir = dir.path().join("bin");
+        let home_dir = dir.path().join("home");
+        std::fs::create_dir_all(&work_dir).expect("mkdir work");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::create_dir_all(&home_dir).expect("mkdir home");
+
+        // 1. Env contribution no longer advertises deprecated NESSION_AGY_CONTROL_MODE
+        //    as defaulting to manual TUI launch.
+        let (host, _) = make_host(dir.path());
+        let env_contrib = host.agy_extension.session_env_contribution();
+        let control_mode_doc = env_contrib
+            .user_configs
+            .iter()
+            .find(|cfg| cfg.key == AGY_CONTROL_MODE_ENV_KEY)
+            .expect("AGY_CONTROL_MODE_ENV_KEY entry");
+        let desc = control_mode_doc.description.to_ascii_lowercase();
+        assert!(
+            desc.contains("deprecated") && desc.contains("ignored"),
+            "unexpected env description: {}",
+            control_mode_doc.description
+        );
+        assert!(
+            !desc.contains("default manual tui"),
+            "stale env description remained: {}",
+            control_mode_doc.description
+        );
+
+        // Compile a minimal native binary named `agy` so macOS proc_pidpath and
+        // Linux /proc/<pid>/exe both report exact basename `agy`.
+        let src = dir.path().join("agy_stub.c");
+        let agy_bin = bin_dir.join("agy");
+        let child_ready = dir.path().join("child.ready");
+        std::fs::write(
+            &src,
+            "#include <stdio.h>\n#include <unistd.h>\nint main(int c, char **v) { if (c > 2) { pid_t p = fork(); if (p == 0) { FILE *f = fopen(v[2], \"w\"); if (f) { fprintf(f, \"%d\", getpid()); fclose(f); } sleep(60); return 0; } } sleep(60); return 0; }\n",
+        )
+        .expect("write agy_stub.c");
+        let compiled = std::process::Command::new("cc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&agy_bin)
+            .status()
+            .expect("run cc");
+        assert!(compiled.success(), "compile agy stub binary");
+
+        // Use a dedicated private tmux socket for this test so its live `agy`
+        // stubs cannot race sibling tests running on the shared test-run server.
+        let tmux_cmd = crate::tmux::cmd::TmuxCmd::new("tmux", dir.path().join("t.sock"));
+        struct KillServer(crate::tmux::cmd::TmuxCmd);
+        impl Drop for KillServer {
+            fn drop(&mut self) {
+                let _ = self.0.std().arg("kill-server").output();
+            }
+        }
+        let _kill_server = KillServer(tmux_cmd.clone());
+        let mut isolated_tmux = SessionManager::new();
+        isolated_tmux.with_tmux_cmd(tmux_cmd);
+        let key = load_or_create_scope_key(&dir.path().join("agy-collapse-scope-key"))
+            .expect("create scope key");
+        let ext_data = dir.path().join("agy-collapse-ext-data");
+        std::fs::create_dir_all(&ext_data).expect("create ext data dir");
+        let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+            Arc::new(NullAgyContext),
+            ExtensionContext::new("agy", ext_data),
+        ));
+        let host = Arc::new(AgySessionHost::new(
+            Arc::new(isolated_tmux),
+            agy_ext,
+            Some(key),
+        ));
+        let provider = Arc::new(AgyProvider::new(host.clone()));
+        let service = CodingAgentService::new(
+            "agent-1",
+            [provider.clone() as Arc<dyn Provider>],
+            host.clone(),
+        )
+        .expect("build CodingAgentService");
+
+        let sess_name = format!(
+            "agy-collapse-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        host.tmux
+            .create_session(
+                &sess_name,
+                80,
+                24,
+                &work_dir.to_string_lossy(),
+                &[
+                    ("HOME".to_string(), home_dir.to_string_lossy().to_string()),
+                    (
+                        "PATH".to_string(),
+                        format!(
+                            "{}:{}",
+                            bin_dir.to_string_lossy(),
+                            std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string())
+                        ),
+                    ),
+                ],
+            )
+            .await
+            .expect("create tmux session");
+        let session_ref = SessionRef {
+            agent_id: "agent-1".to_string(),
+            session: sess_name.clone(),
+        };
+        let initial_obs = host.discover(&session_ref).await.expect("initial discover");
+        let instance_id = initial_obs.session_instance_id;
+        let native_id = host
+            .tmux
+            .list_panes()
+            .await
+            .expect("list panes")
+            .into_iter()
+            .find(|p| p.session_name == sess_name)
+            .expect("session pane")
+            .session_id;
+
+        // 2. Manual parent `agy` with a forked child `agy` helper collapses to 1,
+        //    reports observation_only, and deterministically refuses submit with Unsupported.
+        let win1 = host
+            .tmux
+            .tmux_dep()
+            .ops()
+            .new_window(&NewWindow {
+                session_name: native_id.clone(),
+                name: "manual-agy-1".to_string(),
+                working_dir: work_dir.to_string_lossy().to_string(),
+                env: vec![],
+                command: vec![
+                    agy_bin.to_string_lossy().to_string(),
+                    "fork".to_string(),
+                    child_ready.to_string_lossy().to_string(),
+                ],
+            })
+            .await
+            .expect("launch manual parent+child agy");
+
+        // Deterministically wait until the forked child `agy` is live on the same tty.
+        let mut child_live = false;
+        for _ in 0..100 {
+            if child_ready.exists() {
+                child_live = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(child_live, "forked child agy helper must signal readiness");
+
+        let mut single_obs = None;
+        for _ in 0..50 {
+            let obs = host.discover(&session_ref).await.expect("discover");
+            if obs.processes.len() == 1 {
+                let first_pid = obs.processes[0].process.pid;
+                if Some(first_pid) == win1.pane_pid {
+                    single_obs = Some(obs);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let single_obs = single_obs.expect("parent+child agy must collapse to pane root");
+        assert_eq!(single_obs.processes.len(), 1);
+        let rt_ref = single_obs.processes[0].runtime_ref.clone();
+
+        match provider.status(&session_ref).await.expect("status") {
+            Discovery::Present { observation } => {
+                assert_eq!(
+                    observation.control_mode,
+                    Some(RuntimeControlMode::ObservationOnly)
+                );
+                assert_eq!(observation.runtime_ref, rt_ref);
+            }
+            other => panic!("expected Present observation_only, got {other:?}"),
+        }
+
+        let authority = MutationAuthority {
+            caller: "operator",
+            session: &session_ref,
+            instance: &instance_id,
+        };
+        let target = GuardedRuntime {
+            runtime_ref: rt_ref,
+            expected_conversation_ref: None,
+        };
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-manual-collapse", "hello")
+                .await,
+            Err(Refusal::Unsupported),
+            "manual TUI with child helper must refuse submit with Unsupported, not Conflict"
+        );
+
+        // 3. A second independent sibling `agy` in another window stays Ambiguous -> Conflict.
+        let _win2 = host
+            .tmux
+            .tmux_dep()
+            .ops()
+            .new_window(&NewWindow {
+                session_name: native_id,
+                name: "manual-agy-2".to_string(),
+                working_dir: work_dir.to_string_lossy().to_string(),
+                env: vec![],
+                command: vec![agy_bin.to_string_lossy().to_string()],
+            })
+            .await
+            .expect("launch sibling agy");
+
+        let mut saw_ambiguous = false;
+        for _ in 0..50 {
+            if matches!(
+                provider.status(&session_ref).await.expect("status"),
+                Discovery::Ambiguous { ref observations } if observations.len() == 2
+            ) {
+                saw_ambiguous = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            saw_ambiguous,
+            "two distinct sibling agy processes must remain Discovery::Ambiguous"
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-manual-ambiguous", "hello")
+                .await,
+            Err(Refusal::Conflict),
+            "ambiguous sibling agy processes must fail closed with Conflict"
+        );
+
+        let _ = host.tmux.kill_session(&sess_name).await;
     }
 }

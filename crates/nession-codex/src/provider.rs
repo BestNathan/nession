@@ -13,9 +13,9 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
-    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor, Refusal,
-    RuntimeActivity, RuntimeControlOperation, RuntimeObservation, RuntimeRef, SessionRef,
-    SubmitOutcome,
+    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor,
+    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
+    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -353,13 +353,25 @@ impl CodexProvider {
     }
 
     async fn wait_client(&self, runtime: &Runtime) -> Result<Client, Refusal> {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if !self.server_exists(runtime).await? {
                     return Err(Refusal::Unavailable);
                 }
-                if let Ok(client) = runtime.client().await {
-                    return Ok(client);
+                match Client::connect_raw(&runtime.socket).await {
+                    Ok(mut client) => match client.verify_capabilities().await {
+                        Ok(()) => return Ok(client),
+                        Err(RpcError::Rejected(-32601) | RpcError::InvalidReply) => {
+                            return Err(Refusal::Unsupported);
+                        }
+                        Err(RpcError::Unavailable | RpcError::Uncertain) => {}
+                        Err(error) => return Err(read_error(error)),
+                    },
+                    Err(RpcError::Rejected(-32601) | RpcError::InvalidReply) => {
+                        return Err(Refusal::Unsupported);
+                    }
+                    Err(RpcError::Unavailable | RpcError::Uncertain) => {}
+                    Err(error) => return Err(read_error(error)),
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -459,6 +471,8 @@ fn process_observation(runtime_ref: RuntimeRef) -> RuntimeObservation {
         observed_at: Utc::now(),
         source: ObservationSource::ProcessProbe,
         freshness: Freshness::Current,
+        control_mode: Some(RuntimeControlMode::ObservationOnly),
+        recovery_hint: Some(RecoveryHint::None),
     }
 }
 
@@ -511,7 +525,7 @@ impl Provider for CodexProvider {
                 observation: Box::new(observation),
             });
         };
-        let (activity, binding, native_turn_ref) =
+        let (activity, binding, native_turn_ref, recovery_hint) =
             match self.native_thread(&runtime, &mut client).await {
                 Ok(Some(thread)) => {
                     let activity = native_activity(&thread.status);
@@ -529,12 +543,27 @@ impl Provider for CodexProvider {
                         } else {
                             None
                         };
+                    let waiting_on_approval = thread
+                        .status
+                        .get("activeFlags")
+                        .and_then(Value::as_array)
+                        .is_some_and(|flags| {
+                            flags
+                                .iter()
+                                .any(|flag| flag.as_str() == Some("waitingOnApproval"))
+                        });
+                    let hint = if waiting_on_approval {
+                        RecoveryHint::ResolvePermission
+                    } else {
+                        RecoveryHint::None
+                    };
                     (
                         activity,
                         Binding::Verified {
                             conversation_ref: runtime.conversation(thread.id),
                         },
                         turn,
+                        hint,
                     )
                 }
                 Ok(None) => {
@@ -548,15 +577,32 @@ impl Provider for CodexProvider {
                     };
                     observation.waiting_reason =
                         Some(crate::native::startup_reason(screen.as_deref()).into());
-                    (RuntimeActivity::Waiting, Binding::Unbound, None)
+                    (
+                        RuntimeActivity::Waiting,
+                        Binding::Unbound,
+                        None,
+                        RecoveryHint::ResolveStartupPrompt,
+                    )
                 }
-                Err(Refusal::Conflict) => (RuntimeActivity::Unknown, Binding::Ambiguous, None),
-                Err(_) => (RuntimeActivity::Unknown, Binding::Stale, None),
+                Err(Refusal::Conflict) => (
+                    RuntimeActivity::Unknown,
+                    Binding::Ambiguous,
+                    None,
+                    RecoveryHint::None,
+                ),
+                Err(_) => (
+                    RuntimeActivity::Unknown,
+                    Binding::Stale,
+                    None,
+                    RecoveryHint::None,
+                ),
             };
         observation.activity = activity;
         observation.binding = binding;
         observation.native_turn_ref = native_turn_ref;
         observation.source = ObservationSource::Provider;
+        observation.control_mode = Some(RuntimeControlMode::NativeManaged);
+        observation.recovery_hint = Some(recovery_hint);
         Ok(Discovery::Present {
             observation: Box::new(observation),
         })
