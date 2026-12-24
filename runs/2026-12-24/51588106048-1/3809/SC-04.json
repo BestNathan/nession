@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "6e2a973d7b982fe700e47baa6b3a1b6933aa827c224695ea6f44ba6fc25d289c",
+  "run_id": 51588106048,
+  "run_attempt": 1,
+  "issue": 3809,
+  "criterion": "SC-04",
+  "criterion_text": "Agent-owned run records (with raw logs remaining local) and Server sanitized projection consistently display run lineage, last outcome, next due/unknown and error reason after reconnect, without claiming exactly-once.",
+  "stage": "post-merge",
+  "target_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "contract_sha256": "dc99b61eb45d2695a5ad6e62bea31d92a0a9cfd6ef2f2e50305723fdcbe0d2b9",
+  "case_revision": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "case_tree_sha": "f5db226e9569956f31dc78f0b162b6f13525d987",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T12:54:02.363Z",
+  "finished_at": "2026-12-24T12:54:09.732Z",
+  "duration_ms": 7369,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Agent-local raw logs remain local while Server sanitized run projection exposes lineage, outcome, next_due and redaction without claiming exactly-once.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "e82be9151abb85d07e6a610082e7a62ebfd51130: timer_execution::timer_3809_sc04_reconnect_sanitized_projection_and_local_raw_logs verified real WebSocket Server projection over server.agent.timer-runs and server.timer.runs with raw logs local-only, secret redaction, next_due_at_ms, and exactly_once_guaranteed=false."
+        }
+      ],
+      "duration_ms": 1054,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51588106048,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "record_path": "runs/2026-12-24/51588106048-1/3809/SC-04.json",
+    "source_result_sha256": "5b3920abd3157b7b4b3b522fe5235172ff99cbd9523806ef5b03800078105d93"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51588106048-1",
+    "sha256": "5b3920abd3157b7b4b3b522fe5235172ff99cbd9523806ef5b03800078105d93",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "durability": "time-limited; object archival not configured"
+  }
+}

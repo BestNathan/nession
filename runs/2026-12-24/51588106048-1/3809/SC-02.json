@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "500ed31d48cd7ef9fb063d0a12e639b06b19a57f1a603f8d00571627eb9e58b1",
+  "run_id": 51588106048,
+  "run_attempt": 1,
+  "issue": 3809,
+  "criterion": "SC-02",
+  "criterion_text": "Duplicate native trigger/restart/replay creates at most one logical Run per slot; `overlap`, `missed_run`, timeout and `unknown` exit policy preserve truthful durable state across interrupted runs, including evidence of possible external re-execution.",
+  "stage": "post-merge",
+  "target_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "contract_sha256": "dc99b61eb45d2695a5ad6e62bea31d92a0a9cfd6ef2f2e50305723fdcbe0d2b9",
+  "case_revision": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "case_tree_sha": "a916b890b2b49e46a4c23678bbcdd40a8405bf2f",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T12:51:28.262Z",
+  "finished_at": "2026-12-24T12:53:56.107Z",
+  "duration_ms": 147845,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Duplicate native triggers create one logical Run per slot and interrupted/timeout runs preserve truthful unknown durable state.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "e82be9151abb85d07e6a610082e7a62ebfd51130: timer_execution::timer_3809_sc02_durable_journal_dedupe_overlap_timeout_and_crash_unknown verified durable 0600 journal deduplication, overlap skip, timeout ambiguous cancel -> unknown, and post-receipt crash recovery -> unknown without blind retry."
+        }
+      ],
+      "duration_ms": 141880,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51588106048,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "record_path": "runs/2026-12-24/51588106048-1/3809/SC-02.json",
+    "source_result_sha256": "d3238e8e7cde2524f9ec8805d562b4342c9d774eab35bf6edf41d36deaa5192e"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51588106048-1",
+    "sha256": "d3238e8e7cde2524f9ec8805d562b4342c9d774eab35bf6edf41d36deaa5192e",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "durability": "time-limited; object archival not configured"
+  }
+}

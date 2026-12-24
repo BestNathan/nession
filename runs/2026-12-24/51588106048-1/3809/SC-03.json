@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "f4716dab34481fd668fb7e6354cad47f21c4a36d4735b915bd6e06e516095e90",
+  "run_id": 51588106048,
+  "run_attempt": 1,
+  "issue": 3809,
+  "criterion": "SC-03",
+  "criterion_text": "With two Agents and a network partition, only a valid assignment epoch and unexpired authorization may dispatch; online-required refuses offline, offline-allowed expires, stale leases/Session instance IDs fail, and no implicit cross-Agent retry occurs.",
+  "stage": "post-merge",
+  "target_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "contract_sha256": "dc99b61eb45d2695a5ad6e62bea31d92a0a9cfd6ef2f2e50305723fdcbe0d2b9",
+  "case_revision": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+  "case_tree_sha": "c3c9b1be84760d05345fb5f084666827a4f44226",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-24T12:53:56.107Z",
+  "finished_at": "2026-12-24T12:54:02.362Z",
+  "duration_ms": 6255,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Two-Agent partition, epoch fencing, offline lease expiry, and stale Session instance refusal all hold with zero cross-Agent retry.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "e82be9151abb85d07e6a610082e7a62ebfd51130: timer_execution::timer_3809_sc03_two_agent_partition_epoch_fencing_leases_and_stale_session verified two-Agent network partition refusal for online_required, epoch fencing, offline_allowed lease expiry, stale Session instance failure, and zero cross-Agent retry."
+        }
+      ],
+      "duration_ms": 341,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51588106048,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e82be9151abb85d07e6a610082e7a62ebfd51130",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "record_path": "runs/2026-12-24/51588106048-1/3809/SC-03.json",
+    "source_result_sha256": "9869df873a8569057a906a5e8eb8ea3adfe3a295c27e132616d863cd74be10cf"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51588106048-1",
+    "sha256": "9869df873a8569057a906a5e8eb8ea3adfe3a295c27e132616d863cd74be10cf",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51588106048",
+    "durability": "time-limited; object archival not configured"
+  }
+}
