@@ -486,6 +486,18 @@ pub fn agent_agy_runtimes_dir() -> io::Result<PathBuf> {
     agent_dir().map(|d| d.join("agy-runtimes"))
 }
 
+/// Durable Coding Agent idempotency receipt store:
+/// `~/.nession/agent/coding-agent-receipts.json` (#5692).
+pub fn agent_coding_agent_receipts_path() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("coding-agent-receipts.json"))
+}
+
+/// Durable Codex App Server sockets and ownership metadata:
+/// `~/.nession/agent/runtimes/codex` (#5692).
+pub fn agent_codex_runtimes_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("runtimes").join("codex"))
+}
+
 /// Server env-file directory: ~/.nession/server/envs
 pub fn server_envs_dir() -> io::Result<PathBuf> {
     server_dir().map(|d| d.join("envs"))
@@ -1630,5 +1642,18 @@ mod tests {
         let err = ensure_extension_data_dir(&plugins_root, "agy")
             .expect_err("symlinked extension dir must be refused");
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn coding_agent_durable_paths_resolve_under_agent_dir() {
+        let base = agent_dir().expect("agent_dir");
+        assert_eq!(
+            agent_coding_agent_receipts_path().expect("receipts path"),
+            base.join("coding-agent-receipts.json")
+        );
+        assert_eq!(
+            agent_codex_runtimes_dir().expect("codex runtimes dir"),
+            base.join("runtimes").join("codex")
+        );
     }
 }

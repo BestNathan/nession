@@ -16,7 +16,7 @@ use nession_coding_agent::{
     CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
     EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScopeResolver,
     HistorySelector, MessagePage, MessageQuery, MutationAuthority, Provider, ProviderDescriptor,
-    Refusal, RuntimeRef, SessionRef, SubmitOutcome,
+    ReceiptStore, Refusal, RuntimeRef, SessionRef, SubmitOutcome,
 };
 use nession_common::extension::AgentExtension;
 use nession_protocol::{
@@ -47,14 +47,33 @@ impl CodingAgentEndpoint {
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
         history_scopes: Arc<dyn HistoryScopeResolver>,
     ) -> Result<Self, Refusal> {
+        Self::new_with_receipt_store(
+            agent_id,
+            tmux,
+            lane,
+            providers,
+            history_scopes,
+            Arc::new(ReceiptStore::in_memory()),
+        )
+    }
+
+    pub fn new_with_receipt_store(
+        agent_id: &str,
+        tmux: Arc<SessionManager>,
+        lane: MutationLane,
+        providers: impl IntoIterator<Item = Arc<dyn Provider>>,
+        history_scopes: Arc<dyn HistoryScopeResolver>,
+        receipts: Arc<ReceiptStore>,
+    ) -> Result<Self, Refusal> {
         Ok(Self {
             agent_id: agent_id.into(),
             tmux,
             lane,
-            service: Arc::new(CodingAgentService::new(
+            service: Arc::new(CodingAgentService::with_receipt_store(
                 agent_id,
                 providers,
                 history_scopes,
+                receipts,
             )?),
             event_producer: None,
         })

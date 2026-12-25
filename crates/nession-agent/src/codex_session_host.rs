@@ -15,10 +15,15 @@ use aes_siv::{
 };
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use nession_codex::{runtime_reference, CodexProvider, Host, LaunchContext, Window};
+use nession_codex::{
+    runtime_reference, runtime_state, CodexProvider, CodexRuntimeRecord, Host, LaunchContext,
+    Window,
+};
+#[cfg(test)]
+use nession_coding_agent::Provider;
 use nession_coding_agent::{
-    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider,
-    Refusal, RuntimeRef, SessionRef,
+    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Refusal,
+    RuntimeRef, SessionRef,
 };
 use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
 use nession_tmux::ops::{NewWindow, PaneSummary};
@@ -59,10 +64,11 @@ fn thread_marker(conversation: &ConversationRef) -> String {
 pub(crate) fn integration(
     tmux: Arc<SessionManager>,
     version: Option<String>,
-) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
+) -> (Arc<CodexProvider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("codex-scope-key")).ok());
+    let runtimes_dir = nession_common::paths::agent_codex_runtimes_dir().ok();
     let version = version
         .map(|raw| raw.trim().to_string())
         .filter(|trimmed| !trimmed.is_empty());
@@ -70,6 +76,7 @@ pub(crate) fn integration(
         tmux,
         scope_key: key,
         version,
+        runtimes_dir,
     });
     (Arc::new(CodexProvider::new(host.clone())), host)
 }
@@ -94,6 +101,7 @@ struct CodexSessionHost {
     tmux: Arc<SessionManager>,
     scope_key: Option<Aes256SivAead>,
     version: Option<String>,
+    runtimes_dir: Option<PathBuf>,
 }
 
 fn uid() -> u32 {
@@ -203,7 +211,14 @@ impl CodexSessionHost {
             tmux,
             scope_key,
             version: None,
+            runtimes_dir: None,
         }
+    }
+
+    #[cfg(test)]
+    fn with_runtimes_dir(mut self, dir: PathBuf) -> Self {
+        self.runtimes_dir = Some(dir);
+        self
     }
 
     async fn verify_version(&self, context: &LaunchContext) -> Result<(), Refusal> {
@@ -779,6 +794,61 @@ impl Host for CodexSessionHost {
                 .map_err(|_| Refusal::Unavailable)?;
         }
         Ok(())
+    }
+
+    fn runtime_storage_dir(&self) -> Option<PathBuf> {
+        self.runtimes_dir.clone()
+    }
+
+    async fn session_instance_id(&self, session: &SessionRef) -> Result<Option<String>, Refusal> {
+        match self.native_session(session).await {
+            Ok((_, instance, _)) => Ok(Some(instance)),
+            Err(Refusal::NotFound) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn verify_persisted_runtime(&self, record: &CodexRuntimeRecord) -> Result<bool, Refusal> {
+        let Some(ref dir) = self.runtimes_dir else {
+            return Ok(false);
+        };
+        if !runtime_state::verify_socket_file(dir, &record.socket_path) {
+            return Ok(false);
+        }
+        let context = LaunchContext {
+            session: record.session.clone(),
+            instance: record.session_instance_id.clone(),
+            native_session_id: record.native_session_id.clone(),
+            anchor: record.anchor.clone(),
+            cwd: record.cwd.clone(),
+            binary: record.binary.clone(),
+            scope: record.scope.clone(),
+        };
+        let panes = self.panes().await?;
+        if !self.same_session(&context, &panes).await?
+            || !Self::owns_window(&context, &panes, &context.anchor)
+            || !Self::owns_window(&context, &panes, &record.server)
+        {
+            return Ok(false);
+        }
+        let marker = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&context.native_session_id, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        if !marker
+            .as_deref()
+            .is_some_and(|value| owns_marker(value, &record.server))
+        {
+            return Ok(false);
+        }
+        let root = match self.session_home(&context.native_session_id).await {
+            Ok(root) => root,
+            Err(_) => return Ok(false),
+        };
+        Ok(self.scope_for(&context.session.agent_id, &root)? == context.scope)
     }
 }
 
