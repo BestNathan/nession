@@ -1433,3 +1433,583 @@ fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
         }
     }
 }
+
+#[tokio::test]
+async fn durable_receipt_store_replays_across_restart_and_separates_transient_vs_terminal() {
+    use nession_coding_agent::{
+        Binding, Discovery, EnterMode, Freshness, GuardedRuntime, MutationAuthority,
+        ObservationSource, ProcessPresence, ReceiptClassification, ReceiptStore, RuntimeActivity,
+        RuntimeObservation, RuntimeRef, SubmitOutcome,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ConfigurableProvider {
+        obs: RuntimeObservation,
+        submit_calls: AtomicUsize,
+        next_submit: std::sync::Mutex<SubmitOutcome>,
+        next_cancel: std::sync::Mutex<Result<CancelOutcome, Refusal>>,
+        next_exit: std::sync::Mutex<Result<ExitOutcome, Refusal>>,
+        next_enter: std::sync::Mutex<Result<EnterOutcome, Refusal>>,
+    }
+
+    #[async_trait]
+    impl Provider for ConfigurableProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "cfg".into(),
+                display_name: "Configurable".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(Discovery::Present {
+                observation: Box::new(self.obs.clone()),
+            })
+        }
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            self.next_enter.lock().unwrap().clone()
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            self.submit_calls.fetch_add(1, Ordering::SeqCst);
+            self.next_submit.lock().unwrap().clone()
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            self.next_cancel.lock().unwrap().clone()
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            self.next_exit.lock().unwrap().clone()
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Ok(HistorySnapshot {
+                items: Vec::new(),
+                completeness: Completeness::Complete,
+                generation: "g1".into(),
+            })
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::NotFound)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let receipts_path = tmp.path().join("coding-agent-receipts.json");
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_instance_id: "rt-1".into(),
+        provider_id: "cfg".into(),
+    };
+    let target = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: None,
+    };
+    let provider = Arc::new(ConfigurableProvider {
+        obs: RuntimeObservation {
+            runtime_ref: runtime_ref.clone(),
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
+        },
+        submit_calls: AtomicUsize::new(0),
+        next_submit: std::sync::Mutex::new(SubmitOutcome::InputDispatched),
+        next_cancel: std::sync::Mutex::new(Ok(CancelOutcome::Requested)),
+        next_exit: std::sync::Mutex::new(Ok(ExitOutcome::Exited)),
+        next_enter: std::sync::Mutex::new(Ok(EnterOutcome::Entered {
+            runtime_ref: Box::new(runtime_ref.clone()),
+            conversation_ref: None,
+        })),
+    });
+    let authority = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // Instance 1: enter/submit/cancel/exit commit, transient refusal does not poison,
+    // terminal refusal persists.
+    {
+        let store = Arc::new(ReceiptStore::open_file(&receipts_path).unwrap());
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap();
+
+        let enter_target = EnterTarget {
+            session: session.clone(),
+            expected_session_instance_id: "inst-1".into(),
+            provider_id: "cfg".into(),
+            mode: EnterMode::New,
+        };
+        assert!(matches!(
+            service.enter(&authority, &enter_target, "op-enter").await,
+            Ok(EnterOutcome::Entered { .. })
+        ));
+        assert_eq!(
+            service.submit(&authority, &target, "op-sub", "hello").await,
+            Ok(SubmitOutcome::InputDispatched)
+        );
+        assert_eq!(
+            service
+                .cancel(
+                    &authority,
+                    &CancelTarget {
+                        target: target.clone(),
+                        expected_native_turn_ref: None,
+                    },
+                    "op-cancel",
+                )
+                .await,
+            Ok(CancelOutcome::Requested)
+        );
+        assert_eq!(
+            service.exit(&authority, &target, "op-exit").await,
+            Ok(ExitOutcome::Exited)
+        );
+
+        // Transient infrastructure failure must not poison op-retry.
+        *provider.next_submit.lock().unwrap() = SubmitOutcome::RefusedBeforeSend {
+            reason: Refusal::Unavailable,
+        };
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-retry", "again")
+                .await,
+            Err(Refusal::Unavailable)
+        );
+        *provider.next_submit.lock().unwrap() = SubmitOutcome::InputDispatched;
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-retry", "again")
+                .await,
+            Ok(SubmitOutcome::InputDispatched)
+        );
+
+        // Terminal refusal must persist and replay across restart.
+        *provider.next_submit.lock().unwrap() = SubmitOutcome::RefusedBeforeSend {
+            reason: Refusal::Unsupported,
+        };
+        assert_eq!(
+            service.submit(&authority, &target, "op-term", "bad").await,
+            Err(Refusal::Unsupported)
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(&receipts_path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+
+    // Instance 2 (simulated Agent restart): replays all committed/terminal outcomes,
+    // refuses mismatched digest, never re-dispatches to provider.
+    let calls_before_restart = provider.submit_calls.load(Ordering::SeqCst);
+    {
+        let store = Arc::new(ReceiptStore::open_file(&receipts_path).unwrap());
+        let snap = store.snapshot().unwrap();
+        assert!(snap.iter().any(|r| r.operation_request_id == "op-term"
+            && r.classification == ReceiptClassification::TerminalRefusal));
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap();
+
+        assert_eq!(
+            service.submit(&authority, &target, "op-sub", "hello").await,
+            Ok(SubmitOutcome::InputDispatched)
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-sub", "tampered")
+                .await,
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(
+            service.submit(&authority, &target, "op-term", "bad").await,
+            Err(Refusal::Unsupported)
+        );
+        assert_eq!(
+            service
+                .cancel(
+                    &authority,
+                    &CancelTarget {
+                        target: target.clone(),
+                        expected_native_turn_ref: None,
+                    },
+                    "op-cancel",
+                )
+                .await,
+            Ok(CancelOutcome::Requested)
+        );
+        assert_eq!(
+            service.exit(&authority, &target, "op-exit").await,
+            Ok(ExitOutcome::Exited)
+        );
+        assert_eq!(
+            provider.submit_calls.load(Ordering::SeqCst),
+            calls_before_restart
+        );
+    }
+
+    // Security: permissive mode and symlink fail closed on open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&receipts_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(ReceiptStore::open_file(&receipts_path).is_err());
+
+        let symlink_path = tmp.path().join("link-receipts.json");
+        std::fs::set_permissions(&receipts_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&receipts_path, &symlink_path).unwrap();
+        assert!(ReceiptStore::open_file(&symlink_path).is_err());
+    }
+}
+
+#[tokio::test]
+async fn indeterminate_receipt_persists_blocks_new_keys_and_unlocks_after_readback() {
+    use nession_coding_agent::{
+        Binding, Discovery, Freshness, GuardedRuntime, MutationAuthority, ObservationSource,
+        ProcessPresence, ReceiptClassification, ReceiptOperation, ReceiptOutcome, ReceiptRecord,
+        ReceiptStore, RuntimeActivity, RuntimeObservation, RuntimeRef, SubmitOutcome,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct FlakyProvider {
+        obs: RuntimeObservation,
+        status_unknown: AtomicBool,
+        submits: AtomicUsize,
+        return_indeterminate: AtomicBool,
+    }
+
+    #[async_trait]
+    impl Provider for FlakyProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "flaky".into(),
+                display_name: "Flaky".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            if self.status_unknown.load(Ordering::SeqCst) {
+                Ok(Discovery::Unknown)
+            } else {
+                Ok(Discovery::Present {
+                    observation: Box::new(self.obs.clone()),
+                })
+            }
+        }
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            self.submits.fetch_add(1, Ordering::SeqCst);
+            if self.return_indeterminate.load(Ordering::SeqCst) {
+                SubmitOutcome::Indeterminate
+            } else {
+                SubmitOutcome::InputDispatched
+            }
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Ok(HistorySnapshot {
+                items: Vec::new(),
+                completeness: Completeness::Complete,
+                generation: "g1".into(),
+            })
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::NotFound)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let receipts_path = tmp.path().join("receipts.json");
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_instance_id: "rt-1".into(),
+        provider_id: "flaky".into(),
+    };
+    let target = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: None,
+    };
+    let provider = Arc::new(FlakyProvider {
+        obs: RuntimeObservation {
+            runtime_ref,
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
+        },
+        status_unknown: AtomicBool::new(false),
+        submits: AtomicUsize::new(0),
+        return_indeterminate: AtomicBool::new(true),
+    });
+    let authority = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // Crash/indeterminate submit on instance 1.
+    {
+        let store = Arc::new(ReceiptStore::open_file(&receipts_path).unwrap());
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap();
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-uncertain", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+    }
+
+    // Restarted instance 2:
+    // - Same key replays Indeterminate without resending.
+    // - New key is refused with Conflict (barrier active) without poisoning op-new.
+    // - Discovery::Unknown does NOT clear the barrier.
+    // - Non-Unknown status() reconciles and unlocks op-new while op-uncertain still replays Indeterminate.
+    provider.return_indeterminate.store(false, Ordering::SeqCst);
+    {
+        let store = Arc::new(ReceiptStore::open_file(&receipts_path).unwrap());
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap();
+
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-uncertain", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(provider.submits.load(Ordering::SeqCst), 1);
+
+        provider.status_unknown.store(true, Ordering::SeqCst);
+        let _ = service.status(&session, Some("flaky")).await.unwrap();
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Err(Refusal::Conflict)
+        );
+
+        provider.status_unknown.store(false, Ordering::SeqCst);
+        let _ = service.status(&session, Some("flaky")).await.unwrap();
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Ok(SubmitOutcome::InputDispatched)
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-uncertain", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        assert_eq!(provider.submits.load(Ordering::SeqCst), 2);
+    }
+
+    // Simulated crash while in_flight=true converts to durable unreconciled Indeterminate on load.
+    let crash_path = tmp.path().join("crash-receipts.json");
+    let crash_envelope = serde_json::json!({
+        "schema_version": 1,
+        "entries": [ReceiptRecord {
+            caller: "operator".into(),
+            operation: ReceiptOperation::Submit,
+            operation_request_id: "op-crash".into(),
+            payload_sha256: "0".repeat(64),
+            session: session.clone(),
+            session_instance_id: "inst-1".into(),
+            provider_id: "flaky".into(),
+            classification: ReceiptClassification::Committed,
+            outcome: ReceiptOutcome::Submit(Ok(SubmitOutcome::InputDispatched)),
+            recorded_at_ms: Utc::now().timestamp_millis(),
+            in_flight: true,
+            reconciled: true,
+        }]
+    });
+    std::fs::write(&crash_path, serde_json::to_vec(&crash_envelope).unwrap()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&crash_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let recovered = ReceiptStore::open_file(&crash_path).unwrap();
+    let rec = recovered.snapshot().unwrap().pop().unwrap();
+    assert!(!rec.in_flight);
+    assert!(!rec.reconciled);
+    assert_eq!(rec.classification, ReceiptClassification::Indeterminate);
+    assert_eq!(
+        rec.outcome,
+        ReceiptOutcome::Submit(Ok(SubmitOutcome::Indeterminate))
+    );
+    assert!(recovered.has_unreconciled_indeterminate(&session, "inst-1", "flaky"));
+}
+
+#[tokio::test]
+async fn in_flight_enter_does_not_trip_indeterminate_barrier_for_distinct_request_id() {
+    use nession_coding_agent::{
+        Discovery, EnterMode, EnterOutcome, EnterTarget, MutationAuthority, ReceiptStore,
+        RuntimeRef,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    struct ConcurrentEnterProvider {
+        calls: AtomicUsize,
+        first_started: Notify,
+        release_first: Notify,
+    }
+
+    #[async_trait]
+    impl Provider for ConcurrentEnterProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "conc".into(),
+                display_name: "Concurrent".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(Discovery::Absent)
+        }
+        async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                self.first_started.notify_one();
+                self.release_first.notified().await;
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(RuntimeRef {
+                        target: target.session.clone(),
+                        session_instance_id: target.expected_session_instance_id.clone(),
+                        runtime_instance_id: "rt-1".into(),
+                        provider_id: "conc".into(),
+                    }),
+                    conversation_ref: None,
+                })
+            } else {
+                Ok(EnterOutcome::Pending)
+            }
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(ReceiptStore::open_file(tmp.path().join("receipts.json")).unwrap());
+    let provider = Arc::new(ConcurrentEnterProvider {
+        calls: AtomicUsize::new(0),
+        first_started: Notify::new(),
+        release_first: Notify::new(),
+    });
+    let service = Arc::new(
+        CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap(),
+    );
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".into(),
+        provider_id: "conc".into(),
+        mode: EnterMode::New,
+    };
+
+    let svc1 = Arc::clone(&service);
+    let t1 = target.clone();
+    let s1 = session.clone();
+    let first = tokio::spawn(async move {
+        let auth = MutationAuthority {
+            caller: "operator",
+            session: &s1,
+            instance: "inst-1",
+        };
+        svc1.enter(&auth, &t1, "op-1").await
+    });
+
+    provider.first_started.notified().await;
+    let auth = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+    assert_eq!(
+        service.enter(&auth, &target, "op-2").await,
+        Ok(EnterOutcome::Pending),
+        "concurrent enter with distinct key must reach provider instead of hitting SC-02 barrier"
+    );
+
+    provider.release_first.notify_one();
+    assert!(matches!(
+        first.await.unwrap(),
+        Ok(EnterOutcome::Entered { .. })
+    ));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+}

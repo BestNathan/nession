@@ -7,6 +7,8 @@ mod native;
 mod provider;
 pub mod pty;
 mod rpc;
+pub mod runtime_state;
 
 pub use native::{native_activity, require_idle};
 pub use provider::{runtime_reference, CodexProvider, Host, LaunchContext, Window};
+pub use runtime_state::CodexRuntimeRecord;

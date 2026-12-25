@@ -18,6 +18,7 @@ use nession_coding_agent::{
     RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
     SubmitOutcome,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -27,12 +28,13 @@ use crate::{
     history,
     native::{native_activity, require_idle, Thread, TurnPage},
     rpc::{Client, RpcError},
+    runtime_state::{self, CodexRuntimeRecord},
 };
 
 const PROVIDER: &str = "codex";
 const MAX_RUNTIMES: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
     pub id: String,
     pub pane: String,
@@ -88,6 +90,27 @@ pub trait Host: Send + Sync {
 
     /// Remove only this exact owned Window in the verified Session incarnation.
     async fn close(&self, context: &LaunchContext, window: &Window) -> Result<(), Refusal>;
+
+    /// Optional durable directory for Codex App Server sockets and metadata
+    /// (`$NESSION_HOME/agent/runtimes/codex`). Defaults to `None` (ephemeral `TempDir`).
+    fn runtime_storage_dir(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Observe the current tmux Session incarnation ID without mutating state.
+    async fn session_instance_id(&self, _session: &SessionRef) -> Result<Option<String>, Refusal> {
+        Ok(None)
+    }
+
+    /// Verify that a persisted runtime record still belongs to a live owned
+    /// Codex App Server (Session incarnation, anchor, server PID+start, marker,
+    /// storage scope, and `0600` non-symlink socket containment).
+    async fn verify_persisted_runtime(
+        &self,
+        _record: &CodexRuntimeRecord,
+    ) -> Result<bool, Refusal> {
+        Ok(false)
+    }
 }
 
 pub struct CodexProvider {
@@ -98,10 +121,21 @@ pub struct CodexProvider {
     resume_admission: Mutex<()>,
 }
 
+enum SocketBacking {
+    Durable { dir: PathBuf },
+    Ephemeral(#[allow(dead_code)] TempDir),
+}
+
+enum ReattachOutcome {
+    Attached(Arc<Runtime>),
+    UnavailableButOwned,
+    None,
+}
+
 struct Runtime {
     context: LaunchContext,
     socket: PathBuf,
-    _directory: TempDir,
+    backing: SocketBacking,
     _permit: OwnedSemaphorePermit,
     server: Window,
     tui: Mutex<Option<Window>>,
@@ -119,6 +153,32 @@ impl Runtime {
 
     async fn client(&self) -> Result<Client, Refusal> {
         Client::connect(&self.socket).await.map_err(read_error)
+    }
+
+    async fn snapshot_record(&self) -> CodexRuntimeRecord {
+        CodexRuntimeRecord {
+            schema_version: runtime_state::SCHEMA_VERSION,
+            session: self.context.session.clone(),
+            session_instance_id: self.context.instance.clone(),
+            native_session_id: self.context.native_session_id.clone(),
+            anchor: self.context.anchor.clone(),
+            cwd: self.context.cwd.clone(),
+            binary: self.context.binary.clone(),
+            scope: self.context.scope.clone(),
+            socket_path: self.socket.clone(),
+            server: self.server.clone(),
+            tui: self.tui.lock().await.clone(),
+            thread_id: self.thread.lock().await.clone(),
+            claimed: self.claimed.load(Ordering::Acquire),
+            recorded_at_ms: Utc::now().timestamp_millis(),
+        }
+    }
+
+    async fn persist(&self) {
+        if let SocketBacking::Durable { ref dir } = self.backing {
+            let record = self.snapshot_record().await;
+            let _ = runtime_state::write_record(dir, &record);
+        }
     }
 }
 
@@ -148,6 +208,94 @@ impl CodexProvider {
             .get(&session.session)
             .filter(|runtime| &runtime.context.session == session)
             .cloned()
+    }
+
+    /// Reattach to a surviving durable Codex App Server after Agent restart.
+    async fn try_reattach(&self, session: &SessionRef) -> ReattachOutcome {
+        if let Some(runtime) = self.current_runtime(session).await {
+            return ReattachOutcome::Attached(runtime);
+        }
+        let Some(dir) = self.host.runtime_storage_dir() else {
+            return ReattachOutcome::None;
+        };
+        let Ok(Some(instance_id)) = self.host.session_instance_id(session).await else {
+            return ReattachOutcome::None;
+        };
+        let Some(record) = runtime_state::read_record(&dir, session, &instance_id) else {
+            return ReattachOutcome::None;
+        };
+        match self.host.verify_persisted_runtime(&record).await {
+            Ok(true) => {}
+            Ok(false) => {
+                runtime_state::delete_record_and_socket(&dir, &session.session, &instance_id);
+                return ReattachOutcome::None;
+            }
+            Err(_) => return ReattachOutcome::UnavailableButOwned,
+        }
+        let mut client = match Client::connect_raw(&record.socket_path).await {
+            Ok(client) => client,
+            Err(_) => return ReattachOutcome::UnavailableButOwned,
+        };
+        if client.verify_capabilities().await.is_err() {
+            return ReattachOutcome::UnavailableButOwned;
+        }
+        let permit = match Arc::clone(&self.capacity).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                self.reap_stopped().await;
+                match Arc::clone(&self.capacity).try_acquire_owned() {
+                    Ok(permit) => permit,
+                    Err(_) => return ReattachOutcome::UnavailableButOwned,
+                }
+            }
+        };
+        let runtime = Arc::new(Runtime {
+            context: LaunchContext {
+                session: record.session,
+                instance: record.session_instance_id,
+                native_session_id: record.native_session_id,
+                anchor: record.anchor,
+                cwd: record.cwd,
+                binary: record.binary,
+                scope: record.scope,
+            },
+            socket: record.socket_path,
+            backing: SocketBacking::Durable { dir },
+            _permit: permit,
+            server: record.server,
+            tui: Mutex::new(record.tui),
+            thread: Mutex::new(record.thread_id),
+            claimed: AtomicBool::new(record.claimed),
+        });
+        let mut runtimes = self.runtimes.lock().await;
+        if let Some(existing) = runtimes
+            .get(&session.session)
+            .filter(|r| &r.context.session == session)
+        {
+            return ReattachOutcome::Attached(Arc::clone(existing));
+        }
+        runtimes.insert(session.session.clone(), Arc::clone(&runtime));
+        ReattachOutcome::Attached(runtime)
+    }
+
+    /// Sweep dead persisted Codex records and orphan dead Unix sockets.
+    /// Never removes sockets whose liveness cannot be disproved.
+    pub async fn cleanup_stale_runtimes(&self) -> usize {
+        let Some(dir) = self.host.runtime_storage_dir() else {
+            return 0;
+        };
+        let mut removed = 0usize;
+        for record in runtime_state::list_records_in(&dir) {
+            if matches!(self.host.verify_persisted_runtime(&record).await, Ok(false)) {
+                runtime_state::delete_record_and_socket(
+                    &dir,
+                    &record.session.session,
+                    &record.session_instance_id,
+                );
+                removed += 1;
+            }
+        }
+        removed + runtime_state::cleanup_orphan_sockets_in(&dir)
     }
 
     async fn server_exists(&self, runtime: &Runtime) -> Result<bool, Refusal> {
@@ -197,11 +345,19 @@ impl CodexProvider {
         let Some(thread) = selected else {
             return Ok(None);
         };
+        let mut changed = false;
         let mut bound = runtime.thread.lock().await;
         match bound.as_ref() {
             Some(previous) if previous != &thread.id => return Err(Refusal::Conflict),
             Some(_) => {}
-            None => *bound = Some(thread.id.clone()),
+            None => {
+                *bound = Some(thread.id.clone());
+                changed = true;
+            }
+        }
+        drop(bound);
+        if changed {
+            runtime.persist().await;
         }
         Ok(Some(thread))
     }
@@ -215,10 +371,11 @@ impl CodexProvider {
         if observed.as_slice() != std::slice::from_ref(&target.runtime_ref) {
             return Err(Refusal::Conflict);
         }
-        let runtime = self
-            .current_runtime(session)
-            .await
-            .ok_or(Refusal::Unsupported)?;
+        let runtime = match self.try_reattach(session).await {
+            ReattachOutcome::Attached(runtime) => runtime,
+            ReattachOutcome::UnavailableButOwned => return Err(Refusal::Unavailable),
+            ReattachOutcome::None => return Err(Refusal::Unsupported),
+        };
         let window = self
             .tui_window(&runtime)
             .await?
@@ -255,6 +412,7 @@ impl CodexProvider {
                 .claim_thread(&runtime.context, &runtime.server, &conversation)
                 .await?;
             runtime.claimed.store(true, Ordering::Release);
+            runtime.persist().await;
         }
         self.host
             .verify_writer(&runtime.context, &runtime.server, &conversation)
@@ -276,11 +434,28 @@ impl CodexProvider {
                     .map_err(|_| Refusal::Unavailable)?
             }
         };
-        let directory = tempfile::Builder::new()
-            .prefix("nession-codex-")
-            .tempdir_in(Path::new("/tmp"))
-            .map_err(|_| Refusal::Unavailable)?;
-        let socket = directory.path().join("app.sock");
+        let (socket, backing) = if let Some(dir) = self.host.runtime_storage_dir() {
+            let sock =
+                runtime_state::socket_path_in(&dir, &context.session.session, &context.instance)
+                    .map_err(|_| Refusal::Unavailable)?;
+            // Caller already verified no live server owns this incarnation; clear
+            // any leftover dead socket before binding the new App Server.
+            if sock.exists() && std::os::unix::net::UnixStream::connect(&sock).is_err() {
+                runtime_state::delete_record_and_socket(
+                    &dir,
+                    &context.session.session,
+                    &context.instance,
+                );
+            }
+            (sock, SocketBacking::Durable { dir })
+        } else {
+            let directory = tempfile::Builder::new()
+                .prefix("nession-codex-")
+                .tempdir_in(Path::new("/tmp"))
+                .map_err(|_| Refusal::Unavailable)?;
+            let sock = directory.path().join("app.sock");
+            (sock, SocketBacking::Ephemeral(directory))
+        };
         let server = self
             .host
             .launch(
@@ -296,13 +471,14 @@ impl CodexProvider {
         let runtime = Arc::new(Runtime {
             context,
             socket,
-            _directory: directory,
+            backing,
             _permit: permit,
             server,
             tui: Mutex::new(None),
             thread: Mutex::new(resume),
             claimed: AtomicBool::new(false),
         });
+        runtime.persist().await;
         self.runtimes.lock().await.insert(
             runtime.context.session.session.clone(),
             Arc::clone(&runtime),
@@ -325,6 +501,7 @@ impl CodexProvider {
             .launch(&runtime.context, "nession-codex-tui", args)
             .await?;
         *runtime.tui.lock().await = Some(window.clone());
+        runtime.persist().await;
         if let Err(error) = self.host.focus(&runtime.context, &window).await {
             let _ = self.host.close(&runtime.context, &window).await;
             return Err(error);
@@ -333,6 +510,13 @@ impl CodexProvider {
     }
 
     async fn forget(&self, runtime: &Arc<Runtime>) {
+        if let SocketBacking::Durable { ref dir } = runtime.backing {
+            runtime_state::delete_record_and_socket(
+                dir,
+                &runtime.context.session.session,
+                &runtime.context.instance,
+            );
+        }
         let mut runtimes = self.runtimes.lock().await;
         let session = &runtime.context.session.session;
         if runtimes
@@ -361,7 +545,13 @@ impl CodexProvider {
                 }
                 match Client::connect_raw(&runtime.socket).await {
                     Ok(mut client) => match client.verify_capabilities().await {
-                        Ok(()) => return Ok(client),
+                        Ok(()) => {
+                            if let SocketBacking::Durable { ref dir } = runtime.backing {
+                                runtime_state::tighten_socket_permissions(dir, &runtime.socket)
+                                    .map_err(|_| Refusal::Unavailable)?;
+                            }
+                            return Ok(client);
+                        }
                         Err(RpcError::Rejected(-32601) | RpcError::InvalidReply) => {
                             return Err(Refusal::Unsupported);
                         }
@@ -503,10 +693,19 @@ impl Provider for CodexProvider {
         let Some(mut observation) = observations.pop() else {
             return Ok(Discovery::Absent);
         };
-        let Some(runtime) = self.current_runtime(session).await else {
-            return Ok(Discovery::Present {
-                observation: Box::new(observation),
-            });
+        let runtime = match self.try_reattach(session).await {
+            ReattachOutcome::Attached(runtime) => runtime,
+            ReattachOutcome::UnavailableButOwned => {
+                observation.recovery_hint = Some(RecoveryHint::ReattachAvailable);
+                return Ok(Discovery::Present {
+                    observation: Box::new(observation),
+                });
+            }
+            ReattachOutcome::None => {
+                return Ok(Discovery::Present {
+                    observation: Box::new(observation),
+                });
+            }
         };
         let window = self.tui_window(&runtime).await?;
         let managed = window.as_ref().is_some_and(|window| {
@@ -688,6 +887,7 @@ impl Provider for CodexProvider {
         }
         if resume.is_some() {
             runtime.claimed.store(true, Ordering::Release);
+            runtime.persist().await;
         }
         let mut client = match self.wait_client(&runtime).await {
             Ok(client) => client,
@@ -758,6 +958,7 @@ impl Provider for CodexProvider {
                     return Ok(EnterOutcome::Indeterminate);
                 }
                 runtime.claimed.store(true, Ordering::Release);
+                runtime.persist().await;
                 Ok(EnterOutcome::Entered {
                     runtime_ref: Box::new(reference),
                     conversation_ref: Some(conversation),
@@ -774,8 +975,10 @@ impl Provider for CodexProvider {
         _operation: RuntimeControlOperation,
     ) -> Result<(), Refusal> {
         let session = &observation.runtime_ref.target;
-        let Some(runtime) = self.current_runtime(session).await else {
-            return Err(Refusal::Unsupported);
+        let runtime = match self.try_reattach(session).await {
+            ReattachOutcome::Attached(runtime) => runtime,
+            ReattachOutcome::UnavailableButOwned => return Err(Refusal::Unavailable),
+            ReattachOutcome::None => return Err(Refusal::Unsupported),
         };
         let Some(window) = self.tui_window(&runtime).await? else {
             return Err(Refusal::Unsupported);
