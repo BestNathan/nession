@@ -39,6 +39,7 @@ use crate::binding::{resolve_binding_and_activity, AgyBindingState, AgyHookEvide
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
+use crate::restart_state::AgyManagedRestartRecord;
 use crate::security::is_full_conversation_id;
 
 /// Canonical static provider ID.
@@ -166,10 +167,39 @@ pub trait AgyHost: Send + Sync {
     async fn launch_context(&self, target: &EnterTarget) -> Result<AgyLaunchContext, Refusal>;
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
 
-    /// Returns `Ok(true)` if any live `agy` TUI process is observed across any
-    /// Session sharing `scope`, OR if process inventory cannot be verified
-    /// (fail closed).
-    async fn has_competing_tui_in_scope(&self, scope: &HistoryScope) -> Result<bool, Refusal>;
+    /// Returns `Ok(true)` if a live `agy` TUI conflicts with launching/mutating
+    /// `target_session` / `target_conversation_id` inside `scope`, OR if process
+    /// inventory cannot be verified (fail closed).
+    ///
+    /// - A live `agy` process in `target_session` itself always conflicts.
+    /// - For other Sessions sharing `scope`'s resolved storage root:
+    ///   - `target_conversation_id = None` (`EnterMode::New`) is allowed.
+    ///   - `Bound` to a different conversation is allowed.
+    ///   - `Bound` to the exact `target_conversation_id` or `Ambiguous` always conflicts.
+    ///   - `Unbound`/`Stale`/`Unsupported` conflicts iff `strict_unbound_fence` is true.
+    async fn has_competing_tui(
+        &self,
+        target_session: &SessionRef,
+        scope: &HistoryScope,
+        target_conversation_id: Option<&str>,
+        strict_unbound_fence: bool,
+    ) -> Result<bool, Refusal>;
+
+    /// Load persisted restart metadata for a managed ACP runtime belonging to
+    /// `(session, session_instance_id)`.
+    async fn load_restart_record(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+    ) -> Option<AgyManagedRestartRecord> {
+        None
+    }
+
+    /// Persist minimal restart metadata for a managed ACP runtime.
+    async fn save_restart_record(&self, _record: &AgyManagedRestartRecord) {}
+
+    /// Clear persisted restart metadata on clean exit.
+    async fn clear_restart_record(&self, _session: &SessionRef, _session_instance_id: &str) {}
 
     /// Optional bounded `agy conversations list` in the authorized scope
     /// context (returns `None` when offline or binary absent).
@@ -180,6 +210,7 @@ struct ManagedAcpRuntime {
     context: AgyLaunchContext,
     runtime_ref: RuntimeRef,
     conversation_ref: ConversationRef,
+    created_new: bool,
     client: Arc<AcpClient>,
     _permit: OwnedSemaphorePermit,
 }
@@ -456,8 +487,14 @@ async fn run_pending_handshake(
                 return Err(HandshakeFailure::Refusal(Refusal::Conflict));
             }
 
+            let strict_unbound_fence = matches!(pending.mode, EnterMode::Resume { .. });
             let has_competing_tui = host
-                .has_competing_tui_in_scope(&pending.context.scope)
+                .has_competing_tui(
+                    &pending.context.session,
+                    &pending.context.scope,
+                    Some(&conv_id),
+                    strict_unbound_fence,
+                )
                 .await
                 .map_err(HandshakeFailure::Refusal)?;
             if has_competing_tui {
@@ -493,23 +530,36 @@ async fn run_pending_handshake(
                     guard.remove(&session_key);
                     Err(HandshakeFailure::Refusal(Refusal::Conflict))
                 } else {
+                    let created_new = matches!(pending.mode, EnterMode::New);
                     let rt = Arc::new(ManagedAcpRuntime {
                         context: pending.context.clone(),
                         runtime_ref: pending.runtime_ref.clone(),
                         conversation_ref: conversation_ref.clone(),
+                        created_new,
                         client: Arc::clone(&pending.client),
                         _permit: permit,
                     });
                     guard.insert(session_key.clone(), SessionAcpSlot::Ready(rt));
-                    Ok(EnterOutcome::Entered {
-                        runtime_ref: Box::new(pending.runtime_ref.clone()),
-                        conversation_ref: Some(conversation_ref),
-                    })
+                    Ok((
+                        EnterOutcome::Entered {
+                            runtime_ref: Box::new(pending.runtime_ref.clone()),
+                            conversation_ref: Some(conversation_ref.clone()),
+                        },
+                        AgyManagedRestartRecord {
+                            session: pending.context.session.clone(),
+                            session_instance_id: pending.context.instance_id.clone(),
+                            runtime_instance_id: pending.runtime_ref.runtime_instance_id.clone(),
+                            conversation_ref,
+                            last_known_turn_ref: None,
+                            recorded_at_ms: history::now_epoch_ms(),
+                        },
+                    ))
                 }
             };
 
             match promoted {
-                Ok(entered) => {
+                Ok((entered, restart_record)) => {
+                    host.save_restart_record(&restart_record).await;
                     let _ = outcome_tx.send(Ok(entered));
                 }
                 Err(failure) => {
@@ -706,7 +756,51 @@ impl Provider for AgyProvider {
                     });
                 }
             }
-            ObservedSlot::None => {}
+            ObservedSlot::None => {
+                // After an Agent restart, stdio-bound ACP children cannot survive.
+                // Surface honest orphaned metadata so callers invoke `enter(resume)`.
+                if observed.processes.is_empty() {
+                    if let Some(record) = self
+                        .host
+                        .load_restart_record(session, &observed.session_instance_id)
+                        .await
+                    {
+                        let binding = match (&observed.scope, &observed.authorized_app_data_root) {
+                            (Some(scope), Some(root))
+                                if *scope == record.conversation_ref.scope
+                                    && history::conversation_exists_in_root(
+                                        root,
+                                        &record.conversation_ref.provider_conversation_id,
+                                    )
+                                    .unwrap_or(false) =>
+                            {
+                                Binding::Verified {
+                                    conversation_ref: record.conversation_ref,
+                                }
+                            }
+                            _ => Binding::Stale,
+                        };
+                        observations.push(RuntimeObservation {
+                            runtime_ref: RuntimeRef {
+                                target: session.clone(),
+                                session_instance_id: record.session_instance_id,
+                                runtime_instance_id: record.runtime_instance_id,
+                                provider_id: AGY_PROVIDER_ID.to_string(),
+                            },
+                            process: ProcessPresence::NotRunning,
+                            activity: RuntimeActivity::Unknown,
+                            waiting_reason: Some("orphaned_on_restart".to_string()),
+                            native_turn_ref: record.last_known_turn_ref,
+                            binding,
+                            observed_at: now,
+                            source: ObservationSource::Provider,
+                            freshness: Freshness::Stale,
+                            control_mode: Some(RuntimeControlMode::ObservationOnly),
+                            recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
+                        });
+                    }
+                }
+            }
         }
 
         // 2. Live native `agy` TUI processes discovered in Session Panes.
@@ -875,9 +969,22 @@ impl Provider for AgyProvider {
                 client.abort_and_reap().await;
             }
 
-            // Fail closed if any live TUI exists in the same authorized scope or
-            // another managed ACP runtime/pending launch already claims the resumed conversation.
-            if self.host.has_competing_tui_in_scope(&ctx.scope).await? {
+            // Fail closed on scoped competing live TUI or another managed ACP
+            // runtime/pending launch claiming the resumed conversation.
+            let (target_conv_id, strict_unbound_fence) = match &resume_conv {
+                Some(conv) => (Some(conv.provider_conversation_id.as_str()), true),
+                None => (None, false),
+            };
+            if self
+                .host
+                .has_competing_tui(
+                    &ctx.session,
+                    &ctx.scope,
+                    target_conv_id,
+                    strict_unbound_fence,
+                )
+                .await?
+            {
                 return Err(Refusal::Conflict);
             }
             if let Some(conv) = &resume_conv {
@@ -1034,10 +1141,15 @@ impl Provider for AgyProvider {
         }
 
         // Recheck single-writer fence at actual send boundary: no competing
-        // live TUI or other ACP runtime may share this scope/conversation.
+        // live TUI or other ACP runtime may share this conversation.
         match self
             .host
-            .has_competing_tui_in_scope(&runtime.context.scope)
+            .has_competing_tui(
+                &runtime.context.session,
+                &runtime.context.scope,
+                Some(&runtime.conversation_ref.provider_conversation_id),
+                !runtime.created_new,
+            )
             .await
         {
             Ok(false) => {}
@@ -1059,10 +1171,27 @@ impl Provider for AgyProvider {
             };
         }
 
-        runtime
+        let outcome = runtime
             .client
             .submit_prompt(&runtime.conversation_ref, prompt)
-            .await
+            .await;
+        if let SubmitOutcome::Accepted {
+            ref conversation_ref,
+            ref native_turn_ref,
+        } = outcome
+        {
+            self.host
+                .save_restart_record(&AgyManagedRestartRecord {
+                    session: runtime.context.session.clone(),
+                    session_instance_id: runtime.context.instance_id.clone(),
+                    runtime_instance_id: runtime.runtime_ref.runtime_instance_id.clone(),
+                    conversation_ref: conversation_ref.clone(),
+                    last_known_turn_ref: native_turn_ref.clone(),
+                    recorded_at_ms: history::now_epoch_ms(),
+                })
+                .await;
+        }
+        outcome
     }
 
     async fn cancel(&self, target: &CancelTarget) -> Result<CancelOutcome, Refusal> {
@@ -1158,10 +1287,17 @@ impl Provider for AgyProvider {
                 ) {
                     guard.remove(&session.session);
                 }
+                drop(guard);
+                self.host
+                    .clear_restart_record(session, &rt.context.instance_id)
+                    .await;
                 Ok(ExitOutcome::Exited)
             }
             ExitAction::Pending(pending) => {
                 pending.client.abort_and_reap().await;
+                self.host
+                    .clear_restart_record(session, &pending.context.instance_id)
+                    .await;
                 Ok(ExitOutcome::Exited)
             }
         }

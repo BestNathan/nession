@@ -1440,6 +1440,7 @@ impl SessionManager {
             anyhow::bail!("invalid: a Session cannot declare its own incarnation as its parent");
         }
         let claude_env = claude_binding_env(name, &instance_id);
+        let agy_env = crate::agy_binding::env_for(name, &instance_id);
 
         // Prepare the Sandbox before `new-session` starts a process. The
         // policy is the request; the runtime owns host-local facts. An
@@ -1508,6 +1509,7 @@ impl SessionManager {
             ));
         }
         runtime_controls.extend(claude_env);
+        runtime_controls.extend(agy_env);
         runtime_controls.push((INSTANCE_ID_ENV.to_string(), instance_id.clone()));
         runtime_controls.push((SESSION_ID_ENV.to_string(), own_session_id.clone()));
         runtime_controls.push((SESSION_INSTANCE_ID_ENV.to_string(), instance_id.clone()));
@@ -3392,6 +3394,18 @@ mod injected_tmux_tests {
             "the binding file must be an absolute path — the hook runs from \
              whatever cwd Claude was started in: {argv}"
         );
+        let agy_history_var = nession_agy::binding::AGY_BINDING_HISTORY_ENV;
+        assert!(
+            argv.contains(&format!("{agy_history_var}=/")),
+            "the AGY observation hook history path must be delivered as an absolute path: {argv}"
+        );
+        for call in &calls {
+            let joined = call.join(" ");
+            assert!(
+                !joined.contains(&format!("{agy_history_var}=")),
+                "AGY binding history path must not appear in tmux argv: {joined}"
+            );
+        }
         assert!(
             argv.contains(&format!("{file_var}=/")),
             "the binding file must be an absolute path: {argv}"

@@ -40,6 +40,7 @@ struct FakeHostState {
     binary: Option<PathBuf>,
     competing_tui: bool,
     extra_env: Vec<(String, String)>,
+    restart_records: HashMap<(String, String), nession_agy::restart_state::AgyManagedRestartRecord>,
 }
 
 struct FakeAgyHost {
@@ -204,8 +205,48 @@ impl AgyHost for FakeAgyHost {
             .ok_or(Refusal::Forbidden)
     }
 
-    async fn has_competing_tui_in_scope(&self, _scope: &HistoryScope) -> Result<bool, Refusal> {
+    async fn has_competing_tui(
+        &self,
+        _target_session: &SessionRef,
+        _scope: &HistoryScope,
+        _target_conversation_id: Option<&str>,
+        _strict_unbound_fence: bool,
+    ) -> Result<bool, Refusal> {
         Ok(self.state.lock().await.competing_tui)
+    }
+
+    async fn load_restart_record(
+        &self,
+        session: &SessionRef,
+        session_instance_id: &str,
+    ) -> Option<nession_agy::restart_state::AgyManagedRestartRecord> {
+        self.state
+            .lock()
+            .await
+            .restart_records
+            .get(&(session.session.clone(), session_instance_id.to_string()))
+            .cloned()
+    }
+
+    async fn save_restart_record(
+        &self,
+        record: &nession_agy::restart_state::AgyManagedRestartRecord,
+    ) {
+        self.state.lock().await.restart_records.insert(
+            (
+                record.session.session.clone(),
+                record.session_instance_id.clone(),
+            ),
+            record.clone(),
+        );
+    }
+
+    async fn clear_restart_record(&self, session: &SessionRef, session_instance_id: &str) {
+        self.state
+            .lock()
+            .await
+            .restart_records
+            .remove(&(session.session.clone(), session_instance_id.to_string()));
     }
 
     async fn cli_list_conversations(
@@ -1825,5 +1866,9 @@ async fn issue_5663_pending_exit_race_and_instance_isolation() {
             .await
             .unwrap(),
         ExitOutcome::Exited
+    );
+    assert!(
+        host.load_restart_record(&session, "inst-2").await.is_none(),
+        "clean exit must clear persisted AGY restart metadata"
     );
 }
