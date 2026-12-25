@@ -1864,3 +1864,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Ingest #5677 (#5684) MCP 2-release compatibility window governance, canonical alias non-bypass, non-business protocol envelope hints, retired tombstones, content-addressed catalog fingerprints, and discovery refresh contract
 - Source: https://github.com/BestNathan/nession/issues/5677
+
+## 2026-12-25T06:59:59Z | update | Project declaration and Workspace location ownership
+- Path: topics/engineering/project-declaration-and-workspace-location-ownership.md
+- Topic: engineering
+- Categories: architecture, project, workspace, session, ownership, server, protocol
+- Reason: Record #5559 (PR #5687, 8313061aa3bbd3dda380489e5cd8c92fcbd137fd) Server-owned operator policy catalog resolution for Project session_defaults.sandbox_policy_ref across v1/v2/harness creates, fail-closed admission and ACK policy_digest verification, and authoritative readback
+- Source: https://github.com/BestNathan/nession/issues/5559
+
+## 2026-12-25T06:59:59Z | update | Nession Sandbox policy and execution isolation architecture
+- Path: topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md
+- Topic: engineering
+- Categories: agent, architecture, sandbox, security
+- Reason: Record #5559 (PR #5687, 8313061aa3bbd3dda380489e5cd8c92fcbd137fd) Option A Server operator SandboxPolicy catalog, pure nession_sandbox::compile reuse, fail-closed refusal boundaries, exec::prepare disabled-sandbox enforcement fix, and authoritative readback contract
+- Source: https://github.com/BestNathan/nession/issues/5559

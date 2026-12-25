@@ -296,7 +296,7 @@
           "sandbox",
           "security"
         ],
-        "updated_at": "2026-11-16T16:56:10Z"
+        "updated_at": "2026-12-25T06:59:59Z"
       },
       {
         "title": "Nession site registry and split-DNS exposure contract",
@@ -341,7 +341,7 @@
           "server",
           "protocol"
         ],
-        "updated_at": "2026-12-02T15:29:39Z"
+        "updated_at": "2026-12-25T06:59:59Z"
       },
       {
         "title": "Repository analytics fact pipeline and daily metrics publication",
