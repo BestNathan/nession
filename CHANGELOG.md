@@ -1857,3 +1857,10 @@
 - Categories: agent, architecture, ownership, protocol, recovery, security, server, session, web
 - Reason: Complete #5581 Session Event System (PR #5676, 3440537c4636d27300f912b6bb60b470e613b9ee): versioned subscribe/ack contracts and contract_not_supported refusal, explicit lifecycle/execution/binding producers with 7-day outbox expiry, m016_event_subscriptions durable subscriptions with exclusive lease fencing and cumulative ACK, agent-scoped ACL/CSRF/quota enforcement, bounded unbuffered SSE streaming and nginx config, and deferred Intelligence Control Plane scope
 - Source: https://github.com/BestNathan/nession/issues/5581
+
+## 2026-12-25T02:02:03Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Ingest #5677 (#5684) MCP 2-release compatibility window governance, canonical alias non-bypass, non-business protocol envelope hints, retired tombstones, content-addressed catalog fingerprints, and discovery refresh contract
+- Source: https://github.com/BestNathan/nession/issues/5677

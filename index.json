@@ -231,7 +231,7 @@
       },
       {
         "title": "Nession MCP access layer semantic tool ownership and protocol versions",
-        "description": "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, one source-pinned canonical contract per public Tool evaluated per target, bounded resource-first Agent routing, verified product-Skill publication, typed multimodal Session capture/input with native image content, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
+        "description": "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, one source-pinned canonical contract per public Tool evaluated per target, bounded resource-first Agent routing, verified product-Skill publication, typed multimodal Session capture/input with native image content, 2-release compatibility window governance with non-business protocol hints envelope and content-addressed catalog fingerprints, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
         "path": "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
         "status": "verified",
         "categories": [
@@ -241,7 +241,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-12-18T04:14:43Z"
+        "updated_at": "2026-12-25T02:02:03Z"
       },
       {
         "title": "Nession MCP capability Skill publication and cross-host distribution",
