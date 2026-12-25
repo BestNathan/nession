@@ -36,6 +36,10 @@ pub const TERMINAL_COLS_ENV: &str = "NESSION_TERMINAL_COLS";
 /// introspection, so an operator can compare a running Server with the Web
 /// build it serves (#2487).
 pub const TERMINAL_WEB_FONT_SIZE_ENV: &str = "NESSION_TERMINAL_WEB_FONT_SIZE";
+/// Process environment variable naming the operator-owned Sandbox policy
+/// catalog file (`.toml` or `.json`) used to resolve Project
+/// `session_defaults.sandbox_policy_ref` (#5559).
+pub const SANDBOX_POLICIES_PATH_ENV: &str = "SERVER_SANDBOX_POLICIES_PATH";
 
 /// Parse and range-check a fixed column count.
 pub fn parse_terminal_cols(raw: &str) -> Result<u16, String> {
@@ -140,6 +144,12 @@ pub struct ServerConfig {
     /// affected.
     #[serde(default)]
     pub image_source_root: String,
+    /// Optional absolute path to the operator-owned Sandbox policy catalog
+    /// file (`.toml` or `.json`) used to resolve Project
+    /// `session_defaults.sandbox_policy_ref` (#5559). `None` (default) keeps
+    /// an empty catalog so every declared policy reference fails closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_policies_path: Option<String>,
     /// Maximum concurrent EROFS builds. Bounded so a burst of requests cannot
     /// exhaust the host's disk or process table.
     #[serde(default = "default_image_max_concurrent_builds")]
@@ -495,6 +505,14 @@ impl ServerConfig {
             self.terminal_web_font_size =
                 parse_terminal_web_font_size(&raw).map_err(anyhow::Error::msg)?;
         }
+        if let Some(raw) = get(SANDBOX_POLICIES_PATH_ENV) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                self.sandbox_policies_path = None;
+            } else {
+                self.sandbox_policies_path = Some(trimmed.to_string());
+            }
+        }
         self.telemetry
             .apply_env_overrides_with(&get)
             .map_err(|e| anyhow::anyhow!("invalid telemetry environment override: {e}"))?;
@@ -512,6 +530,25 @@ impl ServerConfig {
             && !std::path::Path::new(self.image_source_root.trim()).is_absolute()
         {
             anyhow::bail!("image_source_root must be an absolute path when set");
+        }
+        if let Some(raw) = &self.sandbox_policies_path {
+            if raw.trim().is_empty() {
+                anyhow::bail!("sandbox_policies_path must not be blank when set");
+            }
+            if raw.chars().any(char::is_control) {
+                anyhow::bail!("sandbox_policies_path must not contain control characters");
+            }
+            let path = std::path::Path::new(raw);
+            if !path.is_absolute() {
+                anyhow::bail!("sandbox_policies_path must be an absolute path when set");
+            }
+            let ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(str::to_ascii_lowercase);
+            if !matches!(ext.as_deref(), Some("toml" | "json")) {
+                anyhow::bail!("sandbox_policies_path must point to a .toml or .json file");
+            }
         }
         if !(1..=8).contains(&self.image_max_concurrent_builds) {
             anyhow::bail!("image_max_concurrent_builds must be in [1, 8]");
@@ -670,6 +707,7 @@ impl Default for ServerConfig {
             image_blob_dir: default_image_blob_dir(),
             image_build_dir: default_image_build_dir(),
             image_source_root: String::new(),
+            sandbox_policies_path: None,
             image_max_concurrent_builds: default_image_max_concurrent_builds(),
             image_gc_interval_secs: default_image_gc_interval(),
             image_gc_max_candidates: default_image_gc_max_candidates(),
@@ -1321,5 +1359,60 @@ offline_agent_ttl_secs = 86400
 "#;
         let config: ServerConfig = toml::from_str(toml_str).unwrap();
         assert_eq!(config.offline_agent_ttl_secs, Some(86400));
+    }
+
+    #[test]
+    fn server_config_sandbox_policies_path_env_and_validation() {
+        assert_eq!(ServerConfig::default().sandbox_policies_path, None);
+
+        let toml_str = r#"
+listen_address = "127.0.0.1:18080"
+tls_cert_path = ""
+tls_key_path = ""
+auth_token = "tok"
+sandbox_policies_path = "/etc/nession/sandbox_policies.toml"
+"#;
+        let mut config: ServerConfig = toml::from_str(toml_str).unwrap();
+        assert_eq!(
+            config.sandbox_policies_path.as_deref(),
+            Some("/etc/nession/sandbox_policies.toml")
+        );
+        config.validate().unwrap();
+
+        config
+            .apply_env_overrides_from(|name| {
+                (name == SANDBOX_POLICIES_PATH_ENV)
+                    .then(|| "  /etc/nession/sandbox_policies.json  ".to_string())
+            })
+            .unwrap();
+        assert_eq!(
+            config.sandbox_policies_path.as_deref(),
+            Some("/etc/nession/sandbox_policies.json")
+        );
+        config.validate().unwrap();
+
+        config
+            .apply_env_overrides_from(|name| (name == SANDBOX_POLICIES_PATH_ENV).then(String::new))
+            .unwrap();
+        assert_eq!(config.sandbox_policies_path, None);
+
+        for invalid in [
+            "",
+            "   ",
+            "relative/sandbox_policies.toml",
+            "/etc/nession/sandbox_policies.yaml",
+            "/etc/nession/sandbox_policies",
+            "/etc/nession/bad\nname.toml",
+        ] {
+            let bad = ServerConfig {
+                listen_address: "127.0.0.1:0".to_string(),
+                sandbox_policies_path: Some(invalid.to_string()),
+                ..Default::default()
+            };
+            assert!(
+                bad.validate().is_err(),
+                "expected sandbox_policies_path={invalid:?} to be rejected"
+            );
+        }
     }
 }

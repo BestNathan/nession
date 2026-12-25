@@ -25,11 +25,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use nession_coding_agent::{
-    Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
-    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor,
-    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
-    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
+    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
+    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
+    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
+    RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
@@ -541,6 +542,8 @@ impl Provider for ClaudeProvider {
                     freshness: Freshness::Current,
                     control_mode: Some(RuntimeControlMode::NativeManaged),
                     recovery_hint: Some(RecoveryHint::None),
+                    control_transport: Some(RuntimeControlTransport::NativeStreamJson),
+                    delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
                 });
             }
             SlotSnapshot::Ready(rt) => {
@@ -590,6 +593,8 @@ impl Provider for ClaudeProvider {
                     freshness: Freshness::Current,
                     control_mode: Some(RuntimeControlMode::NativeManaged),
                     recovery_hint: Some(recovery_hint),
+                    control_transport: Some(RuntimeControlTransport::NativeStreamJson),
+                    delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
                 });
             }
             SlotSnapshot::Failed(runtime_ref, reason) => {
@@ -606,6 +611,8 @@ impl Provider for ClaudeProvider {
                         freshness: Freshness::Current,
                         control_mode: Some(RuntimeControlMode::ObservationOnly),
                         recovery_hint: Some(RecoveryHint::None),
+                        control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                        delivery_guarantee: Some(DeliveryGuarantee::None),
                     });
                 }
             }
@@ -648,6 +655,8 @@ impl Provider for ClaudeProvider {
                             freshness: Freshness::Stale,
                             control_mode: Some(RuntimeControlMode::ObservationOnly),
                             recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
+                            control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                            delivery_guarantee: Some(DeliveryGuarantee::None),
                         });
                     }
                 }
@@ -684,6 +693,8 @@ impl Provider for ClaudeProvider {
                 freshness: Freshness::Current,
                 control_mode: Some(RuntimeControlMode::ObservationOnly),
                 recovery_hint: Some(RecoveryHint::None),
+                control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                delivery_guarantee: Some(DeliveryGuarantee::None),
             });
         }
 

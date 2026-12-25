@@ -25,17 +25,23 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::Utc;
 use nession_coding_agent::{
-    Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
-    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor,
-    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
-    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
+    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
+    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
+    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
+    RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
-use crate::acp_client::{AcpClient, AcpHandshakeError, AcpLaunchSpec};
-use crate::binding::{resolve_binding_and_activity, AgyBindingState, AgyHookEvidence};
+use crate::acp_client::{
+    AcpClient, AcpHandshakeError, AcpLaunchSpec, PendingPermissionRequest, PermissionDecision,
+};
+use crate::binding::{
+    resolve_binding_and_activity_with_shared_server, AgyBindingState, AgyHookEvidence,
+};
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
@@ -107,6 +113,8 @@ pub struct AgyObservedSession {
     pub hook_events: Vec<AgyHookEvidence>,
     pub authorized_app_data_root: Option<PathBuf>,
     pub scope: Option<HistoryScope>,
+    /// Live shared `agy server` PID detected in `authorized_app_data_root`, if any.
+    pub shared_server_pid: Option<u32>,
 }
 
 /// Verified execution context prepared by the Agent host for `enter`.
@@ -200,6 +208,12 @@ pub trait AgyHost: Send + Sync {
 
     /// Clear persisted restart metadata on clean exit.
     async fn clear_restart_record(&self, _session: &SessionRef, _session_instance_id: &str) {}
+
+    /// Optional OS start identity `(secs, nanos)` for `pid`, used to replace
+    /// synthetic `(now_ms, pid)` runtime references on managed ACP launches.
+    fn process_start_identity(&self, _pid: u32) -> Option<(u64, u64)> {
+        None
+    }
 
     /// Optional bounded `agy conversations list` in the authorized scope
     /// context (returns `None` when offline or binary absent).
@@ -405,6 +419,72 @@ impl AgyProvider {
             AgyActivityState::Waiting => RuntimeActivity::Waiting,
             AgyActivityState::Unknown => RuntimeActivity::Unknown,
         }
+    }
+
+    /// Inspect any pending server-initiated permission request on a live
+    /// managed ACP runtime for `session`.
+    pub async fn pending_permission(
+        &self,
+        session: &SessionRef,
+    ) -> Option<PendingPermissionRequest> {
+        let client = {
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt))
+                    if rt.context.session == *session && rt.client.is_alive() =>
+                {
+                    Arc::clone(&rt.client)
+                }
+                _ => return None,
+            }
+        };
+        client.pending_permission().await
+    }
+
+    /// Deliver an explicit operator decision to a live managed ACP runtime's
+    /// pending `session/request_permission` request. Never auto-approves.
+    pub async fn respond_permission(
+        &self,
+        target: &GuardedRuntime,
+        expected_rpc_id: &Value,
+        decision: PermissionDecision,
+    ) -> Result<(), Refusal> {
+        if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let session = &target.runtime_ref.target;
+        let runtime = {
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt)) => Arc::clone(rt),
+                _ => return Err(Refusal::Unsupported),
+            }
+        };
+        if runtime.runtime_ref != target.runtime_ref {
+            return Err(Refusal::Conflict);
+        }
+        if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+            return Err(Refusal::Conflict);
+        }
+        runtime
+            .client
+            .respond_permission(expected_rpc_id, decision)
+            .await
+    }
+
+    async fn live_managed_conversation_cwd(
+        &self,
+        conversation: &ConversationRef,
+    ) -> Option<PathBuf> {
+        let guard = self.slots.lock().await;
+        guard.values().find_map(|slot| match slot {
+            SessionAcpSlot::Ready(rt)
+                if rt.client.is_alive() && rt.conversation_ref == *conversation =>
+            {
+                Some(rt.context.cwd.clone())
+            }
+            _ => None,
+        })
     }
 }
 
@@ -717,6 +797,8 @@ impl Provider for AgyProvider {
                         freshness: Freshness::Current,
                         control_mode: Some(RuntimeControlMode::NativeManaged),
                         recovery_hint: Some(recovery_hint),
+                        control_transport: Some(RuntimeControlTransport::NativeAcp),
+                        delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
                     });
                 }
             }
@@ -734,6 +816,8 @@ impl Provider for AgyProvider {
                         freshness: Freshness::Current,
                         control_mode: Some(RuntimeControlMode::NativeManaged),
                         recovery_hint: Some(RecoveryHint::None),
+                        control_transport: Some(RuntimeControlTransport::NativeAcp),
+                        delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
                     });
                 }
             }
@@ -753,6 +837,8 @@ impl Provider for AgyProvider {
                         freshness: Freshness::Current,
                         control_mode: Some(RuntimeControlMode::ObservationOnly),
                         recovery_hint: Some(RecoveryHint::None),
+                        control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                        delivery_guarantee: Some(DeliveryGuarantee::None),
                     });
                 }
             }
@@ -797,6 +883,8 @@ impl Provider for AgyProvider {
                             freshness: Freshness::Stale,
                             control_mode: Some(RuntimeControlMode::ObservationOnly),
                             recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
+                            control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                            delivery_guarantee: Some(DeliveryGuarantee::None),
                         });
                     }
                 }
@@ -810,11 +898,12 @@ impl Provider for AgyProvider {
                 .iter()
                 .map(|p| p.process.clone())
                 .collect();
-            let (binding_state, hook_activity) = resolve_binding_and_activity(
+            let (binding_state, hook_activity) = resolve_binding_and_activity_with_shared_server(
                 &observed.session_instance_id,
                 &raw_procs,
                 &observed.hook_events,
                 observed.authorized_app_data_root.as_deref(),
+                observed.shared_server_pid,
             );
 
             for proc_entry in &observed.processes {
@@ -855,6 +944,8 @@ impl Provider for AgyProvider {
                     freshness: Freshness::Current,
                     control_mode: Some(RuntimeControlMode::ObservationOnly),
                     recovery_hint: Some(RecoveryHint::None),
+                    control_transport: Some(RuntimeControlTransport::ObservationOnly),
+                    delivery_guarantee: Some(DeliveryGuarantee::None),
                 });
             }
         }
@@ -1000,16 +1091,21 @@ impl Provider for AgyProvider {
                 cwd: ctx.cwd.clone(),
                 env: ctx.env.clone(),
                 extra_args: ctx.acp_extra_args.clone(),
+                process_per_session: true,
             };
             let client = Arc::new(AcpClient::spawn(&spec)?);
 
             let now_ms = history::now_epoch_ms();
+            let start = self
+                .host
+                .process_start_identity(client.pid())
+                .unwrap_or((now_ms, u64::from(client.pid())));
             let runtime_ref = agy_runtime_reference(
                 &ctx.session,
                 &ctx.instance_id,
                 "managed-acp",
                 client.pid(),
-                (now_ms, u64::from(client.pid())),
+                start,
             );
 
             let pending = Arc::new(PendingAcpLaunch {
@@ -1331,8 +1427,23 @@ impl Provider for AgyProvider {
             .map_err(|_| Refusal::Unavailable)?;
         let root = self.host.history_root(&conversation.scope).await?;
         let conv_owned = conversation.clone();
-        tokio::task::spawn_blocking(move || history::read_messages_in_root(&conv_owned, &root))
-            .await
-            .map_err(|_| Refusal::BackendError)?
+        let disk_result =
+            tokio::task::spawn_blocking(move || history::read_messages_in_root(&conv_owned, &root))
+                .await
+                .map_err(|_| Refusal::BackendError)?;
+        match disk_result {
+            Ok(snapshot) => Ok(snapshot),
+            Err(Refusal::NotFound) => {
+                if let Some(cwd) = self.live_managed_conversation_cwd(conversation).await {
+                    Ok(history::empty_live_messages(
+                        conversation,
+                        Some(cwd.to_string_lossy().to_string()),
+                    ))
+                } else {
+                    Err(Refusal::NotFound)
+                }
+            }
+            Err(other) => Err(other),
+        }
     }
 }

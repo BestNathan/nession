@@ -133,6 +133,30 @@ pub enum RecoveryHint {
     ResolvePermission,
 }
 
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeControlTransport {
+    NativeAcp,
+    NativeAppServer,
+    NativeStreamJson,
+    ManagedPty,
+    ObservedPty,
+    ObservationOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryGuarantee {
+    NativeRpcAck,
+    HookAndTranscriptReadback,
+    PtyWriteOnly,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[derive(schemars::JsonSchema)]
@@ -151,6 +175,10 @@ pub struct RuntimeObservation {
     pub control_mode: Option<RuntimeControlMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_hint: Option<RecoveryHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_transport: Option<RuntimeControlTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_guarantee: Option<DeliveryGuarantee>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

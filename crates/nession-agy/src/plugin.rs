@@ -2,7 +2,8 @@
 //!
 //! Writes a namespaced `nession-agy-observation` plugin bundle containing:
 //! - `plugin.json`
-//! - `hooks.json` (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop`)
+//! - `hooks.json` (`SessionStart`, `PreInvocation`, `PostInvocation`, `Stop` as
+//!   flat handler arrays, plus matcher-wrapped `PreToolUse` and `PostToolUse`)
 //! - `scripts/record-binding.sh` (inert outside a Nession Session)
 //!
 //! Never mutates user/global `hooks.json` entries directly. Registration runs
@@ -46,12 +47,18 @@ pub fn render(version: &str, hook_command: &Path) -> Vec<PluginFile> {
         "command": command_str,
         "timeout": 5
     }]);
+    let tool_handler = json!([{
+        "matcher": "*",
+        "hooks": handler
+    }]);
     let hooks = json!({
         PLUGIN_NAME: {
             "enabled": true,
             "SessionStart": handler,
             "PreInvocation": handler,
             "PostInvocation": handler,
+            "PreToolUse": tool_handler,
+            "PostToolUse": tool_handler,
             "Stop": handler,
         }
     });
@@ -216,6 +223,14 @@ mod tests {
                 script_path.to_string_lossy().as_ref()
             );
         }
+        for event in ["PreToolUse", "PostToolUse"] {
+            assert_eq!(entry[event][0]["matcher"], "*");
+            assert_eq!(entry[event][0]["hooks"][0]["type"], "command");
+            assert_eq!(
+                entry[event][0]["hooks"][0]["command"],
+                script_path.to_string_lossy().as_ref()
+            );
+        }
 
         let script = std::fs::read_to_string(&script_path).unwrap();
         assert!(script.contains("umask 077"));
@@ -283,5 +298,10 @@ mod tests {
             parsed["conversationId"],
             "11111111-2222-3333-4444-555555555555"
         );
+        assert_eq!(parsed["nession_session_instance_id"], "inst-1");
+        assert!(parsed["hook_pid"].as_u64().is_some());
+        assert!(parsed["ppid"].as_u64().is_some());
+        assert!(parsed["observed_at_ms"].as_u64().is_some());
+        assert!(content.len() <= 4096);
     }
 }

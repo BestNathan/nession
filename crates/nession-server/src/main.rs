@@ -62,6 +62,7 @@ async fn async_main(args: Vec<String>) -> anyhow::Result<()> {
                 "image_blob_dir": config.image_blob_dir,
                 "image_build_dir": config.image_build_dir,
                 "image_source_root": config.image_source_root,
+                "sandbox_policies_path": config.sandbox_policies_path,
                 "image_gc_interval_secs": config.image_gc_interval_secs,
                 "image_gc_max_candidates": config.image_gc_max_candidates,
                 "terminal_cols": config.terminal_cols,
@@ -169,5 +170,6 @@ fn effective_config(config_path: &str) -> anyhow::Result<ServerConfig> {
     let mut config = load_config_from(config_path)?;
     config.apply_env_overrides()?;
     config.validate()?;
+    nession_server::sandbox_policy::SandboxPolicyCatalog::load_from_config(&config)?;
     Ok(config)
 }

@@ -19,6 +19,8 @@ pub mod claude_workspace_trust;
 #[cfg(unix)]
 mod codex_session_host;
 pub mod coding_agent;
+#[cfg(unix)]
+pub mod coding_agent_pty;
 pub mod config;
 pub mod connection;
 pub mod env;

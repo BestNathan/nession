@@ -22,10 +22,11 @@ use nession_claude_code::provider::{
 use nession_claude_code::restart_state::{read_record, write_record, ClaudeManagedRestartRecord};
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, CodingAgentService, Completeness, ConversationRef,
-    Discovery, EnterMode, EnterOutcome, EnterTarget, ExitOutcome, GuardedRuntime, HistoryScope,
-    HistoryScopeResolver, HistorySelector, MutationAuthority, ProcessPresence, Provider,
-    ReceiptStore, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
-    RuntimeControlOperation, RuntimeRef, SessionRef, SubmitOutcome,
+    DeliveryGuarantee, Discovery, EnterMode, EnterOutcome, EnterTarget, ExitOutcome,
+    GuardedRuntime, HistoryScope, HistoryScopeResolver, HistorySelector, MutationAuthority,
+    ProcessPresence, Provider, ReceiptStore, RecoveryHint, Refusal, RuntimeActivity,
+    RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
 use uuid::Uuid;
 
@@ -294,6 +295,14 @@ async fn managed_enter_empty_baseline_submit_cancel_and_clean_exit() {
         observation.control_mode,
         Some(RuntimeControlMode::NativeManaged)
     );
+    assert_eq!(
+        observation.control_transport,
+        Some(RuntimeControlTransport::NativeStreamJson)
+    );
+    assert_eq!(
+        observation.delivery_guarantee,
+        Some(DeliveryGuarantee::NativeRpcAck)
+    );
     assert_eq!(observation.activity, RuntimeActivity::Idle);
     assert_eq!(observation.recovery_hint, Some(RecoveryHint::None));
     assert_eq!(
@@ -379,6 +388,14 @@ async fn slow_start_returns_pending_and_emits_binding_established_when_ready() {
     assert_eq!(
         observation.control_mode,
         Some(RuntimeControlMode::NativeManaged)
+    );
+    assert_eq!(
+        observation.control_transport,
+        Some(RuntimeControlTransport::NativeStreamJson)
+    );
+    assert_eq!(
+        observation.delivery_guarantee,
+        Some(DeliveryGuarantee::NativeRpcAck)
     );
     assert_eq!(observation.activity, RuntimeActivity::Idle);
     assert!(host
@@ -488,6 +505,14 @@ async fn manual_tui_is_observation_only_and_refuses_mutations_with_unsupported()
         observation.control_mode,
         Some(RuntimeControlMode::ObservationOnly)
     );
+    assert_eq!(
+        observation.control_transport,
+        Some(RuntimeControlTransport::ObservationOnly)
+    );
+    assert_eq!(
+        observation.delivery_guarantee,
+        Some(DeliveryGuarantee::None)
+    );
     assert!(matches!(observation.binding, Binding::Verified { .. }));
 
     // Control capability refuses Submit, Cancel, Exit with Unsupported BEFORE idle checks.
@@ -592,6 +617,14 @@ async fn resume_validates_scope_and_existence_and_restart_reports_orphaned() {
     assert_eq!(
         observation.control_mode,
         Some(RuntimeControlMode::ObservationOnly)
+    );
+    assert_eq!(
+        observation.control_transport,
+        Some(RuntimeControlTransport::ObservationOnly)
+    );
+    assert_eq!(
+        observation.delivery_guarantee,
+        Some(DeliveryGuarantee::None)
     );
     assert_eq!(
         observation.recovery_hint,
@@ -725,6 +758,14 @@ async fn real_claude_stream_json_initialize_interrupt_and_exit() {
     assert_eq!(
         observation.control_mode,
         Some(RuntimeControlMode::NativeManaged)
+    );
+    assert_eq!(
+        observation.control_transport,
+        Some(RuntimeControlTransport::NativeStreamJson)
+    );
+    assert_eq!(
+        observation.delivery_guarantee,
+        Some(DeliveryGuarantee::NativeRpcAck)
     );
     assert_eq!(observation.activity, RuntimeActivity::Idle);
 

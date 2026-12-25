@@ -17,6 +17,7 @@ mod probe_sweep;
 mod registry_boundary;
 mod relay;
 mod runtime_telemetry;
+mod sandbox_policy_defaults;
 mod session_command;
 mod session_events_system;
 mod session_registry;

@@ -1467,6 +1467,525 @@ async fn scoped_project_with_an_unresolved_sandbox_default_refuses_before_agent_
     }
 }
 
+fn test_sandbox_catalog(toml_doc: &str) -> crate::sandbox_policy::SandboxPolicyCatalog {
+    crate::sandbox_policy::SandboxPolicyCatalog::from_toml_str(toml_doc)
+        .expect("valid test sandbox catalog")
+}
+
+fn receipt_manifest() -> ProtocolManifest {
+    serde_json::from_value(json!({
+        "provider": "test-agent",
+        "protocols": {
+            "agent.session.create-receipt": {
+                "versions": [1],
+                "wire": ["agent.session.create-receipt"]
+            }
+        }
+    }))
+    .unwrap()
+}
+
+async fn handler_with_sandbox_catalog(
+    catalog: crate::sandbox_policy::SandboxPolicyCatalog,
+) -> (
+    ConnectionHandler,
+    nession_runtime::outbound::OutboundReceiver,
+) {
+    let deps = TestDeps::new().await.with_sandbox_policies(catalog);
+    let mut handler = deps.handler("secret");
+    handler.authenticated_client = true;
+    register_agent_id(&handler, "a1", Some(receipt_manifest())).await;
+    let (sender, commands) = WsMessageSender::new();
+    let generation = handler.command_broker.new_connection_generation();
+    handler
+        .command_broker
+        .claim_agent("a1", generation, sender)
+        .await;
+    (handler, commands)
+}
+
+#[tokio::test]
+async fn legacy_v1_project_create_with_unresolved_sandbox_default_refuses_before_agent_dispatch() {
+    let mut handler = handler_with_online_agent().await;
+    seed_project_with_defaults(
+        &handler,
+        PROJECT_ID,
+        vec![location("a1", "/srv/project")],
+        Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec![],
+            sandbox_policy_ref: Some("sandbox/default".into()),
+        }),
+    )
+    .await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = handler.command_broker.new_connection_generation();
+    handler
+        .command_broker
+        .claim_agent("a1", generation, sender)
+        .await;
+
+    let reply = create_reply(
+        &mut handler,
+        json!({
+            "agent_id": "a1",
+            "name": "legacy-sandbox-ref",
+            "project_id": PROJECT_ID,
+            "working_dir": "/srv/project"
+        }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["success"], false);
+    assert!(
+        reply["payload"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox_policy_ref"),
+        "{reply}"
+    );
+    assert!(commands.try_recv().is_err());
+    assert!(handler
+        .session_registry
+        .get("a1:legacy-sandbox-ref")
+        .await
+        .is_none());
+    assert!(handler
+        .db
+        .get_session_project_binding("a1:legacy-sandbox-ref")
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn project_sandbox_default_resolves_for_v2_and_v1_and_confirms_digest() {
+    let catalog = test_sandbox_catalog(&format!(
+        r#"
+version = 1
+
+[policies."sandbox/default"]
+allowed_projects = ["{PROJECT_ID}"]
+allowed_agents = ["a1"]
+
+[policies."sandbox/default".policy]
+version = 1
+enabled = true
+enforcement = "required"
+
+[policies."sandbox/default".policy.network]
+mode = "deny"
+"#
+    ));
+    let expected = catalog
+        .resolve("sandbox/default", PROJECT_ID, "a1")
+        .expect("policy resolves");
+
+    let (mut handler, mut commands) = handler_with_sandbox_catalog(catalog).await;
+    seed_project_with_defaults(
+        &handler,
+        PROJECT_ID,
+        vec![location("a1", "/srv/project")],
+        Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec![],
+            sandbox_policy_ref: Some("sandbox/default".into()),
+        }),
+    )
+    .await;
+
+    for (name, request) in [
+        (
+            "scoped-sb",
+            json!({
+                "contract_version": 2,
+                "scope": { "kind": "project", "project_id": PROJECT_ID },
+                "attempt_id": uuid::Uuid::new_v4().to_string(),
+                "agent_id": "a1",
+                "name": "scoped-sb",
+                "working_dir": "/srv/project"
+            }),
+        ),
+        (
+            "legacy-sb",
+            json!({
+                "agent_id": "a1",
+                "name": "legacy-sb",
+                "project_id": PROJECT_ID,
+                "working_dir": "/srv/project"
+            }),
+        ),
+    ] {
+        let broker = Arc::clone(&handler.command_broker);
+        let expected_policy = expected.policy.clone();
+        let expected_digest = expected.digest.clone();
+        let create = create_reply(&mut handler, request);
+        let agent = async move {
+            let item = commands.recv().await.expect("agent received create");
+            let parsed: serde_json::Value =
+                serde_json::from_str(item.message.to_text().unwrap()).unwrap();
+            let request_id = parsed["payload"]["request_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let dispatched_policy: nession_protocol::contracts::sandbox::v1::SandboxPolicy =
+                serde_json::from_value(parsed["payload"]["sandbox"].clone()).unwrap();
+            assert_eq!(dispatched_policy, expected_policy);
+            broker
+                .resolve_command(
+                    "a1",
+                    &request_id,
+                    json!({
+                        "success": true,
+                        "session_name": name,
+                        "instance_id": format!("inst-{name}"),
+                        "sandbox": {
+                            "execution_id": format!("exec-{name}"),
+                            "backend": "linux-bwrap",
+                            "policy_digest": expected_digest,
+                            "mechanisms": ["network.deny"],
+                            "warnings": []
+                        }
+                    }),
+                )
+                .await;
+            commands
+        };
+        let (reply, returned_commands) = tokio::join!(create, agent);
+        commands = returned_commands;
+        assert_eq!(reply["payload"]["success"], true, "{reply}");
+        assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+        assert_eq!(reply["payload"]["instance_id"], format!("inst-{name}"));
+        assert_eq!(
+            reply["payload"]["sandbox"]["policy_digest"],
+            expected.digest
+        );
+        let binding = handler
+            .db
+            .get_session_project_binding(&format!("a1:{name}"))
+            .await
+            .unwrap()
+            .expect("project binding committed");
+        assert_eq!(binding.project_id, PROJECT_ID);
+        assert_eq!(binding.incarnation_id, format!("inst-{name}"));
+    }
+}
+
+#[tokio::test]
+async fn project_sandbox_default_refuses_unauthorized_override_and_managed_conflicts() {
+    let other_project = "project-99999999-9999-4999-8999-999999999999";
+    let catalog = test_sandbox_catalog(&format!(
+        r#"
+version = 1
+
+[policies."sandbox/restricted-proj"]
+allowed_projects = ["{other_project}"]
+[policies."sandbox/restricted-proj".policy]
+version = 1
+enabled = true
+[policies."sandbox/restricted-proj".policy.network]
+mode = "deny"
+
+[policies."sandbox/restricted-agent"]
+allowed_agents = ["a2"]
+[policies."sandbox/restricted-agent".policy]
+version = 1
+enabled = true
+[policies."sandbox/restricted-agent".policy.network]
+mode = "deny"
+
+[policies."sandbox/default"]
+allowed_projects = ["{PROJECT_ID}"]
+allowed_agents = ["a1"]
+[policies."sandbox/default".policy]
+version = 1
+enabled = true
+[policies."sandbox/default".policy.network]
+mode = "deny"
+"#
+    ));
+    let (mut handler, mut commands) = handler_with_sandbox_catalog(catalog).await;
+
+    for (policy_ref, extra, expected_substring) in [
+        ("sandbox/restricted-proj", json!({}), "not authorized"),
+        ("sandbox/restricted-agent", json!({}), "not authorized"),
+        (
+            "sandbox/default",
+            json!({ "sandbox": { "version": 1, "enabled": false } }),
+            "override",
+        ),
+        (
+            "sandbox/default",
+            json!({ "sandbox": { "version": 1, "enabled": true, "network": { "mode": "allow" } } }),
+            "override",
+        ),
+        (
+            "sandbox/default",
+            json!({ "managed": { "base_digest": format!("sha256:{}", "a".repeat(64)), "toolchains": [] } }),
+            "Managed",
+        ),
+    ] {
+        // Re-seed project with this policy_ref.
+        let mut row = crate::db::ProjectRow {
+            project_id: PROJECT_ID.to_string(),
+            name: "Project".to_string(),
+            description: None,
+            source: None,
+            locations: vec![location("a1", "/srv/project")],
+            session_defaults: Some(ProjectSessionDefaults {
+                shell: None,
+                env_profile_ids: vec![],
+                sandbox_policy_ref: Some(policy_ref.to_string()),
+            }),
+            image_digest: None,
+            created_at: 1,
+            updated_at: 2,
+        };
+        if handler.db.get_project(PROJECT_ID).await.unwrap().is_none() {
+            handler.db.insert_project(&row).await.unwrap();
+        } else {
+            row.updated_at += 1;
+            handler.db.update_project(&row).await.unwrap();
+        }
+
+        let mut request = json!({
+            "contract_version": 2,
+            "scope": { "kind": "project", "project_id": PROJECT_ID },
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": "a1",
+            "name": "refused-sb",
+            "working_dir": "/srv/project"
+        });
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = create_reply(&mut handler, request).await;
+        assert_eq!(reply["payload"]["success"], false, "{policy_ref}: {reply}");
+        assert!(
+            reply["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains(expected_substring),
+            "expected '{expected_substring}' in {reply}"
+        );
+        assert!(commands.try_recv().is_err());
+        assert!(handler
+            .session_registry
+            .get("a1:refused-sb")
+            .await
+            .is_none());
+        assert!(handler
+            .db
+            .get_session_project_binding("a1:refused-sb")
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn unconfirmed_or_mismatched_sandbox_ack_fails_closed_without_committing_bindings() {
+    let catalog = test_sandbox_catalog(&format!(
+        r#"
+version = 1
+
+[policies."sandbox/default"]
+allowed_projects = ["{PROJECT_ID}"]
+allowed_agents = ["a1"]
+[policies."sandbox/default".policy]
+version = 1
+enabled = true
+[policies."sandbox/default".policy.network]
+mode = "deny"
+"#
+    ));
+    let (mut handler, mut commands) = handler_with_sandbox_catalog(catalog).await;
+    seed_project_with_defaults(
+        &handler,
+        PROJECT_ID,
+        vec![location("a1", "/srv/project")],
+        Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec![],
+            sandbox_policy_ref: Some("sandbox/default".into()),
+        }),
+    )
+    .await;
+
+    for (name, ack_sandbox) in [
+        ("missing-ack", serde_json::Value::Null),
+        (
+            "wrong-digest",
+            json!({
+                "execution_id": "exec-wrong",
+                "backend": "linux-bwrap",
+                "policy_digest": "0".repeat(64),
+                "mechanisms": ["network.deny"],
+                "warnings": []
+            }),
+        ),
+    ] {
+        let request = json!({
+            "contract_version": 2,
+            "scope": { "kind": "project", "project_id": PROJECT_ID },
+            "attempt_id": uuid::Uuid::new_v4().to_string(),
+            "agent_id": "a1",
+            "name": name,
+            "working_dir": "/srv/project"
+        });
+        let broker = Arc::clone(&handler.command_broker);
+        let create = create_reply(&mut handler, request);
+        let agent = async move {
+            let item = commands.recv().await.expect("agent received create");
+            let parsed: serde_json::Value =
+                serde_json::from_str(item.message.to_text().unwrap()).unwrap();
+            let request_id = parsed["payload"]["request_id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            broker
+                .resolve_command(
+                    "a1",
+                    &request_id,
+                    json!({
+                        "success": true,
+                        "session_name": name,
+                        "instance_id": format!("inst-{name}"),
+                        "sandbox": ack_sandbox
+                    }),
+                )
+                .await;
+            commands
+        };
+        let (reply, returned_commands) = tokio::join!(create, agent);
+        commands = returned_commands;
+        assert_eq!(reply["payload"]["success"], false, "{name}: {reply}");
+        assert!(reply["payload"]["project_id"].is_null(), "{reply}");
+        assert!(reply["payload"]["sandbox"].is_null(), "{reply}");
+        assert!(
+            reply["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("Sandbox policy"),
+            "{reply}"
+        );
+        assert!(handler
+            .session_registry
+            .get(&format!("a1:{name}"))
+            .await
+            .is_none());
+        assert!(handler
+            .db
+            .get_session_project_binding(&format!("a1:{name}"))
+            .await
+            .unwrap()
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn retry_with_changed_catalog_policy_conflicts_on_effective_hash() {
+    let catalog_v1 = test_sandbox_catalog(
+        r#"
+version = 1
+[policies."sandbox/default".policy]
+version = 1
+enabled = true
+[policies."sandbox/default".policy.network]
+mode = "deny"
+"#,
+    );
+    let catalog_v2 = test_sandbox_catalog(
+        r#"
+version = 1
+[policies."sandbox/default".policy]
+version = 1
+enabled = true
+[policies."sandbox/default".policy.network]
+mode = "allow"
+"#,
+    );
+
+    let deps = TestDeps::new().await.with_sandbox_policies(catalog_v1);
+    let mut handler_v1 = deps.handler("secret");
+    handler_v1.authenticated_client = true;
+    register_agent_id(&handler_v1, "a1", Some(receipt_manifest())).await;
+    let (sender, mut commands) = WsMessageSender::new();
+    let generation = handler_v1.command_broker.new_connection_generation();
+    handler_v1
+        .command_broker
+        .claim_agent("a1", generation, sender)
+        .await;
+    seed_project_with_defaults(
+        &handler_v1,
+        PROJECT_ID,
+        vec![location("a1", "/srv/project")],
+        Some(ProjectSessionDefaults {
+            shell: None,
+            env_profile_ids: vec![],
+            sandbox_policy_ref: Some("sandbox/default".into()),
+        }),
+    )
+    .await;
+
+    let attempt_id = uuid::Uuid::new_v4().to_string();
+    let request = json!({
+        "contract_version": 2,
+        "scope": { "kind": "project", "project_id": PROJECT_ID },
+        "attempt_id": attempt_id,
+        "agent_id": "a1",
+        "name": "retry-hash",
+        "working_dir": "/srv/project"
+    });
+    // First attempt times out/disconnects after reserving Pending.
+    let broker = Arc::clone(&handler_v1.command_broker);
+    let first = create_reply(&mut handler_v1, request.clone());
+    let drop_agent = async move {
+        let item = commands.recv().await.expect("agent received create");
+        let parsed: serde_json::Value =
+            serde_json::from_str(item.message.to_text().unwrap()).unwrap();
+        let request_id = parsed["payload"]["request_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        drop(broker);
+        request_id
+    };
+    let (first_reply, _req_id) = tokio::join!(first, drop_agent);
+    assert_eq!(first_reply["payload"]["success"], false, "{first_reply}");
+
+    // Second handler simulating Server restart with a modified catalog entry.
+    let mut handler_v2 = ConnectionHandler::new(
+        ConnectionHandlerDeps {
+            agent_registry: Arc::clone(&deps.agent_registry),
+            session_registry: Arc::clone(&deps.session_registry),
+            command_broker: Arc::clone(&deps.command_broker),
+            client_registry: Arc::clone(&deps.client_registry),
+            web_client_registry: Arc::clone(&deps.web_client_registry),
+            env_service: Arc::clone(&deps.env_service),
+            image_manager: Arc::clone(&deps.image_manager),
+            db: Arc::clone(&deps.db),
+            extension_tools: None,
+            sandbox_policies: Arc::new(catalog_v2),
+        },
+        ConnectionHandlerConfig {
+            server_auth: nession_protocol::TokenVerifier::new("secret"),
+            heartbeat_interval_secs: 30,
+            terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
+            terminal_web_font_size: nession_common::config::DEFAULT_TERMINAL_WEB_FONT_SIZE,
+            mcp_enabled: true,
+            mcp_path: "/mcp".to_string(),
+        },
+    );
+    handler_v2.authenticated_client = true;
+    let second_reply = create_reply(&mut handler_v2, request).await;
+    assert_eq!(second_reply["payload"]["success"], false);
+    assert_eq!(
+        second_reply["payload"]["context_error"], "PROJECT_CONTEXT_CONFLICT",
+        "{second_reply}"
+    );
+}
+
 /// SC-03: with no explicit request selection, the Project's declared ENV
 /// profiles apply and become the Session's own binding.
 #[tokio::test]

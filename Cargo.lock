@@ -2906,6 +2906,7 @@ dependencies = [
  "nession-mcp",
  "nession-protocol",
  "nession-runtime",
+ "nession-sandbox",
  "nession-telemetry",
  "nession-tmux",
  "opentelemetry-proto",

@@ -33,6 +33,9 @@ async fn make_handler() -> anyhow::Result<ConnectionHandler> {
             image_manager,
             db,
             extension_tools: None,
+            sandbox_policies: Arc::new(
+                nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
+            ),
         },
         ConnectionHandlerConfig {
             server_auth: nession_protocol::TokenVerifier::new("test_token"),
