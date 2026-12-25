@@ -1906,3 +1906,17 @@
 - Categories: web, navigation, sidebar, interaction, ownership, responsive
 - Reason: Reconcile #5658/#5672 filter-surface prose and record #5670 (PR #5683, d28bde39283dec4719a02d878c0194705366889c) App parity over shared webSessionNavigation views using touch-native AppSessionsFilterSheet while preserving Web's desktop anchored popover and 56px rail
 - Source: https://github.com/BestNathan/nession/issues/5670
+
+## 2026-12-25T10:17:00Z | create | Agent lifecycle management and registry removal
+- Path: topics/engineering/agent-lifecycle-management-and-registry-removal.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, server, storage, security, web
+- Reason: Record #5660 (PR #5686, 668dd0a73ee022bf42df8bc850d47e7ea4b6b2e7) P0 Agent lifecycle inspection, blocker-checked preview, atomic registry removal with SQLite m020 tombstones/idempotency/secret-free audit, fail-closed legacy server.agent.delete, explicit server.agent.reenroll policy, offline_agent_ttl alignment, and shared Web/App UI ownership
+- Source: https://github.com/BestNathan/nession/issues/5660
+
+## 2026-12-25T10:17:00Z | update | Endpoint-owned Server and Agent tokens
+- Path: topics/engineering/endpoint-owned-server-and-agent-tokens.md
+- Topic: engineering
+- Categories: architecture, protocol, security, agent, server, web
+- Reason: Cross-link #5660 (PR #5686, 668dd0a73ee022bf42df8bc850d47e7ea4b6b2e7) Agent lifecycle tombstones, explicit re-enrollment, and secret-free audit separation from endpoint tokens
+- Source: https://github.com/BestNathan/nession/issues/5660

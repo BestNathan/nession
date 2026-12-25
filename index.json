@@ -20,6 +20,22 @@
     ],
     "engineering": [
       {
+        "title": "Agent lifecycle management and registry removal",
+        "description": "Server-owned Agent lifecycle inspection, blocker-checked preview, atomic registry removal with durable tombstones and idempotency, fail-closed legacy delete, explicit authenticated re-enrollment, and shared Web/App UI ownership",
+        "path": "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "protocol",
+          "agent",
+          "server",
+          "storage",
+          "security",
+          "web"
+        ],
+        "updated_at": "2026-12-25T10:17:00Z"
+      },
+      {
         "title": "Browser reachability probe and packaged front-door contract",
         "description": "The reserved credential-free /probe: Rust-owned 204/marker/no-store/CORS, exact-match forwarding through every packaged Nginx front door, and the boundary between an HTTP observation and WebSocket authority",
         "path": "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
@@ -106,7 +122,7 @@
           "server",
           "web"
         ],
-        "updated_at": "2026-11-20T16:51:05Z"
+        "updated_at": "2026-12-25T10:17:00Z"
       },
       {
         "title": "Global EROFS Image Manager",
@@ -832,6 +848,7 @@
       "topics/web/web-primitive-focus-treatment-and-visual-vocabulary-ownership.md"
     ],
     "agent": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
@@ -865,6 +882,7 @@
       "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md"
     ],
     "architecture": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
@@ -1111,6 +1129,7 @@
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md"
     ],
     "protocol": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
@@ -1192,6 +1211,7 @@
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md"
     ],
     "security": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
@@ -1212,6 +1232,7 @@
       "topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md"
     ],
     "server": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
@@ -1240,6 +1261,7 @@
       "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md"
     ],
     "storage": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
@@ -1274,6 +1296,7 @@
       "topics/web/shared-content-region-visual-recipes.md"
     ],
     "web": [
+      "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",

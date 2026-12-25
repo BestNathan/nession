@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "protocol", "security", "agent", "server", "web"]
 status: verified
 created_at: 2026-11-14T10:05:23Z
-updated_at: 2026-11-20T16:51:05Z
+updated_at: 2026-12-25T10:17:00Z
 sources: ["https://github.com/BestNathan/nession/blob/8e6a9e882467beaa7607d19c0e392819659af928/docs/architecture/protocol.md", "https://github.com/BestNathan/nession/blob/8e6a9e882467beaa7607d19c0e392819659af928/crates/nession-common/src/config.rs", "https://github.com/BestNathan/nession/blob/8e6a9e882467beaa7607d19c0e392819659af928/crates/nession-server/src/server/websocket.rs", "https://github.com/BestNathan/nession/blob/8e6a9e882467beaa7607d19c0e392819659af928/crates/nession-server/src/server/handler/server_auth_v1.rs", "https://github.com/BestNathan/nession/blob/8e6a9e882467beaa7607d19c0e392819659af928/crates/nession-protocol/src/secret.rs"]
 ---
 
@@ -112,6 +112,9 @@ the right admission decision first.
   each MCP host verifies its own endpoint token.
 - [Global EROFS Image Manager](global-erofs-image-manager.md): blob reads are
   authorized by the Server Token; a managed-image grant carries only its path.
+- [Agent lifecycle management and registry removal](agent-lifecycle-management-and-registry-removal.md):
+  removed Agents stay tombstoned until explicit authenticated `server.agent.reenroll`,
+  and secret-free `agent_lifecycle_audit` never records endpoint tokens.
 
 ## Limits and when to revisit
 
