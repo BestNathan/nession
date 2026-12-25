@@ -1955,3 +1955,181 @@ async fn in_flight_enter_does_not_trip_indeterminate_barrier_for_distinct_reques
     ));
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn unreconciled_indeterminate_receipt_survives_ttl_expiry_until_reconciled() {
+    use nession_coding_agent::{
+        Binding, Discovery, Freshness, GuardedRuntime, MutationAuthority, ObservationSource,
+        ProcessPresence, ReceiptStore, ReceiptStoreConfig, RuntimeActivity, RuntimeObservation,
+        RuntimeRef, SubmitOutcome,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct SlowReconcileProvider {
+        obs: RuntimeObservation,
+        submits: AtomicUsize,
+        return_indeterminate: AtomicBool,
+    }
+
+    #[async_trait]
+    impl Provider for SlowReconcileProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "ttl".into(),
+                display_name: "TTL".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(Discovery::Present {
+                observation: Box::new(self.obs.clone()),
+            })
+        }
+        async fn enter(&self, _: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            self.submits.fetch_add(1, Ordering::SeqCst);
+            if self.return_indeterminate.load(Ordering::SeqCst) {
+                SubmitOutcome::Indeterminate
+            } else {
+                SubmitOutcome::InputDispatched
+            }
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let receipts_path = tmp.path().join("ttl-receipts.json");
+    let config = ReceiptStoreConfig {
+        ttl: Duration::from_millis(50),
+        max_entries: 64,
+    };
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_instance_id: "rt-1".into(),
+        provider_id: "ttl".into(),
+    };
+    let target = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: None,
+    };
+    let provider = Arc::new(SlowReconcileProvider {
+        obs: RuntimeObservation {
+            runtime_ref,
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: None,
+            recovery_hint: None,
+        },
+        submits: AtomicUsize::new(0),
+        return_indeterminate: AtomicBool::new(true),
+    });
+    let authority = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    // 1. Produce an Indeterminate receipt and wait past TTL.
+    {
+        let store = Arc::new(ReceiptStore::open_file_with_config(&receipts_path, config).unwrap());
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap();
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-old-indet", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Still blocked in-memory after TTL expiry.
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-old-indet", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        assert_eq!(provider.submits.load(Ordering::SeqCst), 1);
+    }
+
+    // 2. Restart past TTL: unreconciled Indeterminate still persists and blocks op-new.
+    provider.return_indeterminate.store(false, Ordering::SeqCst);
+    {
+        let store = Arc::new(ReceiptStore::open_file_with_config(&receipts_path, config).unwrap());
+        let service = CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            Arc::clone(&store),
+        )
+        .unwrap();
+        assert!(store.has_unreconciled_indeterminate(&session, "inst-1", "ttl"));
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Err(Refusal::Conflict)
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-old-indet", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        assert_eq!(provider.submits.load(Ordering::SeqCst), 1);
+
+        // 3. Explicit non-Unknown status() reconciles and refreshes TTL window.
+        let _ = service.status(&session, Some("ttl")).await.unwrap();
+        assert!(!store.has_unreconciled_indeterminate(&session, "inst-1", "ttl"));
+        assert_eq!(
+            service.submit(&authority, &target, "op-new", "fresh").await,
+            Ok(SubmitOutcome::InputDispatched)
+        );
+        assert_eq!(
+            service
+                .submit(&authority, &target, "op-old-indet", "once")
+                .await,
+            Ok(SubmitOutcome::Indeterminate)
+        );
+        assert_eq!(provider.submits.load(Ordering::SeqCst), 2);
+
+        // 4. Once reconciled, waiting past TTL allows pruning the old receipt.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!store.has_unreconciled_indeterminate(&session, "inst-1", "ttl"));
+        assert!(store
+            .snapshot()
+            .unwrap()
+            .iter()
+            .all(|r| r.operation_request_id != "op-old-indet"));
+    }
+}

@@ -422,7 +422,10 @@ impl ReceiptStore {
                         };
                         recovered_in_flight = true;
                     }
-                    if record.recorded_at_ms > cutoff || !record.reconciled {
+                    if record.recorded_at_ms > cutoff
+                        || (record.classification == ReceiptClassification::Indeterminate
+                            && !record.reconciled)
+                    {
                         entries.insert(record_key(&record), record);
                     }
                 }
@@ -467,7 +470,10 @@ impl ReceiptStore {
     fn prune_expired(&self, entries: &mut HashMap<ReceiptKey, ReceiptRecord>, now: i64) {
         let ttl = ttl_ms(self.config.ttl);
         entries.retain(|_, record| {
-            record.in_flight || now.saturating_sub(record.recorded_at_ms) < ttl
+            record.in_flight
+                || (record.classification == ReceiptClassification::Indeterminate
+                    && !record.reconciled)
+                || now.saturating_sub(record.recorded_at_ms) < ttl
         });
     }
 
@@ -507,6 +513,7 @@ impl ReceiptStore {
             return false;
         };
         let mut changed = false;
+        let now = now_ms();
         for record in state.entries.values_mut() {
             if !record.in_flight
                 && record.classification == ReceiptClassification::Indeterminate
@@ -515,6 +522,7 @@ impl ReceiptStore {
                 && record.provider_id == provider_id
             {
                 record.reconciled = true;
+                record.recorded_at_ms = now;
                 changed = true;
             }
         }
@@ -531,6 +539,7 @@ impl ReceiptStore {
             return false;
         };
         let mut changed = false;
+        let now = now_ms();
         for record in state.entries.values_mut() {
             if !record.in_flight
                 && record.classification == ReceiptClassification::Indeterminate
@@ -539,6 +548,7 @@ impl ReceiptStore {
                 && record.provider_id == provider_id
             {
                 record.reconciled = true;
+                record.recorded_at_ms = now;
                 changed = true;
             }
         }
