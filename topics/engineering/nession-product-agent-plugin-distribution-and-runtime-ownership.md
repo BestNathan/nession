@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "release", "runtime", "skills"]
 status: verified
 created_at: 2026-12-04T16:32:01Z
-updated_at: 2026-12-07T13:17:24Z
-sources: ["https://github.com/BestNathan/nession/blob/ccc1cfe2d4102754fa65e7ad78c074b96dd3f603/docs/architecture/agent-plugins.md","https://github.com/BestNathan/nession/issues/4957","https://github.com/BestNathan/nession/issues/5087"]
+updated_at: 2026-12-25T11:25:24Z
+sources: ["https://github.com/BestNathan/nession/blob/ccc1cfe2d4102754fa65e7ad78c074b96dd3f603/docs/architecture/agent-plugins.md","https://github.com/BestNathan/nession/issues/4957","https://github.com/BestNathan/nession/issues/5087","https://github.com/BestNathan/nession/issues/5700","https://github.com/BestNathan/nession/pull/5703","https://github.com/BestNathan/nession/blob/8387d34c4b70b44193f8579b223f029d3142f7f0/docs/architecture/agent-plugins.md","https://github.com/BestNathan/nession/blob/8387d34c4b70b44193f8579b223f029d3142f7f0/plugins/product/nession/INSTALL.md","https://github.com/BestNathan/nession/blob/8387d34c4b70b44193f8579b223f029d3142f7f0/crates/nession-cli/src/skills/mod.rs"]
 ---
 
 # Nession product Agent Plugin distribution and runtime ownership
@@ -22,6 +22,16 @@ A component that needs a runtime plugin embeds the approved payload and manages 
 The approved release policy makes plugin Git distribution eligible as soon as the stable Release is created and independently verified in the same Main run. Distribution verifies the public Release and approved ruleset revision before requesting the existing Publisher App's repository-scoped Contents-write token. The version tag and Git tree are then read back independently. Recovery reuses the exact published Release version and source.
 
 The distribution job uses no dedicated GitHub Environment. Its trusted Main admission, exact Release readback and policy check guard use of the existing repository Publisher App credential. The approved ruleset digest and App ID are repository Actions variables. A ruleset revision change requires independent administrator re-attestation. Production GitOps approval remains with the production Environment.
+
+## Local CLI Skill sync (#5700)
+
+Alongside Git and release ZIP distribution, #5700 ([PR #5703](https://github.com/BestNathan/nession/pull/5703), merged to `main` as `8387d34c4b70b44193f8579b223f029d3142f7f0`) added `nession skills {install,sync/update,status,uninstall}`, embedding the exact 5 canonical product Skill packages (`nession`, `nession-coding-agent`, `nession-claude`, `nession-agy`, `nession-chrome`) and `plugins/product/nession/metadata.json` directly inside the CLI binary:
+
+- `agy` — `~/.gemini/config/plugins/nession/` (override `--agy-root`)
+- `agents` — `~/.agents/skills/<skill>/` for Antigravity CLI and Codex discovery (override `--agents-root`)
+- `claude` — `$CLAUDE_CONFIG_DIR/skills/nession/` or `~/.claude/skills/nession/` (override `--claude-root`)
+
+Each managed directory stores a `.nession-skill-sync.json` provenance marker (schema version, `managed_by: "nession-cli"`, target, CLI version, bundle SHA-256, and per-skill file digests). Preflight checks all requested targets before mutating anything and fails closed on symlinks, non-Nession conflicts, or malformed markers, manifests, or sibling client configs (`mcp_config.json`, `config.json`, `settings.json`). Staging and replacement use sibling directories and atomic rename with rollback. Local sync directories omit `mcp_config.json` and `.mcp.json` so user-managed MCP endpoints and credentials stay untouched. `scripts/agent-plugins/native_smoke.py` (`--cli-bin`) exercises full `install`/`status`/`sync`/`uninstall` discovery and fixture preservation in a disposable `HOME`.
 
 ## Evidence and limits
 

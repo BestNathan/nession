@@ -257,7 +257,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-12-25T02:02:03Z"
+        "updated_at": "2026-12-25T11:25:24Z"
       },
       {
         "title": "Nession MCP capability Skill publication and cross-host distribution",
@@ -271,7 +271,7 @@
           "ownership",
           "integration"
         ],
-        "updated_at": "2026-12-04T16:32:01Z"
+        "updated_at": "2026-12-25T11:25:24Z"
       },
       {
         "title": "Nession product Agent Plugin distribution and runtime ownership",
@@ -284,7 +284,7 @@
           "runtime",
           "skills"
         ],
-        "updated_at": "2026-12-07T13:17:24Z"
+        "updated_at": "2026-12-25T11:25:24Z"
       },
       {
         "title": "Nession runtime directories and daemon process state ownership",

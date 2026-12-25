@@ -1920,3 +1920,24 @@
 - Categories: architecture, protocol, security, agent, server, web
 - Reason: Cross-link #5660 (PR #5686, 668dd0a73ee022bf42df8bc850d47e7ea4b6b2e7) Agent lifecycle tombstones, explicit re-enrollment, and secret-free audit separation from endpoint tokens
 - Source: https://github.com/BestNathan/nession/issues/5660
+
+## 2026-12-25T11:25:24Z | update | Nession MCP capability Skill publication and cross-host distribution
+- Path: topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, ownership, integration
+- Reason: Record #5700 (PR #5703, 8387d34c4b70b44193f8579b223f029d3142f7f0) aligning initialize.instructions and entry Tool pointers to standard MCP resources/list and resources/read (skill://...) with zero skill-reading MCP tools and local CLI sync
+- Source: https://github.com/BestNathan/nession/issues/5700
+
+## 2026-12-25T11:25:24Z | update | Nession product Agent Plugin distribution and runtime ownership
+- Path: topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md
+- Topic: engineering
+- Categories: architecture, release, runtime, skills
+- Reason: Record #5700 (PR #5703, 8387d34c4b70b44193f8579b223f029d3142f7f0) adding nession skills install/sync/status/uninstall for Antigravity CLI, ~/.agents/skills, and Claude Code with provenance markers, atomic swap, fail-closed checks, and disposable-home native smoke verification
+- Source: https://github.com/BestNathan/nession/issues/5700
+
+## 2026-12-25T11:25:24Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record #5700 (PR #5703, 8387d34c4b70b44193f8579b223f029d3142f7f0) MCP Resources discovery pointers in initialize.instructions and 7 entry Tools, strict 2025-03-26 Tools-only compatibility, and deterministic zero skill/docs/help MCP tool guard
+- Source: https://github.com/BestNathan/nession/issues/5700
