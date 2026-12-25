@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 51706927441,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "51706927441-1-issue-5677-pr"
+  },
+  "task": {
+    "id": "issue-5677-pr",
+    "type": "acceptance",
+    "issue": 5677,
+    "stage": "pr",
+    "target_ref": "8a00065a01fd9e71e0d7c77c7f27d95df3b6ac30",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "96fbf7b0-c574-4d4d-bf6d-64c75e610e08",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 6,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 48,
+    "output": 3922,
+    "cache_read": 755623,
+    "cache_write": 311501,
+    "reasoning": null,
+    "total": 1071094
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-25T02:10:40.400Z",
+    "finished_at": "2026-12-25T02:12:15.019Z",
+    "agent_duration_ms": 93141,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 1,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "Acceptance Sources: SC-07 forged or undeclared source citation",
+      "started_at": "2026-12-25T02:09:22.948Z",
+      "finished_at": "2026-12-25T02:10:40.400Z",
+      "turns": 13,
+      "tokens": {
+        "input": 36,
+        "output": 2471,
+        "cache_read": 747067,
+        "cache_write": 154776,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-25T02:10:40.400Z",
+      "finished_at": "2026-12-25T02:12:15.019Z",
+      "turns": 6,
+      "tokens": {
+        "input": 12,
+        "output": 1451,
+        "cache_read": 8556,
+        "cache_write": 156725,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
