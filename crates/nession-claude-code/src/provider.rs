@@ -1333,4 +1333,56 @@ impl Provider for ClaudeProvider {
             Err(other) => Err(other),
         }
     }
+
+    async fn canonical_conversations(
+        &self,
+        scope: &HistoryScope,
+    ) -> Result<nession_coding_agent::read_pagination::CanonicalHistorySnapshot, Refusal> {
+        if scope.provider_id != CLAUDE_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let _permit = self
+            .history_capacity
+            .try_acquire()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(scope).await?;
+        let scope_owned = scope.clone();
+        tokio::task::spawn_blocking(move || {
+            history::list_canonical_conversations_in_root(&scope_owned, &root)
+        })
+        .await
+        .map_err(|_| Refusal::BackendError)?
+    }
+
+    async fn canonical_messages(
+        &self,
+        conversation: &ConversationRef,
+    ) -> Result<nession_coding_agent::read_pagination::CanonicalMessageSnapshot, Refusal> {
+        if conversation.scope.provider_id != CLAUDE_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let _permit = self
+            .history_capacity
+            .try_acquire()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(&conversation.scope).await?;
+        let conv_owned = conversation.clone();
+        let disk_result = tokio::task::spawn_blocking(move || {
+            history::read_canonical_messages_in_root(&conv_owned, &root)
+        })
+        .await
+        .map_err(|_| Refusal::BackendError)?;
+
+        match disk_result {
+            Ok(snapshot) => Ok(snapshot),
+            Err(Refusal::NotFound) => {
+                if let Some(cwd) = self.live_managed_conversation_cwd(conversation).await {
+                    history::empty_live_canonical_messages(conversation, Some(cwd))
+                } else {
+                    Err(Refusal::NotFound)
+                }
+            }
+            Err(other) => Err(other),
+        }
+    }
 }

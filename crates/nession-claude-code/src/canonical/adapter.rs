@@ -27,8 +27,9 @@
 use serde_json::Value;
 
 use crate::canonical::{
-    entry_id, Attachment, Entry, EventCategory, Message, MessageBlock, MessageSource,
-    MetadataEvent, Payload, Reasoning, RuntimeEvent, UnknownEvent,
+    entry_id, Attachment, Entry, EventCategory, InlineAttachmentMeta, InlineBlockDetail, Message,
+    MessageBlock, MessageSource, MetadataEvent, NativeContentMeta, Payload, Reasoning,
+    RecordProvenance, RuntimeEvent, UnknownEvent,
 };
 use crate::conversation::string_field;
 
@@ -76,14 +77,20 @@ pub(crate) struct PendingCall {
     pub timestamp: Option<String>,
     pub summary: String,
     pub input: Option<Payload>,
+    pub is_sidechain: bool,
 }
 
 /// A tool result before its call is known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PendingResult {
+    pub id: String,
+    pub timestamp: Option<String>,
     pub call_id: String,
     pub is_error: bool,
+    /// `Some(true|false)` only when upstream explicitly stated `is_error`.
+    pub explicit_is_error: Option<bool>,
     pub body: String,
+    pub is_sidechain: bool,
 }
 
 /// What one record produced.
@@ -91,6 +98,8 @@ pub(crate) struct PendingResult {
 pub(crate) struct Adapted {
     pub facts: Vec<Fact>,
     pub outcome: Outcome,
+    pub provenance: RecordProvenance,
+    pub inline_block_meta: Vec<InlineBlockDetail>,
 }
 
 /// Read one record. `offset` is the record's first byte, and is what gives a
@@ -104,33 +113,41 @@ pub(crate) fn adapt(line: &str, offset: u64) -> Adapted {
     }
 
     let id = record_id(&record, offset);
+    let provenance = extract_provenance(&record);
     let timestamp = string_field(&record, "timestamp");
     let Some(kind) = string_field(&record, "type") else {
         // It parsed, so it is a record; what this version cannot do is say what
         // it is. That is `Unknown`, and not `Invalid` — which has to keep
         // meaning "this could not be read at all".
-        return unknown(UnknownEvent {
-            id,
-            upstream_type: None,
-            upstream_subtype: string_field(&record, "subtype"),
-            timestamp,
-        });
+        return unknown(
+            UnknownEvent {
+                id,
+                upstream_type: None,
+                upstream_subtype: string_field(&record, "subtype"),
+                timestamp,
+                safe_summary: safe_record_summary(&record),
+            },
+            provenance,
+        );
     };
 
     match kind.as_str() {
-        "user" | "assistant" => message(&record, &kind, id, timestamp),
+        "user" | "assistant" => message(&record, &kind, id, timestamp, provenance),
         "attachment" => {
             let attachment_type = record
                 .pointer("/attachment/type")
                 .and_then(Value::as_str)
                 .unwrap_or("attachment")
                 .to_string();
-            entry(Entry::Attachment(Attachment {
-                id,
-                timestamp,
-                attachment_type,
-                payload: record.get("attachment").map(json_payload),
-            }))
+            entry(
+                Entry::Attachment(Attachment {
+                    id,
+                    timestamp,
+                    attachment_type,
+                    payload: record.get("attachment").map(json_payload),
+                }),
+                provenance,
+            )
         }
         // The `type` alone says nothing here — every one of these is `system` —
         // so the subtype is the name.
@@ -139,12 +156,15 @@ pub(crate) fn adapt(line: &str, offset: u64) -> Adapted {
             timestamp,
             EventCategory::System,
             string_field(&record, "subtype").unwrap_or(kind),
+            provenance,
         ),
         "file-history-snapshot" | "file-history-delta" => {
-            runtime(id, timestamp, EventCategory::Checkpoint, kind)
+            runtime(id, timestamp, EventCategory::Checkpoint, kind, provenance)
         }
-        "relocated" | "continued-in" => runtime(id, timestamp, EventCategory::Lifecycle, kind),
-        "queue-operation" => runtime(id, timestamp, EventCategory::Runtime, kind),
+        "relocated" | "continued-in" => {
+            runtime(id, timestamp, EventCategory::Lifecycle, kind, provenance)
+        }
+        "queue-operation" => runtime(id, timestamp, EventCategory::Runtime, kind, provenance),
         other if SESSION_STATE_TYPES.contains(&other) => Adapted {
             facts: vec![Fact::Entry(Entry::Metadata(MetadataEvent {
                 id,
@@ -152,13 +172,19 @@ pub(crate) fn adapt(line: &str, offset: u64) -> Adapted {
                 name: kind,
             }))],
             outcome: Outcome::MetadataAbsorbed,
+            provenance,
+            inline_block_meta: Vec::new(),
         },
-        _ => unknown(UnknownEvent {
-            id,
-            upstream_type: Some(kind),
-            upstream_subtype: string_field(&record, "subtype"),
-            timestamp,
-        }),
+        _ => unknown(
+            UnknownEvent {
+                id,
+                upstream_type: Some(kind),
+                upstream_subtype: string_field(&record, "subtype"),
+                timestamp,
+                safe_summary: safe_record_summary(&record),
+            },
+            provenance,
+        ),
     }
 }
 
@@ -185,17 +211,43 @@ const SESSION_STATE_TYPES: [&str; 9] = [
     "worktree-state",
 ];
 
+fn extract_provenance(record: &Value) -> RecordProvenance {
+    RecordProvenance {
+        has_native_uid: string_field(record, "uuid").is_some(),
+        parent_uuid: string_field(record, "parentUuid"),
+        subagent_ref: string_field(record, "agentId")
+            .or_else(|| string_field(record, "subagentId")),
+        native_turn_ref: string_field(record, "requestId")
+            .or_else(|| string_field(record, "turnId"))
+            .or_else(|| string_field(record, "turn_id")),
+        is_sidechain: record.get("isSidechain").and_then(Value::as_bool) == Some(true),
+    }
+}
+
+fn safe_record_summary(record: &Value) -> Option<String> {
+    let obj = record.as_object()?;
+    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let raw = format!("keys: {}", keys.join(", "));
+    let (summary, _) = nession_coding_agent::read_model::build_safe_summary(&raw);
+    (!summary.is_empty()).then_some(summary)
+}
+
 fn invalid() -> Adapted {
     Adapted {
         facts: Vec::new(),
         outcome: Outcome::Invalid,
+        provenance: RecordProvenance::default(),
+        inline_block_meta: Vec::new(),
     }
 }
 
-fn entry(entry: Entry) -> Adapted {
+fn entry(entry: Entry, provenance: RecordProvenance) -> Adapted {
     Adapted {
         facts: vec![Fact::Entry(entry)],
         outcome: Outcome::Recognized,
+        provenance,
+        inline_block_meta: Vec::new(),
     }
 }
 
@@ -204,19 +256,25 @@ fn runtime(
     timestamp: Option<String>,
     category: EventCategory,
     name: String,
+    provenance: RecordProvenance,
 ) -> Adapted {
-    entry(Entry::Runtime(RuntimeEvent {
-        id,
-        timestamp,
-        category,
-        name,
-    }))
+    entry(
+        Entry::Runtime(RuntimeEvent {
+            id,
+            timestamp,
+            category,
+            name,
+        }),
+        provenance,
+    )
 }
 
-fn unknown(event: UnknownEvent) -> Adapted {
+fn unknown(event: UnknownEvent, provenance: RecordProvenance) -> Adapted {
     Adapted {
         facts: vec![Fact::Entry(Entry::Unknown(event))],
         outcome: Outcome::Unknown,
+        provenance,
+        inline_block_meta: Vec::new(),
     }
 }
 
@@ -231,21 +289,32 @@ fn record_id(record: &Value, offset: u64) -> String {
 }
 
 /// One message record's facts.
-fn message(record: &Value, kind: &str, id: String, timestamp: Option<String>) -> Adapted {
+fn message(
+    record: &Value,
+    kind: &str,
+    id: String,
+    timestamp: Option<String>,
+    provenance: RecordProvenance,
+) -> Adapted {
     let Some(body) = record.get("message") else {
         // The envelope says it is a turn but carries no body to read. Not
         // modelled, and said so, rather than silently rendered as an empty turn.
-        return unknown(UnknownEvent {
-            id,
-            upstream_type: Some(kind.to_string()),
-            upstream_subtype: string_field(record, "subtype"),
-            timestamp,
-        });
+        return unknown(
+            UnknownEvent {
+                id,
+                upstream_type: Some(kind.to_string()),
+                upstream_subtype: string_field(record, "subtype"),
+                timestamp,
+                safe_summary: Some("missing_message_body".to_string()),
+            },
+            provenance,
+        );
     };
 
     let source = message_source(record, kind);
-    let sidechain = record.get("isSidechain").and_then(Value::as_bool) == Some(true);
+    let sidechain = provenance.is_sidechain;
     let mut facts: Vec<Fact> = Vec::new();
+    let mut inline_block_meta: Vec<InlineBlockDetail> = Vec::new();
 
     match body.get("content") {
         Some(Value::String(text)) => {
@@ -261,27 +330,42 @@ fn message(record: &Value, kind: &str, id: String, timestamp: Option<String>) ->
             }
         }
         Some(Value::Array(blocks)) => {
-            blocks_of(&mut facts, blocks, &id, source, &timestamp, sidechain);
+            blocks_of(
+                &mut facts,
+                &mut inline_block_meta,
+                blocks,
+                &id,
+                source,
+                &timestamp,
+                sidechain,
+            );
         }
         _ => {
-            return unknown(UnknownEvent {
-                id,
-                upstream_type: Some(kind.to_string()),
-                upstream_subtype: string_field(record, "subtype"),
-                timestamp,
-            })
+            return unknown(
+                UnknownEvent {
+                    id,
+                    upstream_type: Some(kind.to_string()),
+                    upstream_subtype: string_field(record, "subtype"),
+                    timestamp,
+                    safe_summary: Some("unsupported_message_content".to_string()),
+                },
+                provenance,
+            )
         }
     }
 
     Adapted {
         facts,
         outcome: Outcome::Recognized,
+        provenance,
+        inline_block_meta,
     }
 }
 
 /// Walk one record's content blocks, emitting facts in transcript order.
 fn blocks_of(
     facts: &mut Vec<Fact>,
+    inline_block_meta: &mut Vec<InlineBlockDetail>,
     blocks: &[Value],
     id: &str,
     source: MessageSource,
@@ -317,11 +401,17 @@ fn blocks_of(
                     timestamp,
                     sidechain,
                 );
+                let visible_summary = if kind == "thinking" {
+                    string_field(block, "summary").filter(|s| !s.trim().is_empty())
+                } else {
+                    None
+                };
                 facts.push(Fact::Entry(Entry::Reasoning(Reasoning {
                     id: entry_id(id, index),
                     timestamp: timestamp.clone(),
                     reasoning_type: kind.to_string(),
                     text: reasoning_text(block),
+                    visible_summary,
                 })));
             }
             Some("tool_use") => {
@@ -343,24 +433,71 @@ fn blocks_of(
                     name,
                     timestamp: timestamp.clone(),
                     input: input.map(json_payload),
+                    is_sidechain: sidechain,
                 }));
             }
             // A result is not an entry: it is what its call produced. Kept as a
             // fact so the pairing pass can find it, and never drawn beside the
             // call it answers.
-            Some("tool_result") => facts.push(Fact::Result(PendingResult {
-                call_id: string_field(block, "tool_use_id").unwrap_or_default(),
-                is_error: block
-                    .get("is_error")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-                body: result_body(block.get("content")),
-            })),
+            Some("tool_result") => {
+                let explicit_is_error = block.get("is_error").and_then(Value::as_bool);
+                facts.push(Fact::Result(PendingResult {
+                    id: entry_id(id, index),
+                    timestamp: timestamp.clone(),
+                    call_id: string_field(block, "tool_use_id").unwrap_or_default(),
+                    is_error: explicit_is_error.unwrap_or(false),
+                    explicit_is_error,
+                    body: result_body(block.get("content")),
+                    is_sidechain: sidechain,
+                }));
+            }
+            // Inline image/document/file blocks: keep `MessageBlock::Unknown`
+            // slot for legacy v1 compatibility, and record safe metadata without
+            // raw inline base64 payloads or credentials.
+            Some(kind @ ("image" | "document" | "file" | "attachment")) => {
+                let start = *run_start.get_or_insert(index);
+                let block_index = prose_blocks.len();
+                let source_obj = block.get("source");
+                let media_type = source_obj
+                    .and_then(|s| string_field(s, "media_type"))
+                    .or_else(|| string_field(block, "media_type"));
+                let name = string_field(block, "title").or_else(|| string_field(block, "name"));
+                let raw_ref = source_obj
+                    .and_then(|s| string_field(s, "url").or_else(|| string_field(s, "path")))
+                    .or_else(|| string_field(block, "url"))
+                    .or_else(|| string_field(block, "path"));
+                let safe_ref = raw_ref
+                    .as_deref()
+                    .and_then(nession_coding_agent::read_model::sanitize_safe_ref);
+                inline_block_meta.push(InlineBlockDetail {
+                    message_id: entry_id(id, start),
+                    block_index,
+                    meta: NativeContentMeta::Attachment(InlineAttachmentMeta {
+                        native_kind: kind.to_string(),
+                        is_image: kind == "image",
+                        name,
+                        media_type,
+                        safe_ref,
+                    }),
+                });
+                prose_blocks.push(MessageBlock::Unknown);
+            }
             // Anything else is a block type this version does not model. The
             // position is kept rather than the content, so a message that
             // carried one does not read as if it had not.
-            _ => {
-                run_start.get_or_insert(index);
+            other => {
+                let start = *run_start.get_or_insert(index);
+                let block_index = prose_blocks.len();
+                let native_kind = other.unwrap_or("unknown").to_string();
+                let safe_summary = safe_record_summary(block);
+                inline_block_meta.push(InlineBlockDetail {
+                    message_id: entry_id(id, start),
+                    block_index,
+                    meta: NativeContentMeta::Unknown {
+                        native_kind,
+                        safe_summary,
+                    },
+                });
                 prose_blocks.push(MessageBlock::Unknown);
             }
         }

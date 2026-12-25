@@ -7,6 +7,8 @@ mod model;
 pub mod protocol;
 mod provider;
 mod pty;
+pub mod read_model;
+pub mod read_pagination;
 pub mod replay;
 mod service;
 pub mod skill_assets;

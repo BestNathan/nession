@@ -322,10 +322,10 @@ async fn managed_enter_empty_baseline_submit_cancel_and_clean_exit() {
         }
     );
 
-    // Explicit empty live baseline before JSONL materializes on disk (#5664).
+    // Explicit empty live baseline before JSONL materializes on disk (#5664, #5709).
     let page = provider.messages(&conv_ref).await.unwrap();
     assert!(page.items.is_empty());
-    assert_eq!(page.completeness, Completeness::Complete);
+    assert_eq!(page.completeness, Completeness::Pending);
 
     // Restart metadata persisted on disk with 0600 mode.
     let rec = read_record(&host.runtimes_dir, &session, "inst-1").expect("restart record");
