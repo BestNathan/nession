@@ -1376,4 +1376,421 @@ mod tests {
         observer.enrich_observation("agy", &mut check_recreated);
         assert_eq!(check_recreated.last_verified_conversation_ref, None);
     }
+
+    #[test]
+    fn handle_triggers_coalescing_and_plugin_install_metrics() {
+        let (observer, _outbox) = make_observer();
+        let (handle, mut rx) = observer.handle_without_loop();
+        assert!(Arc::ptr_eq(handle.observer(), &observer));
+
+        // Empty session name is a no-op.
+        handle.notify_session_changed("");
+        assert!(rx.try_recv().is_err());
+
+        handle.notify_session_changed("work");
+        assert_eq!(
+            rx.try_recv().expect("session changed"),
+            CodingAgentReconcileTrigger::SessionChanged("work".into())
+        );
+
+        handle.notify_reconcile_all("reconnect");
+        assert_eq!(
+            rx.try_recv().expect("reconcile all"),
+            CodingAgentReconcileTrigger::ReconcileAll {
+                reason: "reconnect"
+            }
+        );
+
+        // Fill bounded channel to exercise coalesced counter.
+        for i in 0..TRIGGER_CHANNEL_CAPACITY + 4 {
+            handle.notify_session_changed(&format!("s-{i}"));
+        }
+        handle.notify_reconcile_all("overflow");
+        assert!(observer.metrics().coalesced_triggers >= 5);
+
+        note_plugin_install_outcome(&observer, "agy", true, "ready");
+        assert_eq!(observer.metrics().hook_install_failures, 0);
+        note_plugin_install_outcome(&observer, "claude-code", false, "missing binary");
+        assert_eq!(observer.metrics().hook_install_failures, 1);
+    }
+
+    #[test]
+    fn apply_discovery_covers_all_binding_freshness_process_control_and_attention_states() {
+        let (observer, outbox) = make_observer();
+
+        // First-seen Absent is suppressed (no noisy event).
+        observer.apply_discovery("fresh", "inst-f", "agy", &Discovery::Absent, 1_000);
+        assert_eq!(outbox.health().pending_events, 0);
+
+        // Unknown discovery is ignored without emitting.
+        observer.apply_discovery("fresh", "inst-f", "agy", &Discovery::Unknown, 1_050);
+        assert_eq!(outbox.health().pending_events, 0);
+
+        // Ambiguous discovery emits ambiguous binding with multiple_candidates.
+        observer.apply_discovery(
+            "amb",
+            "inst-a",
+            "agy",
+            &Discovery::Ambiguous {
+                observations: vec![],
+            },
+            1_100,
+        );
+        assert_eq!(outbox.health().pending_events, 1);
+        assert_eq!(
+            observer
+                .metrics()
+                .unbound_reasons
+                .get("multiple_candidates"),
+            Some(&1)
+        );
+
+        // Exercise Binding::Stale/Ambiguous/Unsupported, Freshness::Stale/Unknown,
+        // ProcessPresence::NotRunning/Unknown, NativeManaged, ProcessProbe.
+        for (idx, (binding, freshness, process, control_mode, source, reason)) in [
+            (
+                Binding::Stale,
+                Freshness::Stale,
+                ProcessPresence::NotRunning,
+                RuntimeControlMode::NativeManaged,
+                ObservationSource::ProcessProbe,
+                "orphaned_on_restart",
+            ),
+            (
+                Binding::Ambiguous,
+                Freshness::Unknown,
+                ProcessPresence::Unknown,
+                RuntimeControlMode::ObservationOnly,
+                ObservationSource::Provider,
+                "multiple_candidates",
+            ),
+            (
+                Binding::Unsupported,
+                Freshness::Current,
+                ProcessPresence::Running,
+                RuntimeControlMode::ObservationOnly,
+                ObservationSource::Provider,
+                "unsupported_manual_correlation",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obs = RuntimeObservation {
+                runtime_ref: RuntimeRef {
+                    target: SessionRef {
+                        agent_id: "agent-1".into(),
+                        session: "matrix".into(),
+                    },
+                    session_instance_id: "inst-m".into(),
+                    runtime_instance_id: format!("rt-m-{idx}"),
+                    provider_id: "agy".into(),
+                },
+                process,
+                activity: RuntimeActivity::Unknown,
+                waiting_reason: None,
+                native_turn_ref: None,
+                binding,
+                observed_at: Utc::now(),
+                source,
+                freshness,
+                control_mode: Some(control_mode),
+                recovery_hint: None,
+                control_transport: None,
+                delivery_guarantee: None,
+                binding_reason: Some(reason.into()),
+                last_verified_conversation_ref: None,
+            };
+            observer.apply_discovery(
+                "matrix",
+                "inst-m",
+                "agy",
+                &Discovery::Present {
+                    observation: Box::new(obs),
+                },
+                2_000 + i64::try_from(idx).unwrap_or(0),
+            );
+        }
+        assert!(outbox.health().pending_events >= 4);
+
+        // Verify AttentionResolved cleanly in a fresh outbox (independent of 16-event batch cap).
+        let (attn_obs, attn_outbox) = make_observer();
+        for (idx, reason_code) in [
+            "startup_trust",
+            "startup_authentication",
+            "startup_update",
+            "user_input_required",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let d = Discovery::Present {
+                observation: Box::new(make_obs(
+                    "attn",
+                    "inst-attn",
+                    "agy",
+                    Some("conv-attn"),
+                    RuntimeActivity::Waiting,
+                    Some(reason_code),
+                    None,
+                )),
+            };
+            attn_obs.apply_discovery(
+                "attn",
+                "inst-attn",
+                "agy",
+                &d,
+                3_000 + i64::try_from(idx).unwrap_or(0),
+            );
+        }
+        // Resolve to Idle.
+        let d_idle = Discovery::Present {
+            observation: Box::new(make_obs(
+                "attn",
+                "inst-attn",
+                "agy",
+                Some("conv-attn"),
+                RuntimeActivity::Idle,
+                None,
+                None,
+            )),
+        };
+        attn_obs.apply_discovery("attn", "inst-attn", "agy", &d_idle, 3_100);
+        // Re-open and resolve to Unknown.
+        let d_wait = Discovery::Present {
+            observation: Box::new(make_obs(
+                "attn",
+                "inst-attn",
+                "agy",
+                Some("conv-attn"),
+                RuntimeActivity::Waiting,
+                Some("permission_required"),
+                None,
+            )),
+        };
+        attn_obs.apply_discovery("attn", "inst-attn", "agy", &d_wait, 3_200);
+        let d_unk = Discovery::Present {
+            observation: Box::new(make_obs(
+                "attn",
+                "inst-attn",
+                "agy",
+                Some("conv-attn"),
+                RuntimeActivity::Unknown,
+                None,
+                None,
+            )),
+        };
+        attn_obs.apply_discovery("attn", "inst-attn", "agy", &d_unk, 3_300);
+
+        let batch = attn_outbox.next_ready_batch(64);
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::AttentionResolved));
+    }
+
+    #[test]
+    fn retire_missing_sessions_invalidates_only_absent_verified_sessions() {
+        let (observer, outbox) = make_observer();
+        let d_keep = Discovery::Present {
+            observation: Box::new(make_obs(
+                "keep",
+                "inst-keep",
+                "agy",
+                Some("conv-keep"),
+                RuntimeActivity::Idle,
+                None,
+                None,
+            )),
+        };
+        let d_gone = Discovery::Present {
+            observation: Box::new(make_obs(
+                "gone",
+                "inst-gone",
+                "agy",
+                Some("conv-gone"),
+                RuntimeActivity::Idle,
+                None,
+                None,
+            )),
+        };
+        observer.apply_discovery("keep", "inst-keep", "agy", &d_keep, 1_000);
+        observer.apply_discovery("gone", "inst-gone", "agy", &d_gone, 1_000);
+        let before = observer.metrics().binding_invalidated_transitions;
+
+        let mut live = HashMap::new();
+        live.insert("keep".to_string(), "inst-keep".to_string());
+        observer.retire_missing_sessions(&live, 2_000);
+
+        assert_eq!(
+            observer.metrics().binding_invalidated_transitions,
+            before + 1
+        );
+        let batch = outbox.next_ready_batch(16);
+        assert!(batch.iter().any(|e| {
+            e.session_name == "gone" && e.event_type == SessionEventType::BindingInvalidated
+        }));
+    }
+
+    struct StubProvider {
+        fail: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl nession_coding_agent::Provider for StubProvider {
+        fn descriptor(&self) -> nession_coding_agent::ProviderDescriptor {
+            nession_coding_agent::ProviderDescriptor {
+                provider_id: "agy".into(),
+                display_name: "AGY Stub".into(),
+            }
+        }
+
+        async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
+            if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Refusal::Unavailable);
+            }
+            Ok(Discovery::Present {
+                observation: Box::new(make_obs(
+                    &session.session,
+                    "inst-live",
+                    "agy",
+                    Some("conv-stub-1"),
+                    RuntimeActivity::Busy,
+                    None,
+                    None,
+                )),
+            })
+        }
+
+        async fn enter(
+            &self,
+            _target: &nession_coding_agent::EnterTarget,
+        ) -> Result<nession_coding_agent::EnterOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn submit(
+            &self,
+            _target: &nession_coding_agent::GuardedRuntime,
+            _prompt: &str,
+        ) -> nession_coding_agent::SubmitOutcome {
+            nession_coding_agent::SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+
+        async fn cancel(
+            &self,
+            _target: &nession_coding_agent::CancelTarget,
+        ) -> Result<nession_coding_agent::CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn exit(
+            &self,
+            _target: &nession_coding_agent::GuardedRuntime,
+        ) -> Result<nession_coding_agent::ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn conversations(
+            &self,
+            _scope: &HistoryScope,
+        ) -> Result<nession_coding_agent::HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+
+        async fn messages(
+            &self,
+            _conversation: &ConversationRef,
+        ) -> Result<nession_coding_agent::MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    #[tokio::test]
+    async fn reconcile_session_emits_on_success_and_backs_off_on_error() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let tmux = Arc::new(SessionManager::new());
+        let stub = Arc::new(StubProvider {
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = Arc::new(
+            CodingAgentService::new(
+                "agent-1",
+                vec![stub.clone() as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(EmptyScopeResolver),
+            )
+            .expect("service"),
+        );
+        let observer = CodingAgentObserver::new("agent-1", tmux, service, producer);
+
+        // Success path emits verified binding.
+        observer.reconcile_session("s1", "inst-live", false).await;
+        assert_eq!(observer.metrics().reconcile_runs, 1);
+        assert_eq!(observer.metrics().reconcile_errors, 0);
+        assert_eq!(observer.metrics().binding_verified_transitions, 1);
+
+        // Provider failure inside wildcard status() degrades honestly to Unknown
+        // without crashing or emitting a false verified transition.
+        stub.fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        observer.reconcile_session("s1", "inst-live", false).await;
+        assert_eq!(observer.metrics().reconcile_runs, 2);
+        assert_eq!(observer.metrics().binding_verified_transitions, 1);
+
+        // Service-level error (empty session name) increments errors and engages backoff.
+        observer.reconcile_session("", "inst-live", false).await;
+        assert_eq!(observer.metrics().reconcile_runs, 3);
+        assert_eq!(observer.metrics().reconcile_errors, 1);
+
+        // Non-forced reconcile is skipped while backed off.
+        observer.reconcile_session("", "inst-live", false).await;
+        assert_eq!(observer.metrics().reconcile_runs, 3);
+
+        // Forced reconcile overrides backoff.
+        observer.reconcile_session("", "inst-live", true).await;
+        assert_eq!(observer.metrics().reconcile_runs, 4);
+    }
+
+    #[tokio::test]
+    async fn reconcile_all_and_existing_session_env_reapply_work_on_private_tmux_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let tmux = Arc::new(SessionManager::new());
+        let stub = Arc::new(StubProvider {
+            fail: std::sync::atomic::AtomicBool::new(false),
+        });
+        let service = Arc::new(
+            CodingAgentService::new(
+                "agent-1",
+                vec![stub as Arc<dyn nession_coding_agent::Provider>],
+                Arc::new(EmptyScopeResolver),
+            )
+            .expect("service"),
+        );
+        let observer = CodingAgentObserver::new("agent-1", Arc::clone(&tmux), service, producer);
+
+        let name = format!(
+            "obs-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000)
+        );
+        tmux.create_session(&name, 80, 24, &dir.path().to_string_lossy(), &[])
+            .await
+            .expect("create private session");
+
+        let _ = tmux.ensure_observation_env_for_existing_sessions().await;
+        assert_eq!(
+            tmux.ensure_observation_env_for_existing_sessions().await,
+            0,
+            "second reapply pass must be idempotent"
+        );
+
+        observer.reconcile_all("test-sweep", true).await;
+        assert!(observer.metrics().reconcile_runs >= 1);
+
+        let _ = tmux.kill_session(&name).await;
+    }
 }

@@ -2177,4 +2177,57 @@ mod tests {
         assert_eq!(health.expired_drops, 1);
         assert!(health.next_gap_pending);
     }
+
+    #[test]
+    fn observe_binding_transition_emits_all_additive_binding_fields() {
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = SessionEventProducer::new(Arc::clone(&outbox));
+        let event_id = producer
+            .observe_binding_transition(
+                SessionEventType::BindingEstablished,
+                "work",
+                INST_1,
+                "agy",
+                Some("conv-123"),
+                None,
+                Some("scope-1"),
+                Some("rt-1"),
+                Some("verified"),
+                Some("observation_only"),
+                Some("waiting"),
+                Some("permission_required"),
+                Some("current"),
+                SessionEventProvenance::Native,
+                1_234,
+            )
+            .expect("binding event emitted");
+        assert!(!event_id.is_empty());
+        let batch = outbox.next_ready_batch(4);
+        assert_eq!(batch.len(), 1);
+        match &batch[0].detail {
+            SessionEventDetail::Binding {
+                provider_id,
+                conversation_id,
+                storage_scope_id,
+                runtime_instance_id,
+                binding_state,
+                control_mode,
+                activity,
+                waiting_reason,
+                freshness,
+                ..
+            } => {
+                assert_eq!(provider_id, "agy");
+                assert_eq!(conversation_id.as_deref(), Some("conv-123"));
+                assert_eq!(storage_scope_id.as_deref(), Some("scope-1"));
+                assert_eq!(runtime_instance_id.as_deref(), Some("rt-1"));
+                assert_eq!(binding_state.as_deref(), Some("verified"));
+                assert_eq!(control_mode.as_deref(), Some("observation_only"));
+                assert_eq!(activity.as_deref(), Some("waiting"));
+                assert_eq!(waiting_reason.as_deref(), Some("permission_required"));
+                assert_eq!(freshness.as_deref(), Some("current"));
+            }
+            other => panic!("unexpected detail: {other:?}"),
+        }
+    }
 }
