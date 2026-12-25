@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "07efc22377acb6bb1b0f8e73adf963187d0af716",
+  "run_id": 51758675527,
+  "run_attempt": 1,
+  "plan_digest": "13a48be57a2126bc9c216ad3fa7bfeced6e1d044592ffd278f9dfc72f5c6f472",
+  "artifact_digest": "sha256:ef7e87f2250f615f1f6d49cd086f715b7735603ac05dd6bab6f2255728dc2f3a",
+  "results": [
+    {
+      "id": "agent-lifecycle-removal",
+      "result": "Pass",
+      "discovered": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 106
+    },
+    {
+      "id": "agent-process-discovery",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 79
+    },
+    {
+      "id": "project-sidebar-detail",
+      "result": "Pass",
+      "discovered": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 50
+    },
+    {
+      "id": "sidebar-session-attention",
+      "result": "Pass",
+      "discovered": 4,
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 146
+    },
+    {
+      "id": "sidebar-session-first",
+      "result": "Pass",
+      "discovered": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 221
+    }
+  ]
+}
