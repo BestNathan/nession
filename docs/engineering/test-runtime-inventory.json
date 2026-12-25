@@ -22720,7 +22720,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 26,
+      "line": 27,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22729,7 +22729,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 34,
+      "line": 35,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22738,7 +22738,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 73,
+      "line": 74,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22747,7 +22747,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 76,
+      "line": 77,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22756,7 +22756,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 88,
+      "line": 89,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22765,7 +22765,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 93,
+      "line": 94,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22774,7 +22774,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 224,
+      "line": 238,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22783,7 +22783,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 228,
+      "line": 242,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22792,7 +22792,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 327,
+      "line": 342,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22801,7 +22801,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 330,
+      "line": 345,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",

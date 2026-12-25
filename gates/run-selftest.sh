@@ -172,4 +172,86 @@ assert_not_contains "$TMP_DIR/e2e-playwright-error.out" '✓ e2e-playwright'
 capture 0 "$TMP_DIR/e2e-playwright-pass.out" e2e_adapter 0
 assert_contains "$TMP_DIR/e2e-playwright-pass.out" '✓ e2e-playwright'
 
+# #5704: Rust Gate checks and filtered-test.sh default CARGO_INCREMENTAL=0,
+# honor explicit caller CARGO_INCREMENTAL=1, and preserve CI RUSTC_WRAPPER="".
+RUST_INC_FIXTURE="$TMP_DIR/rust-incremental/repo"
+RUST_INC_BIN="$TMP_DIR/rust-incremental/bin"
+RUST_INC_LOG="$TMP_DIR/rust-incremental/calls.log"
+mkdir -p "$RUST_INC_FIXTURE/gates/lib" "$RUST_INC_FIXTURE/gates/checks" "$RUST_INC_FIXTURE/scripts" "$RUST_INC_BIN"
+cp "$GATES_DIR/lib/common.sh" "$RUST_INC_FIXTURE/gates/lib/common.sh"
+for gate_script in rust-clippy.sh rust-test-unit.sh rust-test-integration.sh rust-coverage.sh; do
+  cp "$GATES_DIR/checks/$gate_script" "$RUST_INC_FIXTURE/gates/checks/$gate_script"
+  chmod +x "$RUST_INC_FIXTURE/gates/checks/$gate_script"
+done
+cp "$GATES_DIR/../scripts/filtered-test.sh" "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+chmod +x "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+
+cat > "$RUST_INC_FIXTURE/scripts/repository-health-gate.sh" <<'EOF_RH'
+repository_health_run() {
+  shift
+  "$@"
+}
+EOF_RH
+cat > "$RUST_INC_FIXTURE/scripts/tmux-run-socket.sh" <<'EOF_TMUX'
+nession_tmux_run_cleanup() { :; }
+EOF_TMUX
+cat > "$RUST_INC_FIXTURE/scripts/rust-test-route.mjs" <<'EOF_ROUTE'
+const mode = process.argv[2];
+if (mode === '--cargo-args') console.log('--lib');
+else if (mode === '--inventory') console.log('{}');
+EOF_ROUTE
+cat > "$RUST_INC_FIXTURE/scripts/check-coverage.sh" <<'EOF_COV'
+#!/usr/bin/env bash
+printf 'check-coverage CARGO_INCREMENTAL=%s RUSTC_WRAPPER=%s\n' \
+  "${CARGO_INCREMENTAL-<unset>}" "${RUSTC_WRAPPER-<unset>}" >> "$RUST_INC_LOG"
+exit 0
+EOF_COV
+chmod +x "$RUST_INC_FIXTURE/scripts/check-coverage.sh"
+cat > "$RUST_INC_BIN/cargo" <<'EOF_CARGO'
+#!/usr/bin/env bash
+printf 'cargo CARGO_INCREMENTAL=%s RUSTC_WRAPPER=%s\n' \
+  "${CARGO_INCREMENTAL-<unset>}" "${RUSTC_WRAPPER-<unset>}" >> "$RUST_INC_LOG"
+exit 0
+EOF_CARGO
+chmod +x "$RUST_INC_BIN/cargo"
+for stub in tmux curl jq cargo-llvm-cov python3; do
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$RUST_INC_BIN/$stub"
+  chmod +x "$RUST_INC_BIN/$stub"
+done
+
+check_inc_case() {
+  local label="$1" expected_inc="$2" expected_wrapper="$3"
+  shift 3
+  : > "$RUST_INC_LOG"
+  capture 0 "$TMP_DIR/rust-inc.out" env PATH="$RUST_INC_BIN:$PATH" RUST_INC_LOG="$RUST_INC_LOG" "$@"
+  assert_contains "$RUST_INC_LOG" "CARGO_INCREMENTAL=${expected_inc}"
+  assert_contains "$RUST_INC_LOG" "RUSTC_WRAPPER=${expected_wrapper}"
+  if [ "$expected_wrapper" = "" ]; then
+    ! grep -F 'RUSTC_WRAPPER=<unset>' "$RUST_INC_LOG" >/dev/null || fail "$label lost empty RUSTC_WRAPPER"
+  fi
+}
+
+for target_script in \
+  "$RUST_INC_FIXTURE/gates/checks/rust-clippy.sh" \
+  "$RUST_INC_FIXTURE/gates/checks/rust-test-unit.sh" \
+  "$RUST_INC_FIXTURE/gates/checks/rust-test-integration.sh" \
+  "$RUST_INC_FIXTURE/gates/checks/rust-coverage.sh"; do
+  name=$(basename "$target_script")
+  check_inc_case "$name default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER "$target_script"
+  check_inc_case "$name override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 "$target_script"
+  check_inc_case "$name ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= "$target_script"
+done
+
+for mode_args in "--route unit" ""; do
+  if [ -n "$mode_args" ]; then
+    check_inc_case "filtered-test --route unit default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+    check_inc_case "filtered-test --route unit ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh" --route unit
+  else
+    check_inc_case "filtered-test direct default" '0' '<unset>' env -u CARGO_INCREMENTAL -u RUSTC_WRAPPER bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct override=1" '1' '<unset>' env -u RUSTC_WRAPPER CARGO_INCREMENTAL=1 bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+    check_inc_case "filtered-test direct ci empty wrapper" '0' '' env -u CARGO_INCREMENTAL CI=true RUSTC_WRAPPER= bash "$RUST_INC_FIXTURE/scripts/filtered-test.sh"
+  fi
+done
+
 printf 'run-selftest: PASS\n'

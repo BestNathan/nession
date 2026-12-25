@@ -33,9 +33,13 @@ edition = "2021"
 debug = "line-tables-only"         # keep line numbers for panic location, drop full DWARF
 incremental = true
 
+[profile.dev.package."*"]
+debug = 0                          # strip third-party dependency line tables; workspace crates keep [profile.dev] debug
+
 [profile.test]
 debug = 0                          # test binaries: zero debug info, fastest compile
 opt-level = 0
+incremental = false                # prevent unbounded per-hash target/debug/incremental growth on test runs
 
 [workspace.dependencies]
 tokio = { version = "1.35", features = ["full"] }
