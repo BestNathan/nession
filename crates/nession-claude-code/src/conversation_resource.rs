@@ -91,6 +91,13 @@ impl ProviderRoots {
         Self::from_config_dirs(config_dirs)
     }
 
+    /// Scope reads to one exact authorized Claude config directory (never
+    /// consulting ambient `HOME` or `CLAUDE_CONFIG_DIR`). Used by the common
+    /// Coding Agent history adapter after the host validates a sealed scope.
+    pub(crate) fn from_single_config_dir(config_dir: PathBuf) -> Self {
+        Self::from_config_dirs([config_dir])
+    }
+
     /// Explicit config directories, canonicalized and deduplicated.
     ///
     /// Crate-internal: production reaches this only through
