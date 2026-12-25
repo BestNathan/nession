@@ -434,7 +434,7 @@ async fn newly_entered_empty_live_conversation_returns_empty_baseline_and_preser
         .await
         .unwrap_or_else(|err| panic!("expected empty baseline snapshot, got {err:?}"));
     assert!(baseline.items.is_empty());
-    assert_eq!(baseline.completeness, Completeness::Complete);
+    assert_eq!(baseline.completeness, Completeness::Pending);
     assert_eq!(baseline.conversation.conversation_ref, conv);
     assert_eq!(baseline.conversation.cwd.as_deref(), Some("/workspace"));
 

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2297,
+    "entries": 2301,
     "references": 1481,
     "unresolved": 0
   },
@@ -703,7 +703,7 @@
       "file": "crates/nession-agy/src/history.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 727
+      "line": 1492
     },
     {
       "file": "crates/nession-agy/src/plugin.rs",
@@ -773,6 +773,12 @@
     },
     {
       "file": "crates/nession-agy/tests/accounts_contract.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agy/tests/canonical_read_model.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -871,13 +877,13 @@
       "file": "crates/nession-claude-code/src/canonical/adapter.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 647
+      "line": 784
     },
     {
       "file": "crates/nession-claude-code/src/canonical/read.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 362
+      "line": 473
     },
     {
       "file": "crates/nession-claude-code/src/composer.rs",
@@ -1160,6 +1166,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 515
+    },
+    {
+      "file": "crates/nession-claude-code/tests/canonical_read_model.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-claude-code/tests/provider_contract.rs",
@@ -1675,7 +1687,7 @@
       "file": "crates/nession-codex/src/history.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 529
+      "line": 1429
     },
     {
       "file": "crates/nession-codex/src/native.rs",
@@ -1694,6 +1706,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 429
+    },
+    {
+      "file": "crates/nession-codex/tests/canonical_read_model.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-codex/tests/native_status.rs",
@@ -1718,6 +1736,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 40
+    },
+    {
+      "file": "crates/nession-coding-agent/tests/canonical_read_model.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-coding-agent/tests/contract.rs",

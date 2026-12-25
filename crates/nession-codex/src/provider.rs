@@ -1319,4 +1319,54 @@ impl Provider for CodexProvider {
             Err(other) => Err(other),
         }
     }
+
+    async fn canonical_conversations(
+        &self,
+        scope: &HistoryScope,
+    ) -> Result<nession_coding_agent::read_pagination::CanonicalHistorySnapshot, Refusal> {
+        let permit = self
+            .history_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(scope).await?;
+        let scope = scope.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            history::list_canonical_conversations(&root, &scope)
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)?
+    }
+
+    async fn canonical_messages(
+        &self,
+        conversation: &ConversationRef,
+    ) -> Result<nession_coding_agent::read_pagination::CanonicalMessageSnapshot, Refusal> {
+        let permit = self
+            .history_capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Refusal::Unavailable)?;
+        let root = self.host.history_root(&conversation.scope).await?;
+        let conv_for_scan = conversation.clone();
+        let disk_result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            history::read_canonical_messages(&root, &conv_for_scan)
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)?;
+
+        match disk_result {
+            Ok(snapshot) => Ok(snapshot),
+            Err(Refusal::NotFound) => {
+                if let Some(cwd) = self.verified_live_conversation_cwd(conversation).await? {
+                    history::empty_live_canonical_messages(conversation, Some(cwd))
+                } else {
+                    Err(Refusal::NotFound)
+                }
+            }
+            Err(other) => Err(other),
+        }
+    }
 }

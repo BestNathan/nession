@@ -16,12 +16,27 @@
 //!   encrypted SQLite databases, and never derives messages from terminal
 //!   output.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
+use nession_coding_agent::read_model::{
+    build_bounded_payload, build_safe_summary, build_text_block, correlate_tool_blocks,
+    preview_of_record as canonical_preview_of_record, sanitize_safe_ref, scoped_block_id,
+    scoped_message_id_native, scoped_message_id_step, scoped_message_id_synthetic, AttachmentKind,
+    ConversationSource, ConversationSummary as CanonicalConversationSummary, Coverage,
+    IdentityProvenance, MessageActor, MessageBlock as CanonicalMessageBlock,
+    MessageRecord as CanonicalMessageRecord, MessageRole, ObservedBinding, PayloadFormat,
+    ProjectionFilter, ReadLimits, RuntimeStatusCategory, TextFormat, ToolCorrelation, ToolOutcome,
+    TurnRef, TurnRefProvenance, MAX_REASONING_SUMMARY_BYTES, MAX_TEXT_BLOCK_BYTES,
+    MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES,
+};
+use nession_coding_agent::read_pagination::{
+    build_watermark, empty_live_canonical_snapshot, CanonicalHistorySnapshot,
+    CanonicalMessageSnapshot, RetentionBoundary,
+};
 use nession_coding_agent::{
     Activity, Completeness, ConversationRef, ConversationSummary, HistoryScope, HistorySnapshot,
     MessageBlock, MessageKind, MessageRecord, MessageSnapshot, Refusal,
@@ -715,6 +730,756 @@ pub fn empty_live_messages(conversation: &ConversationRef, cwd: Option<String>) 
         items: Vec::new(),
         completeness: Completeness::Pending,
     }
+}
+
+/// List authorized AGY conversations using the canonical read model (#5709).
+pub fn list_canonical_conversations_in_root(
+    scope: &HistoryScope,
+    app_data_root: &Path,
+    cli_list: Option<&ParsedConversationList>,
+) -> Result<CanonicalHistorySnapshot, Refusal> {
+    let legacy = list_conversations_in_root(scope, app_data_root, cli_list)?;
+    let completeness = legacy.completeness;
+    let generation = legacy.generation;
+    let items = legacy
+        .items
+        .into_iter()
+        .map(|s| {
+            let mut coverage = Coverage::unknown_empty();
+            coverage.source_completeness = completeness;
+            CanonicalConversationSummary {
+                conversation_ref: s.conversation_ref.clone(),
+                source: ConversationSource {
+                    provider_id: scope.provider_id.clone(),
+                    source_kind: "agy_history_index".to_string(),
+                    resource_id: Some(s.conversation_ref.provider_conversation_id),
+                    source_generation: generation.clone(),
+                },
+                title: s.title,
+                cwd: s.cwd,
+                created_at: s.created_at,
+                last_activity_at: s.last_activity_at,
+                last_message_preview: s.last_message_preview,
+                activity: Activity::Unknown,
+                coverage,
+                binding: ObservedBinding::Unbound,
+            }
+        })
+        .collect();
+    Ok(CanonicalHistorySnapshot {
+        generation,
+        completeness,
+        items,
+        boundary: RetentionBoundary::default(),
+    })
+}
+
+/// Read the canonical conversation timeline for one AGY conversation using
+/// default bounded retention limits (#5709).
+pub fn read_canonical_messages_in_root(
+    conversation: &ConversationRef,
+    app_data_root: &Path,
+) -> Result<CanonicalMessageSnapshot, Refusal> {
+    read_canonical_messages_in_root_with_limits(conversation, app_data_root, ReadLimits::default())
+}
+
+/// Read the canonical conversation timeline for one AGY conversation using
+/// explicit [`ReadLimits`], strictly reusing [`crate::transcript`] and
+/// [`crate::projection::select_preferred_transcript`].
+pub fn read_canonical_messages_in_root_with_limits(
+    conversation: &ConversationRef,
+    app_data_root: &Path,
+    limits: ReadLimits,
+) -> Result<CanonicalMessageSnapshot, Refusal> {
+    let validated_root = validate_app_data_root(app_data_root).map_err(map_security_refusal)?;
+    let conv_id = conversation.provider_conversation_id.as_str();
+    if !is_full_conversation_id(conv_id) {
+        return Err(Refusal::InvalidArgument);
+    }
+
+    let transcripts = discover_transcripts_in_root(&validated_root, conv_id, None)
+        .map_err(map_security_refusal)?;
+    let Some(preferred) = select_preferred_transcript(&transcripts) else {
+        return Err(Refusal::NotFound);
+    };
+
+    let source_kind = match preferred.meta.kind {
+        crate::transcript::AgyTranscriptKind::Full => "agy_transcript_full",
+        crate::transcript::AgyTranscriptKind::Standard => "agy_transcript_standard",
+        crate::transcript::AgyTranscriptKind::Unknown => "agy_transcript_unknown",
+    };
+    let source_generation = preferred.meta.generation.clone();
+    let max_items = limits.max_snapshot_items.max(1);
+    let mut retained: VecDeque<CanonicalMessageRecord> = VecDeque::new();
+    let mut cursor: Option<String> = None;
+    let mut total_bytes_scanned = 0usize;
+    let mut older_history_truncated = false;
+    let mut newer_history_truncated = false;
+    let mut omitted_older_records = 0u64;
+    let mut limit_reason = None;
+    let mut next_order = 0u64;
+    let mut first_created_at: Option<DateTime<Utc>> = None;
+    let mut last_created_at: Option<DateTime<Utc>> = None;
+    let mut coverage = Coverage {
+        source_completeness: Completeness::Unknown,
+        raw_records: 0,
+        projected_records: 0,
+        filtered_records: 0,
+        unknown_records: 0,
+        malformed_records: 0,
+        unreadable_records: 0,
+        partial_tail: false,
+        applied_filters: Vec::new(),
+    };
+
+    loop {
+        if total_bytes_scanned >= limits.max_snapshot_bytes {
+            newer_history_truncated = true;
+            limit_reason = Some("max_snapshot_bytes_exceeded".to_string());
+            coverage.add_filter(ProjectionFilter::HistoryWindowCapped);
+            break;
+        }
+        let page_limit = RECORD_PAGE_CEILING;
+        match read_transcript_page(preferred, cursor.as_deref(), Some(page_limit)) {
+            TranscriptPageRead::Ready {
+                transcript,
+                records,
+                next_cursor,
+                has_more,
+                partial_tail,
+            } => {
+                if partial_tail {
+                    coverage.partial_tail = true;
+                }
+                for rec in records {
+                    total_bytes_scanned = total_bytes_scanned
+                        .saturating_add(usize::try_from(rec.size_bytes).unwrap_or(usize::MAX));
+                    coverage.raw_records = coverage.raw_records.saturating_add(1);
+                    if total_bytes_scanned > limits.max_snapshot_bytes {
+                        newer_history_truncated = true;
+                        limit_reason = Some("max_snapshot_bytes_exceeded".to_string());
+                        coverage.add_filter(ProjectionFilter::HistoryWindowCapped);
+                        break;
+                    }
+                    let (record, rec_partial) = normalize_canonical_agy_record(
+                        conv_id,
+                        &transcript.generation,
+                        next_order,
+                        &rec,
+                        &mut coverage,
+                    );
+                    if rec_partial {
+                        coverage.source_completeness = Completeness::Partial;
+                    }
+                    if let Some(ts) = record.created_at {
+                        if first_created_at.is_none() {
+                            first_created_at = Some(ts);
+                        }
+                        last_created_at = Some(ts);
+                    }
+                    retained.push_back(record);
+                    next_order = next_order.saturating_add(1);
+                    while retained.len() > max_items {
+                        retained.pop_front();
+                        older_history_truncated = true;
+                        omitted_older_records = omitted_older_records.saturating_add(1);
+                        limit_reason = Some("max_snapshot_items_exceeded".to_string());
+                        coverage.add_filter(ProjectionFilter::HistoryWindowCapped);
+                    }
+                }
+                if newer_history_truncated || !has_more || next_cursor.is_none() {
+                    break;
+                }
+                cursor = next_cursor;
+            }
+            TranscriptPageRead::StaleCursor { .. } => return Err(Refusal::StaleCursor),
+            TranscriptPageRead::Error(_) => return Err(Refusal::BackendError),
+        }
+    }
+
+    let mut items: Vec<CanonicalMessageRecord> = retained.into_iter().collect();
+    correlate_tool_blocks(&mut items);
+    coverage.projected_records = u64::try_from(items.len()).unwrap_or(u64::MAX);
+    if older_history_truncated
+        || newer_history_truncated
+        || coverage.partial_tail
+        || coverage.malformed_records > 0
+        || coverage.unreadable_records > 0
+    {
+        coverage.source_completeness = Completeness::Partial;
+    }
+
+    let last_activity_at = last_created_at.or_else(|| {
+        fs::metadata(&preferred.canonical_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .map(DateTime::<Utc>::from)
+    });
+    let watermark = build_watermark(&items, preferred.meta.size_bytes);
+    let boundary = RetentionBoundary {
+        older_history_truncated,
+        newer_history_truncated,
+        omitted_older_records: older_history_truncated.then_some(omitted_older_records),
+        limit_reason,
+    };
+
+    let summary = CanonicalConversationSummary {
+        conversation_ref: conversation.clone(),
+        source: ConversationSource {
+            provider_id: conversation.scope.provider_id.clone(),
+            source_kind: source_kind.to_string(),
+            resource_id: Some(preferred.meta.resource_id.clone()),
+            source_generation: source_generation.clone(),
+        },
+        title: None,
+        cwd: None,
+        created_at: first_created_at,
+        last_activity_at,
+        last_message_preview: items.iter().rev().find_map(canonical_preview_of_record),
+        activity: Activity::Unknown,
+        coverage: coverage.clone(),
+        binding: ObservedBinding::Unbound,
+    };
+
+    Ok(CanonicalMessageSnapshot {
+        source_generation,
+        conversation: summary,
+        items,
+        coverage,
+        watermark,
+        boundary,
+    })
+}
+
+fn normalize_canonical_agy_record(
+    conv_id: &str,
+    generation: &str,
+    source_order: u64,
+    rec: &crate::transcript::AgyRawTranscriptRecord,
+    coverage: &mut Coverage,
+) -> (CanonicalMessageRecord, bool) {
+    let synthetic_id = scoped_message_id_synthetic(conv_id, generation, rec.offset);
+
+    let Some(raw_text) = rec.raw.as_deref() else {
+        coverage.unreadable_records = coverage.unreadable_records.saturating_add(1);
+        let block_id = scoped_block_id(&synthetic_id, 0);
+        return (
+            CanonicalMessageRecord {
+                message_id: synthetic_id,
+                identity_provenance: IdentityProvenance::SyntheticOffset,
+                revision: 1,
+                source_order,
+                source_offset: Some(rec.offset),
+                created_at: None,
+                role: MessageRole::Unknown,
+                actor: MessageActor::Unknown,
+                parent_ref: None,
+                subagent_ref: None,
+                is_sidechain: false,
+                turn_ref: None,
+                native_item_ref: None,
+                blocks: vec![CanonicalMessageBlock::Unknown {
+                    block_id,
+                    native_kind: "oversized_record".to_string(),
+                    safe_summary: Some("record_exceeds_inline_ceiling".to_string()),
+                    source_ref: Some(rec.record_ref.clone()),
+                }],
+            },
+            true,
+        );
+    };
+
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_text) else {
+        coverage.malformed_records = coverage.malformed_records.saturating_add(1);
+        let block_id = scoped_block_id(&synthetic_id, 0);
+        return (
+            CanonicalMessageRecord {
+                message_id: synthetic_id,
+                identity_provenance: IdentityProvenance::SyntheticOffset,
+                revision: 1,
+                source_order,
+                source_offset: Some(rec.offset),
+                created_at: None,
+                role: MessageRole::Unknown,
+                actor: MessageActor::Unknown,
+                parent_ref: None,
+                subagent_ref: None,
+                is_sidechain: false,
+                turn_ref: None,
+                native_item_ref: None,
+                blocks: vec![CanonicalMessageBlock::Unknown {
+                    block_id,
+                    native_kind: "malformed_record".to_string(),
+                    safe_summary: Some("invalid_json_record".to_string()),
+                    source_ref: Some(rec.record_ref.clone()),
+                }],
+            },
+            true,
+        );
+    };
+
+    let (message_id, identity_provenance, native_item_ref) = if let Some(step) = obj
+        .get("step_index")
+        .or_else(|| obj.get("stepIndex"))
+        .and_then(Value::as_u64)
+    {
+        (
+            scoped_message_id_step(conv_id, step),
+            IdentityProvenance::NativeUid,
+            Some(format!("step:{step}")),
+        )
+    } else if let Some(uid) = obj
+        .get("id")
+        .or_else(|| obj.get("uuid"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        (
+            scoped_message_id_native(conv_id, uid),
+            IdentityProvenance::NativeUid,
+            Some(uid.to_string()),
+        )
+    } else {
+        (synthetic_id, IdentityProvenance::SyntheticOffset, None)
+    };
+
+    let source = obj
+        .get("source")
+        .or_else(|| obj.get("role"))
+        .and_then(Value::as_str)
+        .unwrap_or("UNKNOWN");
+    let record_type = obj.get("type").and_then(Value::as_str).unwrap_or("UNKNOWN");
+    let parent_ref = obj
+        .get("parent_id")
+        .or_else(|| obj.get("parentId"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            obj.get("parent_step_index")
+                .and_then(Value::as_u64)
+                .map(|idx| format!("step:{idx}"))
+        });
+    let subagent_ref = obj
+        .get("subagent_id")
+        .or_else(|| obj.get("subagentId"))
+        .or_else(|| obj.get("agent_id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let is_sidechain = obj
+        .get("is_sidechain")
+        .or_else(|| obj.get("isSidechain"))
+        .and_then(Value::as_bool)
+        .unwrap_or(subagent_ref.is_some() || source.eq_ignore_ascii_case("SUBAGENT"));
+
+    let (role, actor) = map_agy_role_actor(source, record_type, is_sidechain);
+    let created_at = obj
+        .get("created_at")
+        .or_else(|| obj.get("createdAt"))
+        .or_else(|| obj.get("timestamp"))
+        .and_then(Value::as_str)
+        .and_then(parse_rfc3339);
+    let turn_ref = obj
+        .get("turn_id")
+        .or_else(|| obj.get("turnId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|tid| TurnRef {
+            turn_id: tid.to_string(),
+            provenance: TurnRefProvenance::Native,
+        });
+
+    let truncated_fields: Vec<&str> = obj
+        .get("truncated_fields")
+        .or_else(|| obj.get("truncatedFields"))
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let mut partial =
+        rec.oversized || rec.parse_diagnostic.is_some() || !truncated_fields.is_empty();
+    let content_truncated = truncated_fields
+        .iter()
+        .any(|f| matches!(*f, "content" | "text" | "message"));
+
+    let mut blocks = Vec::new();
+
+    if let Some(text) = extract_text_field(&obj, &["content", "text", "message"]) {
+        let block_id = scoped_block_id(&message_id, blocks.len());
+        let mut built = build_text_block(
+            block_id,
+            &text,
+            TextFormat::Markdown,
+            MAX_TEXT_BLOCK_BYTES,
+            content_truncated,
+        );
+        if has_upstream_redaction(&text) {
+            if let CanonicalMessageBlock::Text { payload, .. } = &mut built {
+                payload.redacted = true;
+            }
+        }
+        if built.has_redaction() {
+            coverage.add_filter(ProjectionFilter::SecretsRedacted);
+        }
+        if built.has_truncation() {
+            coverage.add_filter(ProjectionFilter::PayloadBounded);
+            partial = true;
+        }
+        blocks.push(built);
+    }
+
+    // Never expose raw private `thinking`. Emit ReasoningSummary only when an
+    // explicitly authorized `reasoning_summary` field is present.
+    if let Some(summary_raw) = obj
+        .get("reasoning_summary")
+        .or_else(|| obj.get("reasoningSummary"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let mut bounded = build_bounded_payload(
+            summary_raw,
+            PayloadFormat::Text,
+            MAX_REASONING_SUMMARY_BYTES,
+            false,
+        );
+        if has_upstream_redaction(summary_raw) {
+            bounded.metadata.redacted = true;
+        }
+        if bounded.metadata.redacted {
+            coverage.add_filter(ProjectionFilter::SecretsRedacted);
+        }
+        if bounded.metadata.truncated {
+            coverage.add_filter(ProjectionFilter::PayloadBounded);
+        }
+        let block_id = scoped_block_id(&message_id, blocks.len());
+        blocks.push(CanonicalMessageBlock::ReasoningSummary {
+            block_id,
+            summary: bounded,
+            authorization_source: "agy_reasoning_summary".to_string(),
+        });
+    } else if obj.get("thinking").is_some() {
+        coverage.filtered_records = coverage.filtered_records.saturating_add(1);
+        coverage.add_filter(ProjectionFilter::HiddenReasoningFiltered);
+    }
+
+    // Tool calls with real names and bounded redacted typed inputs.
+    if let Some(calls) = obj
+        .get("tool_calls")
+        .or_else(|| obj.get("toolCalls"))
+        .and_then(Value::as_array)
+    {
+        for call in calls {
+            let block_id = scoped_block_id(&message_id, blocks.len());
+            if let Some(call_obj) = call.as_object() {
+                let name = call_obj
+                    .get("name")
+                    .or_else(|| {
+                        call_obj
+                            .get("function")
+                            .and_then(Value::as_object)
+                            .and_then(|f| f.get("name"))
+                    })
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(name) = name {
+                    let call_ref = call_obj
+                        .get("id")
+                        .or_else(|| call_obj.get("call_id"))
+                        .or_else(|| call_obj.get("tool_call_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let raw_input = call_obj
+                        .get("arguments")
+                        .or_else(|| call_obj.get("input"))
+                        .or_else(|| call_obj.get("args"))
+                        .or_else(|| {
+                            call_obj
+                                .get("function")
+                                .and_then(Value::as_object)
+                                .and_then(|f| f.get("arguments"))
+                        });
+                    let input = raw_input.and_then(|val| match val {
+                        Value::String(s) if !s.is_empty() => {
+                            let fmt = if serde_json::from_str::<Value>(s).is_ok() {
+                                PayloadFormat::Json
+                            } else {
+                                PayloadFormat::Text
+                            };
+                            let mut bounded =
+                                build_bounded_payload(s, fmt, MAX_TOOL_INPUT_BYTES, false);
+                            if has_upstream_redaction(s) {
+                                bounded.metadata.redacted = true;
+                            }
+                            Some(bounded)
+                        }
+                        Value::Object(_) | Value::Array(_) => {
+                            serde_json::to_string_pretty(val).ok().map(|s| {
+                                let mut bounded = build_bounded_payload(
+                                    &s,
+                                    PayloadFormat::Json,
+                                    MAX_TOOL_INPUT_BYTES,
+                                    false,
+                                );
+                                if has_upstream_redaction(&s) {
+                                    bounded.metadata.redacted = true;
+                                }
+                                bounded
+                            })
+                        }
+                        _ => None,
+                    });
+                    if input.as_ref().is_some_and(|p| p.metadata.redacted) {
+                        coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                    }
+                    if input.as_ref().is_some_and(|p| p.metadata.truncated) {
+                        coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    }
+                    let summary = input.as_ref().map(|p| build_safe_summary(&p.content).0);
+                    blocks.push(CanonicalMessageBlock::ToolCall {
+                        block_id,
+                        name: name.to_string(),
+                        call_ref,
+                        summary,
+                        input,
+                        correlation: ToolCorrelation::Unknown,
+                        outcome: ToolOutcome::Unknown,
+                    });
+                } else {
+                    coverage.unknown_records = coverage.unknown_records.saturating_add(1);
+                    blocks.push(CanonicalMessageBlock::Unknown {
+                        block_id,
+                        native_kind: "tool_call_without_name".to_string(),
+                        safe_summary: None,
+                        source_ref: Some(rec.record_ref.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    // Tool result block with explicit native outcome only (never inferred).
+    if let Some(result_val) = obj
+        .get("tool_result")
+        .or_else(|| obj.get("toolResult"))
+        .or_else(|| obj.get("result"))
+    {
+        let raw_text = match result_val {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Object(m) => m
+                .get("output")
+                .or_else(|| m.get("content"))
+                .or_else(|| m.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            _ => None,
+        };
+        let output = raw_text.map(|raw| {
+            let mut bounded =
+                build_bounded_payload(&raw, PayloadFormat::Text, MAX_TOOL_OUTPUT_BYTES, false);
+            if has_upstream_redaction(&raw) {
+                bounded.metadata.redacted = true;
+            }
+            if bounded.metadata.redacted {
+                coverage.add_filter(ProjectionFilter::SecretsRedacted);
+            }
+            if bounded.metadata.truncated {
+                coverage.add_filter(ProjectionFilter::PayloadBounded);
+            }
+            bounded
+        });
+        let call_ref = obj
+            .get("tool_call_id")
+            .or_else(|| obj.get("call_id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let outcome = agy_tool_outcome(&obj, result_val);
+        if output.is_some() || call_ref.is_some() {
+            let block_id = scoped_block_id(&message_id, blocks.len());
+            blocks.push(CanonicalMessageBlock::ToolResult {
+                block_id,
+                call_ref,
+                tool_name: None,
+                output,
+                outcome,
+                correlation: ToolCorrelation::Unknown,
+            });
+        }
+    }
+
+    // Safe attachment/file/image metadata (never raw base64 or credentials).
+    for key in ["attachments", "files", "images"] {
+        if let Some(items) = obj.get(key).and_then(Value::as_array) {
+            for att in items {
+                let Some(att_obj) = att.as_object() else {
+                    continue;
+                };
+                let block_id = scoped_block_id(&message_id, blocks.len());
+                let native_kind = att_obj
+                    .get("type")
+                    .or_else(|| att_obj.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(key)
+                    .to_string();
+                let attachment_kind = if key == "images" || native_kind.contains("image") {
+                    AttachmentKind::Image
+                } else {
+                    AttachmentKind::File
+                };
+                let raw_ref = att_obj
+                    .get("url")
+                    .or_else(|| att_obj.get("path"))
+                    .or_else(|| att_obj.get("ref"))
+                    .and_then(Value::as_str);
+                blocks.push(CanonicalMessageBlock::Attachment {
+                    block_id,
+                    attachment_kind,
+                    native_kind,
+                    name: att_obj
+                        .get("name")
+                        .or_else(|| att_obj.get("filename"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    media_type: att_obj
+                        .get("media_type")
+                        .or_else(|| att_obj.get("mime_type"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    safe_ref: raw_ref.and_then(sanitize_safe_ref),
+                    byte_size: att_obj.get("byte_size").and_then(Value::as_u64),
+                    summary: None,
+                });
+            }
+        }
+    }
+
+    if blocks.is_empty() {
+        let block_id = scoped_block_id(&message_id, 0);
+        if let Some(status) = obj.get("status").and_then(Value::as_str) {
+            blocks.push(CanonicalMessageBlock::RuntimeStatus {
+                block_id,
+                category: RuntimeStatusCategory::Runtime,
+                native_name: record_type.to_string(),
+                summary: Some(build_safe_summary(status).0),
+            });
+        } else {
+            coverage.unknown_records = coverage.unknown_records.saturating_add(1);
+            blocks.push(CanonicalMessageBlock::Unknown {
+                block_id,
+                native_kind: format!("{source}:{record_type}"),
+                safe_summary: {
+                    let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+                    keys.sort_unstable();
+                    Some(build_safe_summary(&format!("keys: {}", keys.join(", "))).0)
+                },
+                source_ref: Some(rec.record_ref.clone()),
+            });
+        }
+    }
+
+    (
+        CanonicalMessageRecord {
+            message_id,
+            identity_provenance,
+            revision: 1,
+            source_order,
+            source_offset: Some(rec.offset),
+            created_at,
+            role,
+            actor,
+            parent_ref,
+            subagent_ref,
+            is_sidechain,
+            turn_ref,
+            native_item_ref,
+            blocks,
+        },
+        partial,
+    )
+}
+
+fn has_upstream_redaction(s: &str) -> bool {
+    s.contains("[REDACTED]") || s.contains("[REDACTED_JWT]")
+}
+
+fn map_agy_role_actor(
+    source: &str,
+    record_type: &str,
+    is_sidechain: bool,
+) -> (MessageRole, MessageActor) {
+    let s = source.trim().to_ascii_uppercase();
+    let t = record_type.trim().to_ascii_uppercase();
+    match s.as_str() {
+        "USER" | "USER_EXPLICIT" | "HUMAN" => (MessageRole::User, MessageActor::Human),
+        "SUBAGENT" => (MessageRole::Assistant, MessageActor::Subagent),
+        "MODEL" | "ASSISTANT" | "AGENT" => (
+            MessageRole::Assistant,
+            if is_sidechain {
+                MessageActor::Subagent
+            } else {
+                MessageActor::Agent
+            },
+        ),
+        "SYSTEM" => (MessageRole::System, MessageActor::System),
+        "TOOL" => (
+            MessageRole::Tool,
+            if is_sidechain {
+                MessageActor::Subagent
+            } else {
+                MessageActor::Agent
+            },
+        ),
+        _ => match t.as_str() {
+            "USER_INPUT" => (MessageRole::User, MessageActor::Human),
+            "PLANNER_RESPONSE" | "ASSISTANT_RESPONSE" => (
+                MessageRole::Assistant,
+                if is_sidechain {
+                    MessageActor::Subagent
+                } else {
+                    MessageActor::Agent
+                },
+            ),
+            "TOOL_RESULT" | "TOOL_RESPONSE" => (MessageRole::Tool, MessageActor::Agent),
+            "SYSTEM_MESSAGE" => (MessageRole::System, MessageActor::System),
+            _ => (MessageRole::Unknown, MessageActor::Unknown),
+        },
+    }
+}
+
+fn agy_tool_outcome(obj: &serde_json::Map<String, Value>, result_val: &Value) -> ToolOutcome {
+    let explicit_err = result_val
+        .as_object()
+        .and_then(|m| m.get("is_error"))
+        .or_else(|| obj.get("is_error"))
+        .and_then(Value::as_bool);
+    if let Some(is_error) = explicit_err {
+        return if is_error {
+            ToolOutcome::Error
+        } else {
+            ToolOutcome::Success
+        };
+    }
+    let status = result_val
+        .as_object()
+        .and_then(|m| m.get("status"))
+        .or_else(|| obj.get("status"))
+        .and_then(Value::as_str);
+    match status.map(str::to_ascii_lowercase) {
+        Some(ref s) if matches!(s.as_str(), "error" | "failed" | "failure") => ToolOutcome::Error,
+        Some(ref s) if matches!(s.as_str(), "ok" | "success" | "succeeded" | "completed") => {
+            ToolOutcome::Success
+        }
+        _ => ToolOutcome::Unknown,
+    }
+}
+
+/// Explicit empty `Pending` canonical baseline for a live AGY conversation
+/// whose transcript JSONL has not materialized yet.
+pub fn empty_live_canonical_messages(
+    conversation: &ConversationRef,
+    cwd: Option<String>,
+) -> CanonicalMessageSnapshot {
+    empty_live_canonical_snapshot(conversation, &conversation.scope.provider_id, cwd)
 }
 
 /// Utility helper for current UNIX timestamp in ms (used by tests & providers).
