@@ -15,7 +15,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.3,
+        "hours": 5.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -67,7 +67,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.3,
+        "hours": 5.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -119,7 +119,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.3,
+        "hours": 5.3,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -246,7 +246,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.4,
+        "hours": 5.4,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -298,7 +298,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.4,
+        "hours": 5.4,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -350,7 +350,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.4,
+        "hours": 5.4,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 218.8,
+        "hours": 222.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -444,7 +444,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "af82a4b9a9aa66f2f1bff6fd455dc90e4151ce78",
-  "generated_at": "2026-12-24T20:18:33.702Z",
+  "generated_at": "2026-12-25T00:18:26.724Z",
   "repository": {
     "source": {
       "loc": 1177794,
@@ -820,13 +820,13 @@
       "provenance": "reconstructed",
       "source_sha": "907b20a6400862487bf12832252c02c3181c4573",
       "source_digest": "c4ed5d7cd7aa2c57cc3705d586c416093ed36a18c1bcddcecc6343104f195d9a",
-      "published_at": "2026-12-24T20:18:33.702Z",
+      "published_at": "2026-12-25T00:18:26.724Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-24",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 4.3
+        "age_hours": 8.3
       },
       "quality": {
         "status": "partial",
@@ -1284,8 +1284,8 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-17T20:18:33.702Z",
-    "window_30d_start": "2026-11-24T20:18:33.702Z",
+    "window_start": "2026-12-18T00:18:26.724Z",
+    "window_30d_start": "2026-11-25T00:18:26.724Z",
     "source_churn": {
       "additions": 112786,
       "deletions": 6021,
@@ -1294,12 +1294,12 @@
     "source_churn_30d": {
       "additions": 416301,
       "deletions": 21806,
-      "baseline": "edb44bc8405da3f0f1e76dadaac287a53f5527f4"
+      "baseline": "924b1615347aaf057c7fc7725469ccf2e88fb2f0"
     },
     "commits": {
       "total": 14987,
       "last_7d": 130,
-      "last_30d": 2237
+      "last_30d": 2236
     },
     "issues": {
       "total": 1381,
@@ -1315,12 +1315,12 @@
       "created_7d": 135,
       "merged_7d": 131,
       "created_30d": 923,
-      "merged_30d": 862
+      "merged_30d": 861
     },
     "workflow_runs": {
-      "total": 267654,
-      "last_7d": 21430,
-      "last_30d": 96530
+      "total": 267877,
+      "last_7d": 21416,
+      "last_30d": 96646
     }
   }
 }
