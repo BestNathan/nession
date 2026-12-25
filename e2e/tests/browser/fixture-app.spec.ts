@@ -974,20 +974,21 @@ test.describe('App manual refresh and host pull (#4602)', () => {
     }, [dx, dy]);
   }
 
-  test('the header Refresh exists while healthy and reports its own busy state', async ({ page }) => {
+  test('the Filters sheet Refresh exists while healthy and reports its own busy state', async ({ page }) => {
     await openSessions(page);
-    const header = page.getByTestId('app-sessions-header');
-    const refresh = header.getByLabel('Refresh sessions');
+    await page.getByTestId('session-list-filters').click();
+    const refresh = page.getByTestId('session-list-filters-panel').getByLabel('Refresh sessions');
     await expect(refresh).toBeVisible();
     await refresh.click();
     await expect(page.getByTestId('app-pull-indicator')).toHaveAttribute('data-phase', 'busy');
     await expect(page.getByTestId('app-pull-indicator')).toHaveAttribute('data-phase', 'idle', { timeout: 3000 });
   });
 
-  test('the header Refresh exists when the list is empty', async ({ page }) => {
+  test('the Filters sheet Refresh exists when the list is empty', async ({ page }) => {
     await openSessions(page, '?sessions=none');
     await expect(page.getByTestId('app-sessions-empty')).toBeVisible();
-    await expect(page.getByTestId('app-sessions-header').getByLabel('Refresh sessions')).toBeVisible();
+    await page.getByTestId('session-list-filters').click();
+    await expect(page.getByTestId('session-list-filters-panel').getByLabel('Refresh sessions')).toBeVisible();
   });
 
   test('a qualified pull commits one refresh; a short pull commits none', async ({ page }) => {

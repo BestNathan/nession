@@ -26,6 +26,7 @@ test.describe('App Project and Session operation pages (#3089)', () => {
     await page.getByTestId('app-home-browse-sessions').click();
     await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
     const projectName = `e2e-app-project-${Date.now()}`;
+    await page.getByTestId('app-projects-actions').click();
     await page.getByTestId('project-create').click();
     const projectPage = page.getByTestId('app-project-create-page');
     await expect(projectPage).toBeVisible();
