@@ -17,9 +17,81 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 main=$(git -C "$root" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p') || true
 
+ns_format_kb() {
+  local k=${1:-0}
+  if [ "$k" -ge 1048576 ]; then
+    awk -v k="$k" 'BEGIN { printf "%.2f GiB", k/1048576 }'
+  elif [ "$k" -ge 1024 ]; then
+    awk -v k="$k" 'BEGIN { printf "%.1f MiB", k/1024 }'
+  else
+    printf '%s KiB' "$k"
+  fi
+}
+
+ns_read_cargo_profiles() {
+  local cargo_toml="$1"
+  awk '
+    function clean(s) {
+      sub(/#.*$/, "", s)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      gsub(/^"|"$/, "", s)
+      return s
+    }
+    /^\[.*\]/ {
+      sec = clean($0)
+      next
+    }
+    sec == "[profile.dev]" || sec == "[profile.dev.package.\"*\"]" || sec == "[profile.test]" {
+      if ($0 ~ /^[[:space:]]*debug[[:space:]]*=/) {
+        val = $0; sub(/^[^=]*=/, "", val); val = clean(val)
+        if (sec == "[profile.dev]") dev_debug = val
+        else if (sec == "[profile.dev.package.\"*\"]") pkg_debug = val
+        else if (sec == "[profile.test]") test_debug = val
+      } else if ($0 ~ /^[[:space:]]*incremental[[:space:]]*=/) {
+        val = $0; sub(/^[^=]*=/, "", val); val = clean(val)
+        if (sec == "[profile.dev]") dev_inc = val
+        else if (sec == "[profile.test]") test_inc = val
+      }
+    }
+    END {
+      if (dev_debug == "") dev_debug = "default"
+      if (dev_inc == "") dev_inc = "default"
+      if (pkg_debug == "") pkg_debug = "default"
+      if (test_debug == "") test_debug = "default"
+      if (test_inc == "") test_inc = "default"
+      printf "dev(debug=%s, incremental=%s), dev.package.*(debug=%s), test(debug=%s, incremental=%s)\n",
+        dev_debug, dev_inc, pkg_debug, test_debug, test_inc
+    }
+  ' "$cargo_toml" 2>/dev/null
+}
+
 echo "workspace: $root"
 echo "private target: $root/target"
+if [ -d "$root/target" ]; then
+  target_kb=$( du -sk "$root/target" 2>/dev/null | awk '{print $1}' )
+  echo "target bytes: $( ns_format_kb "${target_kb:-0}" )"
+else
+  echo "target bytes: 0 B (not created yet)"
+fi
+if [ -d "$root/target/debug/incremental" ]; then
+  inc_kb=$( du -sk "$root/target/debug/incremental" 2>/dev/null | awk '{print $1}' )
+  inc_dirs=$( find "$root/target/debug/incremental" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | awk '{print $1}' )
+  echo "target incremental bytes: $( ns_format_kb "${inc_kb:-0}" ) ($inc_dirs subdirs)"
+else
+  echo "target incremental bytes: 0 B (absent)"
+fi
 echo "main worktree: $main"
+if [ -n "${CARGO_INCREMENTAL:-}" ]; then
+  echo "CARGO_INCREMENTAL: $CARGO_INCREMENTAL in this shell (overrides Cargo profile/Gate defaults)"
+else
+  echo "CARGO_INCREMENTAL: unset in this shell (Cargo.toml profiles apply; Gates/hooks/filtered-test default to 0)"
+fi
+if [ -f "$root/Cargo.toml" ]; then
+  profile_summary=$( ns_read_cargo_profiles "$root/Cargo.toml" || true )
+  if [ -n "$profile_summary" ]; then
+    echo "cargo profiles: $profile_summary"
+  fi
+fi
 
 echo
 echo "local compiler cache (pinned sccache $NSESSION_BUILD_CACHE_VERSION)"
@@ -66,9 +138,6 @@ if base_root=$( ns_cache_base ); then
   fi
   echo "verbatim env deps: CARGO_MANIFEST_DIR, CARGO_MANIFEST_PATH (path-sensitive crates stay per-checkout)"
   echo "incremental policy: $( ns_cache_incremental_policy 2>/dev/null || echo invalid ) (1 = share non-incremental units; cache = experimental)"
-  if [ -n "${CARGO_INCREMENTAL:-}" ]; then
-    echo "CARGO_INCREMENTAL: $CARGO_INCREMENTAL in this shell (Cargo's own incremental setting)"
-  fi
 
   if [ -n "$tool" ] && [ -x "$tool" ]; then
     echo "pinned tool: $tool"

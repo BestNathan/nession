@@ -22,6 +22,7 @@ const env = {
 for (const key of Object.keys(env)) {
   if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG_')) delete env[key];
   if (key.startsWith('NESSION_PRE_COMMIT') || key === 'NESSION_INDEX_TREE') delete env[key];
+  if (key === 'CARGO_INCREMENTAL') delete env[key];
 }
 const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();
 const write = (relative, value) => {
@@ -91,7 +92,9 @@ if (!isWorkspace) {
 const targetMarker = existsSync('target/reuse-marker') ? readFileSync('target/reuse-marker', 'utf8') : null;
 appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.argv.slice(2),
   cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),
-  marker: readFileSync('fixture-marker','utf8'), targetMarker }) + '\\n');
+  marker: readFileSync('fixture-marker','utf8'), targetMarker,
+  cargoIncremental: process.env.CARGO_INCREMENTAL ?? null,
+  rustcWrapper: process.env.RUSTC_WRAPPER ?? null }) + '\\n');
 if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   process.exit(Number(process.env.FIXTURE_FAIL_CONTENT));
 }
@@ -155,10 +158,21 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   selected(directPush, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit'], ['web-test-unit']);
   assert.equal(directPush.runs.length, 2);
   assert.equal(directPush.runs[0].cwd, realRepo);
+  assert.equal(directPush.runs[0].cargoIncremental, null, 'workspace gate should not force CARGO_INCREMENTAL');
   assert.equal(directPush.runs[1].cwd, realRepo, 'content Gates must run directly in current worktree');
+  assert.equal(directPush.runs[1].cargoIncremental, '0', 'pre-push content Gates must default CARGO_INCREMENTAL=0');
   assert.equal(directPush.runs[1].targetMarker, 'incremental-target-ok', 'pre-push must reuse existing target/ build outputs');
   const pushClones = fs.readdirSync(hookTmp).filter(name => name.startsWith('nession-push-'));
   assert.deepEqual(pushClones, [], 'pre-push must not create temporary clone directories');
+
+  // Explicit caller CARGO_INCREMENTAL=1 override and CI RUSTC_WRAPPER="" stay preserved.
+  const explicitInc = hook('pre-push', pushLine(base, rust, 'HEAD'), {CARGO_INCREMENTAL: '1'});
+  selected(explicitInc, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
+  assert.equal(explicitInc.runs[1].cargoIncremental, '1', 'pre-push must respect explicit caller CARGO_INCREMENTAL=1');
+  const ciWrapper = hook('pre-push', pushLine(base, rust, 'HEAD'), {CI: 'true', RUSTC_WRAPPER: ''});
+  selected(ciWrapper, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
+  assert.equal(ciWrapper.runs[1].rustcWrapper, '', 'pre-push must leave CI RUSTC_WRAPPER="" unchanged');
+  assert.equal(ciWrapper.runs[1].cargoIncremental, '0', 'pre-push defaults CARGO_INCREMENTAL=0 even with empty RUSTC_WRAPPER');
 
   // Gate failure propagates exit 1 cleanly when the worktree remains clean.
   const failedContent = hook('pre-push', pushLine(base, rust, 'HEAD'), {FIXTURE_FAIL_CONTENT: '1'});
@@ -248,6 +262,7 @@ if (!isWorkspace && process.env.FIXTURE_FAIL_CONTENT) {
   const linkedPush = hook('pre-push', pushLine(base, rust, 'refs/heads/fix/linked-direct'), {}, linked);
   selected(linkedPush, ['dev-workspace-push', 'rust-clippy', 'rust-test-unit']);
   assert.equal(linkedPush.runs[1].cwd, fs.realpathSync(linked));
+  assert.equal(linkedPush.runs[1].cargoIncremental, '0', 'linked worktree pre-push must default CARGO_INCREMENTAL=0');
   assert.equal(linkedPush.runs[1].targetMarker, 'linked-target-ok');
   git('worktree', 'remove', '--force', linked);
 
