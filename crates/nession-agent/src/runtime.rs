@@ -544,14 +544,32 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    // One Claude Activity adapter instance (#4664 D6, #5695 SC-06): shared by
+    // ClaudeSessionHost, MCP tools, the coordinator, and the Claude session context.
+    let claude_activity = Arc::new(ClaudeActivityProvider::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+    ));
+    // One canonical ClaudeCodeAgentExtension read owner shared by legacy
+    // `nession_claude_*` MCP read/control routes and `ClaudePtyDriver`'s
+    // post-write transcript readback verifier (zero duplicate state engine).
+    let claude_context = Arc::new(
+        TmuxSessionContext::new(Arc::clone(&tmux_for_client))
+            .with_claude_activity(Arc::clone(&claude_activity)),
+    );
+    let claude_reader = Arc::new(ClaudeCodeAgentExtension::new(Arc::clone(&claude_context)
+        as Arc<dyn nession_claude_code::session_context::SessionContext>));
+    struct CodingAgentComposition {
+        providers: Vec<Arc<dyn nession_coding_agent::Provider>>,
+        history_scopes: Arc<dyn nession_coding_agent::HistoryScopeResolver>,
+        claude_provider: Option<Arc<nession_claude_code::provider::ClaudeProvider>>,
+    }
     #[cfg(unix)]
-    let (coding_agent_providers, history_scopes): (
-        Vec<Arc<dyn nession_coding_agent::Provider>>,
-        Arc<dyn nession_coding_agent::HistoryScopeResolver>,
-    ) = {
+    let coding_agent_composition = {
         let (codex_provider, codex_scopes) = crate::codex_session_host::integration(
             Arc::clone(&tmux_for_client),
             config.codex_version.clone(),
+            Some(Arc::clone(&shared_event_producer)),
         );
         let cleaned = codex_provider.cleanup_stale_runtimes().await;
         if cleaned > 0 {
@@ -560,10 +578,12 @@ pub async fn run(
         let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
             Arc::clone(&tmux_for_client),
             Arc::clone(&agy_extension),
+            Some(Arc::clone(&shared_event_producer)),
         );
         let (claude_provider, claude_scopes) = crate::claude_session_host::integration(
             Arc::clone(&tmux_for_client),
             Some(Arc::clone(&shared_event_producer)),
+            Some(Arc::clone(&claude_activity)),
         );
         let routed_scopes = Arc::new(crate::coding_agent::RoutedHistoryScopeResolver::new([
             ("codex".to_string(), codex_scopes),
@@ -576,20 +596,28 @@ pub async fn run(
                 claude_scopes,
             ),
         ]));
-        (
-            vec![
+        let claude_handle = Arc::clone(&claude_provider);
+        CodingAgentComposition {
+            providers: vec![
                 codex_provider as Arc<dyn nession_coding_agent::Provider>,
                 agy_provider,
-                claude_provider,
+                claude_provider as Arc<dyn nession_coding_agent::Provider>,
             ],
-            routed_scopes,
-        )
+            history_scopes: routed_scopes,
+            claude_provider: Some(claude_handle),
+        }
     };
     #[cfg(not(unix))]
-    let (coding_agent_providers, history_scopes) = (
-        Vec::new(),
-        Arc::new(crate::coding_agent::NoPersistentHistory),
-    );
+    let coding_agent_composition = CodingAgentComposition {
+        providers: Vec::new(),
+        history_scopes: Arc::new(crate::coding_agent::NoPersistentHistory),
+        claude_provider: None,
+    };
+    let CodingAgentComposition {
+        providers: coding_agent_providers,
+        history_scopes,
+        claude_provider: claude_provider_handle,
+    } = coding_agent_composition;
     let coding_agent_receipts = match nession_common::paths::agent_coding_agent_receipts_path() {
         Ok(path) => match nession_coding_agent::ReceiptStore::open_file(&path) {
             Ok(store) => Arc::new(store),
@@ -801,19 +829,13 @@ pub async fn run(
     #[cfg(not(unix))]
     let chrome_extension = None;
 
-    // One Claude Activity adapter instance (#4664 D6): shared by MCP tools,
-    // the coordinator, and the Claude session context.
-    let claude_activity = Arc::new(ClaudeActivityProvider::new(
-        &agent_id,
-        Arc::clone(&tmux_for_client),
-    ));
-
     // Mount MCP on the P2P listener when `[mcp] enabled = true` (#565). A
     // fail-closed configuration error stops the start here, before `ready`.
-    let mut tool_providers = compose_mcp_tool_providers_with_agy(
+    let mut tool_providers = compose_mcp_tool_providers_with_claude_reader(
         &agent_id,
         Arc::clone(&tmux_for_client),
-        Arc::clone(&claude_activity),
+        Arc::clone(&claude_context),
+        Arc::clone(&claude_reader),
         Arc::clone(&agy_extension),
     );
     tool_providers.push(Arc::new(nession_coding_agent::tools::CodingAgentTools(
@@ -861,6 +883,38 @@ pub async fn run(
     // ControlLease as a direct peer. `start` consumes the listener, so take the
     // handles before it.
     let (session_registry, session_service) = agent_server.session_runtime();
+    // Wire the first-class opt-in `ClaudePtyDriver` onto the exact same
+    // `ClaudeProvider` and canonical `ClaudeCodeAgentExtension` reader (#5695 SC-06).
+    // Attaching it never enables silent RPC-to-PTY fallback on `Provider::submit`.
+    #[cfg(unix)]
+    if let Some(claude_provider) = claude_provider_handle.as_ref() {
+        let pty_transport = Arc::new(crate::coding_agent_pty::ScopedPtyTransport::new(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&session_service),
+            Arc::clone(&session_registry),
+            Arc::new(|exe| nession_claude_code::process::is_claude_cli_process(exe, exe)),
+        ));
+        let readback = Arc::new(
+            nession_claude_code::pty::ClaudeTranscriptReadbackVerifier::new(claude_reader),
+        );
+        match nession_claude_code::pty::ClaudePtyDriver::new(
+            pty_transport,
+            Some(readback),
+            nession_coding_agent::RuntimeControlTransport::ObservedPty,
+        ) {
+            Ok(driver) => {
+                let _ = claude_provider.attach_pty_driver(Arc::new(driver));
+            }
+            Err(error) => {
+                warn!(
+                    ?error,
+                    "ClaudePtyDriver unavailable; stream-json remains active"
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (claude_provider_handle, claude_reader);
     // #4869: the central connection shares the listener's one filesystem view;
     // `start` consumes the listener, so take the handle first.
     let shared_file_ops = agent_server.file_ops();
@@ -1434,7 +1488,19 @@ fn compose_mcp_tool_providers_with_agy(
     // discovery or transcript parser behind the MCP surface.
     let context =
         Arc::new(TmuxSessionContext::new(Arc::clone(&tmux)).with_claude_activity(claude_activity));
-    let reader = Arc::new(ClaudeCodeAgentExtension::new(context.clone()));
+    let reader = Arc::new(ClaudeCodeAgentExtension::new(
+        Arc::clone(&context) as Arc<dyn nession_claude_code::session_context::SessionContext>
+    ));
+    compose_mcp_tool_providers_with_claude_reader(agent_id, tmux, context, reader, agy_extension)
+}
+
+fn compose_mcp_tool_providers_with_claude_reader(
+    agent_id: &str,
+    tmux: Arc<SessionManager>,
+    context: Arc<TmuxSessionContext>,
+    reader: Arc<ClaudeCodeAgentExtension>,
+    agy_extension: Arc<AgyAgentExtension>,
+) -> Vec<Arc<dyn McpToolProvider>> {
     // #4073: `claude.enter` prepares Claude's own Workspace Trust immediately
     // before launch, resolved from this same live Session view.
     let trust = Arc::new(WorkspaceTrust::new(context));

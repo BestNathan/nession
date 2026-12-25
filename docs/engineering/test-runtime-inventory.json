@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2289,
-    "references": 1472,
+    "entries": 2292,
+    "references": 1476,
     "unresolved": 0
   },
   "crates": [
@@ -43,7 +43,7 @@
       "file": "crates/nession-agent/src/agy_session_host.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1069
+      "line": 1216
     },
     {
       "file": "crates/nession-agent/src/claude_binding.rs",
@@ -61,7 +61,7 @@
       "file": "crates/nession-agent/src/claude_session_host.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 791
+      "line": 836
     },
     {
       "file": "crates/nession-agent/src/claude_workspace_trust.rs",
@@ -73,13 +73,13 @@
       "file": "crates/nession-agent/src/codex_session_host.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 887
+      "line": 1044
     },
     {
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 580
+      "line": 588
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -229,7 +229,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1714
+      "line": 1780
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -551,6 +551,12 @@
     },
     {
       "file": "crates/nession-agent/tests/agy_sc06_native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_matrix_native.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -8810,6 +8816,16 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5689/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5695/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/845/SC-01/verify.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -12108,7 +12124,7 @@
   "references": [
     {
       "file": "crates/nession-agent/src/agy_session_host.rs",
-      "line": 1671,
+      "line": 1818,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12117,7 +12133,7 @@
     },
     {
       "file": "crates/nession-agent/src/agy_session_host.rs",
-      "line": 1906,
+      "line": 2053,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "path-string-fixture",
@@ -13499,6 +13515,24 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "std::fs::remove_dir_all(&storage.work).unwrap();",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_matrix_native.rs",
+      "line": 117,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let Ok(out) = std::process::Command::new(\"pgrep\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_matrix_native.rs",
+      "line": 160,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let validate = tokio::process::Command::new(&agy_bin)",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -15745,6 +15779,24 @@
     {
       "file": "crates/nession-codex/tests/native_status.rs",
       "line": 908,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-codex/tests/native_status.rs",
+      "line": 1245,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-codex/tests/native_status.rs",
+      "line": 1248,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

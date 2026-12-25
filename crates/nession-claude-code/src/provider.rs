@@ -28,7 +28,7 @@ use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
     HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
+    ProviderDescriptor, PtyScreenState, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
     RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
     SubmitOutcome,
 };
@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::conversation_resource;
 use crate::history;
+use crate::pty::ClaudePtyDriver;
 use crate::restart_state::ClaudeManagedRestartRecord;
 use crate::stream_json_client::{
     ClaudeLaunchMode, ClaudeLaunchSpec, ClaudeStreamEvent, ClaudeStreamObserver, StreamJsonClient,
@@ -91,6 +92,12 @@ pub enum ClaudeLifecycleEvent {
     BindingInvalidated {
         conversation_id: Option<String>,
         reason: &'static str,
+    },
+    ExecutionSubmitted {
+        execution_ref: String,
+    },
+    ExecutionStarted {
+        execution_ref: String,
     },
     ExecutionCompleted {
         execution_ref: String,
@@ -285,6 +292,18 @@ impl ClaudeStreamObserver for StreamEventBridge {
 }
 
 /// Common Coding Agent [`Provider`] for Claude Code (`claude`).
+///
+/// Composes dual drivers cleanly without duplicate state engines:
+/// - Primary structured driver: managed headless bidirectional `stream-json`
+///   child process (`Provider::enter`/`submit`/`cancel`/`exit`).
+/// - Optional explicit opt-in first-class PTY driver: [`ClaudePtyDriver`]
+///   (`pty_*` methods) sharing the canonical `ClaudeConversationReader` and
+///   forwarding uniform `#5581` lifecycle events through [`ClaudeHost`].
+///
+/// **Invariant:** attaching a [`ClaudePtyDriver`] NEVER enables silent
+/// RPC-to-PTY fallback on `Provider::submit`/`cancel`/`exit`. Manual Claude
+/// TUIs remain strictly `control_mode: observation_only` and refuse native
+/// mutations with `Refusal::Unsupported`.
 pub struct ClaudeProvider {
     host: Arc<dyn ClaudeHost>,
     slots: Arc<Mutex<HashMap<String, SessionSlot>>>,
@@ -292,6 +311,7 @@ pub struct ClaudeProvider {
     history_capacity: Arc<Semaphore>,
     admission_lock: Mutex<()>,
     timeouts: ClaudeHandshakeTimeouts,
+    pty_driver: std::sync::OnceLock<Arc<ClaudePtyDriver>>,
 }
 
 impl ClaudeProvider {
@@ -307,7 +327,220 @@ impl ClaudeProvider {
             history_capacity: Arc::new(Semaphore::new(MAX_CONCURRENT_HISTORY_READS)),
             admission_lock: Mutex::new(()),
             timeouts,
+            pty_driver: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Attach an explicit opt-in [`ClaudePtyDriver`] at construction time.
+    pub fn with_pty_driver(self, driver: Arc<ClaudePtyDriver>) -> Self {
+        let _ = self.pty_driver.set(driver);
+        self
+    }
+
+    /// Attach an explicit opt-in [`ClaudePtyDriver`] after construction
+    /// (for Agent runtimes that initialize `SessionRegistry`/`SessionService`
+    /// after registering providers with `CodingAgentService`).
+    pub fn attach_pty_driver(&self, driver: Arc<ClaudePtyDriver>) -> bool {
+        self.pty_driver.set(driver).is_ok()
+    }
+
+    /// Return the attached opt-in [`ClaudePtyDriver`], if any.
+    pub fn pty_driver(&self) -> Option<&Arc<ClaudePtyDriver>> {
+        self.pty_driver.get()
+    }
+
+    /// Explicitly observe an interactive Claude TUI screen via the attached
+    /// [`ClaudePtyDriver`] (never invoked implicitly by `Provider` methods).
+    pub async fn pty_observe_screen(
+        &self,
+        target: &GuardedRuntime,
+    ) -> Result<PtyScreenState, Refusal> {
+        let driver = self.pty_driver().ok_or(Refusal::Unsupported)?;
+        driver.observe_screen(target).await
+    }
+
+    /// Explicitly submit a prompt through the attached opt-in
+    /// [`ClaudePtyDriver`] and emit uniform `#5581` lifecycle events.
+    pub async fn pty_submit(
+        &self,
+        target: &GuardedRuntime,
+        prompt: &str,
+        take_control: bool,
+    ) -> SubmitOutcome {
+        let Some(driver) = self.pty_driver() else {
+            return SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            };
+        };
+        let outcome = driver.submit(target, prompt, take_control).await;
+        match &outcome {
+            SubmitOutcome::Accepted {
+                conversation_ref,
+                native_turn_ref,
+            } => {
+                let exec_ref = native_turn_ref
+                    .clone()
+                    .unwrap_or_else(|| conversation_ref.provider_conversation_id.clone());
+                self.host.on_lifecycle_event(
+                    &target.runtime_ref.target,
+                    &target.runtime_ref.session_instance_id,
+                    ClaudeLifecycleEvent::ExecutionSubmitted {
+                        execution_ref: exec_ref.clone(),
+                    },
+                );
+                self.host.on_lifecycle_event(
+                    &target.runtime_ref.target,
+                    &target.runtime_ref.session_instance_id,
+                    ClaudeLifecycleEvent::ExecutionStarted {
+                        execution_ref: exec_ref,
+                    },
+                );
+            }
+            SubmitOutcome::InputDispatched => {
+                let exec_ref = target
+                    .expected_conversation_ref
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.clone())
+                    .unwrap_or_else(|| target.runtime_ref.runtime_instance_id.clone());
+                self.host.on_lifecycle_event(
+                    &target.runtime_ref.target,
+                    &target.runtime_ref.session_instance_id,
+                    ClaudeLifecycleEvent::ExecutionSubmitted {
+                        execution_ref: exec_ref,
+                    },
+                );
+            }
+            SubmitOutcome::RefusedBeforeSend { .. } | SubmitOutcome::Indeterminate => {}
+        }
+        outcome
+    }
+
+    /// Explicitly interrupt an interactive Claude TUI turn via the attached
+    /// opt-in [`ClaudePtyDriver`] and emit uniform `#5581` lifecycle events.
+    pub async fn pty_cancel(
+        &self,
+        target: &GuardedRuntime,
+        take_control: bool,
+    ) -> Result<CancelOutcome, Refusal> {
+        let driver = self.pty_driver().ok_or(Refusal::Unsupported)?;
+        let outcome = driver.cancel(target, take_control).await?;
+        if matches!(outcome, CancelOutcome::Requested | CancelOutcome::Confirmed) {
+            let exec_ref = target
+                .expected_conversation_ref
+                .as_ref()
+                .map(|c| c.provider_conversation_id.clone())
+                .unwrap_or_else(|| target.runtime_ref.runtime_instance_id.clone());
+            self.host.on_lifecycle_event(
+                &target.runtime_ref.target,
+                &target.runtime_ref.session_instance_id,
+                ClaudeLifecycleEvent::ExecutionInterrupted {
+                    execution_ref: exec_ref,
+                    reason: "pty_cancel",
+                },
+            );
+        }
+        Ok(outcome)
+    }
+
+    /// Explicitly exit an interactive Claude TUI via the attached opt-in
+    /// [`ClaudePtyDriver`] (verifying shell retention) and emit uniform
+    /// `#5581` lifecycle events.
+    pub async fn pty_exit(
+        &self,
+        target: &GuardedRuntime,
+        take_control: bool,
+    ) -> Result<ExitOutcome, Refusal> {
+        let driver = self.pty_driver().ok_or(Refusal::Unsupported)?;
+        let outcome = driver.exit(target, take_control).await?;
+        if matches!(outcome, ExitOutcome::Exited) {
+            let conversation_id = target
+                .expected_conversation_ref
+                .as_ref()
+                .map(|c| c.provider_conversation_id.clone());
+            self.host.on_lifecycle_event(
+                &target.runtime_ref.target,
+                &target.runtime_ref.session_instance_id,
+                ClaudeLifecycleEvent::BindingInvalidated {
+                    conversation_id,
+                    reason: "pty_exit",
+                },
+            );
+        }
+        Ok(outcome)
+    }
+
+    /// Explicitly switch or clear an interactive Claude TUI conversation via
+    /// the attached opt-in [`ClaudePtyDriver`] and emit uniform `#5581`
+    /// lifecycle events.
+    pub async fn pty_switch_conversation(
+        &self,
+        target: &GuardedRuntime,
+        resume_conversation_id: Option<&str>,
+        take_control: bool,
+    ) -> Result<EnterOutcome, Refusal> {
+        let driver = self.pty_driver().ok_or(Refusal::Unsupported)?;
+        let outcome = driver
+            .switch_conversation(target, resume_conversation_id, take_control)
+            .await?;
+        match &outcome {
+            EnterOutcome::Entered {
+                conversation_ref, ..
+            } => {
+                let previous_id = target
+                    .expected_conversation_ref
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.clone());
+                self.host.on_lifecycle_event(
+                    &target.runtime_ref.target,
+                    &target.runtime_ref.session_instance_id,
+                    ClaudeLifecycleEvent::BindingInvalidated {
+                        conversation_id: previous_id,
+                        reason: "pty_switch",
+                    },
+                );
+                if let Some(next_id) = conversation_ref
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.clone())
+                    .or_else(|| resume_conversation_id.map(|id| id.trim().to_string()))
+                {
+                    let event = if resume_conversation_id.is_some() {
+                        ClaudeLifecycleEvent::BindingRestored {
+                            conversation_id: next_id,
+                            reason: "pty_switch_resume",
+                        }
+                    } else {
+                        ClaudeLifecycleEvent::BindingEstablished {
+                            conversation_id: next_id,
+                            reason: "pty_switch_clear",
+                        }
+                    };
+                    self.host.on_lifecycle_event(
+                        &target.runtime_ref.target,
+                        &target.runtime_ref.session_instance_id,
+                        event,
+                    );
+                }
+            }
+            EnterOutcome::Pending => {
+                // Switch slash command was dispatched; invalidate the prior
+                // binding honestly without claiming the new binding before
+                // hooks/readback confirm it.
+                let previous_id = target
+                    .expected_conversation_ref
+                    .as_ref()
+                    .map(|c| c.provider_conversation_id.clone());
+                self.host.on_lifecycle_event(
+                    &target.runtime_ref.target,
+                    &target.runtime_ref.session_instance_id,
+                    ClaudeLifecycleEvent::BindingInvalidated {
+                        conversation_id: previous_id,
+                        reason: "pty_switch_requested",
+                    },
+                );
+            }
+            EnterOutcome::Indeterminate => {}
+        }
+        Ok(outcome)
     }
 
     async fn reap_stale_slots(&self) {

@@ -37,7 +37,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::acp_client::{
-    AcpClient, AcpHandshakeError, AcpLaunchSpec, PendingPermissionRequest, PermissionDecision,
+    AcpClient, AcpEventObserver, AcpHandshakeError, AcpLaunchSpec, AcpTurnEvent,
+    PendingPermissionRequest, PermissionDecision,
 };
 use crate::binding::{
     resolve_binding_and_activity_with_shared_server, AgyBindingState, AgyHookEvidence,
@@ -47,6 +48,77 @@ use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
 use crate::restart_state::AgyManagedRestartRecord;
 use crate::security::is_full_conversation_id;
+
+/// Structured lifecycle events forwarded to the Agent's `#5581` `SessionEventProducer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgyLifecycleEvent {
+    BindingEstablished {
+        conversation_id: String,
+        reason: &'static str,
+    },
+    BindingRestored {
+        conversation_id: String,
+        reason: &'static str,
+    },
+    BindingInvalidated {
+        conversation_id: Option<String>,
+        reason: &'static str,
+    },
+    ExecutionCompleted {
+        execution_ref: String,
+    },
+    ExecutionInterrupted {
+        execution_ref: String,
+        reason: &'static str,
+    },
+    ExecutionFailed {
+        execution_ref: String,
+        summary: String,
+    },
+    AttentionRequired {
+        request_id: String,
+        summary: String,
+    },
+    AttentionResolved,
+}
+
+struct AcpEventBridge {
+    host: Arc<dyn AgyHost>,
+    session: SessionRef,
+    instance_id: String,
+    conversation_id: String,
+}
+
+impl AcpEventObserver for AcpEventBridge {
+    fn on_event(&self, event: AcpTurnEvent) {
+        let mapped = match event {
+            AcpTurnEvent::Completed { turn_ref } => AgyLifecycleEvent::ExecutionCompleted {
+                execution_ref: turn_ref.unwrap_or_else(|| self.conversation_id.clone()),
+            },
+            AcpTurnEvent::Interrupted { turn_ref } => AgyLifecycleEvent::ExecutionInterrupted {
+                execution_ref: turn_ref.unwrap_or_else(|| self.conversation_id.clone()),
+                reason: "acp_cancelled",
+            },
+            AcpTurnEvent::Failed { turn_ref, summary } => AgyLifecycleEvent::ExecutionFailed {
+                execution_ref: turn_ref.unwrap_or_else(|| self.conversation_id.clone()),
+                summary,
+            },
+            AcpTurnEvent::PermissionRequired(perm) => AgyLifecycleEvent::AttentionRequired {
+                request_id: perm.rpc_id.to_string(),
+                summary: perm
+                    .summary
+                    .unwrap_or_else(|| format!("AGY permission required ({})", perm.method)),
+            },
+            AcpTurnEvent::PermissionResolved => AgyLifecycleEvent::AttentionResolved,
+            AcpTurnEvent::ProcessExited => AgyLifecycleEvent::BindingInvalidated {
+                conversation_id: Some(self.conversation_id.clone()),
+                reason: "acp_exited",
+            },
+        };
+        self.host
+            .on_lifecycle_event(&self.session, &self.instance_id, mapped);
+    }
+}
 
 /// Canonical static provider ID.
 pub const AGY_PROVIDER_ID: &str = "agy";
@@ -218,6 +290,16 @@ pub trait AgyHost: Send + Sync {
     /// Optional bounded `agy conversations list` in the authorized scope
     /// context (returns `None` when offline or binary absent).
     async fn cli_list_conversations(&self, scope: &HistoryScope) -> Option<ParsedConversationList>;
+
+    /// Optional lifecycle event hook forwarding structured runtime transitions
+    /// to the Agent's `#5581` `SessionEventProducer`.
+    fn on_lifecycle_event(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _event: AgyLifecycleEvent,
+    ) {
+    }
 }
 
 struct ManagedAcpRuntime {
@@ -611,6 +693,12 @@ async fn run_pending_handshake(
                     Err(HandshakeFailure::Refusal(Refusal::Conflict))
                 } else {
                     let created_new = matches!(pending.mode, EnterMode::New);
+                    pending.client.set_observer(Arc::new(AcpEventBridge {
+                        host: Arc::clone(&host),
+                        session: pending.context.session.clone(),
+                        instance_id: pending.context.instance_id.clone(),
+                        conversation_id: conversation_ref.provider_conversation_id.clone(),
+                    }));
                     let rt = Arc::new(ManagedAcpRuntime {
                         context: pending.context.clone(),
                         runtime_ref: pending.runtime_ref.clone(),
@@ -640,7 +728,29 @@ async fn run_pending_handshake(
             match promoted {
                 Ok((entered, restart_record)) => {
                     host.save_restart_record(&restart_record).await;
-                    let _ = outcome_tx.send(Ok(entered));
+                    let conv_id = restart_record
+                        .conversation_ref
+                        .provider_conversation_id
+                        .clone();
+                    let is_resume = matches!(pending.mode, EnterMode::Resume { .. });
+                    if outcome_tx.send(Ok(entered)).is_err() {
+                        let event = if is_resume {
+                            AgyLifecycleEvent::BindingRestored {
+                                conversation_id: conv_id,
+                                reason: "enter_resume_ready",
+                            }
+                        } else {
+                            AgyLifecycleEvent::BindingEstablished {
+                                conversation_id: conv_id,
+                                reason: "enter_new_ready",
+                            }
+                        };
+                        host.on_lifecycle_event(
+                            &pending.context.session,
+                            &pending.context.instance_id,
+                            event,
+                        );
+                    }
                 }
                 Err(failure) => {
                     pending.client.abort_and_reap().await;

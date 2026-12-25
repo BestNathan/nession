@@ -47,8 +47,8 @@ use nession_claude_code::{
     session_context::SessionContext,
 };
 use nession_coding_agent::{
-    EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider, Refusal,
-    RuntimeActivity, SessionRef,
+    EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Refusal, RuntimeActivity,
+    SessionRef,
 };
 use nession_protocol::contracts::{
     sandbox::v1::SandboxContextStatus,
@@ -60,6 +60,7 @@ use crate::{
     agy_session_host::load_or_create_scope_key,
     claude_session_context::TmuxSessionContext,
     session::{
+        activity::ClaudeActivityProvider,
         events::{NativeWorkloadObservation, SessionEventProducer},
         process_discovery::{discover_session_processes, process_start},
     },
@@ -138,15 +139,24 @@ fn is_forwarded_session_env_key(key: &str) -> bool {
         || key.starts_with("CLAUDE_CODE_")
 }
 
-/// Compose the Claude Code [`Provider`] and its [`HistoryScopeResolver`].
+/// Compose the Claude Code [`ClaudeProvider`] and its [`HistoryScopeResolver`].
+///
+/// Shares the Agent's single [`ClaudeActivityProvider`] and `#5581`
+/// [`SessionEventProducer`] without duplicating state engines.
 pub fn integration(
     tmux: Arc<SessionManager>,
     event_producer: Option<Arc<SessionEventProducer>>,
-) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
+    claude_activity: Option<Arc<ClaudeActivityProvider>>,
+) -> (Arc<ClaudeProvider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("claude-scope-key")).ok());
-    let host = Arc::new(ClaudeSessionHost::new(tmux, key, event_producer));
+    let host = Arc::new(ClaudeSessionHost::new_with_activity(
+        tmux,
+        key,
+        event_producer,
+        claude_activity,
+    ));
     (Arc::new(ClaudeProvider::new(host.clone())), host)
 }
 
@@ -164,7 +174,20 @@ impl ClaudeSessionHost {
         scope_key: Option<Aes256SivAead>,
         event_producer: Option<Arc<SessionEventProducer>>,
     ) -> Self {
-        let binding_context = TmuxSessionContext::new(Arc::clone(&tmux));
+        Self::new_with_activity(tmux, scope_key, event_producer, None)
+    }
+
+    pub fn new_with_activity(
+        tmux: Arc<SessionManager>,
+        scope_key: Option<Aes256SivAead>,
+        event_producer: Option<Arc<SessionEventProducer>>,
+        claude_activity: Option<Arc<ClaudeActivityProvider>>,
+    ) -> Self {
+        let base_context = TmuxSessionContext::new(Arc::clone(&tmux));
+        let binding_context = match claude_activity {
+            Some(activity) => base_context.with_claude_activity(activity),
+            None => base_context,
+        };
         Self {
             tmux,
             scope_key,
@@ -670,6 +693,28 @@ impl ClaudeHost for ClaudeSessionHost {
                     now_ms,
                 );
             }
+            ClaudeLifecycleEvent::ExecutionSubmitted { execution_ref } => {
+                let _ = producer.observe_execution_submitted(
+                    &session.session,
+                    session_instance_id,
+                    CLAUDE_PROVIDER_ID,
+                    &execution_ref,
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
+            ClaudeLifecycleEvent::ExecutionStarted { execution_ref } => {
+                let _ = producer.observe_execution_started(
+                    &session.session,
+                    session_instance_id,
+                    CLAUDE_PROVIDER_ID,
+                    &execution_ref,
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
             ClaudeLifecycleEvent::ExecutionCompleted { execution_ref } => {
                 let _ = producer.observe_execution_completed(
                     &session.session,
@@ -865,6 +910,20 @@ mod tests {
         host.on_lifecycle_event(
             &session,
             "inst-1",
+            ClaudeLifecycleEvent::ExecutionSubmitted {
+                execution_ref: "turn-0".into(),
+            },
+        );
+        host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            ClaudeLifecycleEvent::ExecutionStarted {
+                execution_ref: "turn-0".into(),
+            },
+        );
+        host.on_lifecycle_event(
+            &session,
+            "inst-1",
             ClaudeLifecycleEvent::ExecutionCompleted {
                 execution_ref: "turn-1".into(),
             },
@@ -900,6 +959,8 @@ mod tests {
         let types: Vec<SessionEventType> = batch.iter().map(|e| e.event_type).collect();
         assert!(types.contains(&SessionEventType::BindingEstablished));
         assert!(types.contains(&SessionEventType::BindingRestored));
+        assert!(types.contains(&SessionEventType::ExecutionSubmitted));
+        assert!(types.contains(&SessionEventType::ExecutionStarted));
         assert!(types.contains(&SessionEventType::ExecutionCompleted));
         assert!(types.contains(&SessionEventType::ExecutionInterrupted));
         assert!(types.contains(&SessionEventType::AttentionRequired));
@@ -908,5 +969,103 @@ mod tests {
         assert!(batch
             .iter()
             .all(|e| e.source.provider_id.as_deref() == Some(CLAUDE_PROVIDER_ID)));
+    }
+
+    #[tokio::test]
+    async fn claude_provider_and_legacy_reader_share_authorized_storage_without_duplication() {
+        use nession_coding_agent::{ConversationRef, Provider};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join(".claude");
+        let project_dir = config_dir.join("projects").join("-tmp-work");
+        std::fs::create_dir_all(&project_dir).expect("mkdir project");
+        let conv_id = "11111111-2222-3333-4444-555555555555";
+        let transcript = project_dir.join(format!("{conv_id}.jsonl"));
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","uuid":"u1","timestamp":"2026-12-25T10:00:00Z","cwd":"/tmp/work","sessionId":"11111111-2222-3333-4444-555555555555","message":{"role":"user","content":"hello shared"}}"#,
+                "\n",
+                r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-25T10:00:01Z","cwd":"/tmp/work","sessionId":"11111111-2222-3333-4444-555555555555","message":{"role":"assistant","content":[{"type":"text","text":"hi from single owner"}]}}"#,
+                "\n"
+            ),
+        )
+        .expect("write transcript");
+
+        let key = load_or_create_scope_key(&dir.path().join("claude-scope-key")).expect("key");
+        let tmux = Arc::new(SessionManager::new());
+        let host = Arc::new(ClaudeSessionHost::new(Arc::clone(&tmux), Some(key), None));
+        let provider = ClaudeProvider::new(host.clone());
+        let scope = host.seal_scope("agent-1", &config_dir).expect("seal");
+
+        let common_list = provider.conversations(&scope).await.expect("list");
+        assert!(common_list
+            .items
+            .iter()
+            .any(|c| c.conversation_ref.provider_conversation_id == conv_id));
+        let common_msgs = provider
+            .messages(&ConversationRef {
+                scope,
+                provider_conversation_id: conv_id.to_string(),
+            })
+            .await
+            .expect("messages");
+        assert_eq!(common_msgs.items.len(), 2);
+
+        // Legacy `ClaudeCodeAgentExtension` / `ClaudeConversationReader` reads the
+        // exact same canonical transcript via Session-scoped `CLAUDE_CONFIG_DIR`
+        // without touching process environment variables.
+        struct StaticSessionContext {
+            config_dir: String,
+        }
+
+        #[async_trait]
+        impl SessionContext for StaticSessionContext {
+            async fn session_cwd(&self, _session_id: &str) -> Option<String> {
+                Some("/tmp/work".to_string())
+            }
+
+            async fn session_claude_config(
+                &self,
+                _session_id: &str,
+            ) -> Option<nession_claude_code::session_context::SessionClaudeConfig> {
+                Some(nession_claude_code::session_context::SessionClaudeConfig {
+                    config_dir: Some(self.config_dir.clone()),
+                    ..Default::default()
+                })
+            }
+
+            async fn session_claude_active(&self, _session_id: &str) -> Option<bool> {
+                Some(false)
+            }
+
+            async fn session_claude_binding(
+                &self,
+                _session_id: &str,
+            ) -> Option<nession_claude_code::binding::Binding> {
+                None
+            }
+        }
+
+        let reader = nession_claude_code::agent::ClaudeCodeAgentExtension::new(Arc::new(
+            StaticSessionContext {
+                config_dir: config_dir.to_string_lossy().into_owned(),
+            },
+        ));
+        let legacy_msgs = reader
+            .read_resource_messages(
+                nession_claude_code::conversation_reader::ResourceMessagesRequest {
+                    conversation_id: conv_id.to_string(),
+                    session_hint: Some("agent-1:shared".into()),
+                    cursor: None,
+                    limit: Some(50),
+                },
+            )
+            .await;
+        assert_eq!(
+            legacy_msgs.state,
+            nession_claude_code::conversation_reader::ResourceReadState::Ready
+        );
+        assert_eq!(legacy_msgs.items.len(), 2);
     }
 }

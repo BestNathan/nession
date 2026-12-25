@@ -242,6 +242,7 @@ impl NativeFixture {
                 scope_key: Some(load_or_create_scope_key(&self.scope_key).unwrap()),
                 version,
                 runtimes_dir: None,
+                event_producer: None,
             }
             .with_runtimes_dir(self.home.join("codex-runtimes")),
         );

@@ -140,6 +140,29 @@ impl Default for TurnState {
     }
 }
 
+/// Structured turn/permission lifecycle events emitted by [`AcpClient`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AcpTurnEvent {
+    Completed {
+        turn_ref: Option<String>,
+    },
+    Interrupted {
+        turn_ref: Option<String>,
+    },
+    Failed {
+        turn_ref: Option<String>,
+        summary: String,
+    },
+    PermissionRequired(PendingPermissionRequest),
+    PermissionResolved,
+    ProcessExited,
+}
+
+/// Optional observer notified on [`AcpClient`] turn/permission transitions.
+pub trait AcpEventObserver: Send + Sync {
+    fn on_event(&self, event: AcpTurnEvent);
+}
+
 /// Owned, bounded stdio JSON-RPC handle to one `agy acp --stdio` child process.
 pub struct AcpClient {
     pid: u32,
@@ -148,12 +171,23 @@ pub struct AcpClient {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     turn: Arc<Mutex<TurnState>>,
     turn_notify: Arc<Notify>,
+    observer: Arc<std::sync::RwLock<Option<Arc<dyn AcpEventObserver>>>>,
     alive: Arc<AtomicBool>,
     next_id: AtomicU64,
     child: Mutex<Child>,
     stderr_buf: Arc<Mutex<String>>,
     stderr_done: Arc<AtomicBool>,
     stderr_notify: Arc<Notify>,
+}
+
+fn emit_acp_event(
+    observer: &Arc<std::sync::RwLock<Option<Arc<dyn AcpEventObserver>>>>,
+    event: AcpTurnEvent,
+) {
+    let obs = observer.read().ok().and_then(|guard| guard.clone());
+    if let Some(obs) = obs {
+        obs.on_event(event);
+    }
 }
 
 impl AcpClient {
@@ -187,6 +221,8 @@ impl AcpClient {
             Arc::new(Mutex::new(HashMap::new()));
         let turn = Arc::new(Mutex::new(TurnState::default()));
         let turn_notify = Arc::new(Notify::new());
+        let observer: Arc<std::sync::RwLock<Option<Arc<dyn AcpEventObserver>>>> =
+            Arc::new(std::sync::RwLock::new(None));
         let alive = Arc::new(AtomicBool::new(true));
         let stderr_buf = Arc::new(Mutex::new(String::new()));
         let stderr_done = Arc::new(AtomicBool::new(false));
@@ -213,6 +249,7 @@ impl AcpClient {
             let pending = Arc::clone(&pending);
             let turn = Arc::clone(&turn);
             let turn_notify = Arc::clone(&turn_notify);
+            let observer = Arc::clone(&observer);
             let alive = Arc::clone(&alive);
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
@@ -236,7 +273,7 @@ impl AcpClient {
                     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
                         continue;
                     };
-                    handle_incoming_message(val, &pending, &turn, &turn_notify).await;
+                    handle_incoming_message(val, &pending, &turn, &turn_notify, &observer).await;
                 }
                 alive.store(false, Ordering::SeqCst);
                 let mut waiters = pending.lock().await;
@@ -247,6 +284,8 @@ impl AcpClient {
                     t.prompt_rpc_id = None;
                     t.pending_permission = None;
                 }
+                drop(t);
+                emit_acp_event(&observer, AcpTurnEvent::ProcessExited);
                 turn_notify.notify_waiters();
             });
         }
@@ -270,6 +309,7 @@ impl AcpClient {
             pending,
             turn,
             turn_notify,
+            observer,
             alive,
             next_id: AtomicU64::new(1),
             child: Mutex::new(child),
@@ -353,6 +393,13 @@ impl AcpClient {
 
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Attach or replace the lifecycle event observer for this ACP child.
+    pub fn set_observer(&self, observer: Arc<dyn AcpEventObserver>) {
+        if let Ok(mut guard) = self.observer.write() {
+            *guard = Some(observer);
+        }
     }
 
     /// Snapshot current live activity/turn state.
@@ -455,16 +502,23 @@ impl AcpClient {
             .await
             .map_err(|_| Refusal::Unavailable)?;
 
-        let mut t = self.turn.lock().await;
-        if t.pending_permission
-            .as_ref()
-            .is_some_and(|p| p.rpc_id == *expected_rpc_id)
+        let mut resolved = false;
         {
-            t.pending_permission = None;
-            t.waiting_reason = None;
-            if t.activity == RuntimeActivity::Waiting {
-                t.activity = RuntimeActivity::Busy;
+            let mut t = self.turn.lock().await;
+            if t.pending_permission
+                .as_ref()
+                .is_some_and(|p| p.rpc_id == *expected_rpc_id)
+            {
+                t.pending_permission = None;
+                t.waiting_reason = None;
+                if t.activity == RuntimeActivity::Waiting {
+                    t.activity = RuntimeActivity::Busy;
+                }
+                resolved = true;
             }
+        }
+        if resolved {
+            emit_acp_event(&self.observer, AcpTurnEvent::PermissionResolved);
         }
         self.turn_notify.notify_waiters();
         Ok(())
@@ -649,10 +703,17 @@ impl AcpClient {
                 if t.prompt_rpc_id == Some(rpc_id) && t.native_accepted {
                     let turn_clone = Arc::clone(&self.turn);
                     let notify_clone = Arc::clone(&self.turn_notify);
+                    let observer_clone = Arc::clone(&self.observer);
                     tokio::spawn(async move {
                         if let Ok(resp) = rx.await {
-                            finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone)
-                                .await;
+                            finalize_prompt_response(
+                                rpc_id,
+                                &resp,
+                                &turn_clone,
+                                &notify_clone,
+                                &observer_clone,
+                            )
+                            .await;
                         }
                     });
                     return SubmitOutcome::Accepted {
@@ -668,9 +729,17 @@ impl AcpClient {
                 // native update yet -> InputDispatched (NOT fake Accepted).
                 let turn_clone = Arc::clone(&self.turn);
                 let notify_clone = Arc::clone(&self.turn_notify);
+                let observer_clone = Arc::clone(&self.observer);
                 tokio::spawn(async move {
                     if let Ok(resp) = rx.await {
-                        finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone).await;
+                        finalize_prompt_response(
+                            rpc_id,
+                            &resp,
+                            &turn_clone,
+                            &notify_clone,
+                            &observer_clone,
+                        )
+                        .await;
                     }
                 });
                 return SubmitOutcome::InputDispatched;
@@ -680,7 +749,14 @@ impl AcpClient {
                 res = &mut rx => {
                     match res {
                         Ok(resp) => {
-                            finalize_prompt_response(rpc_id, &resp, &self.turn, &self.turn_notify).await;
+                            finalize_prompt_response(
+                                rpc_id,
+                                &resp,
+                                &self.turn,
+                                &self.turn_notify,
+                                &self.observer,
+                            )
+                            .await;
                             if let Some(err) = resp.get("error") {
                                 return SubmitOutcome::RefusedBeforeSend {
                                     reason: map_jsonrpc_error(err),
@@ -703,9 +779,17 @@ impl AcpClient {
                 _ = tokio::time::sleep_until(deadline) => {
                     let turn_clone = Arc::clone(&self.turn);
                     let notify_clone = Arc::clone(&self.turn_notify);
+                    let observer_clone = Arc::clone(&self.observer);
                     tokio::spawn(async move {
                         if let Ok(resp) = rx.await {
-                            finalize_prompt_response(rpc_id, &resp, &turn_clone, &notify_clone).await;
+                            finalize_prompt_response(
+                                rpc_id,
+                                &resp,
+                                &turn_clone,
+                                &notify_clone,
+                                &observer_clone,
+                            )
+                            .await;
                         }
                     });
                     return SubmitOutcome::InputDispatched;
@@ -962,6 +1046,7 @@ async fn handle_incoming_message(
     pending: &Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
     turn: &Arc<Mutex<TurnState>>,
     turn_notify: &Arc<Notify>,
+    observer: &Arc<std::sync::RwLock<Option<Arc<dyn AcpEventObserver>>>>,
 ) {
     let has_method = val.get("method").and_then(Value::as_str);
     let has_id = val.get("id").and_then(Value::as_u64);
@@ -972,11 +1057,11 @@ async fn handle_incoming_message(
             let waiter = pending.lock().await.remove(&id);
             if let Some(tx) = waiter {
                 if let Err(returned_val) = tx.send(val) {
-                    finalize_prompt_response(id, &returned_val, turn, turn_notify).await;
+                    finalize_prompt_response(id, &returned_val, turn, turn_notify, observer).await;
                 }
             } else {
                 // Late response to an async prompt that already returned InputDispatched.
-                finalize_prompt_response(id, &val, turn, turn_notify).await;
+                finalize_prompt_response(id, &val, turn, turn_notify, observer).await;
             }
         }
         return;
@@ -1027,14 +1112,17 @@ async fn handle_incoming_message(
             })
             .and_then(Value::as_str)
             .map(|s| redact_secrets(s).chars().take(256).collect());
-        t.waiting_reason = Some(reason);
-        t.pending_permission = Some(PendingPermissionRequest {
+        let perm_req = PendingPermissionRequest {
             rpc_id: rpc_id_val.clone(),
             method: redact_secrets(method),
             summary,
             options,
-        });
+        };
+        t.waiting_reason = Some(reason);
+        t.pending_permission = Some(perm_req.clone());
         t.native_accepted = true;
+        drop(t);
+        emit_acp_event(observer, AcpTurnEvent::PermissionRequired(perm_req));
         turn_notify.notify_waiters();
         return;
     }
@@ -1055,26 +1143,46 @@ async fn finalize_prompt_response(
     resp: &Value,
     turn: &Arc<Mutex<TurnState>>,
     turn_notify: &Arc<Notify>,
+    observer: &Arc<std::sync::RwLock<Option<Arc<dyn AcpEventObserver>>>>,
 ) {
-    let mut t = turn.lock().await;
-    if t.prompt_rpc_id != Some(rpc_id) {
-        return;
-    }
-    t.prompt_rpc_id = None;
-    t.waiting_reason = None;
-    t.pending_permission = None;
-    if resp.get("error").is_some() {
-        t.activity = RuntimeActivity::Idle;
-        t.last_stop_reason = Some("error".to_string());
-    } else {
-        t.native_accepted = true;
-        t.activity = RuntimeActivity::Idle;
-        t.last_stop_reason = resp
-            .get("result")
-            .and_then(|r| r.get("stopReason").or_else(|| r.get("stop_reason")))
-            .and_then(Value::as_str)
-            .map(str::to_string);
-    }
+    let emitted = {
+        let mut t = turn.lock().await;
+        if t.prompt_rpc_id != Some(rpc_id) {
+            return;
+        }
+        let turn_ref = t.native_turn_ref.clone();
+        t.prompt_rpc_id = None;
+        t.waiting_reason = None;
+        t.pending_permission = None;
+        if let Some(err) = resp.get("error") {
+            t.activity = RuntimeActivity::Idle;
+            t.last_stop_reason = Some("error".to_string());
+            let summary = err
+                .get("message")
+                .and_then(Value::as_str)
+                .map(redact_secrets)
+                .unwrap_or_else(|| "acp prompt failed".to_string());
+            AcpTurnEvent::Failed { turn_ref, summary }
+        } else {
+            t.native_accepted = true;
+            t.activity = RuntimeActivity::Idle;
+            let stop_reason = resp
+                .get("result")
+                .and_then(|r| r.get("stopReason").or_else(|| r.get("stop_reason")))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let is_cancelled = stop_reason
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("cancelled"));
+            t.last_stop_reason = stop_reason;
+            if is_cancelled {
+                AcpTurnEvent::Interrupted { turn_ref }
+            } else {
+                AcpTurnEvent::Completed { turn_ref }
+            }
+        }
+    };
+    emit_acp_event(observer, emitted);
     turn_notify.notify_waiters();
 }
 
