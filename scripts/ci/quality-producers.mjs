@@ -13,7 +13,7 @@ const definitions = [
   ['controller','workflow-check',[...workflowInputs,...controllerInputs]],
   ['ws_baseline','rust-check',[...cargoConfig,'crates/nession-runtime/**']],
   ['native','native-macos-check',[...cargoConfig,...nativeCrates.map(c => 'crates/nession-'+c+'/**'),
-    'skills/**','scripts/native-macos-runtime-check.sh','scripts/lib/native-macos-runtime-driver.mjs',
+    'skills/**','plugins/product/nession/metadata.json','scripts/native-macos-runtime-check.sh','scripts/lib/native-macos-runtime-driver.mjs',
     '.github/workflows/release-production.yml']],
   ['web_build','web-tests',['web/**','design/**','docs/design/**','crates/nession-protocol/**',
     'crates/nession-protocol-codegen/**','scripts/ci/web-build-artifact.mjs','.npmrc','justfile']],
