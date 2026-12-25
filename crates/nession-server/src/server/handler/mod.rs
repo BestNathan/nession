@@ -139,6 +139,8 @@ pub struct ConnectionHandler {
     db: Arc<crate::db::Database>,
     /// The validated Extension-contribution catalog (`#3778`).
     extension_tools: Option<Arc<crate::server::extension_tools::ExtensionToolCatalog>>,
+    /// Operator-owned Sandbox policy catalog (#5559).
+    sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
     config: ConnectionHandlerConfig,
     authenticated_client: bool,
     /// Assigned by the embedded MCP adapter at construction, never by a client.
@@ -205,6 +207,7 @@ impl Clone for ConnectionHandler {
             image_manager: Arc::clone(&self.image_manager),
             db: Arc::clone(&self.db),
             extension_tools: self.extension_tools.clone(),
+            sandbox_policies: Arc::clone(&self.sandbox_policies),
             config: ConnectionHandlerConfig {
                 server_auth: self.config.server_auth.clone(),
                 heartbeat_interval_secs: self.config.heartbeat_interval_secs,
@@ -260,6 +263,8 @@ pub struct ConnectionHandlerDeps {
     /// and the route handlers read the same catalog. `None` only in tests that
     /// do not exercise contribution routing.
     pub extension_tools: Option<Arc<crate::server::extension_tools::ExtensionToolCatalog>>,
+    /// Operator-owned Sandbox policy catalog (#5559).
+    pub sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
 }
 
 /// Why the canonical Session binding mutation refused.
@@ -316,6 +321,7 @@ impl ConnectionHandler {
             image_manager: deps.image_manager,
             db: deps.db,
             extension_tools: deps.extension_tools,
+            sandbox_policies: deps.sandbox_policies,
             config,
             authenticated_client: false,
             embedded_mcp: false,
