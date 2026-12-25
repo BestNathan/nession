@@ -1025,6 +1025,20 @@ async fn claude_provider_dual_drivers_preserve_zero_silent_fallback_and_emit_uni
         provider.submit(&guarded_managed, "stream-json turn").await,
         SubmitOutcome::Accepted { .. }
     ));
+    // Wait deterministically for the stream-json turn to finish and return to Idle
+    // before requesting exit (exit fails closed with Conflict while busy).
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Discovery::Present { observation }) = provider.status(&session).await {
+                if observation.activity == RuntimeActivity::Idle {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("stream-json turn did not return to Idle before exit");
     assert_eq!(
         provider.exit(&guarded_managed).await.unwrap(),
         ExitOutcome::Exited
