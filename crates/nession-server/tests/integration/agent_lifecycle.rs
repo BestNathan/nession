@@ -78,6 +78,9 @@ impl Fixture {
             )?),
             db: Arc::clone(&self.db),
             extension_tools: None,
+            sandbox_policies: Arc::new(
+                nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
+            ),
         })
     }
 
@@ -529,6 +532,9 @@ async fn sc05_legacy_delete_fails_closed_stale_cas_tombstone_survives_restart_an
             )?),
             db: Arc::clone(&restarted_db),
             extension_tools: None,
+            sandbox_policies: Arc::new(
+                nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
+            ),
         },
         config(),
     );
@@ -563,6 +569,9 @@ async fn sc05_legacy_delete_fails_closed_stale_cas_tombstone_survives_restart_an
             )?),
             db: Arc::clone(&restarted_db),
             extension_tools: None,
+            sandbox_policies: Arc::new(
+                nession_server::sandbox_policy::SandboxPolicyCatalog::empty(),
+            ),
         },
         config(),
     );

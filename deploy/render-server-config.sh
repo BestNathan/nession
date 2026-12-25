@@ -27,6 +27,7 @@ TLS_KEY_PATH="${TLS_KEY_PATH:-}"
 SERVER_HEARTBEAT_INTERVAL="${SERVER_HEARTBEAT_INTERVAL:-10}"
 SERVER_HEARTBEAT_TIMEOUT="${SERVER_HEARTBEAT_TIMEOUT:-30}"
 SERVER_OFFLINE_AGENT_TTL_SECS="${SERVER_OFFLINE_AGENT_TTL_SECS:-}"
+SERVER_SANDBOX_POLICIES_PATH="${SERVER_SANDBOX_POLICIES_PATH:-}"
 NESSION_TERMINAL_COLS="${NESSION_TERMINAL_COLS:-96}"
 NESSION_TERMINAL_WEB_FONT_SIZE="${NESSION_TERMINAL_WEB_FONT_SIZE:-14}"
 # #5169: opt-in cooperative handoff for a private, shared build root. The
@@ -115,6 +116,19 @@ if [ -n "$SERVER_OFFLINE_AGENT_TTL_SECS" ]; then
   esac
   cat >> "$out" <<TOML
 offline_agent_ttl_secs = ${SERVER_OFFLINE_AGENT_TTL_SECS}
+TOML
+fi
+
+if [ -n "$SERVER_SANDBOX_POLICIES_PATH" ]; then
+  case "$SERVER_SANDBOX_POLICIES_PATH" in
+    *'"'*|*'\'*|*'
+'*)
+      echo "render-server-config: SERVER_SANDBOX_POLICIES_PATH must not contain quotes, backslashes, or newlines" >&2
+      exit 1
+      ;;
+  esac
+  cat >> "$out" <<TOML
+sandbox_policies_path = "${SERVER_SANDBOX_POLICIES_PATH}"
 TOML
 fi
 
