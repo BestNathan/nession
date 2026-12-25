@@ -1,11 +1,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use crate::{
     history,
-    replay::{Admission, Receipts},
+    replay::{
+        payload_sha256_hex, Admission, AttemptContext, ReceiptOperation, ReceiptOutcome,
+        ReceiptStore,
+    },
     Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
     ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
     HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
@@ -25,10 +27,7 @@ pub struct CodingAgentService {
     agent_id: String,
     providers: BTreeMap<String, (ProviderDescriptor, Arc<dyn Provider>)>,
     history_scopes: Arc<dyn HistoryScopeResolver>,
-    enters: Receipts<EnterOutcome>,
-    submits: Receipts<SubmitOutcome>,
-    cancels: Receipts<CancelOutcome>,
-    exits: Receipts<ExitOutcome>,
+    receipts: Arc<ReceiptStore>,
 }
 
 impl CodingAgentService {
@@ -36,6 +35,20 @@ impl CodingAgentService {
         agent_id: impl Into<String>,
         providers: impl IntoIterator<Item = Arc<dyn Provider>>,
         history_scopes: Arc<dyn HistoryScopeResolver>,
+    ) -> Result<Self, Refusal> {
+        Self::with_receipt_store(
+            agent_id,
+            providers,
+            history_scopes,
+            Arc::new(ReceiptStore::in_memory()),
+        )
+    }
+
+    pub fn with_receipt_store(
+        agent_id: impl Into<String>,
+        providers: impl IntoIterator<Item = Arc<dyn Provider>>,
+        history_scopes: Arc<dyn HistoryScopeResolver>,
+        receipts: Arc<ReceiptStore>,
     ) -> Result<Self, Refusal> {
         let agent_id = agent_id.into();
         if agent_id.is_empty() {
@@ -58,11 +71,12 @@ impl CodingAgentService {
             agent_id,
             providers: registry,
             history_scopes,
-            enters: Receipts::default(),
-            submits: Receipts::default(),
-            cancels: Receipts::default(),
-            exits: Receipts::default(),
+            receipts,
         })
+    }
+
+    pub fn receipt_store(&self) -> &Arc<ReceiptStore> {
+        &self.receipts
     }
 
     fn authorize_owner(&self, agent_id: &str) -> Result<(), Refusal> {
@@ -141,12 +155,18 @@ impl CodingAgentService {
         self.authorize_session(target)?;
         if let Some(id) = filter {
             let result = self.provider(id)?.status(target).await?;
+            if !matches!(result, Discovery::Unknown) {
+                self.receipts.mark_reconciled_for_session(target, id);
+            }
             return Ok(vec![(id.into(), result)]);
         }
 
         let mut observations = Vec::new();
         for (id, (_, provider)) in &self.providers {
             let result = provider.status(target).await.unwrap_or(Discovery::Unknown);
+            if !matches!(result, Discovery::Unknown) {
+                self.receipts.mark_reconciled_for_session(target, id);
+            }
             observations.push((id.clone(), result));
         }
         Ok(observations)
@@ -157,7 +177,10 @@ impl CodingAgentService {
         history::validate_limit(query.limit, 20)?;
         let provider = self.provider(&query.scope.provider_id)?;
         let snapshot = provider.conversations(&query.scope).await?;
-        history::page(query, snapshot)
+        let page = history::page(query, snapshot)?;
+        self.receipts
+            .mark_reconciled_for_provider(&query.scope.agent_id, &query.scope.provider_id);
+        Ok(page)
     }
 
     pub async fn messages(&self, query: &MessageQuery) -> Result<MessagePage, Refusal> {
@@ -181,6 +204,10 @@ impl CodingAgentService {
             limit,
             &(conversation, &snapshot.generation),
         )?;
+        self.receipts.mark_reconciled_for_provider(
+            &conversation.scope.agent_id,
+            &conversation.scope.provider_id,
+        );
         Ok(MessagePage {
             conversation: snapshot.conversation,
             items,
@@ -223,11 +250,15 @@ impl CodingAgentService {
             }
         }
         mutation(
-            &self.enters,
+            &self.receipts,
+            ReceiptOperation::Enter,
             authority,
+            &target.provider_id,
             request_id,
             target,
-            EnterOutcome::Indeterminate,
+            ReceiptOutcome::enter(Ok(EnterOutcome::Indeterminate)),
+            ReceiptOutcome::enter,
+            ReceiptOutcome::into_enter,
             async {
                 let provider = self.provider(&target.provider_id)?;
                 if let EnterMode::Resume { conversation_ref } = &target.mode {
@@ -272,11 +303,15 @@ impl CodingAgentService {
         let runtime = &target.runtime_ref;
         self.authorize_mutation(authority, &runtime.target, &runtime.session_instance_id)?;
         mutation(
-            &self.cancels,
+            &self.receipts,
+            ReceiptOperation::Cancel,
             authority,
+            &runtime.provider_id,
             request_id,
             cancellation,
-            CancelOutcome::Indeterminate,
+            ReceiptOutcome::cancel(Ok(CancelOutcome::Indeterminate)),
+            ReceiptOutcome::cancel,
+            ReceiptOutcome::into_cancel,
             async {
                 let provider = self.provider(&runtime.provider_id)?;
                 let observation = verified_observation(provider, target).await?;
@@ -306,11 +341,15 @@ impl CodingAgentService {
         let runtime = &target.runtime_ref;
         self.authorize_mutation(authority, &runtime.target, &runtime.session_instance_id)?;
         mutation(
-            &self.exits,
+            &self.receipts,
+            ReceiptOperation::Exit,
             authority,
+            &runtime.provider_id,
             request_id,
             target,
-            ExitOutcome::Indeterminate,
+            ReceiptOutcome::exit(Ok(ExitOutcome::Indeterminate)),
+            ReceiptOutcome::exit,
+            ReceiptOutcome::into_exit,
             async {
                 let provider = self.provider(&runtime.provider_id)?;
                 let observation = verified_observation(provider, target).await?;
@@ -336,11 +375,15 @@ impl CodingAgentService {
             return Err(Refusal::InvalidArgument);
         }
         mutation(
-            &self.submits,
+            &self.receipts,
+            ReceiptOperation::Submit,
             authority,
+            &runtime.provider_id,
             request_id,
             &(target, prompt),
-            SubmitOutcome::Indeterminate,
+            ReceiptOutcome::submit(Ok(SubmitOutcome::Indeterminate)),
+            ReceiptOutcome::submit,
+            ReceiptOutcome::into_submit,
             async {
                 let provider = self.provider(&runtime.provider_id)?;
                 let observation = verified_observation(provider, target).await?;
@@ -366,26 +409,41 @@ impl CodingAgentService {
     }
 }
 
-async fn mutation<T: Clone>(
-    receipts: &Receipts<T>,
+#[allow(clippy::too_many_arguments)]
+async fn mutation<T>(
+    receipts: &ReceiptStore,
+    operation: ReceiptOperation,
     authority: &MutationAuthority<'_>,
+    provider_id: &str,
     request_id: &str,
     payload: &impl Serialize,
-    indeterminate: T,
+    indeterminate: ReceiptOutcome,
+    wrap: impl FnOnce(Result<T, Refusal>) -> ReceiptOutcome,
+    unwrap: impl FnOnce(ReceiptOutcome) -> Result<Result<T, Refusal>, Refusal>,
     dispatch: impl std::future::Future<Output = Result<T, Refusal>>,
 ) -> Result<T, Refusal> {
     if request_id.is_empty() || request_id.len() > 128 {
         return Err(Refusal::InvalidArgument);
     }
     let encoded = serde_json::to_vec(payload).map_err(|_| Refusal::BackendError)?;
-    let digest = Sha256::digest(&encoded).into();
-    let attempt = match receipts.admit(authority.caller, request_id, digest, indeterminate)? {
-        Admission::Replay(outcome) => return outcome,
+    let digest = payload_sha256_hex(&encoded);
+    let attempt = match receipts.admit(AttemptContext {
+        caller: authority.caller.to_owned(),
+        operation,
+        operation_request_id: request_id.to_owned(),
+        payload_sha256: digest,
+        session: authority.session.clone(),
+        session_instance_id: authority.instance.to_owned(),
+        provider_id: provider_id.to_owned(),
+        indeterminate,
+    })? {
+        Admission::Replay(outcome) => return unwrap(outcome)?,
         Admission::Started(attempt) => attempt,
     };
     let outcome = dispatch.await;
-    attempt.record(&outcome)?;
-    outcome
+    let wrapped = wrap(outcome);
+    attempt.record(&wrapped)?;
+    unwrap(wrapped)?
 }
 
 async fn verified_observation(

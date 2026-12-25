@@ -37,9 +37,16 @@ An applied literal PTY write reports input dispatched. Accepted requires native
 evidence associated with the addressed conversation. If a write may have crossed
 the boundary and the result is uncertain, return indeterminate. A same-ID retry
 replays the original receipt for the same authenticated operator, operation and
-payload. Conflicting reuse is refused. Receipts are bounded and live within an
-Agent process. Reconcile uncertain sends before resubmitting, including after
-an Agent restart.
+payload. Conflicting reuse is refused. Receipts are bounded (default 300 s TTL,
+2048 entries) and durably stored per Agent at
+`$NESSION_HOME/agent/coding-agent-receipts.json` (`0600`, `O_NOFOLLOW`, owner
+UID verified, atomic temp-file replace) so matching retries replay across Agent
+restarts. Transient infrastructure refusals (`unavailable`, `backend_error`) do
+not poison a request ID, whereas terminal refusals and committed outcomes replay
+durably. Unreconciled `indeterminate` outcomes (including any entry left
+in-flight across a crash) persist and block new mutation keys for the same
+Session incarnation and provider with `conflict` until an explicit non-`unknown`
+`status` or authorized `conversations`/`messages` readback reconciles them.
 
 ## Persistent history
 
@@ -107,7 +114,19 @@ The startup reason codes identify the supported operator action.
   readiness are verified.
 
 The managed adapter verifies the current native Thread before applying a
-mutation. The native idle check can race terminal input from the Remote TUI.
+mutation. Owned Codex App Server Unix sockets live under
+`$NESSION_HOME/agent/runtimes/codex/` (`0700` dir, `0600` socket) with compact
+deterministic stems (`r-<16hex>`) and persisted `0600` ownership metadata
+(`session_instance_id`, `socket_path`, `server` PID and start identity, `tui`,
+`thread_id`, `claimed`). After an Agent restart, `status` and guarded mutations
+verify OS, tmux marker, scope, and socket containment before probing the
+surviving App Server to reattach (`native_managed`). If ownership holds while
+the socket probe is transiently unavailable or capacity is full, `status` keeps
+`control_mode = observation_only` and reports `recovery_hint =
+reattach_available` without claiming live control. Dead persisted records and
+unowned dead orphan sockets are cleaned up safely on startup, failed startup
+rollback, `reap_stopped`, and clean `exit`; live sockets and symlinks are never
+removed. The native idle check can race terminal input from the Remote TUI.
 Cancel acknowledges a request and clients use status to observe termination.
 Exit requires idle, closes the owned TUI and App Server, and preserves the
 original Session and Codex storage. Resume checks storage authorization and
