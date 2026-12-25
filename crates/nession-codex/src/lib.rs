@@ -5,6 +5,7 @@
 mod history;
 mod native;
 mod provider;
+pub mod pty;
 mod rpc;
 pub mod runtime_state;
 
