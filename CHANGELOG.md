@@ -1892,3 +1892,17 @@
 - Categories: agent, architecture, protocol, session, identity, ownership, security, web
 - Reason: Record #5695 (PR #5698, 0bcd54562833858df786e1fa236555504817d806) and #5691 (PR #5696) verified agy 1.6.4 flat hooks.json schema, atomic <= 4 KiB PID/start-time/instance-id stamping, rootConversationId subagent filtering, per-(pid, start_time_ms) switch binding, activity mapping, shared-server crosstalk fence, always-ACP --process-per-session with persisted permission RPC ID, AgyPtyDriver --no-server launch, and stream-json signed-out hang exclusion
 - Source: https://github.com/BestNathan/nession/issues/5695
+
+## 2026-12-25T09:24:53Z | update | App mobile spatial navigation and Terminal touch ownership
+- Path: topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md
+- Topic: app
+- Categories: app, interaction, navigation, ownership, terminal, touch
+- Reason: Record #5670 (PR #5683, d28bde39283dec4719a02d878c0194705366889c) full-width App Sessions layer with four 44px icon controls, on-demand 16px search, shared List/By Project/By Agent views, #4729 relationship mode inside AppSessionsFilterSheet (Dialog variant="sheet") with manual Refresh sessions moved from the #4602 resting header, Current session locator, and symmetric collapsible Projects/Agents scroll-footer resources
+- Source: https://github.com/BestNathan/nession/issues/5670
+
+## 2026-12-25T09:24:53Z | update | Web Session-first navigation, reserved rail and explicit experience mode
+- Path: topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md
+- Topic: web
+- Categories: web, navigation, sidebar, interaction, ownership, responsive
+- Reason: Reconcile #5658/#5672 filter-surface prose and record #5670 (PR #5683, d28bde39283dec4719a02d878c0194705366889c) App parity over shared webSessionNavigation views using touch-native AppSessionsFilterSheet while preserving Web's desktop anchored popover and 56px rail
+- Source: https://github.com/BestNathan/nession/issues/5670

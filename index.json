@@ -6,7 +6,7 @@
         "title": "App mobile spatial navigation and Terminal touch ownership",
         "description": "One owned physical contact for the App shell swipe: slop and axis arbitration, a frozen destination, release-only commit, interactive-owner deference and stable Terminal/Workspace context",
         "path": "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
-        "status": "candidate",
+        "status": "verified",
         "categories": [
           "app",
           "interaction",
@@ -15,7 +15,7 @@
           "terminal",
           "touch"
         ],
-        "updated_at": "2026-11-09T14:27:17Z"
+        "updated_at": "2026-12-25T09:24:53Z"
       }
     ],
     "engineering": [
@@ -720,7 +720,7 @@
           "ownership",
           "responsive"
         ],
-        "updated_at": "2026-12-23T12:43:00Z"
+        "updated_at": "2026-12-25T09:24:53Z"
       }
     ],
     "workflows": [

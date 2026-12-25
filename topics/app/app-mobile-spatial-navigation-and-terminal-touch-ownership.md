@@ -3,10 +3,10 @@ title: "App mobile spatial navigation and Terminal touch ownership"
 description: "One owned physical contact for the App shell swipe: slop and axis arbitration, a frozen destination, release-only commit, interactive-owner deference and stable Terminal/Workspace context"
 topic: app
 categories: ["app","interaction","navigation","ownership","terminal","touch"]
-status: candidate
+status: verified
 created_at: 2026-11-05T03:28:50Z
-updated_at: 2026-11-09T14:27:17Z
-sources: ["https://github.com/BestNathan/nession/issues/2724","https://github.com/BestNathan/nession/pull/2753","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/gesture.ts","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/swipeGesture.ts","https://github.com/BestNathan/nession/blob/3ba12b8de09e7d608501c14797e505082dcc8a13/mobile-swipe-2724/index.html"]
+updated_at: 2026-12-25T09:24:53Z
+sources: ["https://github.com/BestNathan/nession/issues/2724","https://github.com/BestNathan/nession/pull/2753","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/gesture.ts","https://github.com/BestNathan/nession/blob/1b12f77884669d2ef795287e51cb5e00186a583c/web/src/app/experiences/app/swipeGesture.ts","https://github.com/BestNathan/nession/blob/3ba12b8de09e7d608501c14797e505082dcc8a13/mobile-swipe-2724/index.html","https://github.com/BestNathan/nession/issues/5670","https://github.com/BestNathan/nession/pull/5683","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/docs/design/interaction/app.md","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsSurface.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsHeader.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/web/src/app/experiences/app/AppSessionsFilterSheet.tsx","https://github.com/BestNathan/nession/blob/d28bde39283dec4719a02d878c0194705366889c/e2e/tests/browser/app-sessions-views.spec.ts"]
 ---
 
 # App mobile spatial navigation and Terminal touch ownership
@@ -80,6 +80,46 @@ Sessions at the moment the offset crosses one shell width.
 Opening, cancelling or completing a layer never remounts xterm, changes the
 PTY/tmux grid, resets scrollback, clears the composer, changes the selected
 Session, or drops a pushed Workspace depth.
+
+## App Sessions layer (#5670)
+
+The full-width App `Sessions` spatial layer carries no collapse toggle and no
+56px rail. Implemented by `AppSessionsSurface`, `AppSessionsHeader`,
+`AppSessionsFilterSheet` and `useAppSessionsModel` (PR
+[#5683](https://github.com/BestNathan/nession/pull/5683),
+`d28bde39283dec4719a02d878c0194705366889c`):
+
+- **Header and on-demand search:** One `Sessions` header holds the title,
+  conditional `M of N` count while filtering, and four `44×44px` icon actions
+  (`Search`, `View`, `Filters`, `New Session`). Search starts collapsed, expands
+  on demand with an auto-focused `16px` input (including `844×390` landscape via
+  `md:text-[length:var(--nession-typography-primary-size)]`), and clears only
+  the query on close while preserving active facets. The list pull host keeps
+  the `30%` minimum-height floor with no nested top-chrome scrolling.
+- **Shared views and relationship mode:** `List` (default, `Last active ↓`,
+  date-bucketed across multiple buckets with inline row recency omitted),
+  `By Project` (including trailing `No project` and `Project unavailable`
+  groups) and `By Agent` (duplicate names disambiguated as `Name · id`, showing
+  reachability) render the same `webSessionNavigation` result set without
+  duplicates. `Show session relationships` (#4729) lives inside the Filter
+  Bottom Sheet under `List` view.
+- **Filter Bottom Sheet and manual refresh:** `Filters` opens
+  `AppSessionsFilterSheet` (`Dialog variant="sheet"` under
+  `data-experience="app"`) with `Project` (including `unavailable` scope),
+  `Agent`, `Agent status`, `Session status`, `Provider`, 4-way `Sort by`,
+  relationship mode, `Refresh sessions` (moved out of the resting #4602 header
+  while preserving pull-to-refresh and degraded-strip `Retry`), `Clear all` and
+  `Done`. Dismissal returns focus to `Filters`. Active conditions appear
+  outside the sheet as `>=44px` removable chips.
+- **Current session locator and collapsible resources:** When the selected
+  Session is filtered out, inside a collapsed group/parent, or scrolled out of
+  view, a `>=44px` `Current session` bar clears hiding conditions, expands
+  containing groups, and scrolls/focuses the row without reconnecting the
+  Terminal. `Projects` and `Agents` sit in the list scrollport footer as
+  symmetric `44px` collapsible headers with independent `···` menus, defaulting
+  collapsed with Server-scoped persistence. Healthy connections render no
+  bottom Server status bar; opening `AppProjectDetail` and returning preserves
+  both the selected Session and mounted Terminal.
 
 ## Context and evidence
 
