@@ -474,6 +474,18 @@ pub fn agent_claude_bindings_dir() -> io::Result<PathBuf> {
     agent_dir().map(|d| d.join("claude"))
 }
 
+/// Where AGY observation hooks append instance-fenced lifecycle history:
+/// `~/.nession/agent/agy-bindings`.
+pub fn agent_agy_bindings_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("agy-bindings"))
+}
+
+/// Where managed AGY ACP restart metadata records live:
+/// `~/.nession/agent/agy-runtimes`.
+pub fn agent_agy_runtimes_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("agy-runtimes"))
+}
+
 /// Server env-file directory: ~/.nession/server/envs
 pub fn server_envs_dir() -> io::Result<PathBuf> {
     server_dir().map(|d| d.join("envs"))

@@ -158,16 +158,26 @@ capability failure, and cleanup of only the owned child).
 
 Manually launched `agy` CLI/TUI processes remain observation-only for Coding
 Agent APIs: `status` observes them via real OS process identity (`ProcessTable`
-+ `process_start`) and Hook correlation (`Stop` means `Idle`, not exit; stale
-or PID-reused hooks fail closed), persistent history remains readable, and
++ `process_start` with same-pane descendant collapse) and instance-fenced Hook
+correlation (`NESSION_AGY_BINDING_HISTORY`, provisioned by the non-fatal
+`nession-agy-observation` plugin; `Stop` means `Idle`, not exit; stale or
+PID-reused hooks fail closed), persistent history remains readable, and
 native `submit`, `cancel`, and `exit` refuse with `Unsupported` after identity
 and authority validation (before idle checks, never PTY `send-keys` fallback,
 and never terminating unowned TUI processes). Ordinary authorized terminal
 interaction remains available through explicit terminal APIs.
 
-Single-writer fencing blocks managed ACP entry and submission whenever any live
-TUI or competing ACP runtime shares the authorized storage scope or
-conversation. Server-initiated permission prompts are never auto-approved and
+Scoped single-writer fencing blocks managed ACP entry and submission whenever
+the target Session itself hosts a live `agy` TUI, another Session is bound to
+the same conversation or `Ambiguous`, or (for `enter(resume)` and resumed
+runtimes) an unbound live TUI shares the authorized storage root. Unrelated
+manual TUIs in other Sessions no longer deadlock `enter(new)`. Managed ACP
+runtimes persist minimal `0600` restart metadata under
+`$NESSION_HOME/agent/agy-runtimes/` so post-restart `status` surfaces
+`waiting_reason = orphaned_on_restart` with
+`recovery_hint = resume_after_restart` (`control_mode = observation_only`)
+until `enter(resume)` restores the conversation or clean `exit` clears it.
+Server-initiated permission prompts are never auto-approved and
 transition the runtime to `Waiting` (`permission_required`). `submit` reports
 `Accepted` only on native `session/update` or prompt completion evidence,
 `InputDispatched` on proven send while in-flight, `Indeterminate` on uncertain
