@@ -221,7 +221,7 @@ impl Endpoint for CodingAgentEndpoint {
     async fn status(&self, args: StatusArguments) -> Result<Vec<ProviderStatus>, Refusal> {
         let target = self.session_target(args.agent_id, args.session)?;
         observed_instance(&self.tmux, &target).await?;
-        Ok(self
+        let statuses: Vec<ProviderStatus> = self
             .service
             .status(&target, args.provider_id.as_deref())
             .await?
@@ -230,7 +230,57 @@ impl Endpoint for CodingAgentEndpoint {
                 provider_id,
                 discovery,
             })
-            .collect())
+            .collect();
+        if let Some(producer) = self.event_producer.as_ref() {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            for status in &statuses {
+                if let nession_coding_agent::Discovery::Present { observation } = &status.discovery
+                {
+                    if observation.control_mode
+                        == Some(nession_coding_agent::RuntimeControlMode::NativeManaged)
+                        && observation.activity == nession_coding_agent::RuntimeActivity::Waiting
+                    {
+                        if let Some(reason_code) = observation.waiting_reason.as_deref() {
+                            if reason_code == "permission_required"
+                                || reason_code.starts_with("startup_")
+                            {
+                                let reason = match reason_code {
+                                    "permission_required" | "startup_trust" => {
+                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Approval
+                                    }
+                                    "startup_authentication" => {
+                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Auth
+                                    }
+                                    "startup_update" => {
+                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Update
+                                    }
+                                    _ => {
+                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Input
+                                    }
+                                };
+                                producer.observe_native_workload(
+                                    &target.session,
+                                    &observation.runtime_ref.session_instance_id,
+                                    crate::session::events::NativeWorkloadObservation::HumanBlocker {
+                                        source_kind: nession_protocol::contracts::session::v1::SessionEventSourceKind::Provider,
+                                        provider_id: status.provider_id.clone(),
+                                        blocker_key: format!("{}:{reason_code}", status.provider_id),
+                                        reason,
+                                        severity: nession_protocol::contracts::session::v1::SessionAttentionSeverity::Urgent,
+                                        title: format!("{} requires attention ({reason_code})", status.provider_id),
+                                        summary: format!("Runtime is waiting on {reason_code}"),
+                                        reference: observation.native_turn_ref.clone(),
+                                        execution_ref: observation.native_turn_ref.clone(),
+                                    },
+                                    now_ms,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(statuses)
     }
 
     async fn enter(&self, args: EnterArguments) -> Result<EnterOutcome, Refusal> {
@@ -560,6 +610,10 @@ mod tests {
             (
                 "agy".to_string(),
                 Arc::new(StaticScopeResolver("agy")) as Arc<dyn HistoryScopeResolver>,
+            ),
+            (
+                "claude".to_string(),
+                Arc::new(StaticScopeResolver("claude")) as Arc<dyn HistoryScopeResolver>,
             ),
         ]);
 

@@ -519,45 +519,9 @@ pub async fn run(
         agy_ext_context,
     ));
 
-    #[cfg(unix)]
-    let (coding_agent_providers, history_scopes): (
-        Vec<Arc<dyn nession_coding_agent::Provider>>,
-        Arc<dyn nession_coding_agent::HistoryScopeResolver>,
-    ) = {
-        let (codex_provider, codex_scopes) = crate::codex_session_host::integration(
-            Arc::clone(&tmux_for_client),
-            config.codex_version.clone(),
-        );
-        let cleaned = codex_provider.cleanup_stale_runtimes().await;
-        if cleaned > 0 {
-            info!("cleaned {cleaned} stale Codex runtime record/socket(s)");
-        }
-        let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
-            Arc::clone(&tmux_for_client),
-            Arc::clone(&agy_extension),
-        );
-        let routed_scopes = Arc::new(crate::coding_agent::RoutedHistoryScopeResolver::new([
-            ("codex".to_string(), codex_scopes),
-            (
-                nession_agy::provider::AGY_PROVIDER_ID.to_string(),
-                agy_scopes,
-            ),
-        ]));
-        (
-            vec![
-                codex_provider as Arc<dyn nession_coding_agent::Provider>,
-                agy_provider,
-            ],
-            routed_scopes,
-        )
-    };
-    #[cfg(not(unix))]
-    let (coding_agent_providers, history_scopes) = (
-        Vec::new(),
-        Arc::new(crate::coding_agent::NoPersistentHistory),
-    );
     // Shared durable Session Event outbox + producer (#5581, #5658) reused by
-    // CodingAgentEndpoint (binding/execution events) and ServerClient (lifecycle + WS drain).
+    // CodingAgentEndpoint, ClaudeSessionHost (binding/execution/attention events),
+    // and ServerClient (lifecycle + WS drain).
     let shared_event_outbox = match nession_common::paths::ensure_runtime_dir() {
         Ok(dir) => {
             use sha2::{Digest, Sha256};
@@ -580,6 +544,52 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    #[cfg(unix)]
+    let (coding_agent_providers, history_scopes): (
+        Vec<Arc<dyn nession_coding_agent::Provider>>,
+        Arc<dyn nession_coding_agent::HistoryScopeResolver>,
+    ) = {
+        let (codex_provider, codex_scopes) = crate::codex_session_host::integration(
+            Arc::clone(&tmux_for_client),
+            config.codex_version.clone(),
+        );
+        let cleaned = codex_provider.cleanup_stale_runtimes().await;
+        if cleaned > 0 {
+            info!("cleaned {cleaned} stale Codex runtime record/socket(s)");
+        }
+        let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
+            Arc::clone(&tmux_for_client),
+            Arc::clone(&agy_extension),
+        );
+        let (claude_provider, claude_scopes) = crate::claude_session_host::integration(
+            Arc::clone(&tmux_for_client),
+            Some(Arc::clone(&shared_event_producer)),
+        );
+        let routed_scopes = Arc::new(crate::coding_agent::RoutedHistoryScopeResolver::new([
+            ("codex".to_string(), codex_scopes),
+            (
+                nession_agy::provider::AGY_PROVIDER_ID.to_string(),
+                agy_scopes,
+            ),
+            (
+                nession_claude_code::provider::CLAUDE_PROVIDER_ID.to_string(),
+                claude_scopes,
+            ),
+        ]));
+        (
+            vec![
+                codex_provider as Arc<dyn nession_coding_agent::Provider>,
+                agy_provider,
+                claude_provider,
+            ],
+            routed_scopes,
+        )
+    };
+    #[cfg(not(unix))]
+    let (coding_agent_providers, history_scopes) = (
+        Vec::new(),
+        Arc::new(crate::coding_agent::NoPersistentHistory),
+    );
     let coding_agent_receipts = match nession_common::paths::agent_coding_agent_receipts_path() {
         Ok(path) => match nession_coding_agent::ReceiptStore::open_file(&path) {
             Ok(store) => Arc::new(store),
@@ -1513,6 +1523,23 @@ async fn install_claude_integration() {
         return;
     }
 
+    if let Ok(runtimes_dir) = nession_common::paths::agent_claude_runtimes_dir() {
+        if let Err(e) = std::fs::create_dir_all(&runtimes_dir) {
+            warn!(
+                dir = %runtimes_dir.display(),
+                error = %e,
+                "claude: the runtimes directory could not be created"
+            );
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ =
+                    std::fs::set_permissions(&runtimes_dir, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+    }
+
     let Ok(state_dir) = nession_common::paths::agent_dir() else {
         return;
     };
@@ -1560,6 +1587,23 @@ async fn install_agy_integration() {
         #[cfg(unix)]
         {
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    if let Ok(runtimes_dir) = nession_common::paths::agent_claude_runtimes_dir() {
+        if let Err(e) = std::fs::create_dir_all(&runtimes_dir) {
+            warn!(
+                dir = %runtimes_dir.display(),
+                error = %e,
+                "claude: the runtimes directory could not be created"
+            );
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ =
+                    std::fs::set_permissions(&runtimes_dir, std::fs::Permissions::from_mode(0o700));
+            }
         }
     }
 

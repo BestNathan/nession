@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-nession-coding-agent = { path = "../nession-coding-agent" }
 nession-common = { path = "../nession-common" }
+nession-coding-agent = { path = "../nession-coding-agent" }
 nession-protocol = { path = "../nession-protocol" }
 # The Extension contribution contract (#3778). The shared layer never depends
 # back on this provider; only the Tool/provider side of this crate uses it.
@@ -17,6 +17,9 @@ tokio.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 chrono.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+tempfile = "3"
 dirs = "5"
 # Claude Code project-directory keys are NFC-normalised upstream; a decomposed
 # macOS path would otherwise key a different directory than Claude uses.
@@ -47,7 +50,6 @@ libc = "0.2"
 # The release-only Skill exporter links the other approved owners.
 nession-agy = { path = "../nession-agy" }
 nession-chrome = { path = "../nession-chrome" }
-tempfile = "3"
 
 [lints]
 workspace = true

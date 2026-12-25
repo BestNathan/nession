@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2278,
+    "entries": 2281,
     "references": 1472,
     "unresolved": 0
   },
@@ -58,6 +58,12 @@
       "line": 369
     },
     {
+      "file": "crates/nession-agent/src/claude_session_host.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 791
+    },
+    {
       "file": "crates/nession-agent/src/claude_workspace_trust.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -73,7 +79,7 @@
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 530
+      "line": 580
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -163,7 +169,7 @@
       "file": "crates/nession-agent/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 57
+      "line": 59
     },
     {
       "file": "crates/nession-agent/src/managed_session.rs",
@@ -223,7 +229,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1670
+      "line": 1714
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -871,7 +877,7 @@
       "file": "crates/nession-claude-code/src/conversation_resource.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 463
+      "line": 470
     },
     {
       "file": "crates/nession-claude-code/src/conversation.rs",
@@ -1060,6 +1066,12 @@
       "line": 175
     },
     {
+      "file": "crates/nession-claude-code/src/restart_state.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 175
+    },
+    {
       "file": "crates/nession-claude-code/src/scanner.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -1130,6 +1142,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 515
+    },
+    {
+      "file": "crates/nession-claude-code/tests/provider_contract.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
     },
     {
       "file": "crates/nession-cli/src/args.rs",
@@ -1705,7 +1723,7 @@
       "file": "crates/nession-common/src/paths.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1045
+      "line": 1051
     },
     {
       "file": "crates/nession-common/src/readiness.rs",
@@ -15835,7 +15853,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1071,
+      "line": 1077,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "serialized-unit-env-probe",
@@ -15844,7 +15862,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1079,
+      "line": 1085,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "serialized-unit-env-probe",
@@ -15853,7 +15871,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1080,
+      "line": 1086,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "serialized-unit-env-probe",
@@ -15862,7 +15880,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1101,
+      "line": 1107,
       "kind": "durable-home",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15871,7 +15889,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1111,
+      "line": 1117,
       "kind": "durable-home",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15880,7 +15898,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1122,
+      "line": 1128,
       "kind": "server-db",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15889,7 +15907,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1152,
+      "line": 1158,
       "kind": "server-db",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15898,7 +15916,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1195,
+      "line": 1201,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15907,7 +15925,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1199,
+      "line": 1205,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15916,7 +15934,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1303,
+      "line": 1309,
       "kind": "runtime-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15925,7 +15943,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1424,
+      "line": 1430,
       "kind": "runtime-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15934,7 +15952,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1450,
+      "line": 1456,
       "kind": "runtime-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15943,7 +15961,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1472,
+      "line": 1478,
       "kind": "runtime-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -15952,7 +15970,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1511,
+      "line": 1517,
       "kind": "durable-home",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15961,7 +15979,7 @@
     },
     {
       "file": "crates/nession-common/src/paths.rs",
-      "line": 1530,
+      "line": 1536,
       "kind": "server-db",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",

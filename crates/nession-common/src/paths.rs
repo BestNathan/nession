@@ -498,6 +498,12 @@ pub fn agent_codex_runtimes_dir() -> io::Result<PathBuf> {
     agent_dir().map(|d| d.join("runtimes").join("codex"))
 }
 
+/// Durable Claude Code managed `stream-json` restart metadata records:
+/// `~/.nession/agent/runtimes/claude` (#5693).
+pub fn agent_claude_runtimes_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("runtimes").join("claude"))
+}
+
 /// Server env-file directory: ~/.nession/server/envs
 pub fn server_envs_dir() -> io::Result<PathBuf> {
     server_dir().map(|d| d.join("envs"))
@@ -1654,6 +1660,10 @@ mod tests {
         assert_eq!(
             agent_codex_runtimes_dir().expect("codex runtimes dir"),
             base.join("runtimes").join("codex")
+        );
+        assert_eq!(
+            agent_claude_runtimes_dir().expect("claude runtimes dir"),
+            base.join("runtimes").join("claude")
         );
     }
 }
