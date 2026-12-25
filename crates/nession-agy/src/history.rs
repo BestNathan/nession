@@ -692,6 +692,31 @@ fn map_security_refusal(err: String) -> Refusal {
     }
 }
 
+/// Empty baseline snapshot for a verified live managed conversation that has
+/// not yet flushed its first JSONL transcript line to disk.
+pub fn empty_live_messages(conversation: &ConversationRef, cwd: Option<String>) -> MessageSnapshot {
+    let mut gen_hasher = Sha256::new();
+    gen_hasher.update(b"nession-agy-empty-live-v1\0");
+    gen_hasher.update(conversation.scope.storage_scope_id.as_bytes());
+    gen_hasher.update(b":");
+    gen_hasher.update(conversation.provider_conversation_id.as_bytes());
+    let generation = format!("{:x}", gen_hasher.finalize());
+    MessageSnapshot {
+        generation,
+        conversation: ConversationSummary {
+            conversation_ref: conversation.clone(),
+            title: None,
+            cwd,
+            created_at: None,
+            last_activity_at: None,
+            last_message_preview: None,
+            activity: Activity::Unknown,
+        },
+        items: Vec::new(),
+        completeness: Completeness::Pending,
+    }
+}
+
 /// Utility helper for current UNIX timestamp in ms (used by tests & providers).
 pub(crate) fn now_epoch_ms() -> u64 {
     SystemTime::now()

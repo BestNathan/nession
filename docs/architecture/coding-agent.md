@@ -20,8 +20,12 @@ A Session incarnation and opaque process instance fence a runtime reference.
 A manually started CLI is eligible when the provider can verify membership.
 Observation records process presence, activity, conversation binding, source,
 freshness, and optional read-only `control_mode` (`native_managed` or
-`observation_only`) and `recovery_hint` (`none`, `resume_after_restart`,
-`reattach_available`, `resolve_startup_prompt`, or `resolve_permission`).
+`observation_only`), `recovery_hint` (`none`, `resume_after_restart`,
+`reattach_available`, `resolve_startup_prompt`, or `resolve_permission`),
+`control_transport` (`native_acp`, `native_app_server`, `native_stream_json`,
+`managed_pty`, `observed_pty`, or `observation_only`), and
+`delivery_guarantee` (`native_rpc_ack`, `hook_and_transcript_readback`,
+`pty_write_only`, or `none`).
 Ambiguity blocks control until the target is verified.
 
 The authenticated mutation lane checks the caller-observed Session incarnation.
@@ -49,6 +53,20 @@ for the same Session incarnation and provider with `conflict` until an explicit
 non-`unknown` `status` or authorized `conversations`/`messages` readback
 reconciles them; reconciliation refreshes the receipt timestamp so it remains
 replayable for one TTL window before aging out.
+
+Interactive terminal/PTY simulation is a **first-class Adapter Driver**
+([`InteractivePtyDriver`](../../crates/nession-coding-agent/src/pty.rs)), not an
+upper-layer workaround or raw `tmux send-keys` fallback. Provider-owned drivers
+([`AgyPtyDriver`](../../crates/nession-agy/src/pty.rs),
+[`ClaudePtyDriver`](../../crates/nession-claude-code/src/pty.rs), and opt-in
+[`CodexPtyDriver`](../../crates/nession-codex/src/pty.rs)) execute through the
+Agent's [`ScopedPtyTransport`](../../crates/nession-agent/src/coding_agent_pty.rs)
+under canonical `ControlLease` arbitration (`scoped_input.rs`), enforce
+fail-closed screen/composer classification and pre-send transcript baselines,
+report honest `InputDispatched` on write-only PTY delivery, upgrade to
+`Accepted` only on native hook/transcript readback confirmation, and support
+guarded `cancel`, `exit` (verifying shell retention), and in-process slash
+conversation switching.
 
 ## Persistent history
 
@@ -167,11 +185,13 @@ startup availability check, sharing the Agent's single `AgyAgentExtension`
 context for accounts, native read routes, and storage authorization.
 
 Programmatic Coding Agent `enter` (`new` / `resume`) for AGY exclusively
-launches a Nession-managed ACP child (`agy acp --stdio`) over bounded stdio
-JSON-RPC with stdout/stderr separation using the Session's inherited `PATH`,
-`HOME`, `cwd`, and authorized account/storage scope (#5620). Legacy
-`NESSION_AGY_CONTROL_MODE` is deprecated and ignored without leaking its value
-and can never select a native TUI launch branch. Failed or missing resume
+launches a Nession-managed ACP child (`agy acp --stdio --process-per-session`)
+over bounded stdio JSON-RPC with stdout/stderr separation using the Session's
+inherited `PATH`, `HOME`, `cwd`, and authorized account/storage scope (#5620,
+#5695). Headless ACP launch does not require active pane focus, and its
+`RuntimeRef` binds the real OS `process_start(pid)` identity when available.
+Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored without leaking its
+value and can never select a native TUI launch branch. Failed or missing resume
 refuses before launch and never creates a new conversation. `enter` returns
 `Entered` only with a verified conversation reference and authoritative ready
 runtime (`Pending` while startup is in progress, explicit refusal on auth or
@@ -181,25 +201,39 @@ Manually launched `agy` CLI/TUI processes remain observation-only for Coding
 Agent APIs: `status` observes them via real OS process identity (`ProcessTable`
 + `process_start` with same-pane descendant collapse) and instance-fenced Hook
 correlation (`NESSION_AGY_BINDING_HISTORY`, provisioned by the non-fatal
-`nession-agy-observation` plugin; `Stop` means `Idle`, not exit; stale or
-PID-reused hooks fail closed), persistent history remains readable, and
-native `submit`, `cancel`, and `exit` refuse with `Unsupported` after identity
-and authority validation (before idle checks, never PTY `send-keys` fallback,
-and never terminating unowned TUI processes). Ordinary authorized terminal
+`nession-agy-observation` plugin covering flat `SessionStart`, `PreInvocation`,
+`PostInvocation`, and `Stop` plus matcher-wrapped `PreToolUse`/`PostToolUse`
+with atomic `<= 4 KiB` PID/start-time/instance-id stamping). Binding keys on
+top-level `rootConversationId` (ignoring subagent events), supersedes earlier
+conversations per live `(pid, start_time_ms)` on in-process `/resume`,
+`/switch`, `/clear`, or `/fork`, maps `PostInvocation`/`PostToolUse` and
+`Stop(fullyIdle=false)` to `Busy` (`Stop(fullyIdle=true)` means `Idle`, not
+exit), and fails closed to `Unbound` (`shared_server_hook_crosstalk_fenced`)
+whenever hooks execute under a live shared `agy server`. Managed interactive
+TUIs via `AgyPtyDriver` launch with `--no-server` and inline `--settings`
+(`altScreenMode: "never"`, `trustedWorkspaces`). Persistent history remains
+readable (with an empty `Pending` live baseline on `messages()` for newly
+entered live ACP conversations), and native `submit`, `cancel`, and `exit` on
+observation-only manual TUIs refuse with `Unsupported` after identity and
+authority validation (before idle checks, never PTY `send-keys` fallback, and
+never terminating unowned TUI processes). Ordinary authorized terminal
 interaction remains available through explicit terminal APIs.
 
 Scoped single-writer fencing blocks managed ACP entry and submission whenever
 the target Session itself hosts a live `agy` TUI, another Session is bound to
 the same conversation or `Ambiguous`, or (for `enter(resume)` and resumed
-runtimes) an unbound live TUI shares the authorized storage root. Unrelated
-manual TUIs in other Sessions no longer deadlock `enter(new)`. Managed ACP
-runtimes persist minimal `0600` restart metadata under
+runtimes) an external `agy conversations list` reports `active` or an unbound
+live TUI shares the authorized storage root without a `Complete` + `idle`
+index confirmation. Unrelated manual TUIs in other Sessions no longer deadlock
+`enter(new)`. Managed ACP runtimes persist minimal `0600` restart metadata under
 `$NESSION_HOME/agent/agy-runtimes/` so post-restart `status` surfaces
 `waiting_reason = orphaned_on_restart` with
 `recovery_hint = resume_after_restart` (`control_mode = observation_only`)
 until `enter(resume)` restores the conversation or clean `exit` clears it.
-Server-initiated permission prompts are never auto-approved and
-transition the runtime to `Waiting` (`permission_required`). `submit` reports
+Server-initiated permission prompts (`session/request_permission`) are never
+auto-approved: their RPC ID and options are persisted in live runtime state,
+transitioning the runtime to `Waiting` (`permission_required`) until an
+explicit operator decision is sent via `respond_permission`. `submit` reports
 `Accepted` only on native `session/update` or prompt completion evidence,
 `InputDispatched` on proven send while in-flight, `Indeterminate` on uncertain
 transport failure, and `RefusedBeforeSend` before any write.
@@ -217,6 +251,52 @@ auxiliary index reads.
 
 [#5416](https://github.com/BestNathan/nession/issues/5416) owns native
 acceptance and evidence for this integration.
+
+## Claude Code native integration
+
+Claude Code (`provider_id = "claude"`, `display_name = "Claude Code"`) registers
+statically alongside Codex and AGY in `CodingAgentService` and
+`RoutedHistoryScopeResolver` (#5693).
+
+Programmatic Coding Agent `enter` (`new` / `resume`) for Claude Code
+exclusively launches a Nession-managed headless bidirectional `stream-json`
+child (`claude -p --input-format stream-json --output-format stream-json
+--verbose --replay-user-messages --permission-prompts host`, plus
+`--session-id` or `--resume`) with zero tmux `send-keys` and zero silent PTY
+fallback. Cold-start handshakes wait inline for a bounded window and return
+`EnterOutcome::Pending` when initialization continues asynchronously. Managed
+`submit` writes NDJSON user messages over stdin and reports `Accepted` on
+native replay/turn/result evidence, `InputDispatched` on proven flush awaiting
+ack, `Indeterminate` on uncertain transport failure, and `RefusedBeforeSend`
+before any write. `cancel` sends a programmatic `control_request`
+`interrupt`, and `exit` closes stdin cleanly with bounded escalation while
+preserving the Session tmux shell.
+
+Tool permission requests (`control_request` with `subtype: "can_use_tool"`)
+are never auto-approved; they transition the runtime to `Waiting` with
+`waiting_reason = "permission_required"` and `recovery_hint =
+"resolve_permission"`, and emit `#5581` `attention.required` (`Approval`)
+events.
+
+Manually launched Claude Code TUIs observed via `claude agents --json` and
+instance-fenced `claude_binding.rs` hooks project as
+`control_mode = "observation_only"` and deterministically refuse `submit`,
+`cancel`, and `exit` with `Refusal::Unsupported` before idle checks.
+
+Stdio-bound `stream-json` children cannot survive an Agent restart; minimal
+`0600` restart records under `~/.nession/agent/runtimes/claude` let a
+restarted Agent report honest `orphaned_on_restart` / `resume_after_restart`
+status while durable `ReceiptStore` preserves mutation idempotency.
+
+Persistent history seals the authorized Claude config directory
+(`CLAUDE_CONFIG_DIR` or `$HOME/.claude`) into an opaque `HistoryScope` using
+AES-256-SIV (`claude-scope-key`) and reuses
+[`conversation_resource.rs`](../../crates/nession-claude-code/src/conversation_resource.rs)
+and [`messages.rs`](../../crates/nession-claude-code/src/messages.rs) as the
+single read owners, returning an explicit empty live baseline for newly
+entered conversations whose transcript JSONL has not materialized yet (#5664).
+Legacy `nession_claude_*` read/observation routes remain intact as
+compatibility projections without duplicating state engines.
 
 ## Transport succession
 

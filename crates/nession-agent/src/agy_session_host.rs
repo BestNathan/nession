@@ -31,11 +31,13 @@ use nession_agy::{
     accounts::{AccountState, NATIVE_APP_DATA_DIR_ENV_KEY, NATIVE_GEMINI_DIR_ENV_KEY},
     agent::{AgyAgentExtension, AGY_ACCOUNT_ENV_KEY},
     binding::{
-        read_hook_events_from_file, resolve_binding_and_activity, AgyBindingState, AgyHookEvidence,
+        read_hook_events_from_file, read_shared_server_pid,
+        resolve_binding_and_activity_with_shared_server, AgyBindingState, AgyHookEvidence,
         AGY_BINDING_HISTORY_ENV,
     },
     conversations::{
-        list_conversations_via_cli, ParsedConversationList, CONVERSATION_LIST_CEILING,
+        list_conversations_via_cli, IndexCompleteness, ParsedConversationList,
+        CONVERSATION_LIST_CEILING,
     },
     process::{is_agy_command, ObservedAgyProcess},
     provider::{
@@ -171,6 +173,35 @@ fn window_of(pane: &PaneSummary) -> Option<PaneWindow> {
         pid,
         start: process_start(pid)?,
     })
+}
+
+fn live_shared_server_pid(app_data_root: &Path) -> Option<u32> {
+    let pid = read_shared_server_pid(app_data_root)?;
+    process_start(pid).map(|_| pid)
+}
+
+/// Evaluate whether an authoritative `agy conversations list` response proves
+/// a live conflict (`Some(true)`), proves the conversation is idle in a complete
+/// index (`Some(false)`), or is inconclusive (`None` -> fail closed).
+pub(crate) fn conversation_active_conflict_from_cli_list(
+    cli_list: Option<&ParsedConversationList>,
+    target_conv_id: &str,
+) -> Option<bool> {
+    let list = cli_list?;
+    let entry = list
+        .items
+        .iter()
+        .find(|item| item.id_complete && item.conversation_id == target_conv_id);
+    match entry.and_then(|item| item.native_status.as_deref()) {
+        Some(status) if status.eq_ignore_ascii_case("active") => Some(true),
+        Some(status)
+            if status.eq_ignore_ascii_case("idle")
+                && list.completeness == IndexCompleteness::Complete =>
+        {
+            Some(false)
+        }
+        _ => None,
+    }
 }
 
 fn read_hook_events(path: &Path, instance_id: &str) -> Vec<AgyHookEvidence> {
@@ -607,6 +638,10 @@ impl AgyHost for AgySessionHost {
             .map(|p| read_hook_events(p, &instance))
             .unwrap_or_default();
 
+        let shared_server_pid = authorized_app_data_root
+            .as_deref()
+            .and_then(live_shared_server_pid);
+
         Ok(AgyObservedSession {
             session_instance_id: instance,
             inventory_complete,
@@ -614,6 +649,7 @@ impl AgyHost for AgySessionHost {
             hook_events,
             authorized_app_data_root,
             scope,
+            shared_server_pid,
         })
     }
 
@@ -640,9 +676,13 @@ impl AgyHost for AgySessionHost {
             .iter()
             .find(|pane| {
                 pane.session_name == target.session.session
+                    && !pane.window_linked
                     && sandbox.scope.pane_id.as_deref() == Some(pane.pane_id.as_str())
-                    && pane.window_active
-                    && pane.pane_active
+            })
+            .or_else(|| {
+                panes
+                    .iter()
+                    .find(|pane| pane.session_name == target.session.session && !pane.window_linked)
             })
             .ok_or(Refusal::Conflict)?;
         let anchor = window_of(pane).ok_or(Refusal::Conflict)?;
@@ -860,6 +900,22 @@ impl AgyHost for AgySessionHost {
             return Ok(false);
         };
 
+        // When strict unbound fencing applies (resume / resumed runtime), consult
+        // the native conversation index once if available so external `active`
+        // owners block immediately and `Complete` + `idle` avoids false deadlocks
+        // against unrelated unbound TUIs.
+        let cli_conflict = if strict_unbound_fence {
+            let cli_list = self.cli_list_conversations(scope).await;
+            let status =
+                conversation_active_conflict_from_cli_list(cli_list.as_ref(), target_conv_id);
+            if status == Some(true) {
+                return Ok(true);
+            }
+            status
+        } else {
+            None
+        };
+
         let ops = self.tmux.tmux_dep().ops();
         for other in other_sessions {
             let home = ops
@@ -912,7 +968,14 @@ impl AgyHost for AgySessionHost {
             let (binding_state, _) = match (other_instance.as_deref(), other_hook_path.as_deref()) {
                 (Some(inst), Some(hook_path)) => {
                     let events = read_hook_events(hook_path, inst);
-                    resolve_binding_and_activity(inst, &other.processes, &events, Some(&other_root))
+                    let other_shared_server_pid = live_shared_server_pid(&other_root);
+                    resolve_binding_and_activity_with_shared_server(
+                        inst,
+                        &other.processes,
+                        &events,
+                        Some(&other_root),
+                        other_shared_server_pid,
+                    )
                 }
                 _ => (
                     AgyBindingState::Unbound {
@@ -933,7 +996,7 @@ impl AgyHost for AgySessionHost {
                 AgyBindingState::Unbound { .. }
                 | AgyBindingState::Stale { .. }
                 | AgyBindingState::Unsupported { .. } => {
-                    if strict_unbound_fence {
+                    if strict_unbound_fence && cli_conflict != Some(false) {
                         return Ok(true);
                     }
                 }
@@ -972,6 +1035,10 @@ impl AgyHost for AgySessionHost {
             return;
         };
         delete_restart_record(dir, session, session_instance_id);
+    }
+
+    fn process_start_identity(&self, pid: u32) -> Option<(u64, u64)> {
+        process_start(pid)
     }
 
     async fn cli_list_conversations(&self, scope: &HistoryScope) -> Option<ParsedConversationList> {
@@ -2100,5 +2167,73 @@ mod tests {
 
         let _ = host.tmux.kill_session(sess_manual).await;
         let _ = host.tmux.kill_session(sess_target).await;
+    }
+
+    #[test]
+    fn conversation_active_conflict_helper_fails_closed_unless_complete_idle() {
+        use nession_agy::conversations::{AgyConversationSummary, ConversationIndexSource};
+        let target = "11111111-2222-3333-4444-555555555555";
+        let make_list = |completeness, status: &str| ParsedConversationList {
+            items: vec![AgyConversationSummary {
+                conversation_id: target.to_string(),
+                id_complete: true,
+                title: None,
+                size_display: None,
+                modified_display: None,
+                native_status: Some(status.to_string()),
+                workspace: None,
+                source: ConversationIndexSource::CliList,
+            }],
+            reported_total: Some(1),
+            completeness,
+            warnings: Vec::new(),
+        };
+
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(None, target),
+            None
+        );
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(
+                Some(&make_list(IndexCompleteness::Complete, "active")),
+                target
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(
+                Some(&make_list(IndexCompleteness::Partial, "active")),
+                target
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(
+                Some(&make_list(IndexCompleteness::Complete, "idle")),
+                target
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(
+                Some(&make_list(IndexCompleteness::Partial, "idle")),
+                target
+            ),
+            None
+        );
+        assert_eq!(
+            conversation_active_conflict_from_cli_list(
+                Some(&make_list(IndexCompleteness::Complete, "idle")),
+                "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn process_start_identity_returns_real_tuple_for_self() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (host, _) = make_host(dir.path());
+        assert!(host.process_start_identity(std::process::id()).is_some());
     }
 }

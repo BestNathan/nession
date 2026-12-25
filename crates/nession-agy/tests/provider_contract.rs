@@ -143,6 +143,7 @@ impl AgyHost for FakeAgyHost {
                 provider_id: AGY_PROVIDER_ID.to_string(),
                 storage_scope_id: scope_id,
             }),
+            shared_server_pid: None,
         })
     }
 
@@ -1870,5 +1871,255 @@ async fn issue_5663_pending_exit_race_and_instance_isolation() {
     assert!(
         host.load_restart_record(&session, "inst-2").await.is_none(),
         "clean exit must clear persisted AGY restart metadata"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn acp_process_per_session_permission_respond_and_empty_live_baseline() {
+    use nession_agy::acp_client::PermissionDecision;
+    use nession_coding_agent::{DeliveryGuarantee, RuntimeControlTransport};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("antigravity-cli");
+    let cwd = dir.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+
+    let argv_log = dir.path().join("argv.json");
+    let script_path = dir.path().join("mock-agy-perm");
+    let script = format!(
+        r#"#!/usr/bin/env python3
+import json, sys
+
+with open({argv_log:?}, "w") as f:
+    json.dump(sys.argv[1:], f)
+
+if len(sys.argv) >= 2 and sys.argv[1] == "acp":
+    pending_prompt_id = None
+    for raw in sys.stdin:
+        raw = raw.strip()
+        if not raw:
+            continue
+        msg = json.loads(raw)
+        method = msg.get("method")
+        mid = msg.get("id")
+        if method == "initialize":
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {{
+                    "protocolVersion": 1,
+                    "agentInfo": {{"name": "Mock AGY ACP", "version": "1.6.4-test"}},
+                    "agentCapabilities": {{
+                        "loadSession": True,
+                        "sessionCapabilities": {{"resume": {{}}, "close": {{}}, "load": {{}}, "list": {{}}, "fork": {{}}}},
+                        "promptCapabilities": {{"image": True, "audio": True, "embeddedContext": True}}
+                    }}
+                }}
+            }}), flush=True)
+        elif method == "session/new":
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": mid,
+                "result": {{"sessionId": "{CONV_A}"}}
+            }}), flush=True)
+        elif method == "session/prompt":
+            pending_prompt_id = mid
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": "perm-42",
+                "method": "session/request_permission",
+                "params": {{
+                    "sessionId": "{CONV_A}",
+                    "toolCall": {{"title": "Run cargo test"}},
+                    "options": [
+                        {{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"}},
+                        {{"optionId": "deny", "name": "Deny", "kind": "reject_once"}}
+                    ]
+                }}
+            }}), flush=True)
+        elif method is None and mid == "perm-42" and pending_prompt_id is not None:
+            print(json.dumps({{
+                "jsonrpc": "2.0",
+                "id": pending_prompt_id,
+                "result": {{"stopReason": "end_turn"}}
+            }}), flush=True)
+            pending_prompt_id = None
+        elif method == "session/close":
+            print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{}}}}), flush=True)
+"#
+    );
+    fs::write(&script_path, script).unwrap();
+    let mut perms = fs::metadata(&script_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script_path, perms).unwrap();
+
+    let host = Arc::new(FakeAgyHost::new(root.clone(), cwd));
+    host.state.lock().await.binary = Some(script_path);
+    let provider = Arc::new(AgyProvider::new(host.clone()));
+    let service = CodingAgentService::new(
+        "agent-1",
+        [provider.clone() as Arc<dyn Provider>],
+        host.clone(),
+    )
+    .unwrap();
+
+    let session = SessionRef {
+        agent_id: "agent-1".to_string(),
+        session: "sess-perm".to_string(),
+    };
+    let auth = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+
+    let entered = service
+        .enter(
+            &auth,
+            &EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".to_string(),
+                provider_id: AGY_PROVIDER_ID.to_string(),
+                mode: EnterMode::New,
+            },
+            "op-enter-perm",
+        )
+        .await
+        .unwrap();
+    let (runtime_ref, conv_ref) = match entered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(conv),
+        } => (*runtime_ref, conv),
+        other => panic!("expected Entered, got {other:?}"),
+    };
+
+    // Verify --process-per-session was passed to `agy acp`.
+    let argv: Vec<String> = serde_json::from_str(&fs::read_to_string(&argv_log).unwrap()).unwrap();
+    assert!(
+        argv.iter().any(|a| a == "--process-per-session"),
+        "expected --process-per-session in {argv:?}"
+    );
+
+    // Status exposes additive control_transport & delivery_guarantee.
+    let status = provider.status(&session).await.unwrap();
+    match status {
+        Discovery::Present { observation } => {
+            assert_eq!(
+                observation.control_transport,
+                Some(RuntimeControlTransport::NativeAcp)
+            );
+            assert_eq!(
+                observation.delivery_guarantee,
+                Some(DeliveryGuarantee::NativeRpcAck)
+            );
+        }
+        other => panic!("expected Present, got {other:?}"),
+    }
+
+    // Empty live baseline on messages() before any transcript line hits disk.
+    let empty_page = service
+        .messages(&MessageQuery {
+            conversation_ref: conv_ref.clone(),
+            cursor: None,
+            limit: Some(10),
+        })
+        .await
+        .unwrap();
+    assert!(empty_page.items.is_empty());
+    assert_eq!(empty_page.completeness, Completeness::Pending);
+
+    // Unknown non-live conversation still returns NotFound.
+    let missing_conv = ConversationRef {
+        scope: conv_ref.scope.clone(),
+        provider_conversation_id: CONV_B.to_string(),
+    };
+    assert_eq!(
+        service
+            .messages(&MessageQuery {
+                conversation_ref: missing_conv,
+                cursor: None,
+                limit: Some(10),
+            })
+            .await
+            .err(),
+        Some(Refusal::NotFound)
+    );
+
+    let guarded = GuardedRuntime {
+        runtime_ref: runtime_ref.clone(),
+        expected_conversation_ref: Some(conv_ref.clone()),
+    };
+
+    // Submit triggers server-initiated session/request_permission ("perm-42").
+    let submit = service
+        .submit(&auth, &guarded, "op-submit-perm", "run tests")
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit,
+        SubmitOutcome::Accepted { .. } | SubmitOutcome::InputDispatched
+    ));
+
+    let pending_perm = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Some(p) = provider.pending_permission(&session).await {
+                break p;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("pending permission request must be persisted");
+    assert_eq!(pending_perm.rpc_id, serde_json::json!("perm-42"));
+    assert_eq!(pending_perm.options.len(), 2);
+
+    // Mismatched RPC ID fails closed with Conflict.
+    assert_eq!(
+        provider
+            .respond_permission(
+                &guarded,
+                &serde_json::json!("wrong-id"),
+                PermissionDecision::Deny {
+                    option_id: None,
+                    reason: None,
+                },
+            )
+            .await,
+        Err(Refusal::Conflict)
+    );
+
+    // Explicit operator allow-once resolves permission and returns runtime to Idle.
+    provider
+        .respond_permission(
+            &guarded,
+            &serde_json::json!("perm-42"),
+            PermissionDecision::AllowOnce { option_id: None },
+        )
+        .await
+        .unwrap();
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Discovery::Present { observation } = provider.status(&session).await.unwrap() {
+                if observation.activity == RuntimeActivity::Idle
+                    && observation.waiting_reason.is_none()
+                {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("runtime must return to Idle after permission resolution");
+    assert!(provider.pending_permission(&session).await.is_none());
+
+    assert_eq!(
+        service.exit(&auth, &guarded, "op-exit-perm").await.unwrap(),
+        ExitOutcome::Exited
     );
 }

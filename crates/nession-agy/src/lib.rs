@@ -32,6 +32,7 @@ pub mod process;
 pub mod projection;
 pub mod protocol;
 pub mod provider;
+pub mod pty;
 pub mod restart_state;
 pub mod security;
 pub mod server;

@@ -67,6 +67,39 @@ pub struct AcpLaunchSpec {
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
     pub extra_args: Vec<String>,
+    /// Launch `agy acp --process-per-session` so each session runs in an
+    /// isolated ACP worker process.
+    pub process_per_session: bool,
+}
+
+/// One advertised option on a server-initiated permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// Persisted metadata for an unanswered server-initiated request (such as
+/// `session/request_permission`). Never auto-approved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingPermissionRequest {
+    pub rpc_id: Value,
+    pub method: String,
+    pub summary: Option<String>,
+    pub options: Vec<PermissionOption>,
+}
+
+/// Explicit operator decision for a pending server-initiated permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionDecision {
+    AllowOnce {
+        option_id: Option<String>,
+    },
+    Deny {
+        option_id: Option<String>,
+        reason: Option<String>,
+    },
 }
 
 /// Snapshot of a managed ACP child's live state.
@@ -77,6 +110,7 @@ pub struct AcpLiveState {
     pub waiting_reason: Option<String>,
     pub native_turn_ref: Option<String>,
     pub last_output_preview: Option<String>,
+    pub pending_permission: Option<PendingPermissionRequest>,
 }
 
 #[derive(Debug)]
@@ -88,6 +122,7 @@ struct TurnState {
     native_accepted: bool,
     last_stop_reason: Option<String>,
     last_output_preview: Option<String>,
+    pending_permission: Option<PendingPermissionRequest>,
 }
 
 impl Default for TurnState {
@@ -100,6 +135,7 @@ impl Default for TurnState {
             native_accepted: false,
             last_stop_reason: None,
             last_output_preview: None,
+            pending_permission: None,
         }
     }
 }
@@ -127,6 +163,9 @@ impl AcpClient {
     pub fn spawn(spec: &AcpLaunchSpec) -> Result<Self, Refusal> {
         let mut cmd = Command::new(&spec.binary);
         cmd.arg("acp").arg("--stdio");
+        if spec.process_per_session {
+            cmd.arg("--process-per-session");
+        }
         for arg in &spec.extra_args {
             cmd.arg(arg);
         }
@@ -206,6 +245,7 @@ impl AcpClient {
                 if t.activity == RuntimeActivity::Busy || t.activity == RuntimeActivity::Waiting {
                     t.activity = RuntimeActivity::Unknown;
                     t.prompt_rpc_id = None;
+                    t.pending_permission = None;
                 }
                 turn_notify.notify_waiters();
             });
@@ -329,7 +369,105 @@ impl AcpClient {
             waiting_reason: t.waiting_reason.clone(),
             native_turn_ref: t.native_turn_ref.clone(),
             last_output_preview: t.last_output_preview.clone(),
+            pending_permission: t.pending_permission.clone(),
         }
+    }
+
+    /// Return the currently pending server-initiated permission request, if any.
+    pub async fn pending_permission(&self) -> Option<PendingPermissionRequest> {
+        let t = self.turn.lock().await;
+        t.pending_permission.clone()
+    }
+
+    /// Send an explicit operator decision for a pending server-initiated
+    /// permission request. Fails closed with `Refusal::Conflict` when the
+    /// expected RPC ID does not match the active pending request.
+    pub async fn respond_permission(
+        &self,
+        expected_rpc_id: &Value,
+        decision: PermissionDecision,
+    ) -> Result<(), Refusal> {
+        if !self.is_alive() {
+            return Err(Refusal::Unavailable);
+        }
+        let pending = {
+            let t = self.turn.lock().await;
+            let Some(pending) = t.pending_permission.clone() else {
+                return Err(Refusal::Conflict);
+            };
+            if pending.rpc_id != *expected_rpc_id {
+                return Err(Refusal::Conflict);
+            }
+            pending
+        };
+
+        let outcome = match decision {
+            PermissionDecision::AllowOnce { option_id } => {
+                let selected = option_id.or_else(|| {
+                    pending
+                        .options
+                        .iter()
+                        .find(|o| {
+                            o.kind
+                                .as_deref()
+                                .is_some_and(|k| k.contains("allow_once") || k.contains("allow"))
+                        })
+                        .map(|o| o.option_id.clone())
+                });
+                match selected {
+                    Some(opt) => json!({ "outcome": "selected", "optionId": opt }),
+                    None => return Err(Refusal::InvalidArgument),
+                }
+            }
+            PermissionDecision::Deny { option_id, reason } => {
+                let selected = option_id.or_else(|| {
+                    pending
+                        .options
+                        .iter()
+                        .find(|o| {
+                            o.kind
+                                .as_deref()
+                                .is_some_and(|k| k.contains("reject") || k.contains("deny"))
+                        })
+                        .map(|o| o.option_id.clone())
+                });
+                match selected {
+                    Some(opt) => json!({ "outcome": "selected", "optionId": opt }),
+                    None => {
+                        if let Some(reason) = reason {
+                            json!({ "outcome": "cancelled", "reason": redact_secrets(&reason) })
+                        } else {
+                            json!({ "outcome": "cancelled" })
+                        }
+                    }
+                }
+            }
+        };
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": pending.rpc_id,
+            "result": {
+                "outcome": outcome,
+            }
+        });
+        self.write_frame(&reply)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+
+        let mut t = self.turn.lock().await;
+        if t.pending_permission
+            .as_ref()
+            .is_some_and(|p| p.rpc_id == *expected_rpc_id)
+        {
+            t.pending_permission = None;
+            t.waiting_reason = None;
+            if t.activity == RuntimeActivity::Waiting {
+                t.activity = RuntimeActivity::Busy;
+            }
+        }
+        self.turn_notify.notify_waiters();
+        Ok(())
     }
 
     /// Create a new native ACP conversation via `session/new`.
@@ -611,12 +749,13 @@ impl AcpClient {
 
         // Wait briefly to see if the server confirms cancellation immediately.
         let _ = tokio::time::timeout(Duration::from_millis(200), self.turn_notify.notified()).await;
-        let t = self.turn.lock().await;
+        let mut t = self.turn.lock().await;
         if t.activity == RuntimeActivity::Idle
             && t.last_stop_reason.as_deref().is_some_and(|r| {
                 r.eq_ignore_ascii_case("cancelled") || r.eq_ignore_ascii_case("canceled")
             })
         {
+            t.pending_permission = None;
             Ok(CancelOutcome::Confirmed)
         } else {
             Ok(CancelOutcome::Requested)
@@ -846,14 +985,54 @@ async fn handle_incoming_message(
     let method = has_method.unwrap_or_default();
 
     // 2. Server-to-client request (has both `method` and `id`): e.g.
-    //    `session/request_permission`. NEVER auto-approve!
-    if has_id.is_some() {
+    //    `session/request_permission`. Persist the RPC ID for explicit operator
+    //    resolution — NEVER auto-approve!
+    if let Some(rpc_id_val) = val.get("id").filter(|id| !id.is_null()) {
         let mut t = turn.lock().await;
         t.activity = RuntimeActivity::Waiting;
-        t.waiting_reason = Some(if method.contains("permission") {
+        let reason = if method.contains("permission") {
             "permission_required".to_string()
         } else {
             format!("server_request:{}", redact_secrets(method))
+        };
+        let options = val
+            .get("params")
+            .and_then(|p| p.get("options"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|opt| {
+                        let option_id = opt
+                            .get("optionId")
+                            .or_else(|| opt.get("id"))
+                            .and_then(Value::as_str)?
+                            .to_string();
+                        Some(PermissionOption {
+                            option_id,
+                            name: opt.get("name").and_then(Value::as_str).map(redact_secrets),
+                            kind: opt.get("kind").and_then(Value::as_str).map(str::to_string),
+                        })
+                    })
+                    .take(16)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let summary = val
+            .get("params")
+            .and_then(|p| {
+                p.get("toolCall")
+                    .and_then(|tc| tc.get("title").or_else(|| tc.get("name")))
+                    .or_else(|| p.get("title"))
+                    .or_else(|| p.get("message"))
+            })
+            .and_then(Value::as_str)
+            .map(|s| redact_secrets(s).chars().take(256).collect());
+        t.waiting_reason = Some(reason);
+        t.pending_permission = Some(PendingPermissionRequest {
+            rpc_id: rpc_id_val.clone(),
+            method: redact_secrets(method),
+            summary,
+            options,
         });
         t.native_accepted = true;
         turn_notify.notify_waiters();
@@ -883,6 +1062,7 @@ async fn finalize_prompt_response(
     }
     t.prompt_rpc_id = None;
     t.waiting_reason = None;
+    t.pending_permission = None;
     if resp.get("error").is_some() {
         t.activity = RuntimeActivity::Idle;
         t.last_stop_reason = Some("error".to_string());

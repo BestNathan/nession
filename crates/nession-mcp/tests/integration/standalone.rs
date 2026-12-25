@@ -5151,6 +5151,8 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
                     freshness: Freshness::Current,
                     control_mode: None,
                     recovery_hint: None,
+                    control_transport: None,
+                    delivery_guarantee: None,
                 }),
             })
         }
