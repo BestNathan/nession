@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| Chrome Browser-Level Authorization & Background Tabs · explicit opt-in, remote origin approval (Allow once / Always allow / Deny), inactive owned tabs, MCP App trusted vs handoff-only host · Web crop / App / MCP App | [#5712](https://github.com/BestNathan/nession/issues/5712) | [Interactive HTML](chrome-remote-auth-5712/index.html) · [Scenario & fidelity](chrome-remote-auth-5712/README.md) |
+
 | Native Coding Agent Workspace · canonical read model, native control, permission and recovery · Web / App | [#5711](https://github.com/BestNathan/nession/issues/5711) · [#5709](https://github.com/BestNathan/nession/issues/5709) · [#5710](https://github.com/BestNathan/nession/issues/5710) | [Interactive HTML](native-coding-agent-5711/index.html) · [Scenario & fidelity](native-coding-agent-5711/README.md) |
 
 | Agent Lifecycle Management & Registry Removal · anchored non-modal row menu, Details/Back preserving Session & filters, online/offline/unknown/stale snapshots, server-fenced removal preview with blockers & redaction, confirmation, idempotency & tombstone convergence · Web / App | [#5660](https://github.com/BestNathan/nession/issues/5660) | [Interactive HTML](agent-lifecycle-5660/index.html) · [Scenario & fidelity](agent-lifecycle-5660/README.md) |

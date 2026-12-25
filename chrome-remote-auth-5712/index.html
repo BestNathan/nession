@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · Chrome Browser-Level Authorization &amp; Background Tabs · #5712</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+<script src="../prototype-frame-2758/frame.js" defer></script>
+<script src="./app.js" defer></script>
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>·</span><span>Chrome Browser-Level Authorization (#5712)</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #5712 · CHROME EXTENSION · REMOTE AUTHORIZATION · BACKGROUND OWNED TABS · MCP APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">One browser opt-in, remote origin approval, background owned tabs.</h1>
+        <p class="np-subtitle">
+          Replace manual per-tab local Share Tab with explicit profile-level opt-in, authenticated remote
+          origin/task authorization in Nession Workspace or a trusted MCP App, and Agent-owned inactive
+          background tabs that keep the user's active tab untouched and private.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/5712" target="_blank" rel="noopener noreferrer">Issue #5712</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/chrome-remote-auth-5712" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Web preview <strong>Workspace fixture crop (WorkspaceShell + Capsule)</strong></span>
+      <span>App preview <strong>WorkspacePanel + one AppPageHeader + push stack</strong></span>
+      <span>MCP App <strong>Trusted host vs Handoff-only host</strong></span>
+      <span>Token baseline <strong>main 32e956f81033 (--nession-*)</strong></span>
+      <span>Data <strong>mock only · zero live Chrome/Agent/network</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Chrome remote authorization preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>
+            All scenario triggers, surface switches, the local Chrome Extension Popup companion, and the sanitized audit inspector live strictly outside <code>#product</code>.
+          </p>
+        </div>
+      </div>
+
+      <div class="cra-harness">
+        <div class="cra-control-group" role="group" aria-label="Mock scenario presets (external to product)">
+          <span class="cra-control-label">Scenario</span>
+          <button type="button" data-cra-scenario="connected-request" aria-pressed="true">Pending GitHub request</button>
+          <button type="button" data-cra-scenario="cross-origin" aria-pressed="false">Cross-origin prompt</button>
+          <button type="button" data-cra-scenario="remembered-policy" aria-pressed="false">Remembered origin</button>
+          <button type="button" data-cra-scenario="permission-missing" aria-pressed="false">Missing permission</button>
+          <button type="button" data-cra-scenario="offline-reconnect" aria-pressed="false">Offline &amp; reconnect</button>
+          <button type="button" data-cra-scenario="pending-timeout" aria-pressed="false">Pending timeout</button>
+          <button type="button" data-cra-scenario="unsupported-legacy" aria-pressed="false">Legacy unsupported</button>
+        </div>
+
+        <div class="cra-control-group" role="group" aria-label="Preview surface (external to product)">
+          <span class="cra-control-label">Surface</span>
+          <button type="button" data-cra-surface="workspace" aria-pressed="true">Nession Workspace</button>
+          <button type="button" data-cra-surface="mcp-trusted" aria-pressed="false">MCP App · Trusted host</button>
+          <button type="button" data-cra-surface="mcp-handoff" aria-pressed="false">MCP App · Handoff-only host</button>
+        </div>
+
+        <div class="cra-toolbar-row">
+          <div class="np-preview-toolbar" aria-label="Review viewport tools">
+            <strong>Viewport</strong>
+            <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+            <button type="button" data-np-size="1024">Web 1024</button>
+            <button type="button" data-np-size="390">App 390</button>
+            <button type="button" data-np-size="375">App 375</button>
+            <span data-np-current-size></span>
+            <button type="button" data-np-reset>Reset</button>
+          </div>
+          <div class="cra-quick-actions" role="group" aria-label="Simulated external events">
+            <button type="button" data-cra-action="simulate-ai-task">Simulate new AI task (github.com)</button>
+            <button type="button" data-cra-action="simulate-timeout">Expire pending</button>
+            <button type="button" data-cra-action="simulate-reconnect">Reconnect (new gen)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="np-stage" aria-label="True-size 1:1 preview stage">
+        <div class="np-device" data-np-device style="--np-device-width: 1180px; --np-device-height: 760px;">
+          <div id="product" data-surface-mode="web" data-surface-kind="workspace"></div>
+        </div>
+      </div>
+      <p class="np-stage-label" id="stage-caption">True-size 1:1 CSS pixel viewport · scroll horizontally on narrow review browsers without scaling.</p>
+
+      <aside class="cra-companion" aria-label="Local Chrome Extension Popup companion (external to Nession product viewport)">
+        <div class="cra-companion-head">
+          <div>
+            <span class="cra-companion-eyebrow">EXTERNAL COMPANION · LOCAL CHROME EXTENSION POPUP (NOT INSIDE #product)</span>
+            <h3>HS Mac · Daily Chrome</h3>
+          </div>
+          <span class="cra-badge" id="ext-conn-badge">Paired</span>
+        </div>
+        <div class="cra-companion-grid">
+          <div class="cra-companion-card">
+            <label class="cra-toggle-row">
+              <input type="checkbox" id="ext-opt-in" checked>
+              <span>
+                <strong>Allow AI to use this browser remotely</strong>
+                <small>Explicit profile-level opt-in. Uses existing login cookies inside Chrome; never exports cookies or passwords.</small>
+              </span>
+            </label>
+            <label class="cra-toggle-row">
+              <input type="checkbox" id="ext-default-profile" checked>
+              <span>
+                <strong>Default profile for browser tasks</strong>
+                <small>Selected when AI requests a browser task without specifying another profile.</small>
+              </span>
+            </label>
+            <label class="cra-toggle-row">
+              <input type="checkbox" id="ext-legacy-manual">
+              <span>
+                <strong>Legacy manual Share Tab mode</strong>
+                <small>Compatibility only. Preexisting personal tabs stay unlisted and unmodified unless explicitly shared.</small>
+              </span>
+            </label>
+          </div>
+          <div class="cra-companion-card">
+            <div class="cra-field-row">
+              <label for="ext-permission">Chrome optional <code>tabs</code> permission</label>
+              <select id="ext-permission">
+                <option value="granted">Granted (local Chrome prompt approved)</option>
+                <option value="missing">Missing (local_setup_required)</option>
+                <option value="revoked">Revoked (local_setup_required)</option>
+              </select>
+            </div>
+            <div class="cra-field-row">
+              <label for="ext-client-cap">Extension client capability</label>
+              <select id="ext-client-cap">
+                <option value="remote-auth-v1">MV3 remote-auth v1 (supported)</option>
+                <option value="legacy-per-tab">Legacy per-tab only (unsupported)</option>
+              </select>
+            </div>
+            <div class="cra-user-tab-status">
+              <strong>Preexisting user active tab (private &amp; untouched)</strong>
+              <span id="ext-user-tab-note">Active: mail.personal.example · unlisted in Workspace/MCP · focus preserved</span>
+            </div>
+            <div class="cra-ext-buttons">
+              <button type="button" id="ext-disconnect-btn">Disconnect</button>
+              <button type="button" id="ext-reconnect-btn">Reconnect</button>
+              <button type="button" id="ext-revoke-all-btn">Revoke remote opt-in</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="np-details" aria-label="Functional design, IA ownership, and verification">
+      <h2>Design &amp; verification details</h2>
+      <p class="np-details-lede">
+        This prototype settles interaction, authorization boundaries, and mobile/MCP host ownership before production implementation.
+      </p>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Information architecture ownership</h3>
+          <ul class="np-steps">
+            <li><strong>Web (1180 / 1024) — Workspace fixture crop:</strong> <code>FixtureWorkspace → WorkspaceShell → Chrome capability</code> + bottom Capsule Zone (Terminal-return circle + <code>CapabilityCapsule</code>). Omits sibling Session Sidebar.</li>
+            <li><strong>App (390 / 375):</strong> <code>WorkspacePanel → ONE AppPageHeader (single Back) → WorkspaceShell</code> push stack: <code>Profiles → Profile &amp; Policy → Owned Tab / Approval</code> + full-width bottom <code>CapabilityCapsule</code>.</li>
+            <li><strong>MCP App (Trusted vs Handoff-only):</strong> Same semantic tool/state contract (#5196). Trusted host submits authenticated human decision; handoff-only host omits self-approval and links to Nession Workspace.</li>
+            <li><strong>Local Extension Popup:</strong> Rendered outside <code>.np-device</code>; owns explicit profile opt-in, Chrome permission state, default profile, and legacy manual Share compatibility.</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Authorization &amp; fencing state machine</h3>
+          <ul class="np-steps">
+            <li><strong>One-time setup:</strong> Pairing + explicit opt-in + Chrome optional permission. Missing/revoked permission returns <code>local_setup_required</code>.</li>
+            <li><strong>Origin policy:</strong> Keyed by <code>(principal, agent_id, profile_id, exact origin, scope)</code>. <code>Allow once</code> applies to one task; <code>Always allow</code> persists across reconnect until revoked.</li>
+            <li><strong>Deny finality:</strong> Denying a request or cross-origin prompt stops the task; retrying the same denied task does not re-prompt.</li>
+            <li><strong>Owned background tabs:</strong> Created inactive; same-origin navigation refreshes <code>document_epoch</code> without re-sharing; cross-origin navigation/redirect/popup never inherits authority.</li>
+            <li><strong>Fencing:</strong> Reconnect bumps <code>instance_id</code> generation, preserves durable policy, rejects stale doc refs, and never replays uncertain actions.</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Fidelity classification</h3>
+          <ul class="np-steps">
+            <li><strong>UI tokens:</strong> Local snapshot of <code>--nession-*</code> from <code>main 32e956f81033</code> (<code>design/generated/web.css</code>).</li>
+            <li><strong>State &amp; receipts:</strong> <code>mock</code> in-memory state machine; zero network calls, zero credentials, zero cookies.</li>
+            <li><strong>Owned tab capture:</strong> <code>mock &lt;canvas&gt;</code> rendering; never an <code>&lt;iframe&gt;</code> or live Chrome page.</li>
+            <li><strong>Not proven here:</strong> Real MV3 permissions, background tab CDP behavior, server-side human auth binding, and staging/CI Acceptance (SC-01..SC-07 remain Pending).</li>
+          </ul>
+        </article>
+
+        <article class="np-detail">
+          <h3>Verification status</h3>
+          <ul class="np-steps">
+            <li><strong>Static &amp; smoke:</strong> Run <code>node chrome-remote-auth-5712/smoke.test.mjs</code> and <code>node --test prototype-frame-2758/frame-geometry.test.mjs</code>.</li>
+            <li><strong>Real Chromium:</strong> Verified locally across <code>1180</code>, <code>1024</code>, <code>390</code>, <code>375</code>, narrow <code>960px</code> stage scroll edges, <code>Web↔App</code> mode switch without reload, and both MCP App host modes (see <code>README.md</code>).</li>
+            <li><strong>Publication:</strong> Check <code>prototypes/manifest.json</code> SHA after pushing to <code>prototype</code>.</li>
+          </ul>
+        </article>
+      </div>
+
+      <details class="np-inspector" id="audit-inspector">
+        <summary>Sanitized authorization &amp; execution audit log (<span id="audit-count">0</span> events · external inspector)</summary>
+        <pre id="audit-log"></pre>
+      </details>
+    </section>
+  </main>
+</div>
+</body>
+</html>
