@@ -96,6 +96,8 @@ pub struct WebSocketServer {
     /// backed by the same CAS/Catalog/Token authority as the image manager. The
     /// proprietary `image_http` route coexists during the compatibility window.
     image_registry: Arc<crate::image::registry::ServerRegistry>,
+    /// Operator-owned Sandbox policy catalog for resolving Project defaults (#5559).
+    sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
     listener: Option<TcpListener>,
 }
 
@@ -150,6 +152,8 @@ impl WebSocketServer {
         // listener directly cannot bind an unauthenticated remote control
         // plane (#4066 SC-01).
         config.validate()?;
+        let sandbox_policies =
+            Arc::new(crate::sandbox_policy::SandboxPolicyCatalog::load_from_config(&config)?);
         let listener = TcpListener::bind(&config.listen_address).await?;
         let image_options = ImageManagerOptions {
             max_concurrent_builds: config.image_max_concurrent_builds,
@@ -317,6 +321,7 @@ impl WebSocketServer {
                 image_manager: Arc::clone(&image_manager),
                 db: Arc::clone(&db),
                 extension_tools: Some(Arc::clone(&extension_tools)),
+                sandbox_policies: Arc::clone(&sandbox_policies),
             },
             Arc::clone(&mutations),
         )?;
@@ -338,6 +343,7 @@ impl WebSocketServer {
             image_manager,
             image_http,
             image_registry,
+            sandbox_policies,
             listener: Some(listener),
         })
     }
@@ -727,6 +733,7 @@ impl WebSocketServer {
                         mutations: Arc::clone(&self.mutations),
                         mcp: self.mcp.clone(),
                         extension_tools: Arc::clone(&self.extension_tools),
+                        sandbox_policies: Arc::clone(&self.sandbox_policies),
                         mcp_enabled: self.config.mcp.enabled,
                         mcp_path: self.config.mcp.path.clone(),
                         image_manager: Arc::clone(&self.image_manager),
@@ -889,6 +896,8 @@ struct ServerContext {
     mcp: Option<Arc<nession_mcp::McpService>>,
     /// The validated Extension-contribution catalog (`#3778`).
     extension_tools: Arc<super::extension_tools::ExtensionToolCatalog>,
+    /// Operator-owned Sandbox policy catalog (#5559).
+    sandbox_policies: Arc<crate::sandbox_policy::SandboxPolicyCatalog>,
     /// Whether `[mcp] enabled = true` (#3600). Stated separately from the
     /// mounted service so the protocol answer is the configuration that was
     /// actually applied at startup.
@@ -1691,6 +1700,7 @@ async fn handle_ws_stream(
         image_manager,
         mcp: _,
         extension_tools,
+        sandbox_policies,
         mcp_enabled,
         mcp_path,
         image_http: _,
@@ -1731,6 +1741,7 @@ async fn handle_ws_stream(
             image_manager,
             db,
             extension_tools: Some(extension_tools),
+            sandbox_policies,
         },
         crate::server::handler::ConnectionHandlerConfig {
             server_auth,
@@ -5917,6 +5928,7 @@ mod tests {
             mutations: mutation_scheduler(),
             mcp: None,
             extension_tools,
+            sandbox_policies: Arc::new(crate::sandbox_policy::SandboxPolicyCatalog::empty()),
             mcp_enabled: false,
             mcp_path: String::new(),
             image_manager: manager,

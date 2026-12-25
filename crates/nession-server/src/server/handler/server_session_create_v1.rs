@@ -470,6 +470,11 @@ impl ConnectionHandler {
         // Location the Project actually declares, so a client cannot attach an
         // arbitrary Agent/path pair by asserting a Project id. The Project may
         // be edited or deleted later without mutating this Session.
+        let mut resolved_sandbox_policy: Option<(
+            nession_protocol::contracts::sandbox::v1::SandboxPolicy,
+            Option<String>,
+            Option<String>,
+        )> = None;
         let project = if let Some(project_id) = project_id.as_deref() {
             if !is_valid_project_id(project_id) {
                 return Ok(session_create_reply(
@@ -499,18 +504,68 @@ impl ConnectionHandler {
                     ));
                 }
             };
-            // A reference alone cannot establish the effective Agent sandbox.
-            // Do not reserve an attempt or prepare a workspace until the Server
-            // can resolve the declared default into a concrete policy.
-            if (scope.is_some() || harness_project.is_some())
-                && project
-                    .session_defaults
-                    .as_ref()
-                    .is_some_and(|defaults| defaults.sandbox_policy_ref.is_some())
+            // Resolve any declared Project Sandbox policy before location
+            // checks, attempt reservation, Managed preparation, or Agent
+            // dispatch (#5559). Enforced on all Project-bound creates (v2
+            // scoped, authenticated Project harness, and legacy v1).
+            if let Some(policy_ref) = project
+                .session_defaults
+                .as_ref()
+                .and_then(|defaults| defaults.sandbox_policy_ref.as_deref())
             {
-                return Ok(session_create_reply(&msg.id, refusal(
-                    "The Server cannot resolve this Project's sandbox_policy_ref. Scoped Session creation requires an enforceable Project Sandbox policy."
-                )));
+                if sandbox.is_some() {
+                    info!(
+                        correlation_id = %msg.id,
+                        project_id,
+                        agent_id,
+                        sandbox_policy_ref = policy_ref,
+                        "Session create refused: caller supplied sandbox override for Project with sandbox_policy_ref"
+                    );
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(&format!(
+                            "Project '{project_id}' declares sandbox_policy_ref '{policy_ref}' and refuses a caller-supplied sandbox override"
+                        )),
+                    ));
+                }
+                if managed.is_some() {
+                    info!(
+                        correlation_id = %msg.id,
+                        project_id,
+                        agent_id,
+                        sandbox_policy_ref = policy_ref,
+                        "Session create refused: Project sandbox_policy_ref cannot be combined with Managed EROFS create"
+                    );
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(&format!(
+                            "Project '{project_id}' declares sandbox_policy_ref '{policy_ref}', which cannot be combined with a Managed EROFS Session create"
+                        )),
+                    ));
+                }
+                match self
+                    .sandbox_policies
+                    .resolve(policy_ref, project_id, agent_id)
+                {
+                    Ok(resolved) => {
+                        resolved_sandbox_policy = Some((
+                            resolved.policy,
+                            Some(resolved.digest),
+                            Some(resolved.policy_ref),
+                        ));
+                    }
+                    Err(error) => {
+                        info!(
+                            correlation_id = %msg.id,
+                            project_id,
+                            agent_id,
+                            sandbox_policy_ref = policy_ref,
+                            refusal_reason = %error,
+                            "Session create refused during Project Sandbox policy resolution"
+                        );
+                        return Ok(session_create_reply(&msg.id, refusal(&error.to_string())));
+                    }
+                }
             }
             // A Managed Session uses the Project Source image and an
             // Agent-owned workspace, so it names no Existing Location.
@@ -558,6 +613,26 @@ impl ConnectionHandler {
         } else {
             None
         };
+
+        let (effective_sandbox, expected_sandbox_digest, sandbox_policy_ref) =
+            match resolved_sandbox_policy {
+                Some((policy, digest, policy_ref)) => (Some(policy), digest, policy_ref),
+                None => match sandbox {
+                    Some(policy) => match nession_sandbox::compile(&policy) {
+                        Ok(compiled) => {
+                            let digest = compiled.normalized.enabled.then_some(compiled.digest);
+                            (Some(compiled.normalized), digest, None)
+                        }
+                        Err(error) => {
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                refusal(&format!("Invalid Sandbox policy: {error}")),
+                            ));
+                        }
+                    },
+                    None => (None, None, None),
+                },
+            };
 
         // Check agent exists and is online
         // Capture the live transport before resolving the advertised contract.
@@ -724,7 +799,8 @@ impl ConnectionHandler {
                 Sha256::digest(serde_json::to_vec(&(
                     &project_id,
                     &binding_profiles,
-                    &sandbox
+                    &effective_sandbox,
+                    &expected_sandbox_digest,
                 ))?)
             );
             let reservation = self
@@ -864,6 +940,8 @@ impl ConnectionHandler {
             project_source,
             standalone_reason = match scope.as_ref() { Some(SessionCreateScope::Standalone { reason }) => Some(reason.as_str()), _ => None },
             project_id = project_id.as_deref(),
+            sandbox_policy_ref = sandbox_policy_ref.as_deref(),
+            sandbox_policy_digest = expected_sandbox_digest.as_deref(),
             "Requesting Session create from the Agent"
         );
 
@@ -910,7 +988,7 @@ impl ConnectionHandler {
                 } else {
                     Some(binding_revision)
                 },
-                "sandbox": sandbox,
+                "sandbox": effective_sandbox,
                 "managed": managed_context.as_ref().map(|context| &context.images),
                 // Initial Session work context (#4081). The Agent owns the
                 // commit; this is the same field on the direct projection.
@@ -965,7 +1043,54 @@ impl ConnectionHandler {
                     .get("workspace")
                     .and_then(serde_json::Value::as_str)
                     .map(std::string::ToString::to_string);
+                let sandbox_report = response.get("sandbox").and_then(|value| {
+                    serde_json::from_value::<
+                        nession_protocol::contracts::sandbox::v1::SandboxExecutionReport,
+                    >(value.clone())
+                    .ok()
+                });
+                let instance_id = response
+                    .get("instance_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string);
                 let requires_project = project_id.is_some();
+                if success {
+                    // Verify the Agent confirmed the expected Sandbox policy
+                    // BEFORE recording the Session or committing Project/ENV
+                    // bindings (#5559). A missing, malformed, or mismatched
+                    // report is never recorded as an effective Sandbox policy.
+                    if let Some(expected_digest) = expected_sandbox_digest.as_deref() {
+                        let confirmed = sandbox_report.as_ref().is_some_and(|report| {
+                            !report.execution_id.is_empty()
+                                && !report.backend.is_empty()
+                                && report.policy_digest == expected_digest
+                        });
+                        if !confirmed {
+                            let sid = format!("{agent_id}:{name}");
+                            return self
+                                .finish_create_reply(
+                                    &msg.id,
+                                    attempt_id.as_deref(),
+                                    ClientSessionCreateResponsePayload {
+                                        success: false,
+                                        error: Some(format!(
+                                            "Session '{sid}' was created, but the Agent did not confirm the requested Sandbox policy (expected digest {expected_digest}). Read back the Session and its Sandbox context before retrying; do not create the Session again."
+                                        )),
+                                        candidate_project_ids: Vec::new(),
+                                        context_error: None,
+                                        session_id: Some(sid),
+                                        warnings: Vec::new(),
+                                        project_id: None,
+                                        sandbox: None,
+                                        instance_id,
+                                        metadata: None,
+                                        parent: None,
+                                    },
+                                )
+                                .await;
+                        }
+                    }
+                }
                 let (session_id, binding_warning, project_id, managed_workspace_confirmed) =
                     if success {
                         let sid = format!("{agent_id}:{name}");
@@ -1201,21 +1326,11 @@ impl ConnectionHandler {
                 if let Some(warning) = binding_warning {
                     warnings.push(warning);
                 }
-                let sandbox_report = response.get("sandbox").and_then(|value| {
-                    serde_json::from_value::<
-                        nession_protocol::contracts::sandbox::v1::SandboxExecutionReport,
-                    >(value.clone())
-                    .ok()
-                });
                 // The Agent's committed initial work context and the durable
                 // identity it belongs to (#4081). A successful create reports
                 // both; a refusal reports neither. A malformed committed record
                 // is never silently projected as "no metadata" when the request
                 // asked for one (#4761).
-                let instance_id = response
-                    .get("instance_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_string);
                 let (metadata, metadata_error) = match response.get("metadata") {
                     None | Some(serde_json::Value::Null) => (None, None),
                     Some(value) => match serde_json::from_value::<SessionMetadata>(value.clone()) {

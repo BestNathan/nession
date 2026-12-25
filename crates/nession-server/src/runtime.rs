@@ -92,6 +92,9 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
     if let Err(error) = config.validate() {
         return Err(startup_failure("validate", error));
     }
+    if let Err(error) = crate::sandbox_policy::SandboxPolicyCatalog::load_from_config(&config) {
+        return Err(startup_failure("validate", error));
+    }
 
     let _log_guard = match nession_common::logging::init_logging(
         &config.logging,

@@ -47,10 +47,12 @@ payload. Conflicting reuse is refused. Receipts are bounded (default 300 s TTL,
 UID verified, atomic temp-file replace) so matching retries replay across Agent
 restarts. Transient infrastructure refusals (`unavailable`, `backend_error`) do
 not poison a request ID, whereas terminal refusals and committed outcomes replay
-durably. Unreconciled `indeterminate` outcomes (including any entry left
-in-flight across a crash) persist and block new mutation keys for the same
-Session incarnation and provider with `conflict` until an explicit non-`unknown`
-`status` or authorized `conversations`/`messages` readback reconciles them.
+durably. Unreconciled `indeterminate` outcomes (including any entry left in-flight
+across a crash) persist past the normal receipt TTL and block new mutation keys
+for the same Session incarnation and provider with `conflict` until an explicit
+non-`unknown` `status` or authorized `conversations`/`messages` readback
+reconciles them; reconciliation refreshes the receipt timestamp so it remains
+replayable for one TTL window before aging out.
 
 Interactive terminal/PTY simulation is a **first-class Adapter Driver**
 ([`InteractivePtyDriver`](../../crates/nession-coding-agent/src/pty.rs)), not an
