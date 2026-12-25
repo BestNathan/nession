@@ -24,6 +24,10 @@ pub(crate) enum RpcError {
 
 impl Client {
     pub(crate) async fn connect(path: &Path) -> Result<Self, RpcError> {
+        Self::connect_raw(path).await
+    }
+
+    pub(crate) async fn connect_raw(path: &Path) -> Result<Self, RpcError> {
         tokio::time::timeout(RPC_TIMEOUT, async {
             let stream = UnixStream::connect(path)
                 .await
@@ -37,7 +41,7 @@ impl Client {
                 .await
                 .map_err(|_| RpcError::Unavailable)?;
             let mut client = Self(socket, 0);
-            client
+            let init = client
                 .call(
                     "initialize",
                     json!({
@@ -46,11 +50,22 @@ impl Client {
                     }),
                 )
                 .await?;
+            if !init.is_object() {
+                return Err(RpcError::InvalidReply);
+            }
             client.send(json!({"method": "initialized"})).await?;
             Ok(client)
         })
         .await
         .map_err(|_| RpcError::Unavailable)?
+    }
+
+    pub(crate) async fn verify_capabilities(&mut self) -> Result<(), RpcError> {
+        let loaded = self.call("thread/loaded/list", json!({"limit": 1})).await?;
+        if loaded.get("data").and_then(Value::as_array).is_none() {
+            return Err(RpcError::InvalidReply);
+        }
+        Ok(())
     }
 
     async fn send(&mut self, data: Value) -> Result<(), RpcError> {

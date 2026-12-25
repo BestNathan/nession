@@ -528,6 +528,10 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             config.codex_version.clone(),
         );
+        let cleaned = codex_provider.cleanup_stale_runtimes().await;
+        if cleaned > 0 {
+            info!("cleaned {cleaned} stale Codex runtime record/socket(s)");
+        }
         let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
             Arc::clone(&tmux_for_client),
             Arc::clone(&agy_extension),
@@ -539,7 +543,13 @@ pub async fn run(
                 agy_scopes,
             ),
         ]));
-        (vec![codex_provider, agy_provider], routed_scopes)
+        (
+            vec![
+                codex_provider as Arc<dyn nession_coding_agent::Provider>,
+                agy_provider,
+            ],
+            routed_scopes,
+        )
     };
     #[cfg(not(unix))]
     let (coding_agent_providers, history_scopes) = (
@@ -570,13 +580,33 @@ pub async fn run(
     let shared_event_producer = Arc::new(crate::session::events::SessionEventProducer::new(
         Arc::clone(&shared_event_outbox),
     ));
+    let coding_agent_receipts = match nession_common::paths::agent_coding_agent_receipts_path() {
+        Ok(path) => match nession_coding_agent::ReceiptStore::open_file(&path) {
+            Ok(store) => Arc::new(store),
+            Err(error) => {
+                warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "Coding Agent ReceiptStore is running in-memory (durable open failed)"
+                );
+                Arc::new(nession_coding_agent::ReceiptStore::in_memory())
+            }
+        },
+        Err(error) => {
+            warn!(
+                "Coding Agent ReceiptStore is running in-memory (agent dir unavailable): {error}"
+            );
+            Arc::new(nession_coding_agent::ReceiptStore::in_memory())
+        }
+    };
     let coding_agent = Arc::new(
-        crate::coding_agent::CodingAgentEndpoint::new(
+        crate::coding_agent::CodingAgentEndpoint::new_with_receipt_store(
             &agent_id,
             Arc::clone(&tmux_for_client),
             Arc::clone(&mutation_lane),
             coding_agent_providers,
             history_scopes,
+            coding_agent_receipts,
         )?
         .with_event_producer(shared_event_producer),
     );
@@ -874,6 +904,7 @@ pub async fn run(
     // Before any session can exist, and before the server connection, so a
     // standalone agent installs it too.
     install_claude_integration().await;
+    install_agy_integration().await;
 
     // Compose the Agent's extension registry once for BOTH standalone P2P and
     // Server-connected modes (#5238) and attach it to `SessionManager` so
@@ -1502,6 +1533,55 @@ async fn install_claude_integration() {
         nession_claude_code::plugin::Installed::Unavailable(reason) => {
             // `info`, not `warn`: this is an answer about the host, not a fault.
             info!("claude: integration unavailable ({reason})");
+        }
+    }
+}
+
+/// Non-fatal setup of AGY observation hook directories and plugin (#5691).
+async fn install_agy_integration() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
+    for (label, dir_res) in [
+        ("bindings", nession_common::paths::agent_agy_bindings_dir()),
+        ("runtimes", nession_common::paths::agent_agy_runtimes_dir()),
+    ] {
+        let Ok(dir) = dir_res else {
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            warn!(
+                dir = %dir.display(),
+                error = %e,
+                "agy: the {label} directory could not be created"
+            );
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let Ok(state_dir) = nession_common::paths::agent_dir() else {
+        return;
+    };
+
+    let version = nession_agy::plugin::version();
+    let root = match nession_agy::plugin::write_into(&state_dir, version) {
+        Ok(root) => root,
+        Err(e) => {
+            warn!(error = %e, "agy: the observation plugin could not be written");
+            return;
+        }
+    };
+
+    match nession_agy::plugin::reconcile(&root).await {
+        nession_agy::plugin::Installed::Ready => {
+            info!("agy: observation plugin {version} installed");
+        }
+        nession_agy::plugin::Installed::Unavailable(reason) => {
+            info!("agy: observation plugin unavailable ({reason})");
         }
     }
 }

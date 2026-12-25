@@ -31,12 +31,12 @@ pub const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 60;
 /// Default bound on concurrent tool executions.
 pub const DEFAULT_MAX_CONCURRENT_CALLS: usize = 16;
 
-/// Default cache lifetime advertised for `tools/list`.
+/// Default cache lifetime advertised for `tools/list` (`#5677`).
 ///
-/// The registered catalog is fixed at startup, so this only bounds how long a
-/// modern client may reuse it without asking again. It never varies per
-/// principal.
-pub const TOOLS_LIST_TTL_MS: u64 = 300_000;
+/// Bounded to 60 seconds so stateless `2026-07-28` clients refresh catalog
+/// definitions and content-addressed fingerprints promptly after upgrades
+/// without polling on every call. Never varies per principal.
+pub const TOOLS_LIST_TTL_MS: u64 = 60_000;
 
 /// Default cache lifetime advertised for the published Skills and their files
 /// (`#4579`).

@@ -1171,7 +1171,7 @@ fn reply_result(reply: McpToolCallReply) -> Result<crate::tool::ToolReply, ToolE
                 "the owning Agent returned invalid content blocks: {problem}"
             )));
         }
-        let mut tool_reply = crate::tool::ToolReply::from_value(result);
+        let mut tool_reply = crate::tool::ToolReply::from_value(result).with_hints(reply.hints);
         if !tool_reply.is_error {
             for block in reply.content {
                 tool_reply = tool_reply.with_content(crate::tool::ToolContent::from(block));
@@ -1189,8 +1189,10 @@ fn reply_result(reply: McpToolCallReply) -> Result<crate::tool::ToolReply, ToolE
             });
     let kind = ToolErrorKind::from_wire(&error.kind);
     match error.reason {
-        Some(reason) => Err(ToolError::with_reason(kind, reason, error.message)),
-        None => Err(ToolError::new(kind, error.message)),
+        Some(reason) => {
+            Err(ToolError::with_reason(kind, reason, error.message).with_hints(reply.hints))
+        }
+        None => Err(ToolError::new(kind, error.message).with_hints(reply.hints)),
     }
 }
 

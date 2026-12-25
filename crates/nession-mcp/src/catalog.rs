@@ -37,9 +37,12 @@ use nession_protocol::contracts::mcp::v1::{
 };
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use crate::canonical::{declares_agent_id, missing_routing_envelope};
+use crate::canonical::{
+    canonical_json, declares_agent_id, missing_routing_envelope, normalize_schema,
+};
 
 use crate::error::ToolError;
 use crate::provider::McpToolProvider;
@@ -155,6 +158,7 @@ pub enum CatalogError {
 /// One immutable generation of the advertised Tool catalog.
 pub struct CatalogSnapshot {
     revision: u64,
+    fingerprint: String,
     registry: ToolRegistry,
     /// The Extension-contributed Tools in this generation, in composition
     /// order. Baseline Tools are not contributions: the Server already owns
@@ -170,6 +174,16 @@ impl CatalogSnapshot {
     /// explicit reconfiguration.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Content-addressed `sha256:` fingerprint over normalized tool names,
+    /// schemas, lifecycle/deprecation metadata, and annotations (`#5677`).
+    ///
+    /// Deterministic across process restarts for identical catalogs and
+    /// guaranteed to change whenever any advertised tool definition or
+    /// deprecation state changes.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
     }
 
     /// The advertised `tools/list` definitions, in generation order.
@@ -418,7 +432,10 @@ impl McpCatalog {
         let current = self.snapshot();
         let revision = current.revision().saturating_add(1);
         let snapshot = Arc::new(build_snapshot(&self.baseline, providers, revision)?);
-        if snapshot.contributions == current.contributions && snapshot.skills == current.skills {
+        if snapshot.fingerprint == current.fingerprint
+            && snapshot.contributions == current.contributions
+            && snapshot.skills == current.skills
+        {
             return Ok(current);
         }
         let mut current = match self.current.write() {
@@ -437,13 +454,55 @@ fn build_snapshot(
 ) -> Result<CatalogSnapshot, CatalogError> {
     let (handlers, contributions) = collect_handlers(baseline, providers)?;
     let registry = ToolRegistry::build(handlers)?;
+    let fingerprint = catalog_fingerprint(&registry);
     let skills = collect_skills(providers)?;
     Ok(CatalogSnapshot {
         revision,
+        fingerprint,
         registry,
         contributions,
         skills,
     })
+}
+
+/// Compute a deterministic content-addressed `sha256:` fingerprint over every
+/// advertised tool's name, normalized schemas, deprecation metadata, and
+/// behavior annotations (`#5677`).
+fn catalog_fingerprint(registry: &ToolRegistry) -> String {
+    let mut tools = registry.list();
+    tools.sort_by(|left, right| left.name.cmp(&right.name));
+    let entries: Vec<Value> = tools
+        .into_iter()
+        .map(|tool| {
+            let input_schema = normalize_schema(&Value::Object((*tool.input_schema).clone()));
+            let output_schema = tool
+                .output_schema
+                .as_ref()
+                .map(|schema| normalize_schema(&Value::Object((**schema).clone())))
+                .unwrap_or(Value::Null);
+            let deprecation = tool
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.0.get("nession/deprecation"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            let annotations = tool
+                .annotations
+                .as_ref()
+                .and_then(|a| serde_json::to_value(a).ok())
+                .unwrap_or(Value::Null);
+            serde_json::json!({
+                "name": tool.name,
+                "input_schema": input_schema,
+                "output_schema": output_schema,
+                "deprecation": deprecation,
+                "annotations": annotations,
+            })
+        })
+        .collect();
+    let canonical = canonical_json(&Value::Array(entries));
+    let digest = Sha256::digest(canonical.as_bytes());
+    format!("sha256:{digest:x}")
 }
 
 /// Bind this generation's product Skills (`#4579`).
@@ -961,7 +1020,7 @@ mod tests {
     fn a_provider_cannot_restore_a_retired_session_creation_name() {
         for name in [
             "nession_agent_create_session",
-            "nession_server_project_session_create",
+            "nession_claude_get_transcript",
         ] {
             let provider = provider_of_one("fixtures", name);
             assert!(McpCatalog::with_providers(&[provider]).is_err());
@@ -1383,6 +1442,7 @@ mod tests {
                 }
             }),
             routing: McpToolRouting::ResourceSearch,
+            deprecation: None,
         }]);
         let catalog = McpCatalog::from_manifest(&manifest).expect("routed catalog");
         let context = ToolContext::new(
@@ -1431,6 +1491,7 @@ mod tests {
                 "properties": { "state": { "type": "string" } }
             }),
             routing: McpToolRouting::ResourceSearch,
+            deprecation: None,
         }]);
         match McpCatalog::from_manifest(&manifest) {
             Err(CatalogError::MissingRoutingEnvelope { field, .. }) => {
@@ -1461,6 +1522,7 @@ mod tests {
                 "properties": { "message": { "type": "string" } }
             }),
             routing: McpToolRouting::Agent,
+            deprecation: None,
         }]);
         let bundle = bundle("nession-claude", "claude-code", "# guide\n");
         let provider: Arc<dyn McpToolProvider> =

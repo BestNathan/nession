@@ -1094,10 +1094,17 @@ impl ExtensionToolCatalog {
         arguments: Map<String, Value>,
     ) -> Result<ToolReply, ToolError> {
         if self.shared.canonical.is_retired(tool) {
-            return Err(ToolError::unsupported(
-                "tool_retired",
-                format!("MCP Tool `{tool}` has been retired by its owner and is never routed"),
-            ));
+            return Err(nession_mcp::lifecycle::ToolLifecycleLedger::builtin()
+                .retired_entry(tool)
+                .map(nession_mcp::lifecycle::ToolLifecycleEntry::retired_error)
+                .unwrap_or_else(|| {
+                    ToolError::unsupported(
+                        "tool_retired",
+                        format!(
+                            "MCP Tool `{tool}` has been retired by its owner and is never routed"
+                        ),
+                    )
+                }));
         }
         let Some(approved) = self.shared.canonical.tool(tool) else {
             return Err(ToolError::unsupported(
@@ -1308,7 +1315,7 @@ impl ExtensionToolCatalog {
                      {problem}"
                 )));
             }
-            let mut tool_reply = ToolReply::from_value(result);
+            let mut tool_reply = ToolReply::from_value(result).with_hints(reply.hints);
             if !tool_reply.is_error {
                 for block in reply.content {
                     tool_reply = tool_reply.with_content(ToolContent::from(block));
@@ -1326,8 +1333,10 @@ impl ExtensionToolCatalog {
                 });
         let kind = ToolErrorKind::from_wire(&error.kind);
         match error.reason {
-            Some(reason) => Err(ToolError::with_reason(kind, reason, error.message)),
-            None => Err(ToolError::new(kind, error.message)),
+            Some(reason) => {
+                Err(ToolError::with_reason(kind, reason, error.message).with_hints(reply.hints))
+            }
+            None => Err(ToolError::new(kind, error.message).with_hints(reply.hints)),
         }
     }
 }

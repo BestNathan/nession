@@ -26,6 +26,7 @@ pub mod nession_server_image_pull;
 pub mod nession_server_list_agents;
 pub mod nession_server_project_get;
 pub mod nession_server_project_list;
+pub mod nession_server_project_session_create;
 pub mod nession_server_project_session_list;
 pub mod nession_server_session_env_binding_get;
 pub mod nession_server_session_env_binding_reapply;
@@ -50,6 +51,7 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_project_get::NessionServerProjectGet),
         Arc::new(nession_server_project_session_list::NessionServerProjectSessionList),
         Arc::new(nession_session_create::NessionSessionCreate),
+        Arc::new(nession_server_project_session_create::NessionServerProjectSessionCreate),
         Arc::new(nession_server_env_list::NessionServerEnvList),
         Arc::new(nession_server_env_get::NessionServerEnvGet),
         Arc::new(nession_server_env_write::NessionServerEnvWrite),
@@ -87,6 +89,7 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_project_get",
     "nession_server_project_session_list",
     "nession_session_create",
+    "nession_server_project_session_create",
     "nession_server_env_list",
     "nession_server_env_get",
     "nession_server_env_write",
@@ -643,8 +646,8 @@ mod tests {
         let tools = catalog.list();
         assert_eq!(
             tools.len(),
-            23,
-            "the catalog is exactly 23 baseline Tools (18 session/project/env + 5 image/mount)"
+            24,
+            "the catalog is exactly 24 baseline Tools (18 session/project/env + 1 deprecated alias + 5 image/mount)"
         );
         for tool in tools {
             let schema = tool
@@ -755,6 +758,15 @@ mod tests {
                     "target": { "kind": "existing", "working_dir": "/srv/project" }
                 }),
             ),
+            (
+                "nession_server_project_session_create",
+                serde_json::json!({
+                    "project_id": "project-123e4567-e89b-42d3-a456-426614174000",
+                    "agent_id": "agent-a",
+                    "name": "dev-legacy",
+                    "target": { "kind": "existing", "working_dir": "/srv/project" }
+                }),
+            ),
             ("nession_server_env_list", serde_json::json!({})),
             (
                 "nession_server_env_get",
@@ -828,7 +840,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 18);
+        assert_eq!(calls.len(), 19);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))

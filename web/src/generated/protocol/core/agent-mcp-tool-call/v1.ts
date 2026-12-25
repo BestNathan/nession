@@ -63,7 +63,53 @@ content?: Array<McpToolContentBlock>,
 /**
  * A stable refusal, when not `success`.
  */
-error?: McpToolCallError | null, };
+error?: McpToolCallError | null, 
+/**
+ * Non-business protocol envelope hints (e.g. deprecation, retirement,
+ * refresh guidance) carried strictly outside `result` (`#5677`).
+ */
+hints?: Array<ProtocolHint>, };
+export type ProtocolHint = { 
+/**
+ * Classification of this hint (`deprecation`, `retirement`, or
+ * `refresh_recommended`).
+ */
+kind: ProtocolHintKind, 
+/**
+ * Stable machine-readable code (e.g. `tool_deprecated`, `tool_retired`,
+ * `catalog_changed`).
+ */
+code: string, 
+/**
+ * The legacy tool name or protocol unit this hint applies to.
+ */
+subject: string, 
+/**
+ * Canonical replacement tool or unit name, when one exists.
+ */
+replacement?: string | null, 
+/**
+ * SemVer release in which this lifecycle transition began (e.g. `"1.6.0"`).
+ */
+since: string, 
+/**
+ * SemVer release in which removal is scheduled or occurred (e.g. `"1.8.0"`).
+ */
+removal_version?: string | null, 
+/**
+ * Recommended caller action (e.g. `"refresh_tools_and_migrate"`).
+ */
+action: string, 
+/**
+ * Concise human/model guidance. Never contains credentials or secrets.
+ */
+message: string, 
+/**
+ * Approved security Issue/advisory reference when an accelerated removal
+ * bypassed the default 2-release compatibility window.
+ */
+security_exception?: string | null, };
+export type ProtocolHintKind = "deprecation" | "retirement" | "refresh_recommended";
 export type McpToolContentBlock = { "type": "text", 
 /**
  * UTF-8 text content.
@@ -139,5 +185,10 @@ content?: Array<McpToolContentBlock>,
 /**
  * A stable refusal, when not `success`.
  */
-error?: McpToolCallError | null, };
+error?: McpToolCallError | null, 
+/**
+ * Non-business protocol envelope hints (e.g. deprecation, retirement,
+ * refresh guidance) carried strictly outside `result` (`#5677`).
+ */
+hints?: Array<ProtocolHint>, };
 

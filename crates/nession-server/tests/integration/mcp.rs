@@ -529,6 +529,7 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_server_project_get",
             "nession_server_project_session_list",
             "nession_session_create",
+            "nession_server_project_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -551,7 +552,6 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
     );
     for removed in [
         "nession_agent_create_session",
-        "nession_server_project_session_create",
         "nession_server_list_sessions",
         "nession_server_get_info",
         "nession_server_capture_session_preview",
@@ -719,10 +719,21 @@ async fn embedded_mcp_node_tools_route_to_the_named_agent() {
         created["isError"], true,
         "retired create must be refused: {created}"
     );
-    assert!(created["content"][0]["text"]
-        .as_str()
-        .expect("error")
-        .contains("unknown tool"));
+    let created_error: Value = serde_json::from_str(
+        created["content"][0]["text"]
+            .as_str()
+            .expect("error JSON text"),
+    )
+    .expect("valid error JSON");
+    assert_eq!(created_error["error"]["kind"], "unsupported");
+    assert_eq!(created_error["error"]["reason"], "tool_retired");
+    assert!(created.get("structuredContent").is_none());
+    let hints = created["_meta"]["nession/hints"]
+        .as_array()
+        .expect("retirement hints in _meta");
+    assert_eq!(hints[0]["kind"], "retirement");
+    assert_eq!(hints[0]["code"], "tool_retired");
+    assert_eq!(hints[0]["replacement"], "nession_session_create");
 
     let killed = call_tool(
         addr,
@@ -1093,9 +1104,9 @@ async fn embedded_mcp_abandons_a_queued_scoped_create() {
     assert_eq!(agent.await.expect("observed all ordered commands"), 0);
 }
 
-/// `#4767` SC-01: the Server-hosted endpoint rejects the removed raw
-/// Transcript Tool as an unknown Tool. There is no hidden alias and no
-/// replacement raw capability.
+/// `#4767` SC-01 / `#5677` SC-04: the Server-hosted endpoint rejects the
+/// retired raw Transcript Tool with a structured `tool_retired` tombstone and
+/// migration hints instead of an opaque `unknown tool` error.
 #[tokio::test]
 async fn embedded_mcp_rejects_the_removed_claude_transcript_tool() {
     let (addr, _server, _db) = start_server(enabled_mcp()).await;
@@ -1112,8 +1123,17 @@ async fn embedded_mcp_rejects_the_removed_claude_transcript_tool() {
     )
     .await;
     assert_eq!(result["isError"], true, "{result}");
+    assert!(result.get("structuredContent").is_none(), "{result}");
     let text = result["content"][0]["text"].as_str().expect("error text");
-    assert!(text.contains("unknown tool"), "{text}");
+    let parsed: Value = serde_json::from_str(text).expect("valid error JSON");
+    assert_eq!(parsed["error"]["kind"], "unsupported", "{parsed}");
+    assert_eq!(parsed["error"]["reason"], "tool_retired", "{parsed}");
+    let hints = result["_meta"]["nession/hints"]
+        .as_array()
+        .expect("retirement hints in _meta");
+    assert_eq!(hints[0]["kind"], "retirement");
+    assert_eq!(hints[0]["code"], "tool_retired");
+    assert_eq!(hints[0]["replacement"], "nession_claude_get_conversation");
 }
 
 #[tokio::test]

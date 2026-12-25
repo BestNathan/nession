@@ -153,8 +153,10 @@ pub(crate) fn process_start(pid: u32) -> Option<(u64, u64)> {
 
 /// Executable evidence for one authorized Pane. No argv or
 /// environment is needed, even for processes that are not Codex.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneExecutable {
     pub pid: u32,
+    pub ppid: Option<u32>,
     pub start: (u64, u64),
     pub path: std::path::PathBuf,
 }
@@ -174,7 +176,8 @@ impl ProcessTable {
         }
         let mut evidence = Vec::new();
         for pid in members {
-            if self.0.get(&pid)?.tty.as_ref() != Some(tty) {
+            let facts = self.0.get(&pid)?;
+            if facts.tty.as_ref() != Some(tty) {
                 continue;
             }
             let Some(start) = process_start(pid) else {
@@ -187,10 +190,51 @@ impl ProcessTable {
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             let path: Option<std::path::PathBuf> = None;
             if let Some(path) = path.filter(|_| process_start(pid) == Some(start)) {
-                evidence.push(PaneExecutable { pid, start, path });
+                evidence.push(PaneExecutable {
+                    pid,
+                    ppid: facts.ppid,
+                    start,
+                    path,
+                });
             }
         }
         Some(evidence)
+    }
+
+    /// Drop matched entries whose ancestor chain in the full process table
+    /// contains another matched entry, so one runtime with helper children
+    /// collapses to its owning process while distinct sibling processes remain.
+    pub(crate) fn collapse_pane_descendants(
+        &self,
+        matched: Vec<PaneExecutable>,
+    ) -> Vec<PaneExecutable> {
+        if matched.len() <= 1 {
+            return matched;
+        }
+        let matched_pids: HashSet<u32> = matched.iter().map(|entry| entry.pid).collect();
+        let mut collapsed: Vec<PaneExecutable> = matched
+            .into_iter()
+            .filter(|entry| {
+                let mut current = entry.ppid.or_else(|| self.0.get(&entry.pid)?.ppid);
+                let mut visited = HashSet::new();
+                visited.insert(entry.pid);
+                for _ in 0..MAX_DEPTH {
+                    let Some(parent) = current else {
+                        break;
+                    };
+                    if parent == 0 || !visited.insert(parent) {
+                        break;
+                    }
+                    if matched_pids.contains(&parent) {
+                        return false;
+                    }
+                    current = self.0.get(&parent).and_then(|facts| facts.ppid);
+                }
+                true
+            })
+            .collect();
+        collapsed.sort_by_key(|entry| (entry.start, entry.pid));
+        collapsed
     }
 }
 
