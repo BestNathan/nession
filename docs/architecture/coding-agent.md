@@ -218,6 +218,52 @@ auxiliary index reads.
 [#5416](https://github.com/BestNathan/nession/issues/5416) owns native
 acceptance and evidence for this integration.
 
+## Claude Code native integration
+
+Claude Code (`provider_id = "claude"`, `display_name = "Claude Code"`) registers
+statically alongside Codex and AGY in `CodingAgentService` and
+`RoutedHistoryScopeResolver` (#5693).
+
+Programmatic Coding Agent `enter` (`new` / `resume`) for Claude Code
+exclusively launches a Nession-managed headless bidirectional `stream-json`
+child (`claude -p --input-format stream-json --output-format stream-json
+--verbose --replay-user-messages --permission-prompts host`, plus
+`--session-id` or `--resume`) with zero tmux `send-keys` and zero silent PTY
+fallback. Cold-start handshakes wait inline for a bounded window and return
+`EnterOutcome::Pending` when initialization continues asynchronously. Managed
+`submit` writes NDJSON user messages over stdin and reports `Accepted` on
+native replay/turn/result evidence, `InputDispatched` on proven flush awaiting
+ack, `Indeterminate` on uncertain transport failure, and `RefusedBeforeSend`
+before any write. `cancel` sends a programmatic `control_request`
+`interrupt`, and `exit` closes stdin cleanly with bounded escalation while
+preserving the Session tmux shell.
+
+Tool permission requests (`control_request` with `subtype: "can_use_tool"`)
+are never auto-approved; they transition the runtime to `Waiting` with
+`waiting_reason = "permission_required"` and `recovery_hint =
+"resolve_permission"`, and emit `#5581` `attention.required` (`Approval`)
+events.
+
+Manually launched Claude Code TUIs observed via `claude agents --json` and
+instance-fenced `claude_binding.rs` hooks project as
+`control_mode = "observation_only"` and deterministically refuse `submit`,
+`cancel`, and `exit` with `Refusal::Unsupported` before idle checks.
+
+Stdio-bound `stream-json` children cannot survive an Agent restart; minimal
+`0600` restart records under `~/.nession/agent/runtimes/claude` let a
+restarted Agent report honest `orphaned_on_restart` / `resume_after_restart`
+status while durable `ReceiptStore` preserves mutation idempotency.
+
+Persistent history seals the authorized Claude config directory
+(`CLAUDE_CONFIG_DIR` or `$HOME/.claude`) into an opaque `HistoryScope` using
+AES-256-SIV (`claude-scope-key`) and reuses
+[`conversation_resource.rs`](../../crates/nession-claude-code/src/conversation_resource.rs)
+and [`messages.rs`](../../crates/nession-claude-code/src/messages.rs) as the
+single read owners, returning an explicit empty live baseline for newly
+entered conversations whose transcript JSONL has not materialized yet (#5664).
+Legacy `nession_claude_*` read/observation routes remain intact as
+compatibility projections without duplicating state engines.
+
 ## Transport succession
 
 The eight Coding Agent Protocol Units retain their identities. The
