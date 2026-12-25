@@ -167,7 +167,7 @@
           "provider": "claude-code"
         },
         {
-          "description": "Enter a new or explicitly selected Claude conversation in one named Nession Session. Returns the actual verified conversation id, or a truthful pending/refused state; never redirects a busy or unknown Claude into a second writer.",
+          "description": "Enter a new or explicitly selected Claude conversation in one named Nession Session. Returns the actual verified conversation id, or a truthful pending/refused state; never redirects a busy or unknown Claude into a second writer. See skill://nession-claude/SKILL.md.",
           "input_schema": {
             "$defs": {
               "EnterMode": {
@@ -1506,7 +1506,7 @@
       "retired_tools": [],
       "tools": [
         {
-          "description": "List registered Coding Agent providers by ID and display name.",
+          "description": "List registered Coding Agent providers by ID and display name. See skill://nession-coding-agent/SKILL.md.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -1949,7 +1949,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Enter a new or explicitly named Coding Agent conversation in a Session.",
+          "description": "Enter a new or explicitly named Coding Agent conversation in a Session. See skill://nession-coding-agent/SKILL.md.",
           "input_schema": {
             "$defs": {
               "ConversationRef": {
@@ -4241,7 +4241,7 @@
           "provider": "nession-chrome"
         },
         {
-          "description": "Start a managed Chrome instance.",
+          "description": "Start a managed Chrome instance. See skill://nession-chrome/SKILL.md.",
           "input_schema": {
             "description": "Request to start a stopped managed Chrome instance.",
             "properties": {
@@ -6121,7 +6121,7 @@
           "provider": "nession-chrome"
         },
         {
-          "description": "Navigate an authorized Chrome tab to an http/https URL (requires active tab lease).",
+          "description": "Navigate an authorized Chrome tab to an http/https URL (requires active tab lease). See skill://nession-chrome/references/workflow.md.",
           "input_schema": {
             "properties": {
               "agent_id": {

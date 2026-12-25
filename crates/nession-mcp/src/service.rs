@@ -494,7 +494,8 @@ impl ServerHandler for RegistryServer {
         // published (`#4579`). The core bundle ships with this build, so in
         // practice this is always on; a host that withheld every declared bundle
         // would advertise Tools alone, exactly as before.
-        let published = !self.catalog.snapshot().skills().is_empty();
+        let snapshot = self.catalog.snapshot();
+        let published = !snapshot.skills().is_empty();
         // The capability builder is type-state: each `enable_*` returns a distinct
         // builder type, so the two shapes are built on their own branches.
         //
@@ -519,22 +520,7 @@ impl ServerHandler for RegistryServer {
         if crate::apps::available() {
             capabilities.resources = Some(Default::default());
         }
-        let mut instructions = String::from(
-            "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
-             registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
-             fall back to the host running MCP. Resolve the Nession Project with Project List \
-             or Project Get, then use `nession_session_create` with project scope. Reuse the \
-             same attempt_id on retry. Confirm the returned Session and instance in \
-             `nession_server_project_session_list` before native dispatch. Choose standalone \
-             scope only for explicitly independent work. Never fall back after a failed create.",
-        );
-        if published {
-            instructions.push_str(
-                " This endpoint also publishes first-party product Skills: call `skills/list` \
-                 and read the entry for the capability you are about to operate before relying \
-                 on a Tool you have not used.",
-            );
-        }
+        let instructions = build_instructions(published.then_some(snapshot.skills()));
         ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(
                 protocol::SERVER_NAME,
@@ -561,6 +547,7 @@ impl ServerHandler for RegistryServer {
         if !serves_knowledge(Some(&result.protocol_version)) {
             result.capabilities.resources = None;
             result.capabilities.extensions = None;
+            result.instructions = Some(build_instructions(None));
         }
         if crate::apps::supports(Some(request.capabilities)) {
             result.capabilities.resources = Some(Default::default());
@@ -834,6 +821,41 @@ impl ServerHandler for RegistryServer {
             .with_cache_scope(CacheScope::Private)
             .into())
     }
+}
+
+const BASE_INSTRUCTIONS: &str =
+    "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
+     registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
+     fall back to the host running MCP. Resolve the Nession Project with Project List \
+     or Project Get, then use `nession_session_create` with project scope. Reuse the \
+     same attempt_id on retry. Confirm the returned Session and instance in \
+     `nession_server_project_session_list` before native dispatch. Choose standalone \
+     scope only for explicitly independent work. Never fall back after a failed create.";
+
+/// Build `initialize.instructions` from the negotiated surface.
+///
+/// `2026-07-28`-era peers with published Skills are pointed to standard MCP
+/// `resources/list` and `resources/read` (`skill://...`) and given the active
+/// entry URIs from this snapshot (`#5700`). `2025-03-26` peers pass `None` and
+/// stay strictly Tools-only.
+fn build_instructions(skills: Option<&crate::skills::McpSkillCatalog>) -> String {
+    let mut instructions = String::from(BASE_INSTRUCTIONS);
+    if let Some(catalog) = skills.filter(|catalog| !catalog.is_empty()) {
+        let mut entry_uris: Vec<&str> = catalog
+            .packages()
+            .iter()
+            .map(crate::skills::McpSkillPackage::entry_uri)
+            .collect();
+        entry_uris.sort_unstable();
+        instructions.push_str(&format!(
+            " This endpoint publishes first-party product Skills as standard MCP resources: \
+             use `resources/list` and `resources/read` (`skill://...`) to read the relevant \
+             Skill before relying on a Tool you have not used (clients supporting the MCP \
+             Skills extension may also use `skills/list`). Active Skill entry URIs: {}.",
+            entry_uris.join(", ")
+        ));
+    }
+    instructions
 }
 
 /// Whether this revision carries the published-knowledge surface (`#4579`).

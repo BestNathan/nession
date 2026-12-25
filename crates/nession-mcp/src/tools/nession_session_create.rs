@@ -155,7 +155,8 @@ impl ToolHandler for NessionSessionCreate {
         "Resolve the Nession Project first. Create with scope.kind=project and its project_id, \
          or scope.kind=standalone and an explicit reason for independent work. Reuse the \
          attempt_id for retries. Project creates require an existing or managed target. \
-         Confirm Project Session List membership and instance before Coding Agent dispatch."
+         Confirm Project Session List membership and instance before Coding Agent dispatch. \
+         See skill://nession/references/project.md and skill://nession/references/session.md."
     }
 
     fn input_schema(&self) -> Map<String, Value> {

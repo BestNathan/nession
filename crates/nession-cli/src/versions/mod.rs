@@ -575,7 +575,10 @@ pub fn should_skip_background_check(args: &[OsString]) -> bool {
     if is_logs_invocation(args)
         || is_agent_doctor(args)
         || is_installer_invocation(args)
-        || command_name(args).as_deref() == Some("chrome")
+        || matches!(
+            command_name(args).as_deref(),
+            Some("chrome" | "skills" | "skill")
+        )
     {
         return true;
     }
@@ -703,10 +706,20 @@ pub fn is_agent_doctor(args: &[OsString]) -> bool {
     two_command_tokens(args).is_some_and(|(family, action)| family == "agent" && action == "doctor")
 }
 
+/// Whether the invocation is the read-only `skills status` observation command (#5700).
+pub fn is_skills_status(args: &[OsString]) -> bool {
+    two_command_tokens(args).is_some_and(|(family, action)| {
+        matches!(family.as_str(), "skills" | "skill") && action == "status"
+    })
+}
+
 /// Whether the invocation is a read-only observation command (`logs`, `status`,
-/// `agent doctor`) that must not run install-recovery mutations (#4600, #5647).
+/// `agent doctor`, `skills status`) that must not run install-recovery mutations (#4600, #5647, #5700).
 pub fn is_read_only_command(args: &[OsString]) -> bool {
-    is_logs_invocation(args) || is_lifecycle_status(args) || is_agent_doctor(args)
+    is_logs_invocation(args)
+        || is_lifecycle_status(args)
+        || is_agent_doctor(args)
+        || is_skills_status(args)
 }
 
 /// Whether the invocation is a direct `--version`/`-V` query for the current

@@ -111,7 +111,8 @@ impl ToolHandler for NessionAgentSessionInput {
          unknown; `applied` proves PTY delivery only, not submission or execution. Capture the same \
          Session before input and after every state-changing batch. Prefer native Coding Agent \
          submit and conversation read-back when supported. Verify the composer, submission or \
-         queue against the baseline; never blindly resend text or Enter or bypass a refusal."
+         queue against the baseline; never blindly resend text or Enter or bypass a refusal. \
+         See skill://nession/references/session.md."
     }
 
     fn input_schema(&self) -> Map<String, Value> {

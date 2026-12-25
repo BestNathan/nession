@@ -28,6 +28,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   'scripts/test-runtime.sh'
   'scripts/tmux-run-socket.sh'
   'scripts/check-coverage.sh'
