@@ -285,7 +285,7 @@
           "ownership",
           "integration"
         ],
-        "updated_at": "2026-12-25T11:25:24Z"
+        "updated_at": "2026-12-25T13:43:50Z"
       },
       {
         "title": "Nession product Agent Plugin distribution and runtime ownership",
@@ -298,7 +298,7 @@
           "runtime",
           "skills"
         ],
-        "updated_at": "2026-12-25T11:25:24Z"
+        "updated_at": "2026-12-25T13:43:50Z"
       },
       {
         "title": "Nession runtime directories and daemon process state ownership",

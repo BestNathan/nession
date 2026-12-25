@@ -1962,3 +1962,17 @@
 - Categories: architecture, protocol, agent, session, ownership, integration
 - Reason: Record #5689/#5695 closeout (PR #5708, aa9fcbe71f2efa067714ad5892264a831b178627): Claude dual-driver registration (stream-json + opt-in ClaudePtyDriver) with shared canonical reader, uniform #5581 Session Events across Claude Code/Codex/AGY, codex-cli >= 0.180.0 loaded-thread notLoaded idle verification via thread/turns/list, and post-merge SC-07 real-provider Acceptance Cases (run 51787535583)
 - Source: https://github.com/BestNathan/nession/issues/5695
+
+## 2026-12-25T13:43:50Z | update | Nession product Agent Plugin distribution and runtime ownership
+- Path: topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md
+- Topic: engineering
+- Categories: architecture, release, runtime, skills
+- Reason: Record #5702 (PR #5706, 32e956f81033405b06b63a76392ddafc7c9ff07e) adding standalone fourth target skills (nession-skills, nession-plugin-skills-<VERSION>.zip, packages/skills/nession-skills) with single export_product_skills parity, strict no-MCP/App validation, historical three-target verification compatibility, and explicit external ChatGPT Web Custom MCP App association/reassociation boundary
+- Source: https://github.com/BestNathan/nession/issues/5702
+
+## 2026-12-25T13:43:50Z | update | Nession MCP capability Skill publication and cross-host distribution
+- Path: topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, ownership, integration
+- Reason: Record #5702 (PR #5706, 32e956f81033405b06b63a76392ddafc7c9ff07e) standalone Skills-only cross-host package distribution sharing the single canonical export_product_skills map and explicit host-owned ChatGPT Web Custom MCP App association boundary
+- Source: https://github.com/BestNathan/nession/issues/5702
