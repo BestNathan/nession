@@ -84,6 +84,7 @@ pub mod catalog;
 pub mod distributed;
 pub mod error;
 pub mod http;
+pub mod lifecycle;
 pub mod oauth;
 pub mod pending_mutation;
 pub mod protocol;

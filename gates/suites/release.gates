@@ -8,6 +8,7 @@ worktree-target-seed
 build-cache-verifier
 tmux-socket-isolation
 protocol-integrity
+mcp-tool-compatibility
 protocol-codegen-drift
 rust-coverage
 web-eslint

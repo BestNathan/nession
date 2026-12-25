@@ -222,7 +222,12 @@ output_schema: unknown,
  * [`McpToolRouting::Agent`] — an old Tool keeps requiring its explicit
  * Agent and a host cannot invent a distributed mode for it.
  */
-routing?: McpToolRouting, };
+routing?: McpToolRouting, 
+/**
+ * Optional structured deprecation metadata for compatibility-window
+ * aliases (`#5677`). Omitted when absent for wire compatibility.
+ */
+deprecation?: DeprecationNotice | null, };
 export type McpToolRouting = "agent" | "resource_search" | "resource_list";
 export type McpSkillAnnouncement = { 
 /**
@@ -265,7 +270,44 @@ export type ContractSupport = { versions: Array<ContractVersion>,
  * parses. It then answers "no" to every wire query, which is the safe
  * direction: the peer is treated as one that has not said.
  */
-wire: Array<string>, };
+wire: Array<string>, 
+/**
+ * Optional structured deprecation metadata for this Protocol Unit (`#5677`).
+ *
+ * Additive and omitted when absent so older peers and non-deprecated
+ * manifests stay byte-identical.
+ */
+deprecation?: DeprecationNotice | null, };
+export type DeprecationNotice = { 
+/**
+ * Explicit deprecation flag (always `true` for a deprecated notice).
+ */
+deprecated: boolean, 
+/**
+ * Canonical replacement tool or unit name, when one exists.
+ */
+replacement?: string | null, 
+/**
+ * SemVer release in which the deprecation began (e.g. `"1.6.0"`).
+ */
+since: string, 
+/**
+ * SemVer release in which removal is scheduled (e.g. `"1.8.0"`).
+ */
+removal_version: string, 
+/**
+ * Recommended caller action (e.g. `"refresh_tools_and_migrate"`).
+ */
+action: string, 
+/**
+ * Concise human/model guidance. Never contains credentials or secrets.
+ */
+message: string, 
+/**
+ * Approved security Issue/advisory reference when an accelerated removal
+ * window was authorized.
+ */
+security_exception?: string | null, };
 export type ProtocolId = string;
 export type ContractVersion = number;
 

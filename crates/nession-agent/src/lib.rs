@@ -6,6 +6,7 @@
 //! - Sends periodic heartbeats with session metrics
 //! - Watches for tmux session changes and syncs them to the server
 
+pub mod agy_binding;
 pub mod agy_session_context;
 #[cfg(unix)]
 pub mod agy_session_host;

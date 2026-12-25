@@ -7,6 +7,7 @@ worktree-target-seed
 build-cache-verifier
 tmux-socket-isolation
 protocol-integrity
+mcp-tool-compatibility
 server-handler-locality
 protocol-codegen-drift
 rust-test-route-contract

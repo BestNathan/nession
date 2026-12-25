@@ -878,13 +878,32 @@ fn verified_by_digest(bundles: &[McpSkillContribution]) -> BTreeMap<String, McpS
         .collect()
 }
 
+/// Bounded cold-boot backoff (seconds) used after standalone startup while no
+/// extension tool manifest has been observed yet (`#5677`).
+const COLD_BOOT_BACKOFF_SECS: &[u64] = &[1, 2, 4, 8];
+
+fn next_refresh_delay(
+    steady_interval: Duration,
+    cold_boot_attempt: usize,
+    has_extension_tools: bool,
+) -> Duration {
+    if !has_extension_tools {
+        if let Some(&secs) = COLD_BOOT_BACKOFF_SECS.get(cold_boot_attempt) {
+            return Duration::from_secs(secs).min(steady_interval);
+        }
+    }
+    steady_interval
+}
+
 /// Reconcile the published Skills with the Server while this host runs.
 ///
 /// The loop owns the state it actually applied — seeded from startup — so an
 /// unchanged Server catalog does not advance the local generation: ordinary
 /// traffic and unrelated Sessions must never churn it, and the first tick after
 /// startup is not a change either. A failed refresh keeps the previous verified
-/// state and retries on the next tick.
+/// state and retries on the next tick. When no extension tools were present at
+/// startup, bounded cold-boot retries (`1s, 2s, 4s, 8s`) converge quickly
+/// instead of waiting for the full steady-state interval.
 fn spawn_skill_refresh(
     cluster: Arc<RemoteClusterBackend>,
     service: std::sync::Weak<McpService>,
@@ -895,8 +914,16 @@ fn spawn_skill_refresh(
     tokio::spawn(async move {
         let mut applied = Some(applied_state);
         let mut verified = verified;
+        let mut cold_boot_attempt: usize = 0;
         loop {
-            tokio::time::sleep(interval).await;
+            let has_extension_tools = applied
+                .as_ref()
+                .is_some_and(|(manifest, _)| !manifest.tools.is_empty());
+            let delay = next_refresh_delay(interval, cold_boot_attempt, has_extension_tools);
+            tokio::time::sleep(delay).await;
+            if !has_extension_tools {
+                cold_boot_attempt = cold_boot_attempt.saturating_add(1);
+            }
             let Some(service) = service.upgrade() else {
                 return;
             };
@@ -1085,5 +1112,23 @@ mod refresh_tests {
         let mut other_owner = announcement;
         other_owner.owner_id = "another-capability".to_string();
         assert!(carried_bundle(&previous, &other_owner).is_none());
+    }
+
+    #[test]
+    fn cold_boot_refresh_uses_bounded_backoff_until_extension_tools_arrive() {
+        use super::next_refresh_delay;
+        use std::time::Duration;
+
+        let steady = Duration::from_secs(60);
+        assert_eq!(next_refresh_delay(steady, 0, false), Duration::from_secs(1));
+        assert_eq!(next_refresh_delay(steady, 1, false), Duration::from_secs(2));
+        assert_eq!(next_refresh_delay(steady, 2, false), Duration::from_secs(4));
+        assert_eq!(next_refresh_delay(steady, 3, false), Duration::from_secs(8));
+        assert_eq!(next_refresh_delay(steady, 4, false), steady);
+        assert_eq!(next_refresh_delay(steady, 0, true), steady);
+        assert_eq!(
+            next_refresh_delay(Duration::from_secs(3), 2, false),
+            Duration::from_secs(3)
+        );
     }
 }

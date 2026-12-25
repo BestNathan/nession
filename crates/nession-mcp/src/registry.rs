@@ -17,14 +17,18 @@ use rmcp::model::Tool;
 use serde_json::{Map, Value};
 
 use crate::error::ToolError;
-use crate::tool::{ToolContext, ToolHandler, ToolReply};
+use crate::lifecycle::ToolLifecycleLedger;
+use crate::tool::{ToolContent, ToolContext, ToolHandler, ToolReply};
 
 /// Why a registry could not be built.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum RegistryError {
-    /// A contribution reuses a removed Session creation entry point.
-    #[error("retired MCP Tool `{0}` cannot be registered; use nession_session_create")]
+    /// A contribution reuses a retired MCP Tool identity.
+    #[error("retired MCP Tool `{0}` cannot be registered")]
     RetiredSessionCreate(String),
+    /// A deprecated Tool is missing required deprecation metadata or prefix.
+    #[error("deprecated MCP Tool `{0}` is missing required lifecycle metadata: {1}")]
+    InvalidDeprecation(String, &'static str),
     /// Two Tool modules claim the same MCP name.
     #[error("duplicate MCP Tool registration: `{0}` is registered more than once")]
     Duplicate(String),
@@ -55,6 +59,9 @@ pub(crate) fn output_schema_problem(schema: &Map<String, Value>) -> Option<&'sta
     };
     if properties.is_empty() {
         return Some("the schema declares no named fields");
+    }
+    if properties.contains_key("hints") {
+        return Some("outputSchema must not contain non-business envelope field `hints`");
     }
     for property in properties.values() {
         let Some(property) = property.as_object() else {
@@ -95,14 +102,36 @@ impl ToolRegistry {
         let mut positions = HashMap::with_capacity(handlers.len());
         for (position, handler) in handlers.iter().enumerate() {
             let name = handler.name();
-            if matches!(
-                name,
-                "nession_agent_create_session" | "nession_server_project_session_create"
-            ) {
+            if ToolLifecycleLedger::builtin().is_retired(name) {
                 return Err(RegistryError::RetiredSessionCreate(name.to_owned()));
             }
             if positions.insert(name.to_string(), position).is_some() {
                 return Err(RegistryError::Duplicate(name.to_string()));
+            }
+            if let Some(notice) = handler.deprecation() {
+                if notice.since.trim().is_empty()
+                    || notice.removal_version.trim().is_empty()
+                    || notice
+                        .replacement
+                        .as_deref()
+                        .is_none_or(|r| r.trim().is_empty())
+                {
+                    return Err(RegistryError::InvalidDeprecation(
+                        name.to_string(),
+                        "deprecated tools require non-empty `since`, `removal_version`, and `replacement`",
+                    ));
+                }
+                let def = handler.definition();
+                if def
+                    .description
+                    .as_deref()
+                    .is_none_or(|d| !d.starts_with("[DEPRECATED "))
+                {
+                    return Err(RegistryError::InvalidDeprecation(
+                        name.to_string(),
+                        "deprecated tool description must start with `[DEPRECATED `",
+                    ));
+                }
             }
             let complete = handler.definition().annotations.is_some_and(|metadata| {
                 metadata.read_only_hint.is_some()
@@ -179,6 +208,9 @@ impl ToolRegistry {
         arguments: Option<Map<String, Value>>,
     ) -> Result<ToolReply, ToolError> {
         let Some(position) = self.positions.get(name) else {
+            if let Some(retired) = ToolLifecycleLedger::builtin().retired_entry(name) {
+                return Err(retired.retired_error());
+            }
             return Err(ToolError::invalid_argument(format!(
                 "unknown tool `{name}`"
             )));
@@ -188,9 +220,40 @@ impl ToolRegistry {
                 "the Tool registry lost a handler after startup",
             ));
         };
-        handler
+        let deprecation = handler.deprecation();
+        match handler
             .call_reply(context, arguments.unwrap_or_default())
             .await
+        {
+            Ok(mut reply) => {
+                if let Some(notice) = deprecation {
+                    let hint = notice.to_hint(name);
+                    if !reply.hints.contains(&hint) {
+                        reply.hints.push(hint);
+                    }
+                    if !reply.is_error {
+                        let notice_text = format!("[DEPRECATION NOTICE] {}", notice.message);
+                        if !reply
+                            .content
+                            .iter()
+                            .any(|c| matches!(c, ToolContent::Text(t) if t == &notice_text))
+                        {
+                            reply.content.push(ToolContent::Text(notice_text));
+                        }
+                    }
+                }
+                Ok(reply)
+            }
+            Err(mut error) => {
+                if let Some(notice) = deprecation {
+                    let hint = notice.to_hint(name);
+                    if !error.hints.contains(&hint) {
+                        error.hints.push(hint);
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 }
 

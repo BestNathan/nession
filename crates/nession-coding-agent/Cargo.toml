@@ -13,9 +13,13 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile = "3"
 thiserror.workspace = true
 ts-rs = { workspace = true, optional = true, features = ["chrono-impl", "no-serde-warnings"] }
 schemars = { workspace = true, features = ["chrono04"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 codegen = ["dep:ts-rs"]

@@ -37,7 +37,7 @@ const BASH_DIR_NAME: &str = "bash";
 ///
 /// Single canonical owner shared across baseline sanitization, create-time
 /// assembly, and reserved-key policy (#4800).
-pub(crate) const NEVER_FORWARDED_ENV: [&str; 14] = [
+pub(crate) const NEVER_FORWARDED_ENV: [&str; 15] = [
     "TERM",
     "LANG",
     "LC_ALL",
@@ -51,6 +51,7 @@ pub(crate) const NEVER_FORWARDED_ENV: [&str; 14] = [
     SESSION_INSTANCE_ID_ENV,
     PARENT_SESSION_ID_ENV,
     PARENT_SESSION_INSTANCE_ID_ENV,
+    "NESSION_AGY_BINDING_HISTORY",
     "NESSION_MCP_TOKEN",
 ];
 
@@ -87,6 +88,7 @@ pub(crate) fn is_reserved_runtime_control(key: &str) -> bool {
             | SESSION_INSTANCE_ID_ENV
             | PARENT_SESSION_ID_ENV
             | PARENT_SESSION_INSTANCE_ID_ENV
+            | "NESSION_AGY_BINDING_HISTORY"
     ) || key.starts_with("LC_")
         || is_session_runtime_control_prefix(key)
         || key.starts_with("NESSION_SESSION_")

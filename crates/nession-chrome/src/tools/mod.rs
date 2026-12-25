@@ -229,6 +229,7 @@ fn descriptor<Arguments: schemars::JsonSchema, Output: schemars::JsonSchema>(
         input_schema: Value::Object(mcp_input_schema::<Arguments>()),
         output_schema: Value::Object(nession_mcp::tool::schema_for::<Output>()),
         routing: McpToolRouting::Agent,
+        deprecation: None,
     }
 }
 

@@ -1807,8 +1807,8 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     let manifest_base =
         nession_protocol::contracts::mcp::v1::McpToolManifest::new(baseline_ext.clone());
     let catalog_base =
-        Arc::new(McpCatalog::from_manifest(&manifest_base).expect("36-tool catalog"));
-    assert_eq!(catalog_base.snapshot().tools().len(), 36);
+        Arc::new(McpCatalog::from_manifest(&manifest_base).expect("37-tool catalog"));
+    assert_eq!(catalog_base.snapshot().tools().len(), 37);
     let host_base = build_oauth_host_with_catalog(catalog_base);
 
     // 1. Initial OAuth login on 36-tool host.
@@ -1871,7 +1871,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     assert_eq!(list_base_resp.status(), StatusCode::OK);
     let list_base_json = parse_sse_or_json(&body_text(list_base_resp).await);
     let tools_base = list_base_json["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools_base.len(), 36);
+    assert_eq!(tools_base.len(), 37);
     assert!(tools_base
         .iter()
         .all(|t| !t["name"].as_str().unwrap_or_default().contains("chrome")));
@@ -1883,8 +1883,8 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     all_ext.extend(chrome_tools);
     let manifest_extended = nession_protocol::contracts::mcp::v1::McpToolManifest::new(all_ext);
     let catalog_extended =
-        Arc::new(McpCatalog::from_manifest(&manifest_extended).expect("59-tool catalog"));
-    assert_eq!(catalog_extended.snapshot().tools().len(), 59);
+        Arc::new(McpCatalog::from_manifest(&manifest_extended).expect("60-tool catalog"));
+    assert_eq!(catalog_extended.snapshot().tools().len(), 60);
     let host_extended = build_oauth_host_with_catalog(catalog_extended);
 
     // Stale refresh token from pre-restart host fails closed with invalid_grant.
@@ -2008,7 +2008,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     let tools_extended_legacy = list_extended_legacy_json["result"]["tools"]
         .as_array()
         .expect("tools");
-    assert_eq!(tools_extended_legacy.len(), 59);
+    assert_eq!(tools_extended_legacy.len(), 60);
     assert_eq!(
         tools_extended_legacy
             .iter()
@@ -2053,7 +2053,7 @@ async fn oauth_reauthorization_after_37_to_60_catalog_expansion_and_restart_expo
     let tools_extended_modern = list_extended_modern_json["result"]["tools"]
         .as_array()
         .expect("tools");
-    assert_eq!(tools_extended_modern.len(), 59);
+    assert_eq!(tools_extended_modern.len(), 60);
     assert_eq!(
         tools_extended_modern
             .iter()

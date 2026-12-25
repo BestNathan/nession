@@ -5,6 +5,8 @@
 //! The kinds exist so the text a model reads is stable across the three
 //! hosting modes instead of three hosts inventing three sentences.
 
+use nession_protocol::ProtocolHint;
+
 /// What kind of failure a tool call hit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolErrorKind {
@@ -71,6 +73,9 @@ pub struct ToolError {
     pub reason: Option<String>,
     /// Authorized Project IDs offered by the Server to correct a create request.
     pub candidate_project_ids: Vec<String>,
+    /// Non-business protocol envelope hints carried outside business `data`
+    /// (`#5677`).
+    pub hints: Vec<ProtocolHint>,
     /// The sentence a model or operator reads. Never contains a credential.
     pub message: String,
 }
@@ -82,6 +87,7 @@ impl ToolError {
             kind,
             reason: None,
             candidate_project_ids: Vec::new(),
+            hints: Vec::new(),
             message: message.into(),
         }
     }
@@ -96,8 +102,21 @@ impl ToolError {
             kind,
             reason: Some(reason.into()),
             candidate_project_ids: Vec::new(),
+            hints: Vec::new(),
             message: message.into(),
         }
+    }
+
+    /// Attach a single non-business protocol envelope hint.
+    pub fn with_hint(mut self, hint: ProtocolHint) -> Self {
+        self.hints.push(hint);
+        self
+    }
+
+    /// Attach multiple non-business protocol envelope hints.
+    pub fn with_hints(mut self, hints: Vec<ProtocolHint>) -> Self {
+        self.hints.extend(hints);
+        self
     }
 
     /// The requested argument is missing or malformed.

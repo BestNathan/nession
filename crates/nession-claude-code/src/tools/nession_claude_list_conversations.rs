@@ -327,6 +327,7 @@ pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpTo
         input_schema: Value::Object(schema_for::<ClaudeListConversationsInput>()),
         output_schema: Value::Object(schema_for::<ClaudeListConversationsOutput>()),
         routing: McpToolRouting::ResourceList,
+        deprecation: None,
     }
 }
 
