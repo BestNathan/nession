@@ -5,7 +5,7 @@
   "summary": {
     "crates": 22,
     "entries": 2271,
-    "references": 1469,
+    "references": 1470,
     "unresolved": 0
   },
   "crates": [
@@ -15646,6 +15646,15 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-coding-agent/tests/contract.rs",
+      "line": 1930,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let first = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

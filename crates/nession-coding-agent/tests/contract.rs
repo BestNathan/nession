@@ -1833,3 +1833,125 @@ async fn indeterminate_receipt_persists_blocks_new_keys_and_unlocks_after_readba
     );
     assert!(recovered.has_unreconciled_indeterminate(&session, "inst-1", "flaky"));
 }
+
+#[tokio::test]
+async fn in_flight_enter_does_not_trip_indeterminate_barrier_for_distinct_request_id() {
+    use nession_coding_agent::{
+        Discovery, EnterMode, EnterOutcome, EnterTarget, MutationAuthority, ReceiptStore,
+        RuntimeRef,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    struct ConcurrentEnterProvider {
+        calls: AtomicUsize,
+        first_started: Notify,
+        release_first: Notify,
+    }
+
+    #[async_trait]
+    impl Provider for ConcurrentEnterProvider {
+        fn descriptor(&self) -> ProviderDescriptor {
+            ProviderDescriptor {
+                provider_id: "conc".into(),
+                display_name: "Concurrent".into(),
+            }
+        }
+        async fn status(&self, _: &SessionRef) -> Result<Discovery, Refusal> {
+            Ok(Discovery::Absent)
+        }
+        async fn enter(&self, target: &EnterTarget) -> Result<EnterOutcome, Refusal> {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                self.first_started.notify_one();
+                self.release_first.notified().await;
+                Ok(EnterOutcome::Entered {
+                    runtime_ref: Box::new(RuntimeRef {
+                        target: target.session.clone(),
+                        session_instance_id: target.expected_session_instance_id.clone(),
+                        runtime_instance_id: "rt-1".into(),
+                        provider_id: "conc".into(),
+                    }),
+                    conversation_ref: None,
+                })
+            } else {
+                Ok(EnterOutcome::Pending)
+            }
+        }
+        async fn submit(&self, _: &GuardedRuntime, _: &str) -> SubmitOutcome {
+            SubmitOutcome::RefusedBeforeSend {
+                reason: Refusal::Unsupported,
+            }
+        }
+        async fn cancel(&self, _: &CancelTarget) -> Result<CancelOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn exit(&self, _: &GuardedRuntime) -> Result<ExitOutcome, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn conversations(&self, _: &HistoryScope) -> Result<HistorySnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        async fn messages(&self, _: &ConversationRef) -> Result<MessageSnapshot, Refusal> {
+            Err(Refusal::Unsupported)
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(ReceiptStore::open_file(tmp.path().join("receipts.json")).unwrap());
+    let provider = Arc::new(ConcurrentEnterProvider {
+        calls: AtomicUsize::new(0),
+        first_started: Notify::new(),
+        release_first: Notify::new(),
+    });
+    let service = Arc::new(
+        CodingAgentService::with_receipt_store(
+            "owner",
+            [provider.clone() as Arc<dyn Provider>],
+            Arc::new(FixtureScopes),
+            store,
+        )
+        .unwrap(),
+    );
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "work".into(),
+    };
+    let target = EnterTarget {
+        session: session.clone(),
+        expected_session_instance_id: "inst-1".into(),
+        provider_id: "conc".into(),
+        mode: EnterMode::New,
+    };
+
+    let svc1 = Arc::clone(&service);
+    let t1 = target.clone();
+    let s1 = session.clone();
+    let first = tokio::spawn(async move {
+        let auth = MutationAuthority {
+            caller: "operator",
+            session: &s1,
+            instance: "inst-1",
+        };
+        svc1.enter(&auth, &t1, "op-1").await
+    });
+
+    provider.first_started.notified().await;
+    let auth = MutationAuthority {
+        caller: "operator",
+        session: &session,
+        instance: "inst-1",
+    };
+    assert_eq!(
+        service.enter(&auth, &target, "op-2").await,
+        Ok(EnterOutcome::Pending),
+        "concurrent enter with distinct key must reach provider instead of hitting SC-02 barrier"
+    );
+
+    provider.release_first.notify_one();
+    assert!(matches!(
+        first.await.unwrap(),
+        Ok(EnterOutcome::Entered { .. })
+    ));
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+}

@@ -478,7 +478,8 @@ impl ReceiptStore {
         provider_id: &str,
     ) -> bool {
         entries.values().any(|record| {
-            record.classification == ReceiptClassification::Indeterminate
+            !record.in_flight
+                && record.classification == ReceiptClassification::Indeterminate
                 && !record.reconciled
                 && record.session == *session
                 && record.session_instance_id == session_instance_id
