@@ -5,7 +5,7 @@ topic: engineering
 categories: ["agents","instructions","knowledge","skills","design"]
 status: verified
 created_at: 2026-10-24T03:00:28.623Z
-updated_at: 2026-11-21T03:48:00Z
+updated_at: 2026-12-25T11:43:18Z
 sources: ["https://github.com/BestNathan/nession/blob/7d7b41ea9124425fb62c7ec22218526e8ec7ebd8/docs/engineering/instruction-architecture.md","https://github.com/BestNathan/nession/blob/7d4cd5bd6fea372244ca690d548e3321b5a00265/docs/engineering/knowledge-ledger.md","https://github.com/BestNathan/nession/blob/b5cb30196ced16db2046a52bc5f261e6a2e9f61d/.claude/skills/nession-web-design/SKILL.md","https://github.com/BestNathan/nession/blob/b5cb30196ced16db2046a52bc5f261e6a2e9f61d/.claude/skills/nession-web-design/references/routing.md"]
 ---
 
@@ -39,3 +39,4 @@ Limits: Impeccable's command surface and installer flags change with the install
 - [Web primitive focus treatment and visual vocabulary ownership](../web/web-primitive-focus-treatment-and-visual-vocabulary-ownership.md)
 - [Web terminal emulator engine and component ownership](../terminal/web-terminal-emulator-engine-and-component-ownership.md)
 - [Nession GitHub Actions workflow domains and trust boundaries](../workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md)
+- [Local Rust build cache and per-worktree target disk bounds](local-rust-build-cache-and-per-worktree-target-disk-bounds.md)

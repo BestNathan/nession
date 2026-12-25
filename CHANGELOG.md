@@ -1941,3 +1941,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record #5700 (PR #5703, 8387d34c4b70b44193f8579b223f029d3142f7f0) MCP Resources discovery pointers in initialize.instructions and 7 entry Tools, strict 2025-03-26 Tools-only compatibility, and deterministic zero skill/docs/help MCP tool guard
 - Source: https://github.com/BestNathan/nession/issues/5700
+
+## 2026-12-25T11:43:18Z | create | Local Rust build cache and per-worktree target disk bounds
+- Path: topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md
+- Topic: engineering
+- Categories: architecture, build-cache, gates, rust, worktree
+- Reason: Record #5704 (PR #5705, 7c60a78d1703c0739b2aa552de2b1221e92baf29) per-worktree Rust target disk bounds via [profile.test] incremental=false, [profile.dev.package."*"] debug=0, Gate/hook/filtered-test CARGO_INCREMENTAL=0 defaults, read-only build-cache-status.sh reporting, and controlled macOS ARM64 qualification (0 B incremental, 2.003 GiB target, 156/156 cross-worktree sccache hits)
+- Source: https://github.com/BestNathan/nession/issues/5704
+
+## 2026-12-25T11:43:18Z | update | Nession instruction architecture and knowledge ownership
+- Path: topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md
+- Topic: engineering
+- Categories: agents, instructions, knowledge, skills, design
+- Reason: Add reciprocal cross-link to Local Rust build cache and per-worktree target disk bounds (#5704, PR #5705, 7c60a78d1703c0739b2aa552de2b1221e92baf29)
+- Source: https://github.com/BestNathan/nession/issues/5704

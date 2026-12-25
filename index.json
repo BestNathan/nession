@@ -158,6 +158,20 @@
         "updated_at": "2026-10-24T12:24:00Z"
       },
       {
+        "title": "Local Rust build cache and per-worktree target disk bounds",
+        "description": "Per-worktree isolated target/ disk bounds via non-incremental test/Gate/hook defaults, stripped third-party debug info, and pinned private sccache 0.21.0 sharing",
+        "path": "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "build-cache",
+          "gates",
+          "rust",
+          "worktree"
+        ],
+        "updated_at": "2026-12-25T11:43:18Z"
+      },
+      {
         "title": "Native Antigravity CLI extension and transcript contract",
         "description": "Provider-native AGY extension ownership, Session-scoped discovery without auth management, fail-closed hook binding, single Raw Transcript Reader with generation/prefix cursors, MCP Tools, and TUI/ACP ownership fence (#4873)",
         "path": "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
@@ -243,7 +257,7 @@
           "skills",
           "design"
         ],
-        "updated_at": "2026-11-21T03:48:00Z"
+        "updated_at": "2026-12-25T11:43:18Z"
       },
       {
         "title": "Nession MCP access layer semantic tool ownership and protocol versions",
@@ -890,6 +904,7 @@
       "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
+      "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
@@ -931,6 +946,9 @@
     ],
     "bugs": [
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
+    ],
+    "build-cache": [
+      "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
     ],
     "cache": [
       "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md"
@@ -995,6 +1013,9 @@
     ],
     "freshness": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
+    ],
+    "gates": [
+      "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
     ],
     "git": [
       "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
@@ -1198,6 +1219,9 @@
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
     ],
+    "rust": [
+      "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
+    ],
     "safety": [
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
@@ -1339,6 +1363,9 @@
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md"
+    ],
+    "worktree": [
+      "topics/engineering/local-rust-build-cache-and-per-worktree-target-disk-bounds.md"
     ]
   }
 }
