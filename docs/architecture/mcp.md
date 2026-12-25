@@ -1498,7 +1498,7 @@ The Apps-capable request declares `io.modelcontextprotocol/ui` with
 standard `_meta.ui.resourceUri` and visibility `["model", "app"]` to the
 registered Tools only when the packaged resources and client capability
 are present. The URI is content-addressed (base names
-`ui://nession/session-capture.html`, `session-list.html`, `agent-list.html`, `chrome-list.html`, `chrome-tabs.html`, and `chrome-view.html` with a SHA-256 query). Resources list and read use the
+`ui://nession/session-capture.html`, `session-list.html`, `agent-list.html`, `chrome-list.html`, `chrome-tabs.html`, `chrome-view.html`, and `chrome-auth.html` with a SHA-256 query). Resources list and read use the
 existing authenticated service and standard HTML MIME/CSP metadata. Legacy
 clients that negotiate UI can consume the packaged resources independently of
 the modern Skills extension; other legacy clients retain Tools only.

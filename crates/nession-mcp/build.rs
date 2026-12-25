@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("nession_chrome_list", "chrome-list"),
         ("nession_chrome_tabs", "chrome-tabs"),
         ("nession_chrome_screenshot", "chrome-view"),
+        ("nession_chrome_auth_status", "chrome-auth"),
     ];
     assert_eq!(
         entries.len(),

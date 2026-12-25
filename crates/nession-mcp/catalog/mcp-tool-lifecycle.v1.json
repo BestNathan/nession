@@ -454,6 +454,18 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_chrome_auth_status",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.6.0"
+    },
+    {
+      "name": "nession_chrome_auth_request",
+      "owner": "nession-chrome",
+      "status": "active",
+      "since": "1.6.0"
+    },
+    {
       "name": "nession_claude_get_transcript",
       "owner": "claude-code",
       "status": "retired",

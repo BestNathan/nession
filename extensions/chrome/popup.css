@@ -21,4 +21,8 @@ input, select, button { font: inherit; min-height: 32px; }
 input, select { box-sizing: border-box; width: 100%; }
 form button, .actions { margin-top: 12px; }
 .actions { display: flex; gap: 8px; }
+.remote-access { margin-top: 12px; padding-top: 10px; border-top: 1px solid color-mix(in srgb, CanvasText 18%, transparent); }
+.checkbox-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; cursor: pointer; }
+.checkbox-row input[type="checkbox"] { width: auto; min-height: auto; margin: 3px 0 0; }
+.muted { font-size: 12px; opacity: 0.78; margin-top: 6px; }
 #result:not(:empty) { margin-top: 8px; }

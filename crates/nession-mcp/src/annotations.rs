@@ -34,7 +34,8 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_status"
         | "nession_chrome_tabs"
         | "nession_chrome_snapshot"
-        | "nession_chrome_screenshot" => (true, false, false),
+        | "nession_chrome_screenshot"
+        | "nession_chrome_auth_status" => (true, false, false),
         // Force refresh, legacy identity initialization and durable updates.
         "nession_server_project_session_list"
         | "nession_agent_get_session_metadata"
@@ -55,7 +56,8 @@ fn audited(name: &str) -> Option<(bool, bool, bool)> {
         | "nession_chrome_tab_close"
         | "nession_chrome_tab_activate"
         | "nession_chrome_lease_acquire"
-        | "nession_chrome_lease_release" => (false, true, false),
+        | "nession_chrome_lease_release"
+        | "nession_chrome_auth_request" => (false, true, false),
         // Launch or attach may execute user-controlled code. Image operations
         // can also acquire data from an open registry.
         "nession_session_create"

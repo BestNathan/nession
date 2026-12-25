@@ -221,6 +221,28 @@ test("real Agent and installed host pair two disposable Chrome profiles and revo
   await mode.selectOption("read_only", quiet);
   await debuggerAttached(a.popup, url + "/", true);
   await debuggerAttached(b.popup, url + "/", false);
+
+  // Remote background access opt-in defaults OFF (#5712) and toggles cleanly
+  const remoteOptIn = a.popup.getByLabel("Allow AI to use this browser remotely");
+  const defaultProfile = a.popup.getByLabel("Default profile for browser tasks");
+  assert.equal(await remoteOptIn.isChecked(), false);
+  assert.equal(await defaultProfile.isChecked(), false);
+  assert.equal(await defaultProfile.isDisabled(), true);
+  await a.popup.getByText("Manual sharing only. Remote background tabs disabled.").waitFor(quiet);
+  await remoteOptIn.check(quiet);
+  await until(async () => assert.equal(await remoteOptIn.isChecked(), true));
+  await until(async () => assert.equal(await defaultProfile.isDisabled(), false));
+  await a.popup.getByText("Remote background access enabled · Owned tabs: 0").waitFor(quiet);
+  await defaultProfile.check(quiet);
+  await until(async () => assert.equal(await defaultProfile.isChecked(), true));
+  await remoteOptIn.uncheck(quiet);
+  await until(async () => assert.equal(await remoteOptIn.isChecked(), false));
+  await until(async () => assert.equal(await defaultProfile.isChecked(), false));
+  await until(async () => assert.equal(await defaultProfile.isDisabled(), true));
+  await a.popup.getByText("Manual sharing only. Remote background tabs disabled.").waitFor(quiet);
+  // Turning off remote access must not break or detach existing manual tab sharing.
+  await debuggerAttached(a.popup, url + "/", true);
+
   await mode.selectOption("interactive", quiet);
   await until(async () => assert.equal(await mode.inputValue(), "interactive"));
   await a.popup.getByRole("button", { name: "Revoke all" }).click(quiet);

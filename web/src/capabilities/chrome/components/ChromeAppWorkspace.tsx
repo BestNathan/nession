@@ -10,6 +10,7 @@ import type { ChromeClient } from '../ChromePlugin';
 import { useChromeWorkspace, type ChromeWorkspaceController } from '../hooks/useChromeWorkspace';
 import { isExternalInstance } from '../model';
 import { chromeSelectionAtom } from '../state/chromeSelectionAtom';
+import { ChromeAuthPanel } from './ChromeAuthPanel';
 import { ChromeCreateDialog } from './ChromeCreateDialog';
 import { ChromeRemoteViewport } from './ChromeRemoteViewport';
 import { ChromeSemanticInspector } from './ChromeSemanticInspector';
@@ -87,6 +88,16 @@ function ChromeAppTabsView({ chrome }: { chrome: ChromeWorkspaceController }) {
           ) : null}
         </div>
       </div>
+
+      {isExt ? (
+        <ChromeAuthPanel
+          authStatus={chrome.authStatus}
+          unsupported={chrome.authUnsupported}
+          busy={chrome.authBusy}
+          onDecide={(req, decision) => void chrome.decideAuth(req, decision)}
+          onRevokeOrigin={(origin) => void chrome.revokeOrigin(origin)}
+        />
+      ) : null}
 
       {chrome.tabs.length === 0 ? (
         <div className={cn('flex flex-col items-center border border-dashed border-border text-center text-muted-foreground', CHROME_GAP_2, CHROME_PAD_PANEL, CHROME_RADIUS_SURFACE, CHROME_TEXT_METADATA)}>

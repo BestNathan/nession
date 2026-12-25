@@ -10,9 +10,10 @@ use serde_json::Value;
 use crate::manager::{ChromeManager, Fault};
 use crate::model::ChromeOutcomeCode;
 use crate::protocol::{
-    self, back, click, create, delete, disconnect, events, forward, lease_acquire, lease_release,
-    list, navigate, press, reload, screenshot, scroll, snapshot, start, status, stop, tab_activate,
-    tab_close, tab_open, tabs, type_text, view_frame, view_subscribe, view_unsubscribe,
+    self, auth_decide, auth_request, auth_revoke, auth_status, back, click, create, delete,
+    disconnect, events, forward, lease_acquire, lease_release, list, navigate, press, reload,
+    screenshot, scroll, snapshot, start, status, stop, tab_activate, tab_close, tab_open, tabs,
+    type_text, view_frame, view_subscribe, view_unsubscribe,
 };
 
 pub struct ChromeExtension(pub Arc<ChromeManager>);
@@ -181,11 +182,14 @@ impl AgentExtension for ChromeExtension {
                 let result = match manager.check_agent(request.agent_id.as_deref()) {
                     Ok(()) => {
                         manager
-                            .tab_open(
+                            .tab_open_authorized(
                                 &request.chrome_id,
                                 &request.expected_instance_id,
                                 &request.url,
                                 request.activate,
+                                request.auth_request_id.as_deref(),
+                                request.task_id.as_deref(),
+                                request.authenticated_principal.as_deref(),
                             )
                             .await
                     }
@@ -699,6 +703,199 @@ impl AgentExtension for ChromeExtension {
                     agent_id,
                     latest_seq,
                     events: evs,
+                    error,
+                })
+            }
+            auth_status::WIRE => {
+                let request = request!(auth_status::v1::ChromeAuthStatusRequestV1);
+                let result = match manager.check_agent(request.agent_id.as_deref()) {
+                    Ok(()) => {
+                        manager
+                            .auth_status(
+                                &request.chrome_id,
+                                request.expected_instance_id.as_deref(),
+                                request.audit_limit.unwrap_or(32) as usize,
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (outcome, data, error) = outcome(result);
+                let (remote_control, instance_id, policies, requests, audit) = match data {
+                    Some((rc, iid, pol, reqs, aud)) => (Some(rc), iid, pol, reqs, aud),
+                    None => (None, None, Vec::new(), Vec::new(), Vec::new()),
+                };
+                serde_json::to_value(auth_status::v1::ChromeAuthStatusResponseV1 {
+                    outcome,
+                    agent_id,
+                    chrome_id: request.chrome_id,
+                    instance_id,
+                    remote_control,
+                    policies,
+                    requests,
+                    audit,
+                    error,
+                })
+            }
+            auth_request::WIRE => {
+                let request = request!(auth_request::v1::ChromeAuthRequestRequestV1);
+                let principal = request
+                    .authenticated_principal
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(crate::auth::DEFAULT_PRINCIPAL_ID);
+                let result = match manager.check_agent(request.agent_id.as_deref()) {
+                    Ok(()) => {
+                        manager
+                            .auth_request(
+                                &request.chrome_id,
+                                &request.expected_instance_id,
+                                principal,
+                                &request.origin,
+                                &request.purpose,
+                                request.scope,
+                                &request.task_id,
+                                request.ttl_ms,
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (outcome_code, data, error) = outcome(result);
+                let (
+                    readiness,
+                    authorized,
+                    denied_previously,
+                    policy_revision,
+                    policy_id,
+                    req_view,
+                ) = match data {
+                    Some((
+                        r,
+                        crate::auth::AuthRequestOutcome::AlreadyAuthorized {
+                            policy_revision,
+                            policy_id,
+                            ..
+                        },
+                    )) => (Some(r), true, false, Some(policy_revision), policy_id, None),
+                    Some((
+                        r,
+                        crate::auth::AuthRequestOutcome::DeniedPreviously {
+                            policy_revision, ..
+                        },
+                    )) => (Some(r), false, true, Some(policy_revision), None, None),
+                    Some((r, crate::auth::AuthRequestOutcome::Pending(view))) => (
+                        Some(r),
+                        false,
+                        false,
+                        Some(view.policy_revision),
+                        None,
+                        Some(*view),
+                    ),
+                    None => (None, false, false, None, None, None),
+                };
+                serde_json::to_value(auth_request::v1::ChromeAuthRequestResponseV1 {
+                    outcome: outcome_code,
+                    agent_id,
+                    chrome_id: request.chrome_id,
+                    readiness,
+                    authorized,
+                    denied_previously,
+                    policy_revision,
+                    policy_id,
+                    request: req_view,
+                    error,
+                })
+            }
+            auth_decide::WIRE => {
+                let request = request!(auth_decide::v1::ChromeAuthDecideRequestV1);
+                let result = match manager.check_agent(request.agent_id.as_deref()) {
+                    Ok(()) => {
+                        let Some(principal) = request
+                            .authenticated_principal
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        else {
+                            return Ok(serde_json::to_value(
+                                auth_decide::v1::ChromeAuthDecideResponseV1 {
+                                    outcome: ChromeOutcomeCode::PermissionDenied,
+                                    agent_id,
+                                    chrome_id: request.chrome_id,
+                                    request: None,
+                                    error: Some("chrome_authenticated_principal_required".into()),
+                                },
+                            )?);
+                        };
+                        manager
+                            .auth_decide(
+                                principal,
+                                &request.auth_request_id,
+                                &request.nonce,
+                                &request.chrome_id,
+                                &request.expected_instance_id,
+                                &request.origin,
+                                request.scope,
+                                request.decision,
+                                request.idempotency_key,
+                                request.once_ttl_ms,
+                                request.reason,
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (outcome, req_view, error) = outcome(result);
+                serde_json::to_value(auth_decide::v1::ChromeAuthDecideResponseV1 {
+                    outcome,
+                    agent_id,
+                    chrome_id: request.chrome_id,
+                    request: req_view,
+                    error,
+                })
+            }
+            auth_revoke::WIRE => {
+                let request = request!(auth_revoke::v1::ChromeAuthRevokeRequestV1);
+                let result = match manager.check_agent(request.agent_id.as_deref()) {
+                    Ok(()) => {
+                        let Some(principal) = request
+                            .authenticated_principal
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                        else {
+                            return Ok(serde_json::to_value(
+                                auth_revoke::v1::ChromeAuthRevokeResponseV1 {
+                                    outcome: ChromeOutcomeCode::PermissionDenied,
+                                    agent_id,
+                                    chrome_id: request.chrome_id,
+                                    policy_revision: None,
+                                    detached_tab_count: 0,
+                                    error: Some("chrome_authenticated_principal_required".into()),
+                                },
+                            )?);
+                        };
+                        manager
+                            .auth_revoke(
+                                principal,
+                                &request.chrome_id,
+                                request.expected_instance_id.as_deref(),
+                                request.origin.as_deref(),
+                                request.reason.as_deref(),
+                            )
+                            .await
+                    }
+                    Err(error) => Err(error),
+                };
+                let (outcome, data, error) = outcome(result);
+                let (policy_revision, detached_tab_count) = match data {
+                    Some((rev, detached)) => (Some(rev), detached),
+                    None => (None, 0),
+                };
+                serde_json::to_value(auth_revoke::v1::ChromeAuthRevokeResponseV1 {
+                    outcome,
+                    agent_id,
+                    chrome_id: request.chrome_id,
+                    policy_revision,
+                    detached_tab_count,
                     error,
                 })
             }

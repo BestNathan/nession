@@ -12,6 +12,9 @@ const sharing = element("sharing");
 const origin = element("origin");
 const access = element<HTMLSelectElement>("access");
 const revoke = element<HTMLButtonElement>("revoke");
+const remoteOptIn = element<HTMLInputElement>("remote-opt-in");
+const defaultProfile = element<HTMLInputElement>("default-profile");
+const remoteStatus = element("remote-status");
 const nonce = element<HTMLInputElement>("nonce");
 const result = element("result");
 let state: PopupState | undefined;
@@ -40,6 +43,17 @@ async function refresh() {
     origin.textContent = reply.tab?.origin ?? "This page cannot be shared.";
     access.disabled = busy || !reply.tab;
     access.value = reply.tab?.access ?? "not_shared";
+    remoteOptIn.disabled = busy;
+    remoteOptIn.checked = Boolean(reply.remote_control_enabled);
+    defaultProfile.disabled = busy || !reply.remote_control_enabled;
+    defaultProfile.checked = Boolean(reply.default_profile);
+    if (!reply.chrome_permissions_ready) {
+      remoteStatus.textContent = "Local setup required: Chrome permissions missing.";
+    } else if (reply.remote_control_enabled) {
+      remoteStatus.textContent = `Remote background access enabled · Owned tabs: ${reply.owned_count}`;
+    } else {
+      remoteStatus.textContent = "Manual sharing only. Remote background tabs disabled.";
+    }
     revoke.disabled = busy || reply.shared_count === 0;
   } catch {
     connection.textContent = "Chrome sharing unavailable. Reopen the popup to try again.";
@@ -82,6 +96,18 @@ access.addEventListener("change", () => {
   void submit(command, "Chrome could not grant access. Check the tab and any active debugger, then retry.");
 });
 revoke.addEventListener("click", () => void submit({ type: "revoke_all" }, "Could not revoke tab access."));
+remoteOptIn.addEventListener("change", () => {
+  void submit(
+    { type: "set_remote_control", enabled: remoteOptIn.checked },
+    "Could not update remote browser access setting.",
+  );
+});
+defaultProfile.addEventListener("change", () => {
+  void submit(
+    { type: "set_default_profile", enabled: defaultProfile.checked },
+    "Could not update default profile setting.",
+  );
+});
 element("unpair").addEventListener("click", () => void submit({ type: "unpair" }, "Could not unpair. Reconnect to the local Agent and try again."));
 
 void refresh();

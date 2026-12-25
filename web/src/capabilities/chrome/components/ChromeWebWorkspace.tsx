@@ -6,6 +6,7 @@ import type { WorkspaceViewProps } from '@/app/workspace/workspaceContext';
 import type { ChromeClient } from '../ChromePlugin';
 import { useChromeWorkspace, type ChromeWorkspaceController } from '../hooks/useChromeWorkspace';
 import { isExternalInstance } from '../model';
+import { ChromeAuthPanel } from './ChromeAuthPanel';
 import { ChromeCreateDialog } from './ChromeCreateDialog';
 import { ChromeInstanceBar } from './ChromeInstanceBar';
 import { ChromeRemoteViewport } from './ChromeRemoteViewport';
@@ -135,12 +136,24 @@ function ChromeWebBrowserBody({
   chrome: ChromeWorkspaceController;
   instanceRunning: boolean;
 }) {
+  const isExt = chrome.selectedInstance ? isExternalInstance(chrome.selectedInstance) : false;
   return (
     <>
+      {isExt ? (
+        <div className="border-b border-border bg-background px-[length:var(--nession-shell-space-3)] py-[length:var(--nession-shell-space-2)]">
+          <ChromeAuthPanel
+            authStatus={chrome.authStatus}
+            unsupported={chrome.authUnsupported}
+            busy={chrome.authBusy}
+            onDecide={(req, decision) => void chrome.decideAuth(req, decision)}
+            onRevokeOrigin={(origin) => void chrome.revokeOrigin(origin)}
+          />
+        </div>
+      ) : null}
       <ChromeTabStrip
         tabs={chrome.tabs}
         selectedTabId={chrome.selectedTab?.handle.tab_id ?? null}
-        isExternal={chrome.selectedInstance ? isExternalInstance(chrome.selectedInstance) : false}
+        isExternal={isExt}
         canCloseTab={chrome.hasHumanControl}
         busy={chrome.actionBusy}
         onSelectTab={(tab) => chrome.selectTab(tab)}

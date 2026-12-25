@@ -249,6 +249,24 @@ impl ConnectionHandler {
         let mut payload = msg.payload.clone();
         if let Some(fields) = payload.as_object_mut() {
             fields.insert("request_id".to_string(), json!(request_id));
+            // Bind Chrome remote-browser authorization operations strictly to the
+            // Server-authenticated client session (#5712); never trust caller-supplied
+            // principal strings.
+            if matches!(
+                reply_wire,
+                "chrome.auth-status"
+                    | "chrome.auth-request"
+                    | "chrome.auth-decide"
+                    | "chrome.auth-revoke"
+                    | "chrome.tab-open"
+            ) {
+                let principal = self
+                    .browser_client_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("authenticated_owner");
+                fields.insert("authenticated_principal".to_string(), json!(principal));
+            }
         }
         let response = match self
             .command_broker

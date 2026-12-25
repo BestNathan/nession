@@ -21,6 +21,9 @@ export type ViewportMetrics = {
 };
 
 export type ExternalTabCommand =
+  | { op: "open_owned_tab"; local_id: string; url: string; allowed_origin: string; access: Access }
+  | { op: "close_owned_tab"; local_id: string }
+  | { op: "revoke_origin_tabs"; origin: string }
   | { op: "tab_activate"; local_id: string }
   | { op: "navigate"; local_id: string; url: string }
   | { op: "reload"; local_id: string; ignore_cache: boolean }
@@ -50,6 +53,9 @@ export type ExternalTabCommand =
   | { op: "scroll"; local_id: string; x: number; y: number; delta_x: number; delta_y: number };
 
 export type ExternalTabReply =
+  | { kind: "owned_tab_opened"; url: string; origin: string; title: string }
+  | { kind: "owned_tab_closed"; closed: boolean }
+  | { kind: "origin_tabs_revoked"; detached_count: number }
   | { kind: "action"; url: string; origin: string; navigated: boolean }
   | {
       kind: "snapshot";
@@ -404,33 +410,99 @@ function buildSnapshot(
   return { elements, truncated, backend_node_ids };
 }
 
+async function readOwnedDocumentMeta(
+  tabId: number,
+): Promise<{ url: string; origin: string; title: string } | undefined> {
+  try {
+    const tree = await sendCdp<{
+      frameTree?: { frame?: { id?: string; url?: string; securityOrigin?: string } };
+    }>(tabId, "Page.getFrameTree");
+    const frame = tree.frameTree?.frame;
+    const url = frame?.url ?? "";
+    if (!url || !isNavigableHttpUrl(url)) return undefined;
+    const origin = new URL(url).origin;
+    let title = "";
+    if (frame?.id) {
+      try {
+        const world = await sendCdp<{ executionContextId: number }>(
+          tabId,
+          "Page.createIsolatedWorld",
+          { frameId: frame.id, worldName: "nession-meta" },
+        );
+        const res = await sendCdp<{ result?: { value?: unknown } }>(
+          tabId,
+          "Runtime.callFunctionOn",
+          {
+            executionContextId: world.executionContextId,
+            functionDeclaration: "function() { return String(document.title || '').slice(0, 200); }",
+            returnByValue: true,
+          },
+        );
+        if (typeof res.result?.value === "string") title = res.result.value;
+      } catch {
+        // Title is optional metadata; URL/origin authority comes from Page.getFrameTree.
+      }
+    }
+    return { url, origin, title };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function executeTabCommand(
   tabId: number,
   grant: LocalTab,
   command: ExternalTabCommand,
   onOriginDrift: (tabId: number) => void,
 ): Promise<ExternalTabReply> {
+  if (
+    command.op === "open_owned_tab" ||
+    command.op === "close_owned_tab" ||
+    command.op === "revoke_origin_tabs"
+  ) {
+    return denied("invalid_request", "chrome_invalid_tab_command");
+  }
+  const owned = grant.ownership === "owned";
   let tab: chrome.tabs.Tab;
   try {
     tab = await chrome.tabs.get(tabId);
   } catch {
     return denied("not_found", "chrome_tab_not_found");
   }
-  if (tab.incognito || !tab.url) {
+  if (tab.incognito) {
     onOriginDrift(tabId);
     return denied("stale", "chrome_tab_origin_changed");
   }
+  let currentUrl: string;
   let currentOrigin: string;
-  try {
-    const parsed = new URL(tab.url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+  let currentTitle: string;
+  if (owned) {
+    const meta = await readOwnedDocumentMeta(tabId);
+    if (!meta) {
       onOriginDrift(tabId);
-      return denied("permission_denied", "chrome_forbidden_url_scheme");
+      return denied("stale", "chrome_tab_origin_changed");
     }
-    currentOrigin = parsed.origin;
-  } catch {
-    onOriginDrift(tabId);
-    return denied("stale", "chrome_tab_origin_changed");
+    currentUrl = meta.url;
+    currentOrigin = meta.origin;
+    currentTitle = meta.title;
+  } else {
+    if (!tab.url) {
+      onOriginDrift(tabId);
+      return denied("stale", "chrome_tab_origin_changed");
+    }
+    try {
+      const parsed = new URL(tab.url);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        onOriginDrift(tabId);
+        return denied("permission_denied", "chrome_forbidden_url_scheme");
+      }
+      currentOrigin = parsed.origin;
+    } catch {
+      onOriginDrift(tabId);
+      return denied("stale", "chrome_tab_origin_changed");
+    }
+    currentUrl = tab.url;
+    currentTitle = tab.title ?? "";
   }
   if (currentOrigin !== grant.origin) {
     onOriginDrift(tabId);
@@ -443,20 +515,26 @@ export async function executeTabCommand(
   try {
     switch (command.op) {
       case "tab_activate": {
+        if (owned) {
+          return denied("permission_denied", "chrome_owned_tab_background_only");
+        }
         await chrome.tabs.update(tabId, { active: true });
         return {
           kind: "tab_activated",
-          url: tab.url,
+          url: currentUrl,
           origin: currentOrigin,
-          title: tab.title ?? "",
+          title: currentTitle,
         };
       }
       case "navigate": {
         if (!isNavigableHttpUrl(command.url)) {
           return denied("permission_denied", "chrome_forbidden_url_scheme");
         }
-        await sendCdp(tabId, "Page.navigate", { url: command.url });
         const targetOrigin = new URL(command.url).origin;
+        if (owned && targetOrigin !== grant.origin) {
+          return denied("permission_denied", "chrome_cross_origin_approval_required");
+        }
+        await sendCdp(tabId, "Page.navigate", { url: command.url });
         return {
           kind: "action",
           url: command.url,
@@ -466,7 +544,7 @@ export async function executeTabCommand(
       }
       case "reload": {
         await sendCdp(tabId, "Page.reload", { ignoreCache: Boolean(command.ignore_cache) });
-        return { kind: "action", url: tab.url, origin: currentOrigin, navigated: true };
+        return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: true };
       }
       case "back":
       case "forward": {
@@ -481,9 +559,12 @@ export async function executeTabCommand(
         if (!target) {
           return denied("conflict", "chrome_history_boundary");
         }
-        await sendCdp(tabId, "Page.navigateToHistoryEntry", { entryId: target.id });
-        const nextUrl = target.url ?? tab.url;
+        const nextUrl = target.url ?? currentUrl;
         const nextOrigin = isNavigableHttpUrl(nextUrl) ? new URL(nextUrl).origin : currentOrigin;
+        if (owned && nextOrigin !== grant.origin) {
+          return denied("permission_denied", "chrome_cross_origin_approval_required");
+        }
+        await sendCdp(tabId, "Page.navigateToHistoryEntry", { entryId: target.id });
         return { kind: "action", url: nextUrl, origin: nextOrigin, navigated: true };
       }
       case "snapshot": {
@@ -528,9 +609,9 @@ export async function executeTabCommand(
         }
         return {
           kind: "snapshot",
-          url: tab.url,
+          url: currentUrl,
           origin: currentOrigin,
-          title: tab.title ?? "",
+          title: currentTitle,
           viewport,
           ...built,
           readable_text: result.text,
@@ -553,7 +634,7 @@ export async function executeTabCommand(
         const dims = pngDimensions(image_b64);
         return {
           kind: "screenshot",
-          url: tab.url,
+          url: currentUrl,
           origin: currentOrigin,
           mime_type: "image/png",
           width_px: dims.width,
@@ -614,7 +695,7 @@ export async function executeTabCommand(
           button: btn,
           clickCount: count,
         });
-        return { kind: "action", url: tab.url, origin: currentOrigin, navigated: false };
+        return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
       case "type": {
         if (typeof command.backend_node_id === "number") {
@@ -653,7 +734,7 @@ export async function executeTabCommand(
           await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
           await sendCdp(tabId, "Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
         }
-        return { kind: "action", url: tab.url, origin: currentOrigin, navigated: false };
+        return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
       case "press": {
         const mapped = KEY_CODES[command.key];
@@ -675,7 +756,7 @@ export async function executeTabCommand(
           windowsVirtualKeyCode: vk,
           modifiers,
         });
-        return { kind: "action", url: tab.url, origin: currentOrigin, navigated: false };
+        return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
       case "scroll": {
         await sendCdp(tabId, "Input.dispatchMouseEvent", {
@@ -685,7 +766,7 @@ export async function executeTabCommand(
           deltaX: command.delta_x,
           deltaY: command.delta_y,
         });
-        return { kind: "action", url: tab.url, origin: currentOrigin, navigated: false };
+        return { kind: "action", url: currentUrl, origin: currentOrigin, navigated: false };
       }
     }
   } catch {

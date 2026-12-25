@@ -1,4 +1,5 @@
 export type Access = "read_only" | "interactive";
+export type TabOwnership = "manual" | "owned";
 export type Agent = { agent_id: string; agent_name: string };
 export type Connection = "offline" | "unpaired" | "paired" | "permission_denied";
 export type PopupState = {
@@ -7,6 +8,10 @@ export type PopupState = {
   alias?: string;
   tab?: { id: number; origin: string; access?: Access };
   shared_count: number;
+  owned_count: number;
+  remote_control_enabled: boolean;
+  chrome_permissions_ready: boolean;
+  default_profile: boolean;
 };
 export type PopupCommand =
   | { type: "status"; tab_id?: number }
@@ -15,14 +20,32 @@ export type PopupCommand =
   | { type: "grant"; tab_id: number; origin: string; access: Access }
   | { type: "revoke"; tab_id: number }
   | { type: "revoke_all" }
+  | { type: "set_remote_control"; enabled: boolean }
+  | { type: "set_default_profile"; enabled: boolean }
   | { type: "unpair" };
 
-export type LocalTab = { local_id: string; origin: string; access: Access };
+export type LocalTab = { local_id: string; origin: string; access: Access; ownership?: TabOwnership };
 export type NativeRequest =
   | { type: "status" }
   | { type: "pair"; profile_id: string; expected_agent_id: string; nonce: string; alias: string }
-  | { type: "attach"; profile_id: string; expected_agent_id: string; credential: string }
-  | { type: "inventory"; generation: string; tabs: LocalTab[] }
+  | {
+      type: "attach";
+      profile_id: string;
+      expected_agent_id: string;
+      credential: string;
+      remote_control_supported?: boolean;
+      remote_control_enabled?: boolean;
+      chrome_permissions_ready?: boolean;
+      default_profile?: boolean;
+    }
+  | {
+      type: "inventory";
+      generation: string;
+      tabs: LocalTab[];
+      remote_control_enabled?: boolean;
+      chrome_permissions_ready?: boolean;
+      default_profile?: boolean;
+    }
   | { type: "unpair"; generation: string };
 
 export function isSecret(value: unknown): value is string {

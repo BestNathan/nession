@@ -154,6 +154,18 @@ pub struct AdapterActionOutcome {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ExternalTabCommand {
+    OpenOwnedTab {
+        local_id: uuid::Uuid,
+        url: String,
+        allowed_origin: String,
+        access: ChromeTabAccess,
+    },
+    CloseOwnedTab {
+        local_id: uuid::Uuid,
+    },
+    RevokeOriginTabs {
+        origin: String,
+    },
     TabActivate {
         local_id: uuid::Uuid,
     },
@@ -220,6 +232,17 @@ pub enum ExternalTabCommand {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExternalTabReply {
+    OwnedTabOpened {
+        url: String,
+        origin: String,
+        title: String,
+    },
+    OwnedTabClosed {
+        closed: bool,
+    },
+    OriginTabsRevoked {
+        detached_count: u32,
+    },
     Action(AdapterActionOutcome),
     Snapshot(AdapterSnapshot),
     Screenshot(AdapterScreenshot),

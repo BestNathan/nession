@@ -84,6 +84,8 @@ macro_rules! chrome_tool {
     };
 }
 
+mod nession_chrome_auth_request;
+mod nession_chrome_auth_status;
 mod nession_chrome_back;
 mod nession_chrome_click;
 mod nession_chrome_create;
@@ -151,6 +153,8 @@ impl McpToolProvider for ChromeTools {
             Arc::new(nession_chrome_scroll::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_lease_acquire::Tool(Arc::clone(m))),
             Arc::new(nession_chrome_lease_release::Tool(Arc::clone(m))),
+            Arc::new(nession_chrome_auth_status::Tool(Arc::clone(m))),
+            Arc::new(nession_chrome_auth_request::Tool(Arc::clone(m))),
         ])
     }
 }
@@ -181,6 +185,8 @@ pub fn published_descriptors() -> Vec<McpToolDescriptor> {
         nession_chrome_scroll::descriptor(),
         nession_chrome_lease_acquire::descriptor(),
         nession_chrome_lease_release::descriptor(),
+        nession_chrome_auth_status::descriptor(),
+        nession_chrome_auth_request::descriptor(),
     ]
 }
 

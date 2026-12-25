@@ -9,6 +9,7 @@ export const tools: Record<Entry, string> = {
   'chrome-list': 'nession_chrome_list',
   'chrome-tabs': 'nession_chrome_tabs',
   'chrome-view': 'nession_chrome_screenshot',
+  'chrome-auth': 'nession_chrome_auth_status',
 
   'agent-list': 'nession_server_list_agents',
   'session-list': 'nession_agent_list_sessions',
@@ -45,7 +46,7 @@ export function decode(kind: Entry, result: ToolResult, args: ToolArguments): Da
   if (!isObject(value)) {
     throw new Error('Tool result is unavailable.')
   }
-  if (kind === 'chrome-list' || kind === 'chrome-tabs' || kind === 'chrome-view') {
+  if (kind === 'chrome-list' || kind === 'chrome-tabs' || kind === 'chrome-view' || kind === 'chrome-auth') {
     return decodeChrome(kind, value, result, args)
   }
   if (kind === 'agent-list' && Array.isArray(value.agents)) {

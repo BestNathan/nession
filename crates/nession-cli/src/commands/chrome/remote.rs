@@ -178,6 +178,9 @@ pub async fn run(server_url: &str, auth_token: &str, action: ChromeAction) -> Re
                         url: url.unwrap_or_else(|| "about:blank".into()),
                         activate: true,
                         request_id: None,
+                        auth_request_id: None,
+                        task_id: None,
+                        authenticated_principal: None,
                     },
                 ))
                 .await?;

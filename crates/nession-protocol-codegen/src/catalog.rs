@@ -278,19 +278,22 @@ where
 
 fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
     use nession_chrome::model::{
-        ChromeActionReceipt, ChromeActionTarget, ChromeConnectionState, ChromeCoordinateTarget,
-        ChromeDiagnostics, ChromeElementBounds, ChromeEvent, ChromeEventKind, ChromeInstanceView,
-        ChromeLeaseHolderKind, ChromeLeaseView, ChromeLifecycleState, ChromeMode, ChromeOperation,
-        ChromeOutcomeCode, ChromeOwnership, ChromePersistence, ChromeRuntimeAvailability,
-        ChromeScreenshotView, ChromeSharedTab, ChromeSnapshotElement, ChromeSnapshotView,
-        ChromeTabAccess, ChromeTabHandle, ChromeTabView, ChromeTransport, ChromeViewFrame,
-        ChromeViewStreamMode, ChromeViewportMetrics,
+        ChromeActionReceipt, ChromeActionTarget, ChromeAuthAuditEntry, ChromeAuthDecision,
+        ChromeAuthRequestStatus, ChromeAuthRequestView, ChromeAuthScope, ChromeConnectionState,
+        ChromeCoordinateTarget, ChromeDiagnostics, ChromeElementBounds, ChromeEvent,
+        ChromeEventKind, ChromeInstanceView, ChromeLeaseHolderKind, ChromeLeaseView,
+        ChromeLifecycleState, ChromeMode, ChromeOperation, ChromeOriginPolicyView,
+        ChromeOutcomeCode, ChromeOwnership, ChromePersistence, ChromeRemoteControlView,
+        ChromeRemoteReadiness, ChromeRuntimeAvailability, ChromeScreenshotView, ChromeSharedTab,
+        ChromeSnapshotElement, ChromeSnapshotView, ChromeTabAccess, ChromeTabHandle,
+        ChromeTabOwnership, ChromeTabView, ChromeTransport, ChromeViewFrame, ChromeViewStreamMode,
+        ChromeViewportMetrics,
     };
     use nession_chrome::protocol::{
-        back, click, create, delete, disconnect, events, forward, lease_acquire, lease_release,
-        list, navigate, press, reload, screenshot, scroll, snapshot, start, status, stop,
-        tab_activate, tab_close, tab_open, tabs, type_text, view_frame, view_subscribe,
-        view_unsubscribe,
+        auth_decide, auth_request, auth_revoke, auth_status, back, click, create, delete,
+        disconnect, events, forward, lease_acquire, lease_release, list, navigate, press, reload,
+        screenshot, scroll, snapshot, start, status, stop, tab_activate, tab_close, tab_open, tabs,
+        type_text, view_frame, view_subscribe, view_unsubscribe,
     };
 
     macro_rules! unit {
@@ -314,7 +317,8 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             unit!($operation, $request, $reply, ChromeInstanceView, ChromeOutcomeCode,
                 ChromeOwnership, ChromeMode, ChromeTransport, ChromePersistence, ChromeLifecycleState,
                 ChromeConnectionState, ChromeOperation, ChromeDiagnostics, ChromeSharedTab,
-                ChromeTabAccess, ChromeTabHandle $(, $extra)*)
+                ChromeTabAccess, ChromeTabHandle, ChromeTabOwnership, ChromeRemoteControlView,
+                ChromeRemoteReadiness $(, $extra)*)
         };
     }
 
@@ -328,6 +332,7 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 ChromeTabView,
                 ChromeTabHandle,
                 ChromeTabAccess,
+                ChromeTabOwnership,
                 ChromeLeaseView,
                 ChromeLeaseHolderKind,
                 ChromeViewportMetrics
@@ -476,6 +481,47 @@ fn chrome_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             ChromeOutcomeCode,
             ChromeEvent,
             ChromeEventKind
+        ),
+        unit!(
+            auth_status,
+            ChromeAuthStatusRequestV1,
+            ChromeAuthStatusResponseV1,
+            ChromeOutcomeCode,
+            ChromeRemoteControlView,
+            ChromeRemoteReadiness,
+            ChromeOriginPolicyView,
+            ChromeAuthDecision,
+            ChromeAuthScope,
+            ChromeAuthRequestView,
+            ChromeAuthRequestStatus,
+            ChromeAuthAuditEntry
+        ),
+        unit!(
+            auth_request,
+            ChromeAuthRequestRequestV1,
+            ChromeAuthRequestResponseV1,
+            ChromeOutcomeCode,
+            ChromeRemoteReadiness,
+            ChromeAuthScope,
+            ChromeAuthDecision,
+            ChromeAuthRequestView,
+            ChromeAuthRequestStatus
+        ),
+        unit!(
+            auth_decide,
+            ChromeAuthDecideRequestV1,
+            ChromeAuthDecideResponseV1,
+            ChromeOutcomeCode,
+            ChromeAuthScope,
+            ChromeAuthDecision,
+            ChromeAuthRequestView,
+            ChromeAuthRequestStatus
+        ),
+        unit!(
+            auth_revoke,
+            ChromeAuthRevokeRequestV1,
+            ChromeAuthRevokeResponseV1,
+            ChromeOutcomeCode
         ),
     ]
 }

@@ -443,7 +443,7 @@
                 "oneOf": [
                   {
                     "const": "input_sent",
-                    "description": "The prompt's **submission was confirmed by read-back**: the exact user\nmessage is recorded in the addressed conversation (#4665). A tmux\nsend-keys exit code alone never produces this phase \u2014 keys accepted by\nthe pane PTY can still be lost to TUI startup or paste handling.",
+                    "description": "The prompt's **submission was confirmed by read-back**: the exact user\nmessage is recorded in the addressed conversation (#4665). A tmux\nsend-keys exit code alone never produces this phase — keys accepted by\nthe pane PTY can still be lost to TUI startup or paste handling.",
                     "type": "string"
                   },
                   {
@@ -571,7 +571,7 @@
                   },
                   {
                     "const": "inactive",
-                    "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
+                    "description": "Claude is not running for this conversation — either it finished, or\nthe Session's live Claude belongs to another one.",
                     "type": "string"
                   },
                   {
@@ -582,13 +582,13 @@
                 ]
               },
               "ConversationBindingV1": {
-                "description": "The Session\u2194conversation relationship, when the host reported an exact one.\n\nCarried **beside** the items rather than on one of them: a binding is a fact\nabout the Session, not a property of the conversation \u2014 the same\nconversation is another Session's unbound list row. Absent when the Session\nhas no reported conversation, or when its report resolves to no readable\ntranscript. **Not** gated on cwd membership (#4664 D2): a resumed\nconversation's recorded cwd can drift from the pane's while the report\nstill names exactly the transcript the Session's Claude is writing, and\nthat reported identity \u2014 not directory coincidence \u2014 is what makes the\nbinding current. The id is always one of `items[]`'s ids: the list includes\nevery reported conversation.",
+                "description": "The Session↔conversation relationship, when the host reported an exact one.\n\nCarried **beside** the items rather than on one of them: a binding is a fact\nabout the Session, not a property of the conversation — the same\nconversation is another Session's unbound list row. Absent when the Session\nhas no reported conversation, or when its report resolves to no readable\ntranscript. **Not** gated on cwd membership (#4664 D2): a resumed\nconversation's recorded cwd can drift from the pane's while the report\nstill names exactly the transcript the Session's Claude is writing, and\nthat reported identity — not directory coincidence — is what makes the\nbinding current. The id is always one of `items[]`'s ids: the list includes\nevery reported conversation.",
                 "properties": {
                   "activity": {
                     "$ref": "#/$defs/ConversationActivityV1"
                   },
                   "conversation_id": {
-                    "description": "The conversation the Session is bound to \u2014 one of `items[]`'s ids.",
+                    "description": "The conversation the Session is bound to — one of `items[]`'s ids.",
                     "type": "string"
                   }
                 },
@@ -920,7 +920,7 @@
                   },
                   {
                     "const": "inactive",
-                    "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
+                    "description": "Claude is not running for this conversation — either it finished, or\nthe Session's live Claude belongs to another one.",
                     "type": "string"
                   },
                   {
@@ -931,14 +931,14 @@
                 ]
               },
               "ConversationItemV1": {
-                "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider \u2014 returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
+                "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider — returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
                 "properties": {
                   "cwd": {
-                    "description": "The cwd the transcript itself recorded \u2014 not the directory it was\nfound in, which is not a usable index.",
+                    "description": "The cwd the transcript itself recorded — not the directory it was\nfound in, which is not a usable index.",
                     "type": "string"
                   },
                   "id": {
-                    "description": "The conversation's identity \u2014 Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
+                    "description": "The conversation's identity — Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
                     "type": "string"
                   },
                   "preview": {
@@ -1129,7 +1129,7 @@
                 "type": "object"
               },
               "MessageContentV1": {
-                "description": "One block of a message's body.\n\nA union rather than a bare `String` so a later version can add a content\nkind \u2014 a summarized reasoning block is the one actually expected \u2014 without\nmaking every existing client treat a new block as prose it cannot read.",
+                "description": "One block of a message's body.\n\nA union rather than a bare `String` so a later version can add a content\nkind — a summarized reasoning block is the one actually expected — without\nmaking every existing client treat a new block as prose it cannot read.",
                 "oneOf": [
                   {
                     "description": "Prose. Carried verbatim: whether it is Markdown is the client's reading,\nand a provider that decided would be unable to change its mind.",
@@ -1268,7 +1268,7 @@
                 "oneOf": [
                   {
                     "const": "json",
-                    "description": "Serialized JSON \u2014 render preformatted, not as prose.",
+                    "description": "Serialized JSON — render preformatted, not as prose.",
                     "type": "string"
                   },
                   {
@@ -1367,7 +1367,7 @@
                   },
                   {
                     "const": "unknown",
-                    "description": "No result could be paired *and we cannot say why* \u2014 the call sits at a\npage edge and its result lies beyond the window this read searched.\n\nDeliberately distinct from [`ToolStatusV1::Running`]: \"still going\" and\n\"we did not look far enough\" are different facts, and presenting the\nsecond as the first is a claim the provider cannot support.",
+                    "description": "No result could be paired *and we cannot say why* — the call sits at a\npage edge and its result lies beyond the window this read searched.\n\nDeliberately distinct from [`ToolStatusV1::Running`]: \"still going\" and\n\"we did not look far enough\" are different facts, and presenting the\nsecond as the first is a claim the provider cannot support.",
                     "type": "string"
                   }
                 ]
@@ -3220,6 +3220,8 @@
       "retired_tools": [],
       "tools": [
         {
+          "name": "nession_chrome_list",
+          "provider": "nession-chrome",
           "description": "List Chrome instances managed by or paired with the target Agent.",
           "input_schema": {
             "description": "Request to list Agent-local Chrome instances and runtime availability.",
@@ -3234,7 +3236,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_list",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -3322,6 +3323,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -3438,6 +3449,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeRuntimeAvailability": {
                 "description": "Host Chrome runtime capability probe summary (redacted, read-only).",
                 "properties": {
@@ -3485,6 +3560,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -3521,6 +3600,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -3562,10 +3656,11 @@
               "instances"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_status",
+          "provider": "nession-chrome",
           "description": "Inspect status, capabilities, and instance identity of a Chrome instance.",
           "input_schema": {
             "description": "Request status for one Chrome instance (or runtime availability if omitted).",
@@ -3590,7 +3685,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_status",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -3678,6 +3772,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -3794,6 +3898,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeRuntimeAvailability": {
                 "description": "Host Chrome runtime capability probe summary (redacted, read-only).",
                 "properties": {
@@ -3841,6 +4009,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -3877,6 +4049,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -3921,10 +4108,11 @@
               "availability"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_create",
+          "provider": "nession-chrome",
           "description": "Create a new Agent-owned managed Chrome instance.",
           "input_schema": {
             "$defs": {
@@ -3987,7 +4175,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_create",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -4075,6 +4262,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -4191,6 +4388,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeSharedTab": {
                 "properties": {
                   "access": {
@@ -4201,6 +4462,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -4237,6 +4502,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -4277,10 +4557,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_start",
+          "provider": "nession-chrome",
           "description": "Start a managed Chrome instance. See skill://nession-chrome/SKILL.md.",
           "input_schema": {
             "description": "Request to start a stopped managed Chrome instance.",
@@ -4305,7 +4586,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_start",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -4393,6 +4673,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -4509,6 +4799,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeSharedTab": {
                 "properties": {
                   "access": {
@@ -4519,6 +4873,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -4555,6 +4913,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -4595,10 +4968,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_stop",
+          "provider": "nession-chrome",
           "description": "Stop a managed Chrome instance.",
           "input_schema": {
             "description": "Request to stop a running managed Chrome instance.\n\nExternal instances cannot be stopped (returns `unsupported`).",
@@ -4623,7 +4997,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_stop",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -4711,6 +5084,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -4827,6 +5210,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeSharedTab": {
                 "properties": {
                   "access": {
@@ -4837,6 +5284,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -4873,6 +5324,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -4913,10 +5379,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_delete",
+          "provider": "nession-chrome",
           "description": "Delete a stopped managed Chrome instance and its private profile.",
           "input_schema": {
             "description": "Request to delete a managed Chrome instance and clean its owned storage.\n\nPersistent profiles require `confirm_purge = true` to prevent accidental\ndata loss. External instances are always refused (`unsupported`).",
@@ -4945,7 +5412,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_delete",
           "output_schema": {
             "$defs": {
               "ChromeOutcomeCode": {
@@ -4994,10 +5460,11 @@
               "purged_profile"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_disconnect",
+          "provider": "nession-chrome",
           "description": "Disconnect a paired external Chrome extension instance without closing the user's browser.",
           "input_schema": {
             "description": "Request to disconnect an external Chrome instance without killing the\nuser's browser process or removing any profile data.",
@@ -5022,7 +5489,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_disconnect",
           "output_schema": {
             "$defs": {
               "ChromeConnectionState": {
@@ -5110,6 +5576,16 @@
                   },
                   "persistence": {
                     "$ref": "#/$defs/ChromePersistence"
+                  },
+                  "remote_control": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeRemoteControlView"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "shared_tabs": {
                     "items": {
@@ -5226,6 +5702,70 @@
                   }
                 ]
               },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
               "ChromeSharedTab": {
                 "properties": {
                   "access": {
@@ -5236,6 +5776,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   }
                 },
                 "required": [
@@ -5272,6 +5816,21 @@
                   "tab_id"
                 ],
                 "type": "object"
+              },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
               },
               "ChromeTransport": {
                 "description": "Control transport between Agent and Chrome instance.",
@@ -5312,10 +5871,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_tabs",
+          "provider": "nession-chrome",
           "description": "List authorized tabs for a running Chrome instance.",
           "input_schema": {
             "properties": {
@@ -5337,7 +5897,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_tabs",
           "output_schema": {
             "$defs": {
               "ChromeLeaseHolderKind": {
@@ -5430,6 +5989,21 @@
                 ],
                 "type": "object"
               },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
+              },
               "ChromeTabView": {
                 "description": "Unified typed view of one authorized tab across managed CDP and paired extension (#5309).",
                 "properties": {
@@ -5459,6 +6033,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   },
                   "title": {
                     "type": "string"
@@ -5558,10 +6136,11 @@
               "tabs"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_tab_open",
+          "provider": "nession-chrome",
           "description": "Open a new http/https tab in a managed Chrome instance.",
           "input_schema": {
             "properties": {
@@ -5573,6 +6152,18 @@
                 "description": "Target Agent identifier that owns this Chrome instance.",
                 "type": "string"
               },
+              "auth_request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "authenticated_principal": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "chrome_id": {
                 "type": "string"
               },
@@ -5580,6 +6171,12 @@
                 "type": "string"
               },
               "request_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task_id": {
                 "type": [
                   "string",
                   "null"
@@ -5597,7 +6194,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_tab_open",
           "output_schema": {
             "$defs": {
               "ChromeLeaseHolderKind": {
@@ -5690,6 +6286,21 @@
                 ],
                 "type": "object"
               },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
+              },
               "ChromeTabView": {
                 "description": "Unified typed view of one authorized tab across managed CDP and paired extension (#5309).",
                 "properties": {
@@ -5719,6 +6330,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   },
                   "title": {
                     "type": "string"
@@ -5811,10 +6426,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_tab_close",
+          "provider": "nession-chrome",
           "description": "Close a tab in a managed Chrome instance (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -5856,7 +6472,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_tab_close",
           "output_schema": {
             "$defs": {
               "ChromeOutcomeCode": {
@@ -5908,10 +6523,11 @@
               "closed"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_tab_activate",
+          "provider": "nession-chrome",
           "description": "Activate (focus) an authorized Chrome tab.",
           "input_schema": {
             "properties": {
@@ -5943,7 +6559,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_tab_activate",
           "output_schema": {
             "$defs": {
               "ChromeLeaseHolderKind": {
@@ -6036,6 +6651,21 @@
                 ],
                 "type": "object"
               },
+              "ChromeTabOwnership": {
+                "description": "Ownership mode of an external Chrome tab (#5712).",
+                "oneOf": [
+                  {
+                    "const": "manual",
+                    "description": "Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "owned",
+                    "description": "Agent-owned inactive background tab created under browser-level opt-in + origin policy.",
+                    "type": "string"
+                  }
+                ]
+              },
               "ChromeTabView": {
                 "description": "Unified typed view of one authorized tab across managed CDP and paired extension (#5309).",
                 "properties": {
@@ -6065,6 +6695,10 @@
                   },
                   "origin": {
                     "type": "string"
+                  },
+                  "tab_ownership": {
+                    "$ref": "#/$defs/ChromeTabOwnership",
+                    "default": "manual"
                   },
                   "title": {
                     "type": "string"
@@ -6157,10 +6791,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_navigate",
+          "provider": "nession-chrome",
           "description": "Navigate an authorized Chrome tab to an http/https URL (requires active tab lease). See skill://nession-chrome/references/workflow.md.",
           "input_schema": {
             "properties": {
@@ -6212,7 +6847,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_navigate",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -6312,10 +6946,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_reload",
+          "provider": "nession-chrome",
           "description": "Reload an authorized Chrome tab (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -6367,7 +7002,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_reload",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -6467,10 +7101,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_back",
+          "provider": "nession-chrome",
           "description": "Navigate backward in tab history (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -6518,7 +7153,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_back",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -6618,10 +7252,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_forward",
+          "provider": "nession-chrome",
           "description": "Navigate forward in tab history (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -6669,7 +7304,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_forward",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -6769,10 +7403,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_snapshot",
+          "provider": "nession-chrome",
           "description": "Read a structured, password-redacted accessibility snapshot with stable element refs.",
           "input_schema": {
             "properties": {
@@ -6814,7 +7449,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_snapshot",
           "output_schema": {
             "$defs": {
               "ChromeElementBounds": {
@@ -7080,10 +7714,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_screenshot",
+          "provider": "nession-chrome",
           "description": "Capture a bounded PNG screenshot of an authorized Chrome tab; bytes travel as a native MCP image block and never appear in structuredContent.",
           "input_schema": {
             "properties": {
@@ -7113,7 +7748,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_screenshot",
           "output_schema": {
             "$defs": {
               "ChromeOutcomeCode": {
@@ -7250,10 +7884,11 @@
               "byte_length"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_click",
+          "provider": "nession-chrome",
           "description": "Click a target element ref or viewport coordinate in an authorized Chrome tab (requires active tab lease).",
           "input_schema": {
             "$defs": {
@@ -7395,7 +8030,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_click",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -7495,10 +8129,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_type",
+          "provider": "nession-chrome",
           "description": "Type text into a target element ref or focused field in an authorized Chrome tab (requires active tab lease).",
           "input_schema": {
             "$defs": {
@@ -7639,7 +8274,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_type",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -7739,10 +8373,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_press",
+          "provider": "nession-chrome",
           "description": "Press a keyboard key in an authorized Chrome tab (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -7801,7 +8436,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_press",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -7901,10 +8535,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_scroll",
+          "provider": "nession-chrome",
           "description": "Scroll an authorized Chrome tab by delta_x/delta_y pixels (requires active tab lease).",
           "input_schema": {
             "properties": {
@@ -7976,7 +8611,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_scroll",
           "output_schema": {
             "$defs": {
               "ChromeActionReceipt": {
@@ -8076,10 +8710,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_lease_acquire",
+          "provider": "nession-chrome",
           "description": "Acquire or explicitly take over the exclusive interactive control lease on a Chrome tab.",
           "input_schema": {
             "$defs": {
@@ -8136,7 +8771,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_lease_acquire",
           "output_schema": {
             "$defs": {
               "ChromeLeaseHolderKind": {
@@ -8241,10 +8875,11 @@
               "agent_id"
             ],
             "type": "object"
-          },
-          "provider": "nession-chrome"
+          }
         },
         {
+          "name": "nession_chrome_lease_release",
+          "provider": "nession-chrome",
           "description": "Release an active interactive control lease on a Chrome tab.",
           "input_schema": {
             "properties": {
@@ -8280,7 +8915,6 @@
             ],
             "type": "object"
           },
-          "name": "nession_chrome_lease_release",
           "output_schema": {
             "$defs": {
               "ChromeOutcomeCode": {
@@ -8324,8 +8958,704 @@
               "released"
             ],
             "type": "object"
+          }
+        },
+        {
+          "name": "nession_chrome_auth_status",
+          "provider": "nession-chrome",
+          "description": "Read remote browser-level authorization status, persistent origin policies, pending requests, and sanitized audit entries for a paired external Chrome profile. Never returns cookies, passwords, or private existing tabs.",
+          "input_schema": {
+            "properties": {
+              "agent_id": {
+                "description": "Target Agent identifier that owns this Chrome instance.",
+                "type": "string"
+              },
+              "audit_limit": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "chrome_id": {
+                "type": "string"
+              },
+              "expected_instance_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "chrome_id",
+              "agent_id"
+            ],
+            "type": "object"
           },
-          "provider": "nession-chrome"
+          "output_schema": {
+            "$defs": {
+              "ChromeAuthAuditEntry": {
+                "description": "Sanitized metadata-only audit entry for remote browser authorization events (#5712).\n\nStrictly omits URL paths/queries, cookies, passwords, tokens, DOM, and form values.",
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "actor": {
+                    "type": "string"
+                  },
+                  "auth_request_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "chrome_id": {
+                    "type": "string"
+                  },
+                  "decision": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "instance_id": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "origin": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "scope": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ChromeAuthScope"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seq": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "timestamp_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "seq",
+                  "timestamp_ms",
+                  "actor",
+                  "action",
+                  "chrome_id",
+                  "policy_revision"
+                ],
+                "type": "object"
+              },
+              "ChromeAuthDecision": {
+                "description": "Human decision submitted for a remote origin authorization request (#5712).",
+                "enum": [
+                  "allow_once",
+                  "always_allow",
+                  "deny"
+                ],
+                "type": "string"
+              },
+              "ChromeAuthRequestStatus": {
+                "description": "State of a remote origin authorization request (#5712).",
+                "enum": [
+                  "pending",
+                  "allowed_once",
+                  "allowed_persistent",
+                  "denied",
+                  "expired",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "ChromeAuthRequestView": {
+                "description": "Projected authorization request returned to Nession Workspace and MCP App hosts (#5712).",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "auth_request_id": {
+                    "type": "string"
+                  },
+                  "chrome_id": {
+                    "type": "string"
+                  },
+                  "created_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "decided_at_ms": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "decided_by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expires_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "handoff_url_path": {
+                    "type": "string"
+                  },
+                  "instance_id": {
+                    "type": "string"
+                  },
+                  "nonce": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/ChromeAuthScope"
+                  },
+                  "status": {
+                    "$ref": "#/$defs/ChromeAuthRequestStatus"
+                  },
+                  "task_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "auth_request_id",
+                  "nonce",
+                  "principal_id",
+                  "agent_id",
+                  "chrome_id",
+                  "instance_id",
+                  "origin",
+                  "purpose",
+                  "scope",
+                  "task_id",
+                  "status",
+                  "policy_revision",
+                  "created_at_ms",
+                  "expires_at_ms",
+                  "handoff_url_path"
+                ],
+                "type": "object"
+              },
+              "ChromeAuthScope": {
+                "description": "Requested or granted operation scope for remote browser origin authorization (#5712).",
+                "enum": [
+                  "read_only",
+                  "read_and_navigate",
+                  "interactive"
+                ],
+                "type": "string"
+              },
+              "ChromeOriginPolicyView": {
+                "description": "Persistent exact-origin policy entry (#5712). Never stores cookies, credentials, or URL paths.",
+                "properties": {
+                  "chrome_id": {
+                    "type": "string"
+                  },
+                  "created_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "decision": {
+                    "$ref": "#/$defs/ChromeAuthDecision"
+                  },
+                  "expires_at_ms": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "policy_id": {
+                    "type": "string"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/ChromeAuthScope"
+                  },
+                  "updated_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "policy_id",
+                  "principal_id",
+                  "chrome_id",
+                  "origin",
+                  "scope",
+                  "decision",
+                  "policy_revision",
+                  "created_at_ms",
+                  "updated_at_ms"
+                ],
+                "type": "object"
+              },
+              "ChromeOutcomeCode": {
+                "description": "Typed outcome code for all `chrome.*` Protocol Units.",
+                "enum": [
+                  "ok",
+                  "unsupported",
+                  "offline",
+                  "conflict",
+                  "stale",
+                  "unavailable",
+                  "not_found",
+                  "invalid_request",
+                  "quota_exceeded",
+                  "confirmation_required",
+                  "permission_denied"
+                ],
+                "type": "string"
+              },
+              "ChromeRemoteControlView": {
+                "description": "Projected remote-control capability and policy summary for one external Chrome profile (#5712).",
+                "properties": {
+                  "active_policy_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "chrome_permissions_ready": {
+                    "type": "boolean"
+                  },
+                  "default_profile": {
+                    "type": "boolean"
+                  },
+                  "opt_in_enabled": {
+                    "type": "boolean"
+                  },
+                  "owned_tab_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "pending_request_count": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "readiness": {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  "supported": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "supported",
+                  "opt_in_enabled",
+                  "chrome_permissions_ready",
+                  "default_profile",
+                  "readiness",
+                  "policy_revision",
+                  "active_policy_count",
+                  "pending_request_count",
+                  "owned_tab_count"
+                ],
+                "type": "object"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "audit": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/ChromeAuthAuditEntry"
+                },
+                "type": "array"
+              },
+              "chrome_id": {
+                "type": "string"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "instance_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "$ref": "#/$defs/ChromeOutcomeCode"
+              },
+              "policies": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/ChromeOriginPolicyView"
+                },
+                "type": "array"
+              },
+              "remote_control": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChromeRemoteControlView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "requests": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/ChromeAuthRequestView"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "outcome",
+              "agent_id",
+              "chrome_id"
+            ],
+            "type": "object"
+          }
+        },
+        {
+          "name": "nession_chrome_auth_request",
+          "provider": "nession-chrome",
+          "description": "Request remote human authorization to open an inactive background tab for one normalized http/https origin on a paired external Chrome profile. Returns already-authorized, denied-previously, or pending with a handoff path; never self-approves or bypasses Chrome permissions.",
+          "input_schema": {
+            "$defs": {
+              "ChromeAuthScope": {
+                "description": "Requested or granted operation scope for remote browser origin authorization (#5712).",
+                "enum": [
+                  "read_only",
+                  "read_and_navigate",
+                  "interactive"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "agent_id": {
+                "description": "Target Agent identifier that owns this Chrome instance.",
+                "type": "string"
+              },
+              "authenticated_principal": {
+                "description": "Server-stamped authenticated principal; ignored if spoofed by untrusted caller.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "chrome_id": {
+                "type": "string"
+              },
+              "expected_instance_id": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "purpose": {
+                "type": "string"
+              },
+              "scope": {
+                "$ref": "#/$defs/ChromeAuthScope"
+              },
+              "task_id": {
+                "type": "string"
+              },
+              "ttl_ms": {
+                "format": "int64",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "chrome_id",
+              "expected_instance_id",
+              "origin",
+              "purpose",
+              "scope",
+              "task_id",
+              "agent_id"
+            ],
+            "type": "object"
+          },
+          "output_schema": {
+            "$defs": {
+              "ChromeAuthRequestStatus": {
+                "description": "State of a remote origin authorization request (#5712).",
+                "enum": [
+                  "pending",
+                  "allowed_once",
+                  "allowed_persistent",
+                  "denied",
+                  "expired",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              "ChromeAuthRequestView": {
+                "description": "Projected authorization request returned to Nession Workspace and MCP App hosts (#5712).",
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "auth_request_id": {
+                    "type": "string"
+                  },
+                  "chrome_id": {
+                    "type": "string"
+                  },
+                  "created_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "decided_at_ms": {
+                    "format": "int64",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "decided_by": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "expires_at_ms": {
+                    "format": "int64",
+                    "type": "integer"
+                  },
+                  "handoff_url_path": {
+                    "type": "string"
+                  },
+                  "instance_id": {
+                    "type": "string"
+                  },
+                  "nonce": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "policy_revision": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "principal_id": {
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/ChromeAuthScope"
+                  },
+                  "status": {
+                    "$ref": "#/$defs/ChromeAuthRequestStatus"
+                  },
+                  "task_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "auth_request_id",
+                  "nonce",
+                  "principal_id",
+                  "agent_id",
+                  "chrome_id",
+                  "instance_id",
+                  "origin",
+                  "purpose",
+                  "scope",
+                  "task_id",
+                  "status",
+                  "policy_revision",
+                  "created_at_ms",
+                  "expires_at_ms",
+                  "handoff_url_path"
+                ],
+                "type": "object"
+              },
+              "ChromeAuthScope": {
+                "description": "Requested or granted operation scope for remote browser origin authorization (#5712).",
+                "enum": [
+                  "read_only",
+                  "read_and_navigate",
+                  "interactive"
+                ],
+                "type": "string"
+              },
+              "ChromeOutcomeCode": {
+                "description": "Typed outcome code for all `chrome.*` Protocol Units.",
+                "enum": [
+                  "ok",
+                  "unsupported",
+                  "offline",
+                  "conflict",
+                  "stale",
+                  "unavailable",
+                  "not_found",
+                  "invalid_request",
+                  "quota_exceeded",
+                  "confirmation_required",
+                  "permission_denied"
+                ],
+                "type": "string"
+              },
+              "ChromeRemoteReadiness": {
+                "description": "Effective remote browser-level authorization readiness for an external Chrome profile (#5712).",
+                "enum": [
+                  "ready",
+                  "local_setup_required",
+                  "manual_only",
+                  "offline",
+                  "unpaired",
+                  "unsupported"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "authorized": {
+                "type": "boolean"
+              },
+              "chrome_id": {
+                "type": "string"
+              },
+              "denied_previously": {
+                "type": "boolean"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "outcome": {
+                "$ref": "#/$defs/ChromeOutcomeCode"
+              },
+              "policy_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "policy_revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "readiness": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChromeRemoteReadiness"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ChromeAuthRequestView"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "outcome",
+              "agent_id",
+              "chrome_id",
+              "authorized",
+              "denied_previously"
+            ],
+            "type": "object"
+          }
         }
       ]
     }

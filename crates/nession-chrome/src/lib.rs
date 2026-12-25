@@ -18,6 +18,8 @@ pub mod adapter;
 #[cfg(unix)]
 pub mod agent;
 #[cfg(unix)]
+pub mod auth;
+#[cfg(unix)]
 mod control;
 #[cfg(unix)]
 pub mod manager;

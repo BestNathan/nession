@@ -1,33 +1,48 @@
 import type { ChromeInstanceView } from '@/generated/protocol/chrome/list/v1'
 import type { ChromeTabView } from '@/generated/protocol/chrome/tabs/v1'
+import type { ChromeAuthStatusResponseV1 } from '@/generated/protocol/chrome/auth-status/v1'
 import type { ToolArguments, ToolResult } from '@/platform/mcp-apps/bridge'
 import { validPng } from './png'
 
-export type ChromeEntry = 'chrome-list' | 'chrome-tabs' | 'chrome-view'
+export type ChromeEntry = 'chrome-list' | 'chrome-tabs' | 'chrome-view' | 'chrome-auth'
 export type ChromeData =
   | { kind: 'chrome-list'; agent: string; instances: ChromeInstanceView[] }
   | { kind: 'chrome-tabs'; agent: string; tabs: ChromeTabView[] }
   | { kind: 'chrome-view'; png: string; width: number; height: number; epoch: number }
+  | { kind: 'chrome-auth'; agent: string; status: ChromeAuthStatusResponseV1 }
 
 export const chromeTitles: Record<ChromeEntry, string> = {
-  'chrome-list': 'Chrome instances', 'chrome-tabs': 'Authorized tabs', 'chrome-view': 'Browser view',
+  'chrome-list': 'Chrome instances',
+  'chrome-tabs': 'Authorized tabs',
+  'chrome-view': 'Browser view',
+  'chrome-auth': 'Browser authorization',
 }
 
 export function isChromeEntry(kind: string): kind is ChromeEntry {
-  return kind === 'chrome-list' || kind === 'chrome-tabs' || kind === 'chrome-view'
+  return kind === 'chrome-list' || kind === 'chrome-tabs' || kind === 'chrome-view' || kind === 'chrome-auth'
 }
 
 export function chromeArguments(kind: ChromeEntry, args: ToolArguments): ToolArguments {
   const scope = { agent_id: args.agent_id }
   if (kind === 'chrome-list') {return scope}
   const instance = { ...scope, chrome_id: args.chrome_id, expected_instance_id: args.expected_instance_id }
-  if (kind === 'chrome-tabs') {return instance}
+  if (kind === 'chrome-tabs' || kind === 'chrome-auth') {return instance}
   return { ...instance, tab_id: args.tab_id, full_page: args.full_page === true }
 }
 
 export function decodeChrome(kind: ChromeEntry, value: Record<string, unknown>, result: ToolResult, args: ToolArguments): ChromeData {
   const agent = args.agent_id
-  if (typeof agent !== 'string' || !agent || value.agent_id !== agent || value.outcome !== 'ok') {
+  if (typeof agent !== 'string' || !agent || value.agent_id !== agent) {
+    throw new Error('Chrome scope is unavailable.')
+  }
+  if (kind === 'chrome-auth') {
+    const status = value as unknown as ChromeAuthStatusResponseV1
+    if (status.chrome_id === args.chrome_id && Array.isArray(status.policies) && Array.isArray(status.requests) && Array.isArray(status.audit)) {
+      return { kind, agent, status }
+    }
+    throw new Error('Chrome authorization status is unavailable.')
+  }
+  if (value.outcome !== 'ok') {
     throw new Error('Chrome scope is unavailable.')
   }
   if (kind === 'chrome-list' && Array.isArray(value.instances)) {

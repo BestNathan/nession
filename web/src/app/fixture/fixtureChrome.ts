@@ -83,7 +83,7 @@ function makeFixtureInstances(agentId: string, scenario: FixtureChromeScenario):
         lifecycle: 'running',
         connection: 'connected',
         supported_operations: ['disconnect'],
-        shared_tabs: [{ handle: { chrome_id: 'chr-ext-1', instance_id: 'inst-ext-1', tab_id: 'tab-1' }, origin: 'https://fixture.local', access: 'interactive' }],
+        shared_tabs: [{ handle: { chrome_id: 'chr-ext-1', instance_id: 'inst-ext-1', tab_id: 'tab-1' }, origin: 'https://fixture.local', access: 'interactive', tab_ownership: 'manual' }],
         diagnostics: { pid: null, started_at_ms: 1000, executable_version: '136.0', sandbox_enabled: true, last_error: null },
       },
     ];
@@ -101,7 +101,7 @@ function makeFixtureInstances(agentId: string, scenario: FixtureChromeScenario):
       lifecycle: 'running',
       connection: 'connected',
       supported_operations: ['stop', 'delete'],
-      shared_tabs: [{ handle: { chrome_id: 'chr-managed-1', instance_id: 'inst-1', tab_id: 'tab-1' }, origin: 'https://fixture.local', access: 'interactive' }],
+      shared_tabs: [{ handle: { chrome_id: 'chr-managed-1', instance_id: 'inst-1', tab_id: 'tab-1' }, origin: 'https://fixture.local', access: 'interactive', tab_ownership: 'manual' }],
       diagnostics: { pid: 4242, started_at_ms: 1000, executable_version: '136.0', sandbox_enabled: true, last_error: null },
     },
   ];
@@ -147,6 +147,7 @@ export function fixtureChromeSurface(search: string): PluginSurface {
           title: 'Fixture Dashboard',
           active: true,
           access: 'interactive',
+          tab_ownership: 'manual',
           document_epoch: 3,
           lease: currentLease,
           viewport: { width: 1280, height: 720, scroll_x: 0, scroll_y: 0, device_scale_factor: 1 },
