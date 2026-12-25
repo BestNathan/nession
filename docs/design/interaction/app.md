@@ -57,31 +57,49 @@ belongs to the App's spatial navigation (Session selection and its visible navig
 affordances), not to a width state.
 
 ```text
-Sessions                         ＋        ← the page's name and its one action
-[ search ]                          ⚙︎     ← the only persistent control row
-Today · Previous 7 days · Older           ← history, grouped by when it happened
-  session name
+Sessions [M of N]         [⌕] [☰] [▽] [＋] ← icon-first header; count only when filtering
+[ Search sessions... (on demand, 16px)  ✕ ] ← hidden at rest; closing clears query, keeps filters
+[ Active filter / Relationships chips   ✕ ] ← 44px removable pills, shown only when active
+[ Current session · full title          ⌖ ] ← 44px locator when active Session is hidden/scrolled out
+Today · Previous 7 days · Older             ← List (default) | By Project | By Agent
+  session name                                (two-line touch rows; row recency omitted when time-grouped)
   workload · agent
-Agents · N online                 ⌄       ← secondary, below history
+Projects · N                         [···] ⌄ ← symmetric collapsible footer, collapsed by default
+Agents · M online                    [···] ⌄ ← Server-scoped persistence, inside list scrollport
 ```
 
 What that rules out, each because it made the screen read as a management console
 rather than a history list:
 
-- **No infrastructure leading the page.** Agents sit below history, not above it —
-  the App's dominant object is the Session, not the Agent
+- **No infrastructure leading the page.** Projects and Agents sit symmetrically below
+  history inside the list scrollport, both collapsed by default on a fresh Server scope
+  and persisted independently per Server scope (#5670). Each exposes its own 44px `···`
+  resource menu (`Create Project` / `Refresh projects`, `Refresh agents`) even when
+  collapsed — the App's dominant object is the Session, not the Agent
   (`information-architecture.md`: "infrastructure context stays quiet when healthy").
-- **No permanent filter or refresh row.** Filters are behind the field's own control,
-  with a removable chip while one is active; a manual refresh belongs to the failure
-  that makes it useful, not to the resting screen.
+- **No permanent search, filter, view-toggle, or refresh row.** Search opens on demand
+  from its 44px header icon (auto-focusing a 16px input to avoid iOS Safari zoom; closing
+  clears the query while keeping selected filters). `List` / `By Project` / `By Agent`
+  switches from the header's View menu (`AppPopupPortal`, 44px rows). Multi-dimension
+  filters (`Project`, `Agent`, `Agent status`, `Session status`, `Provider`), four-way
+  `Sort by`, `Show session relationships` (in `List` view), and manual `Refresh sessions`
+  live inside a bottom sheet (`AppSessionsFilterSheet`, `Dialog variant="sheet"`) so
+  `844×390` landscape never squeezes the list or creates nested top-chrome scrolling.
+  Active filters and relationship mode surface outside the sheet as removable 44px chips.
 - **No service footer while healthy.** A live connection is not news. When it is
   degraded the layer grows a compact problem row carrying the state and the retry, and
   that row is *absent* rather than empty when healthy.
-- **Two metadata fragments per row, not three.** Time is stated by the group label, so
-  a row repeating it would state it twice; a row shows `workload · agent`, and only a
-  continuity problem earns a third line.
+- **Two metadata fragments per row, not three.** In the time-grouped `List` view, time
+  is stated by the group label, so a row repeating it would state it twice; a row shows
+  `workload · agent`, and only a continuity problem earns a third line. Single-bucket
+  `List`, `By Project`, and `By Agent` views keep row recency.
+- **Current session recovery.** Whenever the mounted Terminal's active Session is
+  excluded by search/filters, hidden inside a collapsed Project/Agent group or parent
+  relationship node, or scrolled out of view (`IntersectionObserver`), a ≥44px
+  `Current session` bar shows its full display title; tapping it clears/expands as needed
+  and scrolls focus back to the row without reconnecting or unmounting Terminal.
 - **Empty states are invitations.** No Sessions offers the creation action by name;
-  a search that found nothing names the query and offers to clear it.
+  a search/filter miss names the query or filter state and offers one-tap clearing.
 
 The layer's header is the App's title band, and it is a *page* title: the muted section
 label the screen used to open with described the list rather than naming the screen.
@@ -248,15 +266,16 @@ explanation is the same dead end one step earlier.
   collection scroller, or the Terminal/editor's own input. It preserves Capsule
   clearance and uses the existing motion/reduced-motion tokens. The settled
   interaction is in prototype `app-pull-refresh-4602`.
-- **The manual refresh action is the contract, not the gesture (#4602).** Every
+- **The manual refresh action is the contract, not the gesture (#4602, #5670).** Every
   mutable list has a visible, keyboard- and touch-operable Refresh in its existing
   header or disclosure, available even when the list is healthy, empty or failed.
-  For the Sessions layer this supersedes #1083 §6's "no resting refresh" ruling:
-  the action lives in the existing header band (not a permanent refresh row), and
-  the degraded problem strip keeps its contextual retry. Capabilities contribute
-  a refresh callback and state; they never add a second scroll container, page
-  header or gesture. Busy is shown only until that refresh's own promise settles;
-  repeated taps coalesce; a failure keeps the last known rows and offers retry.
+  For the App Sessions layer (#5670), the action lives inside the always-reachable
+  Filters bottom sheet (`AppSessionsFilterSheet`, keeping the resting icon-first header
+  quiet and aligned with Web #5379/#5406), alongside pull-to-refresh at scroll top and
+  the degraded problem strip's contextual retry. Capabilities contribute a refresh
+  callback and state; they never add a second scroll container, page header or gesture.
+  Busy is shown only until that refresh's own promise settles; repeated taps coalesce;
+  a failure keeps the last known rows and offers retry.
 
 ### Swipe contact ownership and feedback (#2724)
 

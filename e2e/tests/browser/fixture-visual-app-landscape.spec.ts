@@ -59,12 +59,23 @@ test.describe('App 844×390 landscape', () => {
     const list = page.getByTestId('app-sessions-list');
     await expect(list).toBeVisible();
     expect((await list.boundingBox())?.height ?? 0).toBeGreaterThan(100);
-    // #4938: the floor alone is insufficient if the search or grouping
-    // control is clipped by fixed secondary navigation.
-    await expect(page.getByPlaceholder('Search sessions...')).toBeInViewport({ ratio: 1 });
-    await expect(page.getByTestId('session-list-view-toggle')).toBeInViewport({ ratio: 1 });
+    // #4938 / #5670: icon-first resting header keeps all 4 touch controls visible
+    // and never squeezes the list or hides footer resources.
+    for (const testId of [
+      'app-sessions-search-toggle',
+      'app-sessions-view-trigger',
+      'session-list-filters',
+      'create-session',
+    ]) {
+      await expect(page.getByTestId(testId)).toBeInViewport({ ratio: 1 });
+    }
+    await expect(page.getByPlaceholder('Search sessions...')).toHaveCount(0);
+    await expect(page.getByTestId('session-list-view-toggle')).toHaveCount(0);
     const viewport = list.locator('[data-slot="scroll-area-viewport"]');
+    const projects = viewport.getByTestId('app-projects-disclosure');
     const agents = viewport.getByTestId('app-agents-disclosure');
+    await projects.scrollIntoViewIfNeeded();
+    await expect(projects).toBeInViewport({ ratio: 1 });
     await agents.scrollIntoViewIfNeeded();
     await expect(agents).toBeInViewport({ ratio: 1 });
     await viewport.evaluate((el) => { el.scrollTop = 0; });

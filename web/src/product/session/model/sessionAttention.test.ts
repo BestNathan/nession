@@ -483,4 +483,38 @@ describe('sessionAttention domain model (#5658)', () => {
     expect(parsed.messages[0].frame.frame).toBe('checkpoint');
     expect(parsed.remainder).toBe('id: 7\npartial');
   });
+
+  it('supports unavailable project scope and matches "project unavailable" in search (#5670)', () => {
+    const knownProject = PROJECTS[0];
+    const allSessions: Session[] = [
+      { ...SESSIONS[0], session_id: 'a:bound', project_id: knownProject.project_id },
+      { ...SESSIONS[0], session_id: 'a:unbound', project_id: null },
+      { ...SESSIONS[0], session_id: 'a:deleted', project_id: 'proj-missing' },
+    ];
+    const base = {
+      sessions: allSessions,
+      agents: AGENTS,
+      projects: [knownProject],
+      staleAgentIds: [],
+      serverConnected: true,
+      filters: EMPTY_SESSION_MULTI_FILTERS,
+      openAttentionBySession: new Map(),
+      executionBySession: new Map(),
+      deduplicateAttention: false,
+    };
+
+    const scoped = filterOrdinarySessions({
+      ...base,
+      projectScope: 'unavailable',
+      searchQuery: '',
+    });
+    expect(scoped.matching.map((s) => s.session_id)).toEqual(['a:deleted']);
+
+    const searched = filterOrdinarySessions({
+      ...base,
+      projectScope: 'all',
+      searchQuery: 'project unavailable',
+    });
+    expect(searched.matching.map((s) => s.session_id)).toEqual(['a:deleted']);
+  });
 });

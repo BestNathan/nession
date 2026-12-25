@@ -658,6 +658,7 @@ for (const width of [390, 375, 844]) {
       await page.reload();
       await page.getByTestId('app-layer-root').waitFor();
       await page.getByTestId('app-header-sessions').first().click();
+      await page.getByTestId('app-projects-disclosure').click();
       await page.getByTestId('project-item-row').first().click();
       const detail = page.getByTestId('app-project-detail');
       await expect(detail).toBeVisible();
@@ -681,6 +682,7 @@ for (const width of [390, 375, 844]) {
       // ── Project Create: one header, stacked fields at the touch band ──
       await page.getByTestId('app-page-back').click();
       await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
+      await page.getByTestId('app-projects-actions').click();
       await page.getByTestId('project-create').click();
       const create = page.getByTestId('app-project-create-page');
       await expect(create).toBeVisible();

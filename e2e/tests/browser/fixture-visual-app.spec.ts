@@ -329,6 +329,7 @@ test.describe('App 390×844', () => {
     // `filterSessions` matches a Session's name *or* its Agent id, so this keeps
     // the three Sessions on `devbox-01` — including one whose name says nothing
     // about the query, which is the half a name-only search would miss.
+    await page.getByTestId('app-sessions-search-toggle').click();
     await page.getByPlaceholder('Search sessions...').fill('devbox');
 
     await expect(page.getByTestId('session-item-row')).toHaveCount(3);
@@ -369,12 +370,9 @@ test.describe('App 390×844', () => {
     await expect(page.getByTestId('session-item-row')).toHaveCount(1);
     await expect(page.getByTestId('session-list-filter-chip')).toContainText('Offline');
 
-    // The panel does not close when a status is chosen — `filtersOpen` is state
-    // of its own, and choosing does not touch it. The resting composition is the
-    // chip alone, so this click is what reaches it rather than a dismissal the
-    // product performs. Recorded here because a golden that opens the panel,
-    // picks, and shoots would otherwise pin the panel as part of the state.
-    await page.getByTestId('session-list-filters').click();
+    // Dismiss the Bottom Sheet through its Done action (#5670); the active
+    // filter stays stated outside as a removable 44px chip.
+    await panel.getByTestId('session-filters-done').click();
     await expect(page.getByTestId('session-list-filters-panel')).toHaveCount(0);
 
     await expect(page).toHaveScreenshot('app-sessions-status-filtered.png', {
@@ -653,6 +651,7 @@ test.describe('App 390×844', () => {
   test('Project detail', async ({ page }) => {
     await gotoFixtureApp(page, '?projects=canonical');
     await page.getByTestId('app-header-sessions').first().click();
+    await page.getByTestId('app-projects-disclosure').click();
     await page.getByTestId('project-item-row').first().click();
     await expect(page.getByTestId('app-project-detail')).toBeVisible();
     await expect(page.getByTestId('project-detail-title')).toBeVisible();

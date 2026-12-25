@@ -24,11 +24,21 @@ export function useSessionListViewState() {
       return next;
     });
   };
+  const expandSessionIds = (sessionIds: Iterable<string>) => {
+    setExpandedSessionIds((current) => {
+      const next = new Set(current);
+      for (const id of sessionIds) {
+        next.add(id);
+      }
+      return next;
+    });
+  };
   return {
     view,
     setView,
     expandedSessionIds,
     toggleSessionExpanded,
+    expandSessionIds,
     relationshipMode: view === 'relationship',
   };
 }
