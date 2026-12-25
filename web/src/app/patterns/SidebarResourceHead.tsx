@@ -28,6 +28,7 @@ interface SidebarResourceHeadProps {
   icon: LucideIcon;
   label: string;
   count: number;
+  summary?: ReactNode;
   badge?: ReactNode;
   actions: ReactNode;
   toggleId: string;
@@ -38,7 +39,7 @@ interface SidebarResourceHeadProps {
 }
 
 export function SidebarResourceHead({
-  icon, label, count, badge, actions, toggleId, panelId, open, onToggle, accessibleLabel,
+  icon, label, count, summary, badge, actions, toggleId, panelId, open, onToggle, accessibleLabel,
 }: SidebarResourceHeadProps) {
   const Icon = icon;
   return (
@@ -61,6 +62,7 @@ export function SidebarResourceHead({
         <span className="col-start-1 flex min-w-0 items-center gap-[var(--nession-shell-space-1)] pl-[var(--nession-shell-space-2)]">
           <Icon aria-hidden className="size-[length:var(--nession-icon-sm)] shrink-0" />
           <span className="truncate" title={label}>{label}</span>
+          {summary}
           {badge}
         </span>
         <span className="col-start-3 grid h-full w-[length:var(--nession-control-md)] place-items-center max-lg:w-[length:var(--nession-projects-actions-touch-size)]">

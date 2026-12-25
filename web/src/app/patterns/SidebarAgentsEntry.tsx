@@ -23,6 +23,11 @@ export function SidebarAgentsEntry({
   refreshing,
   open,
   onToggle,
+  variant = 'web',
+  toggleId = 'sidebar-agents-entry',
+  actionsTestId = 'sidebar-agents-actions',
+  countTestId,
+  showSummary = false,
 }: {
   agents: Agent[];
   activeAgentId: string | null;
@@ -32,34 +37,63 @@ export function SidebarAgentsEntry({
   refreshing?: boolean;
   open: boolean;
   onToggle: () => void;
+  variant?: 'web' | 'app';
+  toggleId?: string;
+  actionsTestId?: string;
+  countTestId?: string;
+  showSummary?: boolean;
 }) {
+  const isApp = variant === 'app';
   const countLabel = `${agents.length} ${agents.length === 1 ? 'agent' : 'agents'}, ${onlineCount} online`;
+  const panelId = isApp ? 'app-agents-panel' : 'sidebar-agents-panel';
+  const summary = showSummary ? (
+    <>
+      <span aria-hidden>·</span>
+      <span data-testid={countTestId} className="shrink-0 tabular-nums">
+        {onlineCount} online
+      </span>
+    </>
+  ) : null;
 
   return (
-    <div data-testid="sidebar-agents-region" className="shrink-0 border-t">
+    <div
+      data-testid="sidebar-agents-region"
+      data-variant={variant}
+      className={cn('shrink-0', !isApp && 'border-t')}
+    >
       <SidebarResourceHead
-        icon={Server} label="Agents" count={agents.length}
-        toggleId="sidebar-agents-entry" panelId="sidebar-agents-panel"
+        icon={Server}
+        label="Agents"
+        count={agents.length}
+        summary={summary}
+        toggleId={toggleId}
+        panelId={panelId}
         accessibleLabel={`Agents and locations. ${countLabel}`}
-        open={open} onToggle={onToggle}
-        actions={onRefresh && (
-          <SidebarResourceMenu label="Agents actions" testId="sidebar-agents-actions">
-            <DropdownMenuItem
-              aria-label={refreshing ? 'Refreshing agents' : 'Refresh agents'}
-              onClick={onRefresh}
-              disabled={refreshing}
-            >
-              <RefreshCw aria-hidden />
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </DropdownMenuItem>
-          </SidebarResourceMenu>
-        )}
+        open={open}
+        onToggle={onToggle}
+        actions={
+          onRefresh && (
+            <SidebarResourceMenu label="Agents actions" testId={actionsTestId}>
+              <DropdownMenuItem
+                aria-label={refreshing ? 'Refreshing agents' : 'Refresh agents'}
+                onClick={onRefresh}
+                disabled={refreshing}
+              >
+                <RefreshCw aria-hidden />
+                {refreshing ? 'Refreshing…' : 'Refresh'}
+              </DropdownMenuItem>
+            </SidebarResourceMenu>
+          )
+        }
       />
       <div
-        id="sidebar-agents-panel"
-        data-testid="sidebar-agents-panel"
+        id={panelId}
+        data-testid={panelId}
         hidden={!open}
-        className="max-h-[var(--nession-shell-agents-panel-max-height)] overflow-y-auto pb-[var(--nession-shell-space-1)]"
+        className={cn(
+          'pb-[var(--nession-shell-space-1)]',
+          !isApp && 'max-h-[var(--nession-shell-agents-panel-max-height)] overflow-y-auto',
+        )}
       >
         {open && (agents.length > 0 ? (
           <SidebarAgents agents={agents} activeAgentId={activeAgentId} showSectionHead={false} />

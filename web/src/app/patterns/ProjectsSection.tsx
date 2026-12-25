@@ -23,18 +23,30 @@ export interface ProjectAttentionSummary {
   byProjectId: ReadonlyMap<string, number>;
 }
 
+export interface ProjectDisclosureProps {
+  open: boolean;
+  onToggle: () => void;
+  toggleId?: string;
+  actionsTestId?: string;
+  countTestId?: string;
+  showSummary?: boolean;
+}
+
 function ProjectSectionActions({
   shell,
   disclosure,
   totalBadge,
 }: {
   shell: ProjectShellProps;
-  disclosure?: { open: boolean; onToggle: () => void };
+  disclosure?: ProjectDisclosureProps;
   totalBadge: ReactNode;
 }) {
   if (disclosure) {
     return (
-      <SidebarResourceMenu label="Projects actions" testId="sidebar-projects-actions">
+      <SidebarResourceMenu
+        label="Projects actions"
+        testId={disclosure.actionsTestId ?? 'sidebar-projects-actions'}
+      >
         <DropdownMenuItem
           data-testid="project-create"
           aria-label="Create Project"
@@ -86,9 +98,11 @@ function ProjectSectionActions({
 
 function ProjectSectionBody({
   shell,
+  variant,
   attentionCounts,
 }: {
   shell: ProjectShellProps;
+  variant: 'web' | 'app';
   attentionCounts?: ProjectAttentionSummary;
 }) {
   if (shell.error) {
@@ -146,6 +160,7 @@ function ProjectSectionBody({
           key={project.project_id}
           project={project}
           shell={shell}
+          variant={variant}
           attentionCount={attentionCounts?.byProjectId.get(project.project_id) ?? 0}
         />
       ))}
@@ -161,9 +176,10 @@ export function ProjectNavSection({
 }: {
   shell: ProjectShellProps;
   variant?: 'web' | 'app';
-  disclosure?: { open: boolean; onToggle: () => void };
+  disclosure?: ProjectDisclosureProps;
   attentionCounts?: ProjectAttentionSummary;
 }) {
+  const isApp = variant === 'app';
   const totalAttention = attentionCounts?.totalDistinctSessions ?? 0;
   const totalBadge =
     totalAttention > 0 ? (
@@ -184,6 +200,19 @@ export function ProjectNavSection({
       totalBadge={totalBadge}
     />
   );
+  const summary = disclosure?.showSummary ? (
+    <>
+      <span aria-hidden>·</span>
+      <span
+        data-testid={disclosure.countTestId}
+        className="shrink-0 tabular-nums"
+      >
+        {shell.projects.length}
+      </span>
+    </>
+  ) : null;
+  const toggleId = disclosure?.toggleId ?? 'sidebar-projects-toggle';
+  const panelId = isApp ? 'app-projects-panel' : 'sidebar-projects-panel';
 
   return (
     <section
@@ -193,7 +222,7 @@ export function ProjectNavSection({
       aria-label="Projects"
       className={cn(
         'flex shrink-0 flex-col',
-        disclosure && 'border-t',
+        disclosure && !isApp && 'border-t',
         !disclosure &&
           shell.projects.length === 0 &&
           'pb-[var(--nession-projects-section-inset-y)]',
@@ -204,10 +233,11 @@ export function ProjectNavSection({
           icon={FolderKanban}
           label="Projects"
           count={shell.projects.length}
+          summary={summary}
           badge={totalBadge}
           actions={actions}
-          toggleId="sidebar-projects-toggle"
-          panelId="sidebar-projects-panel"
+          toggleId={toggleId}
+          panelId={panelId}
           open={disclosure.open}
           onToggle={disclosure.onToggle}
         />
@@ -215,15 +245,16 @@ export function ProjectNavSection({
         <SidebarSectionHead label="Projects" action={actions} />
       )}
       <div
-        id={disclosure ? 'sidebar-projects-panel' : undefined}
+        id={disclosure ? panelId : undefined}
         hidden={disclosure ? !disclosure.open : undefined}
         className={cn(
-          'flex min-h-0 flex-col overflow-y-auto pb-[var(--nession-projects-section-inset-y)]',
-          disclosure && 'max-h-[var(--nession-shell-agents-panel-max-height)]',
+          'flex min-h-0 flex-col pb-[var(--nession-projects-section-inset-y)]',
+          !isApp && 'overflow-y-auto',
+          disclosure && !isApp && 'max-h-[var(--nession-shell-agents-panel-max-height)]',
           disclosure && !disclosure.open && 'hidden',
         )}
       >
-        <ProjectSectionBody shell={shell} attentionCounts={attentionCounts} />
+        <ProjectSectionBody shell={shell} variant={variant} attentionCounts={attentionCounts} />
       </div>
     </section>
   );
@@ -232,13 +263,16 @@ export function ProjectNavSection({
 function ProjectRow({
   project,
   shell,
+  variant,
   attentionCount = 0,
 }: {
   project: Project;
   shell: ProjectShellProps;
+  variant: 'web' | 'app';
   attentionCount?: number;
 }) {
   const selected = project.project_id === shell.selectedProjectId;
+  const isApp = variant === 'app';
   return (
     <div className="group relative flex items-center">
       <Button
@@ -251,6 +285,7 @@ function ProjectRow({
         onClick={() => shell.onSelect(project)}
         className={cn(
           'h-auto min-w-0 flex-1 justify-start gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] px-[var(--nession-shell-space-2)] py-[var(--nession-projects-row-inset-y)] text-left',
+          isApp && 'min-h-[length:var(--nession-control-md)]',
           selected && 'bg-accent text-accent-foreground',
         )}
       >
@@ -284,7 +319,10 @@ function ProjectRow({
               variant="ghost"
               data-testid={`project-actions-${project.project_id}`}
               aria-label={`Manage ${project.name}`}
-              className="mt-[var(--nession-projects-actions-offset-y)] shrink-0 text-muted-foreground hover:text-foreground max-lg:size-[length:var(--nession-projects-actions-touch-size)]"
+              className={cn(
+                'mt-[var(--nession-projects-actions-offset-y)] shrink-0 text-muted-foreground hover:text-foreground max-lg:size-[length:var(--nession-projects-actions-touch-size)]',
+                isApp && 'size-[length:var(--nession-control-md)]',
+              )}
             />
           }
         >

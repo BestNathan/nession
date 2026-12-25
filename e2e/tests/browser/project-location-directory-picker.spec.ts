@@ -204,6 +204,7 @@ test.describe('Project Agent directory picker (#4869)', () => {
       await page.setViewportSize({ width, height: 844 });
       await page.goto('/#/fixture/app?projects=canonical');
       await page.getByTestId('app-header-sessions').first().click();
+      await page.getByTestId('app-projects-actions').click();
       await page.getByTestId('project-create').click();
       const formPage = page.getByTestId('app-project-create-page');
       await expect(formPage).toBeVisible();

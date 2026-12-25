@@ -75,7 +75,7 @@ export const EMPTY_SESSION_MULTI_FILTERS: SessionMultiSelectFilters = {
   reach: [],
 };
 
-export type SessionProjectScope = 'all' | 'unbound' | `project:${string}`;
+export type SessionProjectScope = 'all' | 'unbound' | 'unavailable' | `project:${string}`;
 
 export interface OrthogonalSessionStatus {
   lifecycle: 'active' | 'terminated';
@@ -335,12 +335,20 @@ export function projectOrthogonalSessionStatus({
 export function sessionMatchesProjectScope(
   session: Session,
   scope: SessionProjectScope,
+  knownProjectIds?: ReadonlySet<string>,
 ): boolean {
   if (scope === 'all') {
     return true;
   }
   if (scope === 'unbound') {
     return !session.project_id;
+  }
+  if (scope === 'unavailable') {
+    return (
+      typeof session.project_id === 'string' &&
+      session.project_id.length > 0 &&
+      (!knownProjectIds || !knownProjectIds.has(session.project_id))
+    );
   }
   const expectedProjectId = scope.slice('project:'.length);
   return session.project_id === expectedProjectId;
@@ -378,11 +386,12 @@ export function buildNeedsAttentionQueue({
 }): NeedsAttentionQueueItem[] {
   const agentById = new Map(agents.map((a) => [a.agent_id, a]));
   const projectById = new Map(projects.map((p) => [p.project_id, p]));
+  const knownProjectIds = new Set(projectById.keys());
   const staleSet = new Set(staleAgentIds);
 
   const items: NeedsAttentionQueueItem[] = [];
   for (const session of sessions) {
-    if (!sessionMatchesProjectScope(session, projectScope)) {
+    if (!sessionMatchesProjectScope(session, projectScope, knownProjectIds)) {
       continue;
     }
     const agent = agentById.get(session.agent_id);
@@ -468,6 +477,7 @@ export function filterOrdinarySessions({
 }): { matching: Session[]; totalOrdinaryInScope: number } {
   const agentById = new Map(agents.map((a) => [a.agent_id, a]));
   const projectById = new Map(projects.map((p) => [p.project_id, p]));
+  const knownProjectIds = new Set(projectById.keys());
   const staleSet = new Set(staleAgentIds);
   const terms = searchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
@@ -475,7 +485,7 @@ export function filterOrdinarySessions({
   const matching: Session[] = [];
 
   for (const session of sessions) {
-    if (!sessionMatchesProjectScope(session, projectScope)) {
+    if (!sessionMatchesProjectScope(session, projectScope, knownProjectIds)) {
       continue;
     }
     const agent = agentById.get(session.agent_id);
@@ -506,9 +516,9 @@ export function filterOrdinarySessions({
     }
 
     if (terms.length > 0) {
-      const projectName = session.project_id
-        ? projectById.get(session.project_id)?.name ?? ''
-        : 'no project';
+      const projectName = !session.project_id
+        ? 'no project'
+        : projectById.get(session.project_id)?.name ?? 'project unavailable';
       const haystack = [
         session.session_name,
         projectName,

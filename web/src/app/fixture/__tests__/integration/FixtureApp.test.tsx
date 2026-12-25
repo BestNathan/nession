@@ -161,15 +161,10 @@ describe('FixtureApp', () => {
   it('renders the Session list in the order the product sorts it, not the declaration order', async () => {
     await openSessions();
 
-    // `filterSessions` sorts by name ascending, and the fixture renders its
-    // output: alphabetically `design-system` leads and `staging-deploy` trails,
-    // where `fixtureData` declares them third and sixth. The declaration order
-    // is not a sort any (field, direction) produces, so a fixture that passed
-    // the raw list would be showing a screen the app cannot reach — which is
-    // what this asserts against, not the sort function's own behaviour.
+    // App Sessions List defaults to Last active descending (#5670).
     const rows = screen.getAllByTestId('session-item-row');
     expect(rows).toHaveLength(6);
-    expect(rows[0]).toHaveTextContent('design-system');
+    expect(rows[0]).toHaveTextContent('fix-terminal-reconnect');
     expect(rows[5]).toHaveTextContent('staging-deploy');
   });
 
@@ -177,9 +172,8 @@ describe('FixtureApp', () => {
     await openSessions();
     expect(screen.getAllByTestId('session-item-row')).toHaveLength(6);
 
-    // The field is located by role, not by its copy: the copy is asserted where
-    // it is decided (`SearchBar`), and a locator that restated it would turn the
-    // next wording change into a failing test about debouncing.
+    fireEvent.click(screen.getByTestId('app-sessions-search-toggle'));
+
     vi.useFakeTimers();
     fireEvent.change(screen.getByRole('textbox'), {
       target: { value: 'devbox' },
@@ -189,9 +183,7 @@ describe('FixtureApp', () => {
       vi.advanceTimersByTime(250);
     });
 
-    // Three of six: `filterSessions` matches the Session's name *or* its Agent
-    // id, so this keeps every `devbox-01` Session — including `design-system`,
-    // whose name says nothing about the query.
+    // Three of six: matches the Session's name *or* its Agent id.
     expect(screen.getAllByTestId('session-item-row')).toHaveLength(3);
     expect(screen.getByTestId('session-item-devbox-01:design-system')).toBeInTheDocument();
     expect(screen.queryByTestId('session-item-macbook:dotfiles')).toBeNull();
@@ -213,6 +205,7 @@ describe('FixtureApp', () => {
   it('opens a pushed Project detail from Sessions and returns with one Back', async () => {
     const user = userEvent.setup();
     await openSessions();
+    await user.click(screen.getByTestId('app-projects-disclosure'));
     const projects = await screen.findAllByTestId('project-item-row');
     expect(projects).toHaveLength(2);
 

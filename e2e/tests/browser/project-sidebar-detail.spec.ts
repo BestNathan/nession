@@ -56,6 +56,7 @@ async function expectAppProjectDetail(page: import('@playwright/test').Page) {
   await page.goto('/#/fixture/app?projects=canonical');
   await page.getByTestId('app-header-sessions').click();
   await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
+  await page.getByTestId('app-projects-disclosure').click();
   await expect(page.getByTestId('project-item-row')).toHaveCount(2);
 
   await page.getByTestId('project-item-row').first().click();

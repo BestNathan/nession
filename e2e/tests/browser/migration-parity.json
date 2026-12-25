@@ -35,18 +35,18 @@
     "__snapshots__/fixture-visual.spec.ts/app-git-peek-linux.png": "b2278605a1746f15e1e485f86b706d5918a08f3a",
     "__snapshots__/fixture-visual.spec.ts/app-home-375-linux.png": "8cdeb1caeb7604777736d6649cafae02891cfef5",
     "__snapshots__/fixture-visual.spec.ts/app-home-linux.png": "e13c6923b680dc23f1957a55c4fa83c8def9266a",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-375-linux.png": "f562881e3d97aa242f4f2890188b052a9e2190f0",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-844x390-linux.png": "53d4b245ccc36df7771fa97714a10488deb5a7af",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-agents-linux.png": "1d8df0214fb1c87bd0ea8fc464ad40509c844e60",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-375-linux.png": "79349638b246628822ee958d5b3dea92eade8ded",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-link-linux.png": "37b7ecc46cca960731669d6eccf908ecc2ff7785",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-linux.png": "f803ffd154920d07c1ec684ec9c6b753b307c697",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-empty-linux.png": "ad0beab51612f6d1903a7ca912373d5e7e8c7ec7",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-empty-no-agent-linux.png": "0164f0b2c54beef39f3b3e704d2655c76feb7187",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-filtered-375-linux.png": "6e8ae03c1e41d7690e5b7ec62a4d1b355fef5035",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-filtered-linux.png": "6403b64cab4170a24bd1c52a7bd3a5c592096c65",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-linux.png": "8ba5564c88d7242582aeba436b9b4194ec0deaf5",
-    "__snapshots__/fixture-visual.spec.ts/app-sessions-status-filtered-linux.png": "f6709c53c11904d98d03ebc6ba6a17e150528c7e",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-375-linux.png": "6f30dff828b01024a889bb84c2fdca5cde0d07b0",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-844x390-linux.png": "d0750a63972f081069746ddc5d4fc90931d1971d",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-agents-linux.png": "282de6f28f041ccee979948d915a9fea076ba092",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-375-linux.png": "e454ac68d4c3b3364f00918d2e25bc0e40202ecb",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-link-linux.png": "4fbc632cbddd067a35a964c1468ecab4c424c9ec",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-degraded-linux.png": "91a3e6ce3affdca9901169e3c139d290414a94ea",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-empty-linux.png": "7ab99d31821b4ec827518ab25a8afe384ff3f7ba",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-empty-no-agent-linux.png": "5b3199684923c91027d39130b7298d11e007c96f",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-filtered-375-linux.png": "014d0271fb6d488d025a6f5acc0183a6febf303d",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-filtered-linux.png": "e570fce8b7f2948132c689a93f0d2f88ff195602",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-linux.png": "3a27607eaea5fe43fc2d6fed38cf0116c9b8a5d0",
+    "__snapshots__/fixture-visual.spec.ts/app-sessions-status-filtered-linux.png": "db45b0ed48108292023076609b56e77de47b99c5",
     "__snapshots__/fixture-visual.spec.ts/app-terminal-keys-linux.png": "617bae3214c0952c1d47b1b0bb93655a6a8efa70",
     "__snapshots__/fixture-visual.spec.ts/app-terminal-linux.png": "be41d555dcb75b3ce1f9c6c59e5dc7a792766187",
     "__snapshots__/fixture-visual.spec.ts/app-terminal-multiline-linux.png": "2f158e83a3cf8d7c15aa0143bdb72a661e023408",
@@ -78,8 +78,8 @@
     "__snapshots__/fixture-visual.spec.ts/app-claude-code-browse-linux.png": "3bc3e0f5e949885591dc36b9935d6608e0a62511"
   },
   "baseline_set_updated": {
-    "requirement": 4280,
-    "reason": "Merged main into staging and regenerated the Linux fixture-visual baselines on the merged tree for the convergence repair (#4280). Main #3451/#1290/#4235 and staging #3829/#3971 changed the same App snapshots; the pre-#3829 App view-tabs baseline is retired because the merged spec asserts no permanent view-tabs strip, and the App browse-sheet baseline takes its place. All 50 paths and Git blob pins are updated together; exact PR-head CI is required.",
-    "date": "2026-11-22"
+    "requirement": 5670,
+    "reason": "Updated the 12 Ubuntu-24.04 App Sessions visual baseline PNGs and matching Git blob pins from E2E run 51599740649 (all 272/272 functional and Browser Design tests passed) for the #5670 App Sessions layer redesign (4-icon header, on-demand search, active filter chip, Current session locator, and collapsible Projects/Agents footer). All 38 unrelated baselines remain byte-identical.",
+    "date": "2026-12-25"
   }
 }

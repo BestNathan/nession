@@ -437,8 +437,9 @@ for (const viewport of [
     await expect(menu).toHaveCount(0);
     await expect(trigger).toBeFocused();
 
-    // Search, history grouping and the creation action remain the App's.
-    await expect(page.getByPlaceholder('Search sessions...')).toBeVisible();
+    // Search toggle, history grouping and the creation action remain the App's.
+    await expect(page.getByTestId('app-sessions-search-toggle')).toBeVisible();
+    await expect(page.getByPlaceholder('Search sessions...')).toHaveCount(0);
     await expect(page.getByTestId('session-group-label').first()).toBeVisible();
     await expect(page.getByTestId('create-session')).toBeVisible();
     // No Web sidebar/rail/drawer controls leaked into the App composition.

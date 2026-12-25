@@ -73,6 +73,7 @@ test.describe('App 375×812', () => {
     await page.getByTestId('app-header-sessions').first().click();
     await expect(page.getByTestId('app-layer-sessions')).toBeInViewport();
 
+    await page.getByTestId('app-sessions-search-toggle').click();
     await page.getByPlaceholder('Search sessions...').fill('devbox');
     await expect(page.getByTestId('session-item-row')).toHaveCount(3);
 

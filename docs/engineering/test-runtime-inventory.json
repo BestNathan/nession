@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2282,
+    "entries": 2283,
     "references": 1472,
     "unresolved": 0
   },
@@ -8939,6 +8939,11 @@
     },
     {
       "file": "e2e/tests/browser/app-session-operations.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/app-sessions-views.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
