@@ -185,8 +185,8 @@ export async function readProductionRelease({ repository, sha, tag, get, source 
     return {
       source_sha: sha, tag, run_id: run.id, run_attempt: run.run_attempt,
       assets: (release.assets ?? []).filter(asset =>
-        /^nession-plugin(?:-claude|-agy)?-[0-9]+\.[0-9]+\.[0-9]+\.zip$/.test(asset.name) &&
-        /^sha256:[0-9a-f]{64}$/.test(asset.digest)).slice(0, 3).map(({name,digest}) => ({name,digest})),
+        /^nession-plugin(?:-claude|-agy|-skills)?-[0-9]+\.[0-9]+\.[0-9]+\.zip$/.test(asset.name) &&
+        /^sha256:[0-9a-f]{64}$/.test(asset.digest)).slice(0, 4).map(({name,digest}) => ({name,digest})),
       plugin_distribution: authenticatedJobs.some(job => job.name === 'distribute-agent-plugins'),
     };
   }
