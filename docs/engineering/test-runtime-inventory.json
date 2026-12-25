@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2293,
+    "entries": 2294,
     "references": 1476,
     "unresolved": 0
   },
@@ -11163,6 +11163,11 @@
     },
     {
       "file": "web/src/platform/protocol/__tests__/unit/resolve.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/platform/protocol/__tests__/unit/unifiedCodingAgentBindings.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
