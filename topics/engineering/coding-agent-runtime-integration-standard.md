@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "session", "ownership", "integration"]
 status: verified
 created_at: 2026-12-04T02:39:34Z
-updated_at: 2026-12-25T12:59:27Z
-sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md"]
+updated_at: 2026-12-25T17:22:02Z
+sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs"]
 ---
 
 # Coding Agent Runtime integration standard
@@ -161,6 +161,52 @@ after a turn completes). `CodexProvider::native_thread()` verifies idleness via
 when unmaterialized or when no turn is `inProgress`, while `native_activity()`
 and `require_idle()` remain fail-closed on raw `notLoaded`.
 
+## Canonical conversation read model (#5709)
+
+With [PR #5714](https://github.com/BestNathan/nession/pull/5714)
+(`28503be1581519f0c45a6b281f9931ce48362b83`), `nession-coding-agent` owns the
+provider-neutral canonical conversation read model (`src/read_model.rs` and
+`src/read_pagination.rs`) without introducing a new runtime, unified engine,
+native transcript replacement, or authoritative DB/search store:
+
+- **Authority & optional binding boundary:** provider-native artifacts remain
+  the source of truth; `ConversationSource` carries opaque `resource_id` and
+  `source_generation` values (never raw host paths). `ObservedBinding`
+  (`Unbound` default, `Verified { session, runtime, runtime_generation }`,
+  `Stale`, `Ambiguous`, `Unsupported`) is strictly an observed read-model fact,
+  never runtime control authority or inferred from scope/path/title.
+- **Timeline, blocks & privacy:** flat ordered `MessageRecord` carries
+  `IdentityProvenance` (`NativeUid` or `SyntheticOffset`), `revision`,
+  `source_order`, separate `MessageRole` and `MessageActor`, optional
+  `parent_ref`/`subagent_ref`/`is_sidechain`, and optional `TurnRef` provenance
+  (`Native`/`Derived`). Tagged `MessageBlock` (`Text`, `ToolCall`, `ToolResult`,
+  `Attachment`, `ReasoningSummary`, `RuntimeStatus`, `Unknown`) tracks explicit
+  `PayloadMetadata` (`format`, `original_bytes`, `returned_bytes`, `truncated`,
+  `redacted`, `availability`). `Coverage` separates `source_completeness`
+  (including `Completeness::Pending` for unmaterialized live baselines) from
+  `filtered_records`, `unknown_records`, `malformed_records`,
+  `unreadable_records`, `partial_tail`, and `applied_filters`. Cross-page
+  `correlate_tool_blocks` pairs calls and results without inferring
+  `ToolOutcome` from presence or absence, private hidden reasoning and raw
+  secrets/base64 URIs are filtered or redacted, and unknown blocks retain
+  timeline ordering.
+- **Pagination, invalidation & deltas:** opaque bounded base64url cursors
+  (`<= 256` bytes, `200` items / `256 KiB` page budget) bind scope, generation,
+  direction, anchor order/ID hash, cumulative prefix digest, and issued end
+  order, distinguishing tail appends (`append_detected = true`) from
+  `SourceReplaced`, `SourceCompactedOrRewritten`, `CursorOutsideRetainedWindow`,
+  and `CursorMalformedOrForeign`. `RetentionBoundary` explicitly reports
+  long-history truncation (`omitted_older_records`, `limit_reason`). Incremental
+  reconciliation uses `diff_snapshots`, `merge_older_page`, and idempotent
+  `apply_delta` (`Append`/`Upsert`/`Retract`).
+- **Single canonical provider readers & compatibility:** Claude Code
+  (`canonical::read::read_canonical_timeline` via `adapter::adapt`), Codex
+  (`history` retaining `openat`/`NOFOLLOW`/UID containment), and AGY (`history`
+  reusing `transcript` and `select_preferred_transcript` with upstream redaction
+  propagation) each override `Provider::canonical_conversations` /
+  `canonical_messages`, while legacy v1/v2 `model.rs` and `protocol/` DTOs
+  remain untouched and supported via default upcast adapters pending `#5710`.
+
 ## Evidence and limits
 
 The provider contract and initial transport evidence are tracked in
@@ -175,9 +221,16 @@ Events, and `SC-07` real-provider Acceptance Cases are tracked in
 [#5695](https://github.com/BestNathan/nession/issues/5695) (PR #5698,
 PR #5708, post-merge `execute-macos-self-hosted` run
 `51787535583` verifying `claude 2.1.358`, `codex-cli 0.180.0`, and `agy 1.6.4`),
+the canonical conversation read model and single canonical provider history
+adapters are tracked in [#5709](https://github.com/BestNathan/nession/issues/5709)
+(PR #5714, merged `28503be1581519f0c45a6b281f9931ce48362b83`, PR HEAD
+`0dc5c93ad27e77bac070ebd32debb0b3de536b14`, Acceptance run `51818352646`
+passing `SC-01..SC-04` and CI Quality Gate run `51816070128`),
 and the AGY standard adapter, native ACP control, and authorized history are
 tracked in [#5416](https://github.com/BestNathan/nession/issues/5416) and the
 [exact-source Coding Agent architecture](https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md).
 [#4949](https://github.com/BestNathan/nession/issues/4949) and
 [#4950](https://github.com/BestNathan/nession/issues/4950) retain the original
-delivery evidence.
+delivery evidence. Live-binding integration with `#5707` and Protocol Kernel
+wire units/generated Web bindings in `#5710` will be verified in joint real
+acceptance once those land.

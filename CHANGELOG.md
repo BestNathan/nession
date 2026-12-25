@@ -1976,3 +1976,10 @@
 - Categories: architecture, protocol, agent, ownership, integration
 - Reason: Record #5702 (PR #5706, 32e956f81033405b06b63a76392ddafc7c9ff07e) standalone Skills-only cross-host package distribution sharing the single canonical export_product_skills map and explicit host-owned ChatGPT Web Custom MCP App association boundary
 - Source: https://github.com/BestNathan/nession/issues/5702
+
+## 2026-12-25T17:22:02Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record #5709 (PR #5714, 28503be1581519f0c45a6b281f9931ce48362b83): Nession-owned canonical Coding Agent conversation read model, append-vs-rewrite opaque cursor pagination, retention boundaries, incremental delta reconciliation, single canonical provider history readers (Claude Code/Codex/AGY), optional #5707 ObservedBinding boundary, and v1/v2 compatibility pending #5710
+- Source: https://github.com/BestNathan/nession/issues/5709
