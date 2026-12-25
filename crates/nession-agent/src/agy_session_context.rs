@@ -5,13 +5,12 @@
 //! without ever falling back to the Agent daemon's `PATH` or `HOME`.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use nession_agy::agent::AGY_ACCOUNT_ENV_KEY;
-use nession_agy::binding::{parse_hook_payload, AgyHookEvidence};
+use nession_agy::binding::{read_hook_events_from_file, AgyHookEvidence, AGY_BINDING_HISTORY_ENV};
 use nession_agy::compat::{EnvProvenance, SessionExecutionContext};
 use nession_agy::process::{is_agy_command, ObservedAgyProcess};
 use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
@@ -39,23 +38,8 @@ impl TmuxAgySessionContext {
         }
     }
 
-    fn read_hook_events(path: &PathBuf, instance_id: &str) -> Vec<AgyHookEvidence> {
-        let Ok(content) = std::fs::read_to_string(path) else {
-            return Vec::new();
-        };
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-
-        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
-        let start = lines.len().saturating_sub(MAX_HOOK_HISTORY_LINES);
-
-        lines
-            .get(start..)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|line| parse_hook_payload(line.as_bytes(), instance_id, now_ms).ok())
-            .collect()
+    fn read_hook_events(path: &Path, instance_id: &str) -> Vec<AgyHookEvidence> {
+        read_hook_events_from_file(path, instance_id, MAX_HOOK_HISTORY_LINES)
     }
 
     /// Observe real live `agy` processes in this Session's Panes via the
@@ -100,13 +84,20 @@ impl TmuxAgySessionContext {
                     if process_start(pane_pid) != Some(pane_start) {
                         continue;
                     }
-                    for proc_exec in executables {
+                    let matched = executables
+                        .into_iter()
+                        .filter(|proc_exec| {
+                            proc_exec
+                                .path
+                                .file_name()
+                                .and_then(OsStr::to_str)
+                                .is_some_and(is_agy_command)
+                        })
+                        .collect();
+                    for proc_exec in table.collapse_pane_descendants(matched) {
                         let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
                             continue;
                         };
-                        if !is_agy_command(name) {
-                            continue;
-                        }
                         let start_time_ms = Some(
                             proc_exec
                                 .start
@@ -116,7 +107,7 @@ impl TmuxAgySessionContext {
                         );
                         found.push(ObservedAgyProcess {
                             pid: proc_exec.pid,
-                            ppid: Some(pane_pid),
+                            ppid: proc_exec.ppid.or(Some(pane_pid)),
                             start_time_ms,
                             command_name: name.to_string(),
                             os_user: os_user.clone(),
@@ -163,7 +154,7 @@ impl AgySessionContext for TmuxAgySessionContext {
         let effective_path = self.read_session_var(&name, "PATH").await;
         let effective_os_user = self.read_session_var(&name, "USER").await;
         let hook_log_path = self
-            .read_session_var(&name, "NESSION_AGY_BINDING_HISTORY")
+            .read_session_var(&name, AGY_BINDING_HISTORY_ENV)
             .await
             .map(PathBuf::from);
 

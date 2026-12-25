@@ -157,6 +157,7 @@ pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpTo
         input_schema: Value::Object(schema_for::<ClaudeSubmitInput>()),
         output_schema: Value::Object(schema_for::<ClaudeSubmitOutput>()),
         routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
+        deprecation: None,
     }
 }
 

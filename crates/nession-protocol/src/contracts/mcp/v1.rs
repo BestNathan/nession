@@ -11,6 +11,7 @@
 //! the manifest version: a receiver that does not know the version refuses that
 //! manifest rather than guessing.
 
+use crate::kernel::hints::{DeprecationNotice, ProtocolHint};
 use serde::{Deserialize, Serialize};
 
 /// The manifest shape this build can validate.
@@ -69,6 +70,10 @@ pub struct McpToolDescriptor {
     /// Agent and a host cannot invent a distributed mode for it.
     #[serde(default, skip_serializing_if = "McpToolRouting::is_agent")]
     pub routing: McpToolRouting,
+    /// Optional structured deprecation metadata for compatibility-window
+    /// aliases (`#5677`). Omitted when absent for wire compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecation: Option<DeprecationNotice>,
 }
 
 impl McpToolRouting {
@@ -584,6 +589,10 @@ pub struct McpToolCallReply {
     /// A stable refusal, when not `success`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<McpToolCallError>,
+    /// Non-business protocol envelope hints (e.g. deprecation, retirement,
+    /// refresh guidance) carried strictly outside `result` (`#5677`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<ProtocolHint>,
 }
 
 impl McpToolCallReply {
@@ -602,6 +611,7 @@ impl McpToolCallReply {
             result: Some(result),
             content,
             error: None,
+            hints: Vec::new(),
         }
     }
 
@@ -626,7 +636,20 @@ impl McpToolCallReply {
                 reason: reason.map(Into::into),
                 message: message.into(),
             }),
+            hints: Vec::new(),
         }
+    }
+
+    /// Attach non-business protocol envelope hints outside business `result`.
+    pub fn with_hints(mut self, hints: Vec<ProtocolHint>) -> Self {
+        self.hints.extend(hints);
+        self
+    }
+
+    /// Attach a single non-business protocol envelope hint.
+    pub fn with_hint(mut self, hint: ProtocolHint) -> Self {
+        self.hints.push(hint);
+        self
     }
 }
 
@@ -882,5 +905,74 @@ mod tests {
             text: "a".repeat(MAX_TOOL_TEXT_CONTENT_BYTES + 1),
         }])
         .is_err());
+    }
+
+    #[test]
+    fn mcp_tool_call_reply_omits_empty_hints_and_keeps_hints_outside_result() {
+        use crate::kernel::hints::ProtocolHintKind;
+
+        let plain = McpToolCallReply::success(serde_json::json!({ "ok": true }));
+        let plain_wire = serde_json::to_value(&plain).expect("serialize");
+        assert!(plain_wire.get("hints").is_none());
+
+        let legacy: McpToolCallReply = serde_json::from_value(
+            serde_json::json!({ "success": true, "result": { "ok": true } }),
+        )
+        .expect("deserialize legacy reply");
+        assert!(legacy.hints.is_empty());
+
+        let hint = ProtocolHint {
+            kind: ProtocolHintKind::Deprecation,
+            code: "tool_deprecated".to_string(),
+            subject: "nession_server_project_session_create".to_string(),
+            replacement: Some("nession_session_create".to_string()),
+            since: "1.6.0".to_string(),
+            removal_version: Some("1.8.0".to_string()),
+            action: "refresh_tools_and_migrate".to_string(),
+            message: "Use nession_session_create.".to_string(),
+            security_exception: None,
+        };
+        let reply =
+            McpToolCallReply::success(serde_json::json!({ "ok": true })).with_hint(hint.clone());
+        let wire = serde_json::to_value(&reply).expect("serialize");
+        assert!(wire["result"].get("hints").is_none());
+        assert_eq!(wire["hints"][0]["code"], "tool_deprecated");
+        assert_eq!(wire["hints"][0]["replacement"], "nession_session_create");
+        let round_trip: McpToolCallReply = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(round_trip.hints, vec![hint]);
+    }
+
+    #[test]
+    fn mcp_tool_descriptor_omits_absent_deprecation_and_round_trips_present() {
+        let base = McpToolDescriptor {
+            name: "sample_tool".to_string(),
+            provider: "sample".to_string(),
+            description: "sample".to_string(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            output_schema: serde_json::json!({ "type": "object" }),
+            routing: McpToolRouting::Agent,
+            deprecation: None,
+        };
+        let bare = serde_json::to_value(&base).expect("serialize");
+        assert!(bare.get("deprecation").is_none());
+
+        let legacy: McpToolDescriptor = serde_json::from_value(bare).expect("deserialize");
+        assert!(legacy.deprecation.is_none());
+
+        let notice = DeprecationNotice {
+            deprecated: true,
+            replacement: Some("sample_tool_v2".to_string()),
+            since: "1.6.0".to_string(),
+            removal_version: "1.8.0".to_string(),
+            action: "refresh_tools_and_migrate".to_string(),
+            message: "Use sample_tool_v2.".to_string(),
+            security_exception: None,
+        };
+        let mut with_notice = base;
+        with_notice.deprecation = Some(notice.clone());
+        let wire = serde_json::to_value(&with_notice).expect("serialize");
+        assert_eq!(wire["deprecation"]["deprecated"], true);
+        let round_trip: McpToolDescriptor = serde_json::from_value(wire).expect("deserialize");
+        assert_eq!(round_trip.deprecation, Some(notice));
     }
 }

@@ -236,11 +236,15 @@ impl NativeFixture {
         &self,
         version: Option<String>,
     ) -> (Arc<CodexProvider>, CodingAgentEndpoint) {
-        let host = Arc::new(CodexSessionHost {
-            tmux: self.tmux.clone(),
-            scope_key: Some(load_or_create_scope_key(&self.scope_key).unwrap()),
-            version,
-        });
+        let host = Arc::new(
+            CodexSessionHost {
+                tmux: self.tmux.clone(),
+                scope_key: Some(load_or_create_scope_key(&self.scope_key).unwrap()),
+                version,
+                runtimes_dir: None,
+            }
+            .with_runtimes_dir(self.home.join("codex-runtimes")),
+        );
         let provider = Arc::new(CodexProvider::new(host.clone()));
         let endpoint = CodingAgentEndpoint::new(
             &self.target.agent_id,
@@ -434,7 +438,7 @@ async fn native_codex_pending_enter_reconciles_writer_claim() {
         Err(Refusal::Unsupported)
     );
     assert_eq!(fixture.tmux.list_panes().await.unwrap().len(), 1);
-    let (_, endpoint) = fixture.service_with_version(Some("0.177.4".into()));
+    let (_, endpoint) = fixture.service();
     let enter = endpoint
         .enter(EnterArguments {
             agent_id: target.agent_id.clone(),
@@ -967,4 +971,253 @@ fn codex_lookup_uses_supplied_path_without_running_version_probe() {
     std::fs::write(&binary, "#!/bin/sh\nprintf 'codex-cli 99.9.9\\n'\n").unwrap();
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(resolve_codex(OsStr::new("."), &root), Some(binary));
+}
+
+#[test]
+fn codex_executable_classifier_accepts_known_names_and_rejects_helpers() {
+    for allowed in [
+        "/opt/homebrew/bin/codex",
+        "/usr/local/bin/codex.exe",
+        "/opt/codex/codex-real",
+        "/opt/codex/codex-cli",
+        "/vendor/codex-x86_64-unknown-linux-musl",
+        "/vendor/codex-aarch64-unknown-linux-musl",
+        "/vendor/codex-aarch64-apple-darwin",
+        "/vendor/codex-x86_64-apple-darwin",
+    ] {
+        assert!(
+            is_codex_executable(Path::new(allowed)),
+            "expected allowed: {allowed}"
+        );
+    }
+    for rejected in [
+        "/vendor/codex-code-mode-host",
+        "/vendor/rg",
+        "/vendor/codex-helper",
+        "/vendor/codex-sandbox",
+        "/usr/bin/node",
+    ] {
+        assert!(
+            !is_codex_executable(Path::new(rejected)),
+            "expected rejected: {rejected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn codex_persisted_runtime_verification_and_stale_socket_cleanup() {
+    let tmp = tempfile::Builder::new()
+        .prefix("nession-codex-persist-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let home = base.join("home");
+    let codex_home = base.join("codex");
+    let runtimes_dir = base.join("runtimes");
+    for d in [&home, &codex_home, &runtimes_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let cmd = TmuxCmd::new("tmux", base.join("t.sock"));
+    let _cleanup = KillServer(cmd.clone());
+    let mut tmux = SessionManager::new();
+    tmux.with_tmux_cmd(cmd);
+    let tmux = Arc::new(tmux);
+    let session = SessionRef {
+        agent_id: "agent-persist".into(),
+        session: "codex-persist".into(),
+    };
+    tmux.create_session(
+        &session.session,
+        100,
+        30,
+        base.to_str().unwrap(),
+        &[
+            ("HOME".into(), home.display().to_string()),
+            ("CODEX_HOME".into(), codex_home.display().to_string()),
+        ],
+    )
+    .await
+    .unwrap();
+    let instance = tmux.session_instance_id(&session.session).await.unwrap();
+    let scope_key = load_or_create_scope_key(&base.join("scope-key")).unwrap();
+    let host = Arc::new(
+        CodexSessionHost::new(tmux.clone(), Some(scope_key))
+            .with_runtimes_dir(runtimes_dir.clone()),
+    );
+    let (native_id, _, panes) = host.native_session(&session).await.unwrap();
+    let anchor = window_of(&panes[0]).unwrap();
+    let scope = host.scope_for(&session.agent_id, &codex_home).unwrap();
+    let sock = runtime_state::socket_path_in(&runtimes_dir, &session.session, &instance).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    runtime_state::tighten_socket_permissions(&runtimes_dir, &sock).unwrap();
+
+    // Launch a harmless live tmux window to stand in for the App Server window.
+    let launched = tmux
+        .tmux_dep()
+        .ops()
+        .new_window(&NewWindow {
+            session_name: native_id.clone(),
+            name: "stub-server".into(),
+            working_dir: base.display().to_string(),
+            env: vec![],
+            command: vec!["sleep".into(), "60".into()],
+        })
+        .await
+        .unwrap();
+    let server = Window {
+        id: launched.window_id,
+        pane: launched.pane_id,
+        pid: launched.pane_pid.unwrap(),
+        start: process_start(launched.pane_pid.unwrap()).unwrap(),
+    };
+    tmux.tmux_dep()
+        .ops()
+        .set_option(&native_id, RUNTIME_OPTION, &window_marker(&server))
+        .await
+        .unwrap();
+
+    let mut rec = CodexRuntimeRecord {
+        schema_version: runtime_state::SCHEMA_VERSION,
+        session: session.clone(),
+        session_instance_id: instance.clone(),
+        native_session_id: native_id.clone(),
+        anchor,
+        cwd: base.display().to_string(),
+        binary: PathBuf::from("/usr/bin/codex"),
+        scope,
+        socket_path: sock.clone(),
+        server: server.clone(),
+        tui: None,
+        thread_id: Some("thread-1".into()),
+        claimed: false,
+        recorded_at_ms: 1,
+    };
+    runtime_state::write_record(&runtimes_dir, &rec).unwrap();
+
+    // Valid live record verifies true.
+    assert!(host.verify_persisted_runtime(&rec).await.unwrap());
+
+    // Wrong start time fails closed.
+    let mut bad_start = rec.clone();
+    bad_start.server.start.1 += 1;
+    assert!(!host.verify_persisted_runtime(&bad_start).await.unwrap());
+
+    // Wrong marker fails closed.
+    tmux.tmux_dep()
+        .ops()
+        .set_option(&native_id, RUNTIME_OPTION, "released")
+        .await
+        .unwrap();
+    assert!(!host.verify_persisted_runtime(&rec).await.unwrap());
+
+    // Restore marker, kill window, verify false and cleanup removes record + dead socket.
+    tmux.tmux_dep()
+        .ops()
+        .set_option(&native_id, RUNTIME_OPTION, &window_marker(&server))
+        .await
+        .unwrap();
+    drop(_listener);
+    tmux.tmux_dep().ops().kill_window(&server.id).await.unwrap();
+    rec.server = server;
+    runtime_state::write_record(&runtimes_dir, &rec).unwrap();
+    let provider = CodexProvider::new(host);
+    assert_eq!(provider.cleanup_stale_runtimes().await, 1);
+    assert!(!sock.exists());
+    assert!(runtime_state::list_records_in(&runtimes_dir).is_empty());
+
+    let _ = tmux.kill_session(&session.session).await;
+}
+
+#[tokio::test]
+#[ignore = "requires a digest-verified official Codex binary in NESSION_TEST_CODEX_BIN"]
+async fn native_codex_reattaches_after_service_recreation_and_cleans_socket_on_exit() {
+    use nession_coding_agent::RuntimeControlMode;
+
+    let fixture = native_fixture().await;
+    let target = &fixture.target;
+    let instance = &fixture.instance;
+    let runtimes_dir = fixture.home.join("codex-runtimes");
+
+    let (provider1, endpoint1) = fixture.service();
+    let entered = endpoint1
+        .enter(EnterArguments {
+            agent_id: target.agent_id.clone(),
+            session: target.session.clone(),
+            expected_session_instance_id: instance.clone(),
+            provider_id: "codex".into(),
+            mode: EnterAction::New,
+            conversation_ref: None,
+            operation_request_id: "reattach-enter".into(),
+        })
+        .await
+        .expect("enter native codex");
+    let (runtime_ref, conversation) = match entered {
+        EnterOutcome::Entered {
+            runtime_ref,
+            conversation_ref: Some(conv),
+        } => (*runtime_ref, conv),
+        other => panic!("expected Entered, got {other:?}"),
+    };
+    let record = runtime_state::read_record(&runtimes_dir, target, instance)
+        .expect("persisted codex runtime record");
+    assert!(
+        runtime_state::verify_socket_file(&runtimes_dir, &record.socket_path),
+        "persisted Codex socket (or verified single-hop daemon symlink target) must be owner-only 0600 inside 0700 dir"
+    );
+    assert!(wait_for_idle(provider1.as_ref(), target).await);
+
+    // Drop the original provider/endpoint to simulate an Agent restart.
+    drop(endpoint1);
+    drop(provider1);
+
+    let (provider2, endpoint2) = fixture.service();
+    let obs = observation(provider2.as_ref(), target).await;
+    assert_eq!(
+        obs.control_mode,
+        Some(RuntimeControlMode::NativeManaged),
+        "restarted Agent must reattach to surviving Codex App Server"
+    );
+    assert_eq!(obs.runtime_ref, runtime_ref);
+    assert_eq!(
+        obs.binding,
+        Binding::Verified {
+            conversation_ref: conversation.clone()
+        }
+    );
+
+    assert!(matches!(
+        endpoint2
+            .submit(SubmitArguments {
+                agent_id: target.agent_id.clone(),
+                session: target.session.clone(),
+                expected_session_instance_id: instance.clone(),
+                provider_id: "codex".into(),
+                runtime_instance_id: runtime_ref.runtime_instance_id.clone(),
+                expected_conversation_ref: Some(conversation.clone()),
+                operation_request_id: "reattach-submit".into(),
+                prompt: "AFTER-RESTART-4950".into(),
+            })
+            .await
+            .expect("submit after restart"),
+        SubmitOutcome::Accepted { .. }
+    ));
+    assert!(wait_for_idle(provider2.as_ref(), target).await);
+    assert_eq!(
+        endpoint2
+            .exit(ExitArguments {
+                agent_id: target.agent_id.clone(),
+                session: target.session.clone(),
+                expected_session_instance_id: instance.clone(),
+                provider_id: "codex".into(),
+                runtime_instance_id: runtime_ref.runtime_instance_id.clone(),
+                expected_conversation_ref: Some(conversation),
+                operation_request_id: "reattach-exit".into(),
+            })
+            .await
+            .expect("exit after restart"),
+        ExitOutcome::Exited
+    );
+    assert!(!record.socket_path.exists());
+    assert!(runtime_state::read_record(&runtimes_dir, target, instance).is_none());
 }

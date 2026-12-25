@@ -112,6 +112,27 @@ pub enum Freshness {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeControlMode {
+    NativeManaged,
+    ObservationOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Copy, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryHint {
+    None,
+    ResumeAfterRestart,
+    ReattachAvailable,
+    ResolveStartupPrompt,
+    ResolvePermission,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[derive(schemars::JsonSchema)]
@@ -126,6 +147,10 @@ pub struct RuntimeObservation {
     pub observed_at: DateTime<Utc>,
     pub source: ObservationSource,
     pub freshness: Freshness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_mode: Option<RuntimeControlMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_hint: Option<RecoveryHint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

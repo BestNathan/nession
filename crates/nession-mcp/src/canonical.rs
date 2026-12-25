@@ -284,7 +284,7 @@ pub fn capability_revision(capabilities: &[McpAgentCapability]) -> String {
 }
 
 /// Strip annotation-only keywords and sort every object key.
-fn normalize_schema(schema: &Value) -> Value {
+pub(crate) fn normalize_schema(schema: &Value) -> Value {
     match schema {
         Value::Object(map) => {
             let mut normalized = Map::new();
@@ -302,7 +302,7 @@ fn normalize_schema(schema: &Value) -> Value {
 }
 
 /// One deterministic JSON spelling (object keys sorted recursively).
-fn canonical_json(value: &Value) -> String {
+pub(crate) fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
@@ -637,6 +637,7 @@ mod tests {
                 }
             }),
             routing: McpToolRouting::ResourceSearch,
+            deprecation: None,
         }
     }
 

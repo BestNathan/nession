@@ -1797,12 +1797,29 @@
                 ],
                 "type": "object"
               },
+              "RecoveryHint": {
+                "enum": [
+                  "none",
+                  "resume_after_restart",
+                  "reattach_available",
+                  "resolve_startup_prompt",
+                  "resolve_permission"
+                ],
+                "type": "string"
+              },
               "RuntimeActivity": {
                 "enum": [
                   "busy",
                   "idle",
                   "waiting",
                   "unknown"
+                ],
+                "type": "string"
+              },
+              "RuntimeControlMode": {
+                "enum": [
+                  "native_managed",
+                  "observation_only"
                 ],
                 "type": "string"
               },
@@ -1814,6 +1831,16 @@
                   },
                   "binding": {
                     "$ref": "#/$defs/Binding"
+                  },
+                  "control_mode": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/RuntimeControlMode"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "freshness": {
                     "$ref": "#/$defs/Freshness"
@@ -1830,6 +1857,16 @@
                   },
                   "process": {
                     "$ref": "#/$defs/ProcessPresence"
+                  },
+                  "recovery_hint": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/RecoveryHint"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "runtime_ref": {
                     "$ref": "#/$defs/RuntimeRef"

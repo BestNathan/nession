@@ -440,7 +440,7 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
     },
     FieldSpec {
         key: "codex_version",
-        kind: FieldKind::String,
+        kind: FieldKind::OptionalString,
     },
     FieldSpec {
         key: "chrome.executable",

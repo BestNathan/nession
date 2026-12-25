@@ -944,7 +944,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
             .as_array()
             .expect("tools")
             .len(),
-        23
+        24
     );
 
     for target in [
@@ -1019,7 +1019,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
     let tools = tools_of(mcp_addr, MCP_TOKEN).await;
-    assert_eq!(tools.as_array().expect("tools").len(), 23);
+    assert_eq!(tools.as_array().expect("tools").len(), 24);
 
     let agents = call_tool(
         mcp_addr,
@@ -3692,7 +3692,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let agent_tools = tools_of(agent_addr, AGENT_TOKEN).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
 
-    assert_eq!(server_tools.as_array().expect("tools").len(), 23);
+    assert_eq!(server_tools.as_array().expect("tools").len(), 24);
     let names: Vec<_> = server_tools
         .as_array()
         .expect("tools")
@@ -3707,6 +3707,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_server_project_get",
             "nession_server_project_session_list",
             "nession_session_create",
+            "nession_server_project_session_create",
             "nession_server_env_list",
             "nession_server_env_get",
             "nession_server_env_write",
@@ -4289,7 +4290,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
 
     let first = legacy.list_tools(None).await.expect("tools/list");
     let first_revision = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 23);
+    assert_eq!(first.tools.len(), 24);
 
     // Reading and calling do not alter the catalog generation.
     let _ = legacy
@@ -4298,7 +4299,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("tools/call");
     let stable = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&stable), first_revision);
-    assert_eq!(stable.tools.len(), 23);
+    assert_eq!(stable.tools.len(), 24);
 
     // Ordinary Session runtime work is not a catalog event either.
     let _ = legacy
@@ -4319,7 +4320,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("session create");
     let after_session = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&after_session), first_revision);
-    assert_eq!(after_session.tools.len(), 23);
+    assert_eq!(after_session.tools.len(), 24);
 
     // Installing a manifest is an explicit catalog change: the connected
     // legacy session receives the list-change notification and the next list
@@ -5149,6 +5150,8 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
                     observed_at: std::time::SystemTime::now().into(),
                     source: ObservationSource::TerminalFixture,
                     freshness: Freshness::Current,
+                    control_mode: None,
+                    recovery_hint: None,
                 }),
             })
         }
@@ -6239,7 +6242,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
     );
     let first = legacy.list_tools(None).await.expect("initial tools/list");
     let first_rev = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 36);
+    assert_eq!(first.tools.len(), 37);
     assert!(first.tools.iter().all(|t| !t.name.contains("chrome")));
 
     // 3. Dynamically register a Chrome-capable Agent with the 23 real canonical
@@ -6270,7 +6273,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 59);
+    assert_eq!(updated.tools.len(), 60);
     assert_eq!(
         updated
             .tools
@@ -6294,7 +6297,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 59);
+    assert_eq!(modern_tools.tools.len(), 60);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");
@@ -7119,5 +7122,69 @@ listen_address = "127.0.0.1:0"
     let _ = tmux.kill_session(&sess_name).await;
     let _ = linked_2.shutdown().await;
     let _ = agent_handle_2.shutdown().await;
+    server_task.abort();
+}
+
+/// `#5677` SC-05: with the default 60s steady-state `skill_refresh_secs`,
+/// standalone cold-boot backoff converges extension tools in well under 10s
+/// when an Agent registers shortly after standalone startup.
+#[tokio::test]
+async fn standalone_cold_boot_converges_without_waiting_for_60s_poll() {
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = write_routed_config_with_refresh(dir.path(), server_addr, 60);
+    let mut standalone = spawn_standalone(&config_path);
+    let standalone_addr = await_listen_addr(&mut standalone.0).await;
+    let uri = format!("http://{standalone_addr}/mcp");
+
+    let (changed_tx, mut changed_rx) = tokio::sync::mpsc::unbounded_channel();
+    let legacy = ToolListWatcher {
+        changed: changed_tx,
+    }
+    .serve_with_lifecycle(
+        StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(uri).auth_header(MCP_TOKEN),
+        ),
+        ClientLifecycleMode::Initialize,
+    )
+    .await
+    .expect("legacy client on standalone");
+
+    let initial = legacy.list_tools(None).await.expect("initial tools/list");
+    assert_eq!(initial.tools.len(), 24);
+    let initial_fp = initial
+        .meta
+        .as_ref()
+        .and_then(|m| m.0.get("nession/catalogFingerprint"))
+        .and_then(Value::as_str)
+        .expect("initial fingerprint")
+        .to_string();
+
+    let (agent, _) = register_extension_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        extension_manifest("Cold-boot test tool.", 1),
+    )
+    .await;
+
+    // Must converge via cold-boot backoff (1s, 2s, 4s, 8s) rather than 60s.
+    tokio::time::timeout(Duration::from_secs(10), changed_rx.recv())
+        .await
+        .expect("cold-boot standalone must emit notifications/tools/list_changed well before 60s")
+        .expect("channel open");
+
+    let updated = legacy.list_tools(None).await.expect("updated tools/list");
+    assert!(updated.tools.len() > 24);
+    let updated_fp = updated
+        .meta
+        .as_ref()
+        .and_then(|m| m.0.get("nession/catalogFingerprint"))
+        .and_then(Value::as_str)
+        .expect("updated fingerprint");
+    assert_ne!(updated_fp, initial_fp);
+
+    legacy.cancel().await.expect("cancel");
+    let _ = standalone.0.kill();
+    agent.abort();
     server_task.abort();
 }

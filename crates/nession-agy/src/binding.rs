@@ -29,6 +29,124 @@ pub const MAX_HOOK_PAYLOAD_BYTES: usize = 64 * 1024;
 /// Namespaced Nession observation hook identifier.
 pub const OBSERVATION_HOOK_NAME: &str = "nession-agy-observation";
 
+/// Session environment variable pointing at this Session incarnation's
+/// instance-fenced AGY hook observation history JSONL file.
+pub const AGY_BINDING_HISTORY_ENV: &str = "NESSION_AGY_BINDING_HISTORY";
+
+/// Maximum tail bytes read from a Session-scoped hook history log.
+pub const MAX_HOOK_HISTORY_READ_BYTES: u64 = 256 * 1024;
+
+fn sanitize_filename_segment(raw: &str) -> String {
+    let sanitized: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(96)
+        .collect();
+    if sanitized.is_empty() {
+        "unknown".to_string()
+    } else {
+        sanitized
+    }
+}
+
+/// Instance-fenced filename for one Session incarnation's AGY observation hook
+/// JSONL log. Distinct incarnations sharing a tmux name never collide.
+pub fn history_filename_for_instance(session_name: &str, instance_id: &str) -> String {
+    let session_slug = sanitize_filename_segment(session_name);
+    let instance_slug = sanitize_filename_segment(instance_id);
+    format!("{session_slug}.{instance_slug}.history.jsonl")
+}
+
+/// Read and parse bounded, redacted hook evidence lines from an instance-fenced
+/// hook history file. Fails closed (empty vec) on symlinks, non-regular files,
+/// foreign ownership, group/world-writable modes, or I/O errors.
+pub fn read_hook_events_from_file(
+    path: &Path,
+    instance_id: &str,
+    max_lines: usize,
+) -> Vec<AgyHookEvidence> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let Ok(file) = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return Vec::new();
+        };
+        let Ok(meta) = file.metadata() else {
+            return Vec::new();
+        };
+        // SAFETY: geteuid reads the current process effective UID.
+        let euid = unsafe { libc::geteuid() };
+        if !meta.is_file() || meta.uid() != euid || (meta.mode() & 0o022 != 0) {
+            return Vec::new();
+        }
+        file
+    };
+
+    #[cfg(not(unix))]
+    let mut file = match std::fs::OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(_) => return Vec::new(),
+    };
+
+    let Ok(meta) = file.metadata() else {
+        return Vec::new();
+    };
+    let len = meta.len();
+    let skip_partial_head = len > MAX_HOOK_HISTORY_READ_BYTES;
+    if skip_partial_head {
+        let start = len - MAX_HOOK_HISTORY_READ_BYTES;
+        if file.seek(SeekFrom::Start(start)).is_err() {
+            return Vec::new();
+        }
+    }
+
+    let mut bytes = Vec::new();
+    if file
+        .by_ref()
+        .take(MAX_HOOK_HISTORY_READ_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Vec::new();
+    }
+    let content = String::from_utf8_lossy(&bytes);
+    let trimmed_content = if skip_partial_head {
+        match content.find('\n') {
+            Some(pos) => &content[pos + 1..],
+            None => return Vec::new(),
+        }
+    } else {
+        &content
+    };
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let lines: Vec<&str> = trimmed_content
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines
+        .get(start..)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| parse_hook_payload(line.as_bytes(), instance_id, now_ms).ok())
+        .collect()
+}
+
 /// Native AGY lifecycle hook event kinds (#4873 P1 / P1-A).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -400,12 +518,13 @@ pub fn resolve_binding_and_activity(
 pub fn render_observation_hook_script() -> &'static str {
     r#"#!/bin/sh
 # Written by nession-agent (nession-agy-observation).
-# Inert outside a Nession Session. Returns native no-op result.
+# Inert outside a Nession Session. Returns empty stdout (native no-op).
 [ -n "$NESSION_SESSION_ID" ] || exit 0
 [ -n "$NESSION_SESSION_INSTANCE_ID" ] || exit 0
 [ -n "$NESSION_AGY_BINDING_HISTORY" ] || exit 0
-# Append bounded payload line without modifying AGY stdout/decision.
-head -c 65536 >> "$NESSION_AGY_BINDING_HISTORY"
+umask 077
+# Append one bounded single-line JSONL record without modifying AGY stdout/decision.
+head -c 65536 | tr '\n\r' '  ' >> "$NESSION_AGY_BINDING_HISTORY"
 printf '\n' >> "$NESSION_AGY_BINDING_HISTORY"
 exit 0
 "#

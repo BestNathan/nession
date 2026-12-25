@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::descriptor::{Lifecycle, ProtocolDescriptor};
+use super::hints::DeprecationNotice;
 use super::identity::{ContractVersion, ProtocolId};
 
 /// Which versions of one contract a provider offers, and what carries them.
@@ -40,6 +41,12 @@ pub struct ContractSupport {
     /// direction: the peer is treated as one that has not said.
     #[serde(default)]
     pub wire: Vec<String>,
+    /// Optional structured deprecation metadata for this Protocol Unit (`#5677`).
+    ///
+    /// Additive and omitted when absent so older peers and non-deprecated
+    /// manifests stay byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deprecation: Option<DeprecationNotice>,
 }
 
 impl ContractSupport {
@@ -47,11 +54,21 @@ impl ContractSupport {
         Self {
             versions,
             wire: Vec::new(),
+            deprecation: None,
         }
     }
 
     pub fn with_wire(versions: Vec<ContractVersion>, wire: Vec<String>) -> Self {
-        Self { versions, wire }
+        Self {
+            versions,
+            wire,
+            deprecation: None,
+        }
+    }
+
+    pub fn with_deprecation(mut self, deprecation: DeprecationNotice) -> Self {
+        self.deprecation = Some(deprecation);
+        self
     }
 
     pub fn carries(&self, wire_type: &str) -> bool {
@@ -554,5 +571,34 @@ mod tests {
 
         let bad = r#"{"provider":"a","protocols":{"Not Canonical":{"versions":[1]}}}"#;
         assert!(serde_json::from_str::<ProtocolManifest>(bad).is_err());
+    }
+
+    #[test]
+    fn contract_support_omits_absent_deprecation_and_round_trips_present() {
+        let bare = ContractSupport::with_wire(vec![V1], vec!["git.status".to_string()]);
+        let bare_json = serde_json::to_value(&bare).unwrap();
+        assert!(bare_json.get("deprecation").is_none());
+
+        let legacy: ContractSupport =
+            serde_json::from_value(serde_json::json!({ "versions": [1], "wire": ["git.status"] }))
+                .unwrap();
+        assert_eq!(legacy, bare);
+
+        let notice = DeprecationNotice {
+            deprecated: true,
+            replacement: Some("git.status".to_string()),
+            since: "1.6.0".to_string(),
+            removal_version: "1.8.0".to_string(),
+            action: "refresh_tools_and_migrate".to_string(),
+            message: "Use the successor unit.".to_string(),
+            security_exception: None,
+        };
+        let deprecated = bare.with_deprecation(notice.clone());
+        let json = serde_json::to_value(&deprecated).unwrap();
+        assert_eq!(json["deprecation"]["deprecated"], true);
+        assert_eq!(json["deprecation"]["since"], "1.6.0");
+        assert_eq!(json["deprecation"]["removal_version"], "1.8.0");
+        let round_trip: ContractSupport = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip.deprecation, Some(notice));
     }
 }
