@@ -22,7 +22,7 @@ def run(command, root, env):
     return completed.stdout
 
 
-def codex_skills(root, env, marketplace):
+def codex_skills(root, env, marketplace, plugin_name="nession"):
     with subprocess.Popen(["codex", "app-server"], cwd=root, env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as server:
@@ -58,7 +58,7 @@ def codex_skills(root, env, marketplace):
             send("initialize", {"clientInfo": {"name": "nession-plugin-smoke", "version": "1"}}, 1)
             response(1)
             send("initialized")
-            send("plugin/read", {"pluginName": "nession", "marketplacePath": str(marketplace)}, 2)
+            send("plugin/read", {"pluginName": plugin_name, "marketplacePath": str(marketplace)}, 2)
             return {skill["name"] for skill in response(2)["plugin"]["skills"]}
         finally:
             server.terminate()
@@ -82,8 +82,12 @@ def check(client, root, marketplace, env, expected, version):
         run([client, "plugin", "marketplace", "add", str(marketplace), "--json"], root, env)
         install = json.loads(run([client, "plugin", "add", plugin, "--json"], root, env))
         require(install["pluginId"] == plugin and install["version"] == version, str(install))
-        discovered = codex_skills(root, env, marketplace / ".agents/plugins/marketplace.json")
+        marketplace_path = marketplace / ".agents/plugins/marketplace.json"
+        discovered = codex_skills(root, env, marketplace_path)
         require(discovered == {f"nession:{name}" for name in expected}, f"unexpected Codex Skills: {discovered}")
+        skills_discovered = codex_skills(root, env, marketplace_path, plugin_name="nession-skills")
+        require(skills_discovered == {f"nession-skills:{name}" for name in expected},
+                f"unexpected Codex nession-skills Skills: {skills_discovered}")
     else:
         package = str(marketplace / "packages/agy/nession")
         run([client, "plugin", "validate", package, "--json"], root, env)
@@ -211,7 +215,7 @@ def main():
         f"smoke expected all product skills {sorted(EXPECTED_SKILL_ROOTS)}, got {sorted(expected)}",
     )
     for target, tree in trees.items():
-        check_content(tree)
+        check_content(tree, target=target)
         print(f"verified packaged tree ({target}): {len(tree)} files, cross-skill links resolved", flush=True)
     with tempfile.TemporaryDirectory(prefix="nession-plugin-native-") as temporary:
         root = Path(temporary).resolve()

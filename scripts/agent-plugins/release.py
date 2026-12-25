@@ -12,7 +12,9 @@ from pathlib import Path
 import chrome_bundle
 from packages import git
 from distribution import project, publish
-from packages import RECEIPT, ROOT, SHA, STABLE_VERSION, digest, require, verify
+from packages import (
+    RECEIPT, ROOT, SHA, STABLE_VERSION, archive_name, digest, require, targets_for, verify,
+)
 
 REPO = "BestNathan/nession"
 REMOTE = f"https://github.com/{REPO}.git"
@@ -132,7 +134,7 @@ def release_notes(source, version):
         os.environ["RELEASE_IMAGE_NOTES"].strip(),
         "", "### Native downloads and Agent Plugins", "",
         "Native Linux and macOS archives are available for amd64 and arm64.",
-        "Choose the standard, Claude Code, or Antigravity ZIP and verify it against `checksums.txt`.",
+        "Choose the standard, Skills-only, Claude Code, or Antigravity ZIP and verify it against `checksums.txt`.",
         f"[Install and configure the product plugin](https://github.com/{REPO}/blob/{source}/plugins/product/nession/INSTALL.md).",
     ])
 
@@ -166,7 +168,7 @@ def fetch_published(reader, source, version, folder):
     source_tag(reader, source, version)
     release = load_release(reader, version)
     require(release and not release["draft"], "plugin distributor requires a public stable Release")
-    names = [f"nession-plugin{suffix}-{version}.zip" for suffix in ("", "-claude", "-agy")]
+    names = [archive_name(target, version) for target in targets_for(source)]
     chrome = bool(git("ls-tree", source, "--", "scripts/agent-plugins/chrome_bundle.py"))
     if chrome:
         names.extend([chrome_bundle.RECEIPT, chrome_bundle.archive_name(version)])

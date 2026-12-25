@@ -1401,7 +1401,12 @@ async function testReleasePublicationAtSha() {
       {ref: 'refs/tags/' + tag, object: {type: 'commit', sha}}],
     [prefix + '/releases/tags/' + tag,
       {tag_name: tag, draft: false, prerelease: false,
-        assets: [{name: 'nession-plugin-9.9.9.zip', digest: 'sha256:' + 'a'.repeat(64)}]}],
+        assets: [
+          {name: 'nession-plugin-9.9.9.zip', digest: 'sha256:' + 'a'.repeat(64)},
+          {name: 'nession-plugin-claude-9.9.9.zip', digest: 'sha256:' + 'b'.repeat(64)},
+          {name: 'nession-plugin-agy-9.9.9.zip', digest: 'sha256:' + 'c'.repeat(64)},
+          {name: 'nession-plugin-skills-9.9.9.zip', digest: 'sha256:' + 'd'.repeat(64)},
+        ]}],
     [prefix + '/actions/workflows/release-production.yml/runs?head_sha=' + sha + '&per_page=50',
       {workflow_runs: [run]}],
     [prefix + '/actions/runs/' + run.id + '/attempts/1', run],
@@ -1417,8 +1422,12 @@ async function testReleasePublicationAtSha() {
   assert.equal(receipt?.run_id, run.id);
   assert.equal(receipt?.run_attempt, 1);
   assert.equal(receipt?.plugin_distribution, true);
-  assert.deepEqual(receipt?.assets, [{name: 'nession-plugin-9.9.9.zip',
-    digest: 'sha256:' + 'a'.repeat(64)}]);
+  assert.deepEqual(receipt?.assets, [
+    {name: 'nession-plugin-9.9.9.zip', digest: 'sha256:' + 'a'.repeat(64)},
+    {name: 'nession-plugin-claude-9.9.9.zip', digest: 'sha256:' + 'b'.repeat(64)},
+    {name: 'nession-plugin-agy-9.9.9.zip', digest: 'sha256:' + 'c'.repeat(64)},
+    {name: 'nession-plugin-skills-9.9.9.zip', digest: 'sha256:' + 'd'.repeat(64)},
+  ]);
 
   // A tag on another commit is not this target's publication.
   const otherTagGet = async path => {

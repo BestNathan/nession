@@ -7,7 +7,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from packages import SHA, STABLE_VERSION, definition, definition_json, json_bytes, require, verify
+from packages import (
+    SHA, STABLE_VERSION, definition, definition_json, distribution_root, json_bytes, require, verify,
+)
 
 BRANCH = "refs/heads/plugins"
 MARKETPLACE = "nession-plugins"
@@ -24,17 +26,34 @@ def project(receipt, targets, *, original_definitions=False):
         "codex": ".agents/plugins/marketplace.json",
     }.items():
         market = definition_json(f"{target}-marketplace.json", source)
-        plugin = market["plugins"]
-        require(market["name"] == MARKETPLACE and len(plugin) == 1 and plugin[0]["name"] == "nession",
-                f"invalid Nession {target} marketplace identity")
-        expected = "./packages/claude/nession" if target == "claude" else {
-            "source": "local", "path": "./packages/standard/nession",
-        }
-        require(plugin[0]["source"] == expected, f"invalid Nession {target} marketplace path")
+        plugins = market["plugins"]
+        require(market["name"] == MARKETPLACE, f"invalid Nession {target} marketplace identity")
+        if target == "claude":
+            require(
+                len(plugins) == 1
+                and plugins[0]["name"] == "nession"
+                and plugins[0]["source"] == f"./{distribution_root('claude')}",
+                "invalid Nession claude marketplace identity or path",
+            )
+        else:
+            expected_entries = [("nession", f"./{distribution_root('standard')}")]
+            if "skills" in targets:
+                expected_entries.append(("nession-skills", f"./{distribution_root('skills')}"))
+            require(len(plugins) == len(expected_entries),
+                    f"unexpected Nession codex marketplace entries: {len(plugins)}")
+            for entry, (expected_name, expected_path) in zip(plugins, expected_entries):
+                require(
+                    entry["name"] == expected_name
+                    and entry["source"] == {"source": "local", "path": expected_path},
+                    f"invalid Nession codex marketplace entry for {expected_name}",
+                )
         files[location] = json_bytes(market)
     for target, tree in targets.items():
+        root = distribution_root(target)
+        require(receipt["targets"][target]["root"] == root,
+                f"receipt distribution root mismatch for {target}")
         for path, data in tree.items():
-            files[f"packages/{target}/nession/{path}"] = data
+            files[f"{root}/{path}"] = data
     return files
 
 

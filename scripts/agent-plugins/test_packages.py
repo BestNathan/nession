@@ -30,21 +30,29 @@ class ProductPackages(unittest.TestCase):
                 {skill["root_name"] for skill in receipt["skills"]},
                 {"nession", "nession-coding-agent", "nession-claude", "nession-agy", "nession-chrome"},
             )
-            self.assertEqual(set(receipt["targets"]), {"standard", "claude", "agy"})
+            self.assertEqual(set(receipt["targets"]), {"standard", "claude", "agy", "skills"})
             expected_skills = None
-            for target, manifest in {
-                "standard": "plugin.json",
-                "claude": ".claude-plugin/plugin.json",
-                "agy": ".antigravity-plugin/plugin.json",
-            }.items():
+            expected_skill_hashes = None
+            expected_specs = {
+                "standard": ("plugin.json", "nession", "packages/standard/nession"),
+                "claude": (".claude-plugin/plugin.json", "nession", "packages/claude/nession"),
+                "agy": (".antigravity-plugin/plugin.json", "nession", "packages/agy/nession"),
+                "skills": ("plugin.json", "nession-skills", "packages/skills/nession-skills"),
+            }
+            for target, (manifest, plugin_name, expected_root) in expected_specs.items():
                 asset = receipt["targets"][target]
                 name = asset["archive"]
+                expected_archive = f"nession-plugin{'' if target == 'standard' else '-' + target}-{receipt['version']}.zip"
+                self.assertEqual(name, expected_archive)
+                self.assertEqual(asset["root"], expected_root)
                 self.assertEqual((left / name).read_bytes(), (right / name).read_bytes())
                 self.assertEqual(hashlib.sha256((left / name).read_bytes()).hexdigest(), asset["sha256"])
                 with zipfile.ZipFile(left / name) as archive:
-                    self.assertEqual(json.loads(archive.read(manifest))["name"], "nession")
-                    skills = {name: archive.read(name) for name in archive.namelist()
-                              if name.startswith("skills/")}
+                    self.assertEqual(json.loads(archive.read(manifest))["name"], plugin_name)
+                    skills = {path: archive.read(path) for path in archive.namelist()
+                              if path.startswith("skills/")}
+                    skill_hashes = {path: hashlib.sha256(data).hexdigest()
+                                    for path, data in sorted(skills.items())}
                     self.assertIn("skills/nession/SKILL.md", skills)
                     self.assertIn("skills/nession-coding-agent/SKILL.md", skills)
                     self.assertIn("skills/nession-claude/SKILL.md", skills)
@@ -52,7 +60,9 @@ class ProductPackages(unittest.TestCase):
                     self.assertIn("skills/nession-chrome/SKILL.md", skills)
                     if expected_skills is None:
                         expected_skills = skills
+                        expected_skill_hashes = skill_hashes
                     self.assertEqual(skills, expected_skills)
+                    self.assertEqual(skill_hashes, expected_skill_hashes)
                     if target == "standard":
                         mcp_doc = json.loads(archive.read("mcp.json"))
                         self.assertEqual(
@@ -73,6 +83,15 @@ class ProductPackages(unittest.TestCase):
                     elif target == "agy":
                         self.assertIn("mcp_config.json", archive.namelist())
                         self.assertNotIn("mcp.json", archive.namelist())
+                    elif target == "skills":
+                        self.assertEqual(set(archive.namelist()), {"plugin.json", *skills.keys()})
+                        manifest_doc = json.loads(archive.read("plugin.json"))
+                        self.assertEqual(
+                            set(manifest_doc),
+                            {"$schema", "name", "version", "description", "author", "homepage"},
+                        )
+                        from packages import verify_skills_archive
+                        verify_skills_archive((left / name).read_bytes(), receipt["version"], expected_skill_hashes)
 
     def test_standard_mcp_validation_rejects_invalid_and_credentialed_configs(self):
         from packages import definition_json, validate_standard_mcp
@@ -139,6 +158,324 @@ class ProductPackages(unittest.TestCase):
             target.unlink()
             with self.assertRaisesRegex(ValueError, "missing or invalid"):
                 verify(output, source, version)
+            # Restore standard and verify missing/corrupt skills archive also fails closed.
+            target.write_bytes(data)
+            skills_target = output / receipt["targets"]["skills"]["archive"]
+            skills_data = skills_target.read_bytes()
+            skills_target.write_bytes(skills_data[:-1] + bytes([skills_data[-1] ^ 1]))
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify(output, source, version)
+            skills_target.unlink()
+            with self.assertRaisesRegex(ValueError, "missing or invalid"):
+                verify(output, source, version)
+            # A 3-target receipt fails closed for a new candidate.
+            three_target = {**receipt, "targets": {k: v for k, v in receipt["targets"].items() if k != "skills"}}
+            (output / "plugin-release.json").write_bytes(json.dumps(three_target).encode())
+            with self.assertRaisesRegex(ValueError, "target set"):
+                verify(output, source, version)
+
+    def test_skill_parity_and_missing_or_altered_skill_rejected(self):
+        import packages
+        from packages import EXPECTED_SKILL_ROOTS, digest, json_bytes, unpack, verify_skills_archive, zip_bytes
+
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        real_check_output = subprocess.check_output
+        export_calls = []
+
+        def counting_check_output(cmd, *args, **kwargs):
+            if isinstance(cmd, list) and "export_product_skills" in cmd:
+                export_calls.append(cmd)
+            return real_check_output(cmd, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "release"
+            with patch.object(packages.subprocess, "check_output", side_effect=counting_check_output):
+                packages.build(source, output, False)
+            self.assertEqual(len(export_calls), 1)
+            receipt = json.loads((output / "plugin-release.json").read_text())
+            version = receipt["version"]
+            skills_path = output / receipt["targets"]["skills"]["archive"]
+            valid_tree = unpack(skills_path.read_bytes(), target="skills")
+            canonical_hashes = {k: digest(v) for k, v in sorted(valid_tree.items()) if k.startswith("skills/")}
+            self.assertEqual({k.split("/")[1] for k in canonical_hashes}, set(EXPECTED_SKILL_ROOTS))
+            verify_skills_archive(skills_path.read_bytes(), version, canonical_hashes)
+
+            # Missing Skill root rejected
+            missing_tree = {k: v for k, v in valid_tree.items() if not k.startswith("skills/nession-chrome/")}
+            with self.assertRaises(ValueError):
+                verify_skills_archive(zip_bytes(missing_tree), version, canonical_hashes)
+
+            # Single-byte Skill mutation rejected
+            altered_tree = dict(valid_tree)
+            altered_tree["skills/nession/SKILL.md"] += b"\n"
+            with self.assertRaisesRegex(ValueError, "Skill digests differ"):
+                verify_skills_archive(zip_bytes(altered_tree), version, canonical_hashes)
+
+            # Extra unapproved Skill file rejected
+            extra_tree = dict(valid_tree)
+            extra_tree["skills/nession/references/extra-injected.md"] = b"# Extra\n"
+            with self.assertRaisesRegex(ValueError, "Skill digests differ"):
+                verify_skills_archive(zip_bytes(extra_tree), version, canonical_hashes)
+
+    def test_skills_archive_negative_fixtures_and_manifest_validation(self):
+        import io
+        import stat
+        import zipfile as zf
+        from packages import (
+            EXPECTED_SKILL_ROOTS, SCHEMA, digest, json_bytes,
+            validate_skills_manifest, verify_skills_archive, zip_bytes,
+        )
+
+        version = "1.2.3"
+        base_manifest = {
+            "$schema": SCHEMA,
+            "name": "nession-skills",
+            "version": version,
+            "description": "Use Nession product Skills without bundled MCP or App configuration.",
+            "author": {"name": "Nession"},
+            "homepage": "https://github.com/BestNathan/nession",
+        }
+        base_skills = {
+            f"skills/{root}/SKILL.md": (
+                f"# {root}\nUse your configured Nession MCP endpoint to call `list_agents`.\n".encode()
+            )
+            for root in EXPECTED_SKILL_ROOTS
+        }
+        base_tree = {"plugin.json": json_bytes(base_manifest), **base_skills}
+        canonical_hashes = {k: digest(v) for k, v in sorted(base_tree.items()) if k.startswith("skills/")}
+        # Positive counterexample: ordinary MCP prose in canonical Skill markdown is allowed.
+        verify_skills_archive(zip_bytes(base_tree), version, canonical_hashes)
+
+        # Injected root/nested/hidden files, enclosing directory, hooks, scripts, unsafe paths.
+        bad_injected_files = [
+            ("root mcp.json", "mcp.json", b"{}"),
+            ("root .mcp.json", ".mcp.json", b"{}"),
+            ("root mcp_config.json", "mcp_config.json", b"{}"),
+            ("root .app.json", ".app.json", b"{}"),
+            ("root app.json", "app.json", b"{}"),
+            ("nested .mcp.json", "skills/.mcp.json", b"{}"),
+            ("nested .app.json", "skills/nession/.app.json", b"{}"),
+            ("claude plugin manifest", ".claude-plugin/plugin.json", b"{}"),
+            ("agy plugin manifest", ".antigravity-plugin/plugin.json", b"{}"),
+            ("hidden config", ".hidden/config.json", b"{}"),
+            ("enclosing directory", "nession-skills/plugin.json", b"{}"),
+            ("hooks payload", "hooks/hooks.json", b"{}"),
+            ("executable script", "skills/nession/run.sh", b"#!/bin/sh\necho hi\n"),
+            ("path traversal", "skills/nession/../escape.md", b"# escape\n"),
+            ("AGENTS.md", "skills/nession/AGENTS.md", b"# agents\n"),
+            ("case collision", "skills/nession/skill.md", b"# dup\n"),
+        ]
+        for label, bad_path, payload in bad_injected_files:
+            with self.subTest(case=label):
+                tree = {**base_tree, bad_path: payload}
+                with self.assertRaises(ValueError):
+                    verify_skills_archive(zip_bytes(tree), version)
+
+        # Executable file mode (0o755) must be rejected.
+        for exec_path in ("plugin.json", "skills/nession/SKILL.md"):
+            with self.subTest(exec_mode=exec_path):
+                buf = io.BytesIO()
+                with zf.ZipFile(buf, "w", compression=zf.ZIP_STORED) as archive:
+                    for path, data in sorted(base_tree.items()):
+                        entry = zf.ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
+                        entry.create_system = 3
+                        mode = 0o755 if path == exec_path else 0o644
+                        entry.external_attr = (stat.S_IFREG | mode) << 16
+                        archive.writestr(entry, data)
+                with self.assertRaises(ValueError):
+                    verify_skills_archive(buf.getvalue(), version)
+
+        # Manifest negative fixtures.
+        schema = json.loads((ROOT / "plugins/product/nession/agent-plugins-1.0.0.schema.json").read_text())
+        invalid_manifests = [
+            ("extensions", {**base_manifest, "extensions": {"com.openai": {"app": "x"}}}),
+            ("userConfig", {**base_manifest, "userConfig": {"token": {"type": "string"}}}),
+            ("mcpServers", {**base_manifest, "mcpServers": {"nession": {}}}),
+            ("mcp key", {**base_manifest, "mcp": {}}),
+            ("apps key", {**base_manifest, "apps": []}),
+            ("app key", {**base_manifest, "app": {}}),
+            ("hooks key", {**base_manifest, "hooks": {}}),
+            ("dependencies key", {**base_manifest, "dependencies": {}}),
+            ("wrong name", {**base_manifest, "name": "nession"}),
+            ("wrong schema", {**base_manifest, "$schema": "https://example.com/other.json"}),
+            ("empty description", {**base_manifest, "description": "  "}),
+            ("extra author key", {**base_manifest, "author": {"name": "Nession", "email": "x@example.com"}}),
+            ("embedded secret", {**base_manifest, "description": "ghp_" + "A" * 36}),
+            ("production endpoint", {**base_manifest, "description": "https://mcp-nession.bestnathan.top/mcp"}),
+            ("staging endpoint", {**base_manifest, "description": "staging-mcp-nession.example"}),
+            ("app id binding", {**base_manifest, "description": "app_id=12345"}),
+        ]
+        for label, bad_manifest in invalid_manifests:
+            with self.subTest(manifest=label):
+                with self.assertRaises(ValueError):
+                    validate_skills_manifest(bad_manifest, schema, version)
+                bad_tree = {**base_tree, "plugin.json": json_bytes(bad_manifest)}
+                with self.assertRaises(ValueError):
+                    verify_skills_archive(zip_bytes(bad_tree), version)
+
+    def test_historical_three_target_receipt_and_projection_remain_verifiable(self):
+        import distribution
+        import packages
+        import release
+        from packages import EXPECTED_SKILL_ROOTS, HISTORICAL_TARGETS, digest, json_bytes, tree_hashes, zip_bytes
+
+        hist_sha = "a" * 40
+        version = "1.6.0"
+        hist_codex_market = {
+            "name": "nession-plugins",
+            "interface": {"displayName": "Nession Plugins"},
+            "plugins": [{
+                "name": "nession", "category": "Productivity",
+                "source": {"source": "local", "path": "./packages/standard/nession"},
+                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+            }],
+        }
+        hist_claude_market = json.loads((ROOT / "plugins/product/nession/claude-marketplace.json").read_text())
+        real_has_definition = packages.has_definition
+        real_definition_json = packages.definition_json
+        real_definition = packages.definition
+
+        def fake_has_definition(name, source):
+            if source == hist_sha:
+                if name == packages.SKILLS_METADATA_FILE:
+                    return False
+                return (ROOT / "plugins/product/nession" / name).is_file()
+            return real_has_definition(name, source)
+
+        def fake_definition_json(name, source):
+            if source == hist_sha:
+                if name == "codex-marketplace.json":
+                    return hist_codex_market
+                if name == "claude-marketplace.json":
+                    return hist_claude_market
+                return real_definition_json(name, None)
+            return real_definition_json(name, source)
+
+        def fake_definition(name, source=None):
+            if source == hist_sha:
+                if name == "codex-marketplace.json":
+                    return json_bytes(hist_codex_market)
+                if name == "claude-marketplace.json":
+                    return json_bytes(hist_claude_market)
+                return real_definition(name, None)
+            return real_definition(name, source)
+
+        with patch.object(packages, "has_definition", side_effect=fake_has_definition), \
+             patch.object(packages, "definition_json", side_effect=fake_definition_json), \
+             patch.object(packages, "definition", side_effect=fake_definition), \
+             patch.object(distribution, "definition_json", side_effect=fake_definition_json), \
+             patch.object(distribution, "definition", side_effect=fake_definition):
+            with tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                skill_files = {
+                    f"skills/{root}/SKILL.md": f"# {root}\nHistorical Skill.\n".encode()
+                    for root in EXPECTED_SKILL_ROOTS
+                }
+                skills_receipt = []
+                for root in EXPECTED_SKILL_ROOTS:
+                    path = f"skills/{root}/SKILL.md"
+                    data = skill_files[path]
+                    skills_receipt.append({
+                        "owner_id": f"owner-{root}",
+                        "owner_version": version,
+                        "root_name": root,
+                        "content_digest": f"sha256:{digest(data)}",
+                        "files": {path: digest(data)},
+                    })
+                receipt = {"schema": 1, "source_sha": hist_sha, "version": version, "skills": skills_receipt, "targets": {}}
+                for target in HISTORICAL_TARGETS:
+                    tree = {**skill_files, **packages.configuration(target, version, hist_sha)}
+                    name = packages.archive_name(target, version)
+                    data = zip_bytes(tree)
+                    (folder / name).write_bytes(data)
+                    receipt["targets"][target] = {
+                        "archive": name, "sha256": digest(data), "size": len(data),
+                        "root": packages.distribution_root(target),
+                        "tree_sha256": digest(json_bytes(tree_hashes(tree))),
+                    }
+                (folder / packages.RECEIPT).write_bytes(json_bytes(receipt))
+                verified_receipt, verified_targets = packages.verify(
+                    folder, hist_sha, version, original_definitions=True,
+                )
+                self.assertEqual(set(verified_targets), set(HISTORICAL_TARGETS))
+                projected = distribution.project(verified_receipt, verified_targets, original_definitions=True)
+                self.assertNotIn("packages/skills/nession-skills/plugin.json", projected)
+                market = json.loads(projected[".agents/plugins/marketplace.json"])
+                self.assertEqual([p["name"] for p in market["plugins"]], ["nession"])
+
+                # Also prove release.fetch_published accepts the exact historical 3-target release.
+                expected_all, plugins = release.expected_names(version, verified_receipt, chrome=False)
+                hashes = {}
+                for name in sorted(expected_all):
+                    path = folder / name
+                    if not path.exists():
+                        path.write_bytes(name.encode())
+                    hashes[name] = release.file_digest(path)
+                (folder / release.CHECKSUMS).write_bytes(release.checksum_bytes(hashes))
+                remote = {
+                    "tag_name": f"v{version}", "draft": False, "prerelease": False,
+                    "assets": [
+                        {
+                            "name": name, "state": "uploaded",
+                            "size": (folder / name).stat().st_size,
+                            "digest": f"sha256:{release.file_digest(folder / name)}",
+                        }
+                        for name in list(hashes) + [release.CHECKSUMS]
+                    ],
+                }
+                readback = Path(temp) / "readback"
+                readback.mkdir()
+
+                def fake_gh(token, *command, **kwargs):
+                    name = command[command.index("--pattern") + 1]
+                    dest = Path(command[command.index("--dir") + 1])
+                    (dest / name).write_bytes((folder / name).read_bytes())
+                    return subprocess.CompletedProcess(command, 0, "", "")
+
+                with patch.object(release, "source_tag"), \
+                     patch.object(release, "load_release", return_value=remote), \
+                     patch.object(release, "git", return_value=""), \
+                     patch.object(release, "gh", side_effect=fake_gh):
+                    fetched_receipt, fetched_targets = release.fetch_published("reader", hist_sha, version, readback)
+                self.assertEqual(fetched_receipt, verified_receipt)
+                self.assertEqual(set(fetched_targets), set(HISTORICAL_TARGETS))
+
+    def test_marketplace_validation_rejects_missing_standard_or_skills_entry(self):
+        import distribution
+        import packages
+
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        with tempfile.TemporaryDirectory() as temp:
+            out = Path(temp) / "release"
+            packages.build(source, out, False)
+            receipt, targets = packages.verify(out, source, json.loads((out / "plugin-release.json").read_text())["version"])
+            projected = distribution.project(receipt, targets)
+            self.assertIn("packages/skills/nession-skills/plugin.json", projected)
+            codex_market = json.loads(projected[".agents/plugins/marketplace.json"])
+            self.assertEqual(
+                [(p["name"], p["source"]) for p in codex_market["plugins"]],
+                [
+                    ("nession", {"source": "local", "path": "./packages/standard/nession"}),
+                    ("nession-skills", {"source": "local", "path": "./packages/skills/nession-skills"}),
+                ],
+            )
+            claude_market = json.loads(projected[".claude-plugin/marketplace.json"])
+            self.assertEqual(
+                [(p["name"], p["source"]) for p in claude_market["plugins"]],
+                [("nession", "./packages/claude/nession")],
+            )
+            real_def_json = distribution.definition_json
+            for drop_name in ("nession", "nession-skills"):
+                mutated = {
+                    **codex_market,
+                    "plugins": [p for p in codex_market["plugins"] if p["name"] != drop_name],
+                }
+                with patch.object(
+                    distribution, "definition_json",
+                    side_effect=lambda name, src, m=mutated: m if name == "codex-marketplace.json" else real_def_json(name, src),
+                ):
+                    with self.assertRaises(ValueError):
+                        distribution.project(receipt, targets)
 
     def test_release_checksums_cover_the_explicit_asset_set(self):
         from release import checksum_bytes
@@ -465,11 +802,13 @@ class ProductPackages(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["git", "ls-remote", str(remote)]), b"")
             hook.unlink()
             old = publish(str(remote), str(remote), old_files)
+            from packages import distribution_root
             for target, tree in targets.items():
+                root = distribution_root(target)
                 for path, data in tree.items():
                     obtained = subprocess.check_output([
                         "git", "-C", remote, "show",
-                        f"plugins/v{receipt['version']}:packages/{target}/nession/{path}",
+                        f"plugins/v{receipt['version']}:{root}/{path}",
                     ])
                     self.assertEqual(obtained, data)
             self.assertEqual(publish(str(remote), str(remote), old_files), old)

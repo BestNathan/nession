@@ -1,9 +1,16 @@
 {
   "name": "nession-plugins",
   "interface": {"displayName": "Nession Plugins"},
-  "plugins": [{
-    "name": "nession", "category": "Productivity",
-    "source": {"source": "local", "path": "./packages/standard/nession"},
-    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
-  }]
+  "plugins": [
+    {
+      "name": "nession", "category": "Productivity",
+      "source": {"source": "local", "path": "./packages/standard/nession"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
+    },
+    {
+      "name": "nession-skills", "category": "Productivity",
+      "source": {"source": "local", "path": "./packages/skills/nession-skills"},
+      "policy": {"installation": "AVAILABLE", "authentication": "ON_USE"}
+    }
+  ]
 }
