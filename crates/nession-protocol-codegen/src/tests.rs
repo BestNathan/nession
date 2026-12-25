@@ -71,6 +71,15 @@ fn declared() -> BTreeMap<(String, u32), BTreeSet<String>> {
                 .expect("nession-coding-agent can name its contracts")
                 .iter(),
         )
+        // Kernel-owned P0 semantic contracts (#5710) awaiting #5707/#5709
+        // runtime adoption inside `nession-coding-agent` / `nession-agent`.
+        // Live Agent manifests continue to advertise only what
+        // `ExtensionRegistry` composes.
+        .chain(
+            nession_protocol::contracts::coding_agent::descriptors()
+                .expect("nession-protocol can name its unified coding-agent contracts")
+                .iter(),
+        )
         .chain(
             nession_github::protocol::descriptors()
                 .expect("nession-github can name its contracts")
@@ -469,4 +478,50 @@ fn a_unit_with_no_shape_says_so_instead_of_omitting_the_key() {
     assert!(entry["response"].is_null(), "{} has a response", unit.id);
     assert_eq!(entry["owner"], unit.owner);
     assert_eq!(entry["version"], unit.version);
+}
+
+#[test]
+fn unified_coding_agent_v5710_units_and_legacy_versions_coexist_in_schema() {
+    let status = crate::schema::document(Some("agent.coding-agent.status"));
+    let status_protocols = status["protocols"].as_object().unwrap();
+    assert!(status_protocols.contains_key("agent.coding-agent.status@v1"));
+    assert!(status_protocols.contains_key("agent.coding-agent.status@v2"));
+
+    let messages = crate::schema::document(Some("agent.coding-agent.messages"));
+    let messages_protocols = messages["protocols"].as_object().unwrap();
+    assert!(messages_protocols.contains_key("agent.coding-agent.messages@v1"));
+    assert!(messages_protocols.contains_key("agent.coding-agent.messages@v2"));
+    assert!(messages_protocols.contains_key("agent.coding-agent.messages@v3"));
+
+    for id in [
+        "agent.coding-agent.providers",
+        "agent.coding-agent.status",
+        "agent.coding-agent.conversations",
+        "agent.coding-agent.messages",
+        "agent.coding-agent.changes",
+        "agent.coding-agent.permissions",
+        "agent.coding-agent.enter",
+        "agent.coding-agent.submit",
+        "agent.coding-agent.cancel",
+        "agent.coding-agent.exit",
+        "agent.coding-agent.permission.respond",
+        "agent.coding-agent.receipt",
+        "agent.coding-agent.events.subscribe",
+    ] {
+        let doc = crate::schema::document(Some(id));
+        let defs: BTreeSet<&str> = doc["$defs"]
+            .as_object()
+            .expect("$defs is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut refs = BTreeSet::new();
+        collect_refs(&doc["protocols"], &mut refs);
+        for r in refs {
+            let name = r
+                .strip_prefix("#/$defs/")
+                .unwrap_or_else(|| panic!("{id}: `{r}` is not a local definition ref"));
+            assert!(defs.contains(name), "{id}: unresolved `{r}`");
+        }
+    }
 }
