@@ -1430,6 +1430,8 @@ mod tests {
                 os: String::new(),
                 variant: None,
             },
+            registry_revision: None,
+            connectivity_generation: None,
         }
     }
 

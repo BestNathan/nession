@@ -349,6 +349,8 @@ function AppSessionsFooterResources({
         agents={props.agents}
         activeAgentId={vm.activeAgentId}
         onlineCount={onlineCount}
+        staleAgentIds={props.staleAgents}
+        agentShell={props.agentShell}
         onRefresh={props.onRefreshAgents}
         refreshing={props.refreshingAgents ?? false}
         open={vm.sections.agents}

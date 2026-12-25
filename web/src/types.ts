@@ -14,6 +14,7 @@ export interface Agent {
   active_sessions?: number;
   last_heartbeat: string; // ISO 8601 timestamp
   registered_at?: string; // ISO 8601 timestamp (added for uptime display)
+  /** What the Agent reported about its runtime and build. */
   metadata?: {
     tmux_version: string;
     os_version: string;
@@ -24,6 +25,10 @@ export interface Agent {
     os?: string;
     variant?: string | null;
   };
+  /** Monotonic persisted registry revision used for removal CAS (#5660). */
+  registry_revision?: number | null;
+  /** Monotonic persisted connectivity generation used to fence reconnects (#5660). */
+  connectivity_generation?: number | null;
   /** Candidate P2P endpoints with server probe status (issue #51). Empty for
    *  legacy servers that don't yet send them in agents.list. */
   addresses?: ProbedAddress[];

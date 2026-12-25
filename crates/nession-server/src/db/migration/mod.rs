@@ -25,6 +25,7 @@ mod m016_event_subscriptions;
 mod m017_timers;
 mod m018_timer_runs;
 mod m019_timer_run_session_fields;
+mod m020_agent_lifecycle_tombstones;
 
 pub struct Migrator;
 
@@ -51,6 +52,7 @@ impl MigratorTrait for Migrator {
             Box::new(m017_timers::Migration),
             Box::new(m018_timer_runs::Migration),
             Box::new(m019_timer_run_session_fields::Migration),
+            Box::new(m020_agent_lifecycle_tombstones::Migration),
         ]
     }
 }

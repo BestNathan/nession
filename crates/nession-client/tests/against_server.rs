@@ -15,7 +15,10 @@ use std::sync::Arc;
 use nession_client::{AttachMode, ClientConfig, ClientConnection, ClientError};
 use nession_common::config::ServerConfig;
 use nession_common::readiness::Readiness;
-use nession_protocol::contracts::agent::v1::{AgentListReply, AgentRenameReply};
+use nession_protocol::contracts::agent::v1::{
+    AgentGetReply, AgentLifecycleErrorCode, AgentListReply, AgentReenrollReply,
+    AgentRemovePreviewReply, AgentRemoveReply, AgentRenameReply,
+};
 use nession_protocol::contracts::env::v1::{
     ClientEnvDeletePayload, ClientEnvGetPayload, ClientEnvWritePayload, EnvSource,
 };
@@ -579,4 +582,41 @@ async fn a_real_server_answers_session_env_binding_state_and_conflicts() {
         "{:?}",
         stale.error
     );
+}
+
+#[tokio::test]
+async fn a_real_server_answers_the_agent_lifecycle_units() {
+    let (_dir, mut client) = client_for("token").await.unwrap();
+
+    match client.get_agent("ghost-agent").await.unwrap() {
+        AgentGetReply::Refused(err) => {
+            assert_eq!(err.code, AgentLifecycleErrorCode::NotFound);
+        }
+        other => panic!("expected not_found from get_agent, got {other:?}"),
+    }
+
+    match client.preview_remove_agent("ghost-agent").await.unwrap() {
+        AgentRemovePreviewReply::Refused(err) => {
+            assert_eq!(err.code, AgentLifecycleErrorCode::NotFound);
+        }
+        other => panic!("expected not_found from preview_remove_agent, got {other:?}"),
+    }
+
+    match client
+        .remove_agent("ghost-agent", 1, 0, "client-cov-1")
+        .await
+        .unwrap()
+    {
+        AgentRemoveReply::Refused(err) => {
+            assert_eq!(err.code, AgentLifecycleErrorCode::NotFound);
+        }
+        other => panic!("expected not_found from remove_agent, got {other:?}"),
+    }
+
+    match client.reenroll_agent("ghost-agent").await.unwrap() {
+        AgentReenrollReply::Refused(err) => {
+            assert_eq!(err.code, AgentLifecycleErrorCode::NotFound);
+        }
+        other => panic!("expected not_found from reenroll_agent, got {other:?}"),
+    }
 }

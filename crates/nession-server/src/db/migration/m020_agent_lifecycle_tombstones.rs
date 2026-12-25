@@ -1,0 +1,243 @@
+//! Durable Agent lifecycle state, tombstones, idempotency, and secret-free audit log (#5660).
+
+use sea_orm_migration::prelude::*;
+
+#[derive(DeriveMigrationName)]
+pub struct Migration;
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .create_table(
+                Table::create()
+                    .table(AgentLifecycleState::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::AgentId)
+                            .string()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::RegistryRevision)
+                            .big_integer()
+                            .not_null()
+                            .default(1),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::ConnectivityGeneration)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::MinConnectivityGeneration)
+                            .big_integer()
+                            .not_null()
+                            .default(0),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::Tombstoned)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::TombstonedAt)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::TombstonedRevision)
+                            .big_integer()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::TombstonedBy)
+                            .string()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::LastDisplayName)
+                            .string()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::LastHostname)
+                            .string()
+                            .null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::ReenrollAuthorized)
+                            .boolean()
+                            .not_null()
+                            .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleState::UpdatedAt)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table(AgentRemoveIdempotency::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::IdempotencyKey)
+                            .string()
+                            .not_null()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::AgentId)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::CommittedRevision)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::FencedThroughGeneration)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::OutcomeJson)
+                            .text()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentRemoveIdempotency::RecordedAt)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table(AgentLifecycleAudit::Table)
+                    .if_not_exists()
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::Id)
+                            .integer()
+                            .not_null()
+                            .auto_increment()
+                            .primary_key(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::OccurredAt)
+                            .big_integer()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::Actor)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::Action)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::AgentId)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::Outcome)
+                            .string()
+                            .not_null(),
+                    )
+                    .col(
+                        ColumnDef::new(AgentLifecycleAudit::Detail)
+                            .text()
+                            .not_null(),
+                    )
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_agent_lifecycle_audit_agent_time")
+                    .if_not_exists()
+                    .table(AgentLifecycleAudit::Table)
+                    .col(AgentLifecycleAudit::AgentId)
+                    .col(AgentLifecycleAudit::OccurredAt)
+                    .to_owned(),
+            )
+            .await?;
+
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .drop_table(Table::drop().table(AgentLifecycleAudit::Table).to_owned())
+            .await?;
+        manager
+            .drop_table(
+                Table::drop()
+                    .table(AgentRemoveIdempotency::Table)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .drop_table(Table::drop().table(AgentLifecycleState::Table).to_owned())
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(DeriveIden)]
+enum AgentLifecycleState {
+    Table,
+    AgentId,
+    RegistryRevision,
+    ConnectivityGeneration,
+    MinConnectivityGeneration,
+    Tombstoned,
+    TombstonedAt,
+    TombstonedRevision,
+    TombstonedBy,
+    LastDisplayName,
+    LastHostname,
+    ReenrollAuthorized,
+    UpdatedAt,
+}
+
+#[derive(DeriveIden)]
+enum AgentRemoveIdempotency {
+    Table,
+    IdempotencyKey,
+    AgentId,
+    CommittedRevision,
+    FencedThroughGeneration,
+    OutcomeJson,
+    RecordedAt,
+}
+
+#[derive(DeriveIden)]
+enum AgentLifecycleAudit {
+    Table,
+    Id,
+    OccurredAt,
+    Actor,
+    Action,
+    AgentId,
+    Outcome,
+    Detail,
+}

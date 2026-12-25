@@ -12,8 +12,10 @@ use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use nession_protocol::contracts::agent::v1::{
-    AgentListPayload, AgentListReply, AgentRenamePayload, AgentRenameReply,
-    ClientAgentDeletePayload, ClientAgentDeleteResponsePayload,
+    AgentGetPayload, AgentGetReply, AgentListPayload, AgentListReply, AgentReenrollPayload,
+    AgentReenrollReply, AgentRemovePayload, AgentRemovePreviewPayload, AgentRemovePreviewReply,
+    AgentRemoveReply, AgentRenamePayload, AgentRenameReply, ClientAgentDeletePayload,
+    ClientAgentDeleteResponsePayload,
 };
 use nession_protocol::contracts::client::v1::{AuthResponsePayload, ClientAuthPayload};
 use nession_protocol::contracts::env::v1::{
@@ -218,6 +220,22 @@ impl UnitRequest for AgentRenamePayload {
 
 impl UnitRequest for ClientAgentDeletePayload {
     type Reply = ClientAgentDeleteResponsePayload;
+}
+
+impl UnitRequest for AgentGetPayload {
+    type Reply = AgentGetReply;
+}
+
+impl UnitRequest for AgentRemovePreviewPayload {
+    type Reply = AgentRemovePreviewReply;
+}
+
+impl UnitRequest for AgentRemovePayload {
+    type Reply = AgentRemoveReply;
+}
+
+impl UnitRequest for AgentReenrollPayload {
+    type Reply = AgentReenrollReply;
 }
 
 /// How long to wait for a session create.
@@ -938,7 +956,7 @@ impl ClientConnection {
         .await
     }
 
-    /// `server.agent.delete` — remove an offline Agent.
+    /// `server.agent.delete` — legacy endpoint (fail-closed disabled in #5660).
     pub async fn delete_agent(
         &mut self,
         agent_id: &str,
@@ -946,6 +964,68 @@ impl ClientConnection {
         self.request(proto_msg(
             wire::SERVER_AGENT_DELETE,
             ClientAgentDeletePayload {
+                agent_id: agent_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.get` — read one Agent record or durable tombstone (#5660).
+    pub async fn get_agent(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::agent::v1::AgentGetReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_GET,
+            nession_protocol::contracts::agent::v1::AgentGetPayload {
+                agent_id: agent_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.remove.preview` — inspect blockers and permitted action (#5660).
+    pub async fn preview_remove_agent(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::agent::v1::AgentRemovePreviewReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_REMOVE_PREVIEW,
+            nession_protocol::contracts::agent::v1::AgentRemovePreviewPayload {
+                agent_id: agent_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.remove` — CAS-guarded non-cascading registry removal (#5660).
+    pub async fn remove_agent(
+        &mut self,
+        agent_id: &str,
+        expected_revision: u64,
+        expected_connectivity_generation: u64,
+        idempotency_key: &str,
+    ) -> Result<nession_protocol::contracts::agent::v1::AgentRemoveReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_REMOVE,
+            nession_protocol::contracts::agent::v1::AgentRemovePayload {
+                agent_id: agent_id.to_string(),
+                expected_revision,
+                expected_connectivity_generation,
+                idempotency_key: idempotency_key.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.reenroll` — explicitly authorize a tombstoned Agent to re-register (#5660).
+    pub async fn reenroll_agent(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::agent::v1::AgentReenrollReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_REENROLL,
+            nession_protocol::contracts::agent::v1::AgentReenrollPayload {
                 agent_id: agent_id.to_string(),
             },
         ))

@@ -29,6 +29,7 @@ import type { CapabilityId } from '@/product/capability';
 import { fixturePaneCommand } from './fixturePaneCommand';
 import { useFixtureSessions } from './useFixtureSessions';
 import { useFixtureProjectShell } from './fixtureProjects';
+import { useFixtureAgentLifecycle } from './fixtureAgentLifecycle';
 import { FixtureProjectDialogs } from './FixtureProjectDialogs';
 import { fixtureStaleAgents } from './fixtureStaleAgents';
 import { fixtureOperation } from './fixtureOperations';
@@ -165,54 +166,47 @@ function useFixtureWebStubs(search: string): void {
   useFixtureImages(search);
 }
 
+function wrapProjectShellForAgents(
+  projectShell: ReturnType<typeof useFixtureProjectShell>['projectShell'],
+  agentLifecycle: ReturnType<typeof useFixtureAgentLifecycle>,
+) {
+  if (!agentLifecycle) {
+    return projectShell;
+  }
+  return {
+    ...projectShell,
+    onSelect: (project: Parameters<typeof projectShell.onSelect>[0]) => {
+      agentLifecycle.agentShell.onCloseDetails();
+      projectShell.onSelect(project);
+    },
+  };
+}
+
 export function FixtureShell() {
   const search = window.location.hash.replace(/^[^?]*/, '');
   const projectLayer = useFixtureProjectShell(search);
+  const agentLifecycle = useFixtureAgentLifecycle(search, projectLayer.projectShell.onClose);
   useFixtureWebStubs(search);
 
   const {
-    agents,
+    agents: baseAgents,
     sessions,
-    staleAgents,
+    staleAgents: baseStaleAgents,
     connectionStatus,
     experienceOverride,
     operationState,
     operationsReady, onRefreshAgents,
     isWide,
   } = useFixtureShellData(search);
-  const {
-    selectedId, setSelectedId,
-    searchQuery, setSearchQuery,
-    statusFilter, setStatusFilter,
-    sortField, setSortField,
-    sortDirection, setSortDirection,
-    listOpen, setListOpen,
-    surface, setSurface,
-    tool, setTool,
-  } = useFixtureShellUi();
-  const [createOpen, setCreateOpen] = useState(
-    operationState.operation === 'create-session',
-  );
-
-  const filteredSessions = useFixtureFilteredSessions(sessions, agents, {
-    statusFilter,
-    searchQuery,
-    sortField,
-    sortDirection,
-  });
-  const selectedSession = fixtureSelectedSession(
-    sessions,
-    selectedId,
-    fixturePaneCommand(search),
-  );
-  const selectedAgent = agents.find(
-    (agent) => agent.agent_id === selectedSession?.agent_id,
-  );
-  const sessionDetails = useSessionDetails({
-    agents,
-    staleAgentIds: staleAgents,
-    clientSessionId: FIXTURE_CLIENT_SESSION_ID,
-  });
+  const agents = agentLifecycle?.agents ?? baseAgents;
+  const staleAgents = agentLifecycle?.staleAgents ?? baseStaleAgents;
+  const ui = useFixtureShellUi();
+  const { selectedId, setSelectedId, searchQuery, statusFilter, sortField, sortDirection, listOpen, setListOpen } = ui;
+  const [createOpen, setCreateOpen] = useState(operationState.operation === 'create-session');
+  const filteredSessions = useFixtureFilteredSessions(sessions, agents, { statusFilter, searchQuery, sortField, sortDirection });
+  const selectedSession = fixtureSelectedSession(sessions, selectedId, fixturePaneCommand(search));
+  const selectedAgent = agents.find((agent) => agent.agent_id === selectedSession?.agent_id);
+  const sessionDetails = useSessionDetails({ agents, staleAgentIds: staleAgents, clientSessionId: FIXTURE_CLIENT_SESSION_ID });
   const domain = fixtureDomain(selectedSession, selectedAgent);
 
   return (
@@ -231,32 +225,33 @@ export function FixtureShell() {
           selectedId={selectedId}
           clientSessionId={FIXTURE_CLIENT_SESSION_ID}
           loadingSessions={false}
-          searchQuery={searchQuery}
-          setSearchQuery={setSearchQuery}
-          statusFilter={statusFilter}
-          setStatusFilter={setStatusFilter}
-          sortField={sortField}
-          sortDirection={sortDirection}
-          toggleSort={(field) => toggleFixtureSort(field, sortField, setSortField, setSortDirection)}
+          searchQuery={ui.searchQuery}
+          setSearchQuery={ui.setSearchQuery}
+          statusFilter={ui.statusFilter}
+          setStatusFilter={ui.setStatusFilter}
+          sortField={ui.sortField}
+          sortDirection={ui.sortDirection}
+          toggleSort={(field) => toggleFixtureSort(field, ui.sortField, ui.setSortField, ui.setSortDirection)}
           isSearchActive={searchQuery.trim().length > 0 || statusFilter !== 'all'}
           selectedSession={selectedSession}
           selectedAgent={selectedAgent}
           domain={domain}
-          surface={surface}
-          tool={tool}
+          surface={ui.surface}
+          tool={ui.tool}
           fileOps={null}
           onCreate={() => setCreateOpen(true)}
           onRefresh={() => {}}
           onSelect={(session) => {
             projectLayer.projectShell.onClose();
+            agentLifecycle?.agentShell.onCloseDetails();
             setSelectedId(session.session_id);
           }}
           onConfigure={() => {}}
           onKill={() => {}}
           onViewSessionDetails={(session) => sessionDetails.show(session, false)}
           onEditSessionDetails={(session) => sessionDetails.show(session, true)}
-          onSurfaceChange={setSurface}
-          onToolChange={setTool}
+          onSurfaceChange={ui.setSurface}
+          onToolChange={ui.setTool}
           onCloseDrawer={() => setListOpen(false)}
           isWide={isWide}
           experienceOverride={experienceOverride}
@@ -264,7 +259,8 @@ export function FixtureShell() {
           showDetail
           onBackToSessions={() => setListOpen(true)}
           connectionStatus={connectionStatus}
-          projectShell={projectLayer.projectShell}
+          projectShell={wrapProjectShellForAgents(projectLayer.projectShell, agentLifecycle)}
+          agentShell={agentLifecycle?.agentShell}
           terminal={(chrome: TerminalChrome) => (
             <FixtureTerminal chrome={chrome} experience="web" />
           )}

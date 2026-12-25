@@ -10,6 +10,7 @@
 //! Integer columns use SQLite's native `i32`/`i64` affinity; the DAO converts
 //! to/from the `u16`/`u32` shapes the domain types use.
 
+pub(crate) mod agent_lifecycle;
 pub(crate) mod create_attempts;
 pub mod entities;
 mod images;
