@@ -11,11 +11,12 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 use nession_coding_agent::{
-    Binding, CancelOutcome, CancelTarget, ConversationRef, Discovery, EnterMode, EnterOutcome,
-    EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope, HistorySnapshot,
-    MessageSnapshot, ObservationSource, ProcessPresence, Provider, ProviderDescriptor,
-    RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation,
-    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
+    EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
+    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
+    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
+    RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
+    SubmitOutcome,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -473,6 +474,8 @@ fn process_observation(runtime_ref: RuntimeRef) -> RuntimeObservation {
         freshness: Freshness::Current,
         control_mode: Some(RuntimeControlMode::ObservationOnly),
         recovery_hint: Some(RecoveryHint::None),
+        control_transport: Some(RuntimeControlTransport::ObservationOnly),
+        delivery_guarantee: Some(DeliveryGuarantee::None),
     }
 }
 
@@ -603,6 +606,8 @@ impl Provider for CodexProvider {
         observation.source = ObservationSource::Provider;
         observation.control_mode = Some(RuntimeControlMode::NativeManaged);
         observation.recovery_hint = Some(recovery_hint);
+        observation.control_transport = Some(RuntimeControlTransport::NativeAppServer);
+        observation.delivery_guarantee = Some(DeliveryGuarantee::NativeRpcAck);
         Ok(Discovery::Present {
             observation: Box::new(observation),
         })

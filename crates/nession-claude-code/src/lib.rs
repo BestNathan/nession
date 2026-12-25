@@ -15,6 +15,7 @@ pub(crate) mod payload;
 pub mod plugin;
 pub mod process;
 pub mod protocol;
+pub mod pty;
 pub mod records;
 pub mod resolution;
 pub mod scanner;

@@ -1797,6 +1797,15 @@
                 ],
                 "type": "object"
               },
+              "DeliveryGuarantee": {
+                "enum": [
+                  "native_rpc_ack",
+                  "hook_and_transcript_readback",
+                  "pty_write_only",
+                  "none"
+                ],
+                "type": "string"
+              },
               "RecoveryHint": {
                 "enum": [
                   "none",
@@ -1823,6 +1832,17 @@
                 ],
                 "type": "string"
               },
+              "RuntimeControlTransport": {
+                "enum": [
+                  "native_acp",
+                  "native_app_server",
+                  "native_stream_json",
+                  "managed_pty",
+                  "observed_pty",
+                  "observation_only"
+                ],
+                "type": "string"
+              },
               "RuntimeObservation": {
                 "additionalProperties": false,
                 "properties": {
@@ -1836,6 +1856,26 @@
                     "anyOf": [
                       {
                         "$ref": "#/$defs/RuntimeControlMode"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "control_transport": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/RuntimeControlTransport"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "delivery_guarantee": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/DeliveryGuarantee"
                       },
                       {
                         "type": "null"

@@ -6,6 +6,7 @@ mod history;
 mod model;
 pub mod protocol;
 mod provider;
+mod pty;
 mod replay;
 mod service;
 pub mod skill_assets;
@@ -15,6 +16,10 @@ pub use endpoint::{dispatch_websocket, Endpoint};
 pub use history::{HistoryScopeResolver, HistorySelector};
 pub use model::*;
 pub use provider::{HistorySnapshot, MessageSnapshot, Provider, RuntimeControlOperation};
+pub use pty::{
+    InteractivePtyDriver, PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation,
+    PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState, PtyTransport,
+};
 pub use service::{CodingAgentService, MutationAuthority};
 mod terminal;
 pub use terminal::{TerminalAdapter, TerminalControl, TerminalInput};
