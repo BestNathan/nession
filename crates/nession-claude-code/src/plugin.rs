@@ -133,6 +133,48 @@ pub fn render(version: &str) -> Vec<PluginFile> {
         ]
       }}
     ],
+    "UserPromptSubmit": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "${{CLAUDE_PLUGIN_ROOT}}/hooks/record-binding.sh"
+          }}
+        ]
+      }}
+    ],
+    "PreToolUse": [
+      {{
+        "matcher": "*",
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "${{CLAUDE_PLUGIN_ROOT}}/hooks/record-binding.sh"
+          }}
+        ]
+      }}
+    ],
+    "PostToolUse": [
+      {{
+        "matcher": "*",
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "${{CLAUDE_PLUGIN_ROOT}}/hooks/record-binding.sh"
+          }}
+        ]
+      }}
+    ],
+    "Stop": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "${{CLAUDE_PLUGIN_ROOT}}/hooks/record-binding.sh"
+          }}
+        ]
+      }}
+    ],
     "SessionEnd": [
       {{
         "hooks": [

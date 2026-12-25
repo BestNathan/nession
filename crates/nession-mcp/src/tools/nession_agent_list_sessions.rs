@@ -85,6 +85,11 @@ pub struct SessionSummary {
     /// `nession_agent_get_session_metadata` for the full record.
     #[serde(default = "metadata_unknown")]
     pub metadata: SessionMetadataAvailability,
+    /// Optional authoritative Coding Agent binding & activity projection (#5707),
+    /// sourced in batch from `session_execution_projections` with zero N+1 scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding_agent_binding:
+        Option<nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection>,
 }
 
 fn metadata_unknown() -> SessionMetadataAvailability {
@@ -111,6 +116,7 @@ impl SessionSummary {
                 .metadata
                 .clone()
                 .unwrap_or(SessionMetadataAvailability::unavailable()),
+            coding_agent_binding: None,
         }
     }
 
@@ -135,6 +141,7 @@ impl SessionSummary {
                 .metadata
                 .clone()
                 .unwrap_or(SessionMetadataAvailability::unavailable()),
+            coding_agent_binding: session.coding_agent_binding.clone(),
         }
     }
 }
@@ -572,6 +579,7 @@ mod tests {
             project_revision: Some(0),
             activity: None,
             parent: Some(parent.clone()),
+            coding_agent_binding: None,
             last_activity: "2026-01-01T00:00:00Z".to_string(),
         };
         let from_server = SessionSummary::from_web_session(&web);

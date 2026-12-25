@@ -148,15 +148,27 @@ pub fn integration(
     event_producer: Option<Arc<SessionEventProducer>>,
     claude_activity: Option<Arc<ClaudeActivityProvider>>,
 ) -> (Arc<ClaudeProvider>, Arc<dyn HistoryScopeResolver>) {
+    integration_with_plugin_state(
+        tmux,
+        event_producer,
+        claude_activity,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    )
+}
+
+pub fn integration_with_plugin_state(
+    tmux: Arc<SessionManager>,
+    event_producer: Option<Arc<SessionEventProducer>>,
+    claude_activity: Option<Arc<ClaudeActivityProvider>>,
+    plugin_installed: Arc<std::sync::atomic::AtomicBool>,
+) -> (Arc<ClaudeProvider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("claude-scope-key")).ok());
-    let host = Arc::new(ClaudeSessionHost::new_with_activity(
-        tmux,
-        key,
-        event_producer,
-        claude_activity,
-    ));
+    let host = Arc::new(
+        ClaudeSessionHost::new_with_activity(tmux, key, event_producer, claude_activity)
+            .with_plugin_installed(plugin_installed),
+    );
     (Arc::new(ClaudeProvider::new(host.clone())), host)
 }
 
@@ -166,6 +178,7 @@ pub struct ClaudeSessionHost {
     runtimes_dir: Option<PathBuf>,
     binding_context: TmuxSessionContext,
     event_producer: Option<Arc<SessionEventProducer>>,
+    plugin_installed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl ClaudeSessionHost {
@@ -194,7 +207,13 @@ impl ClaudeSessionHost {
             runtimes_dir: nession_common::paths::agent_claude_runtimes_dir().ok(),
             binding_context,
             event_producer,
+            plugin_installed: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    pub fn with_plugin_installed(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.plugin_installed = flag;
+        self
     }
 
     fn verify_user(&self) -> Result<(), Refusal> {
@@ -453,6 +472,30 @@ impl ClaudeHost for ClaudeSessionHost {
         }
 
         // Fallback binding proof from instance-fenced `claude_binding.rs` hook.
+        // Never inherit a `SessionEnd` record onto a newly started live manual process.
+        let hook_env_present = self
+            .tmux
+            .get_session_env(
+                &session.session,
+                nession_claude_code::binding::SESSION_ID_ENV,
+            )
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|v| !v.trim().is_empty())
+            && self
+                .tmux
+                .get_session_env(
+                    &session.session,
+                    nession_claude_code::binding::BINDING_FILE_ENV,
+                )
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|v| !v.trim().is_empty());
+        let plugin_installed = self
+            .plugin_installed
+            .load(std::sync::atomic::Ordering::Acquire);
         let wire_session_id = format!("{}:{}", session.agent_id, session.session);
         let hook_binding = self
             .binding_context
@@ -466,15 +509,46 @@ impl ClaudeHost for ClaudeSessionHost {
                 continue;
             };
             let runtime_ref = claude_runtime_reference(session, &instance_id, &pane_id, pid, start);
-            let (activity, waiting_reason, mut conversation_id, provider_verified) =
+            let (mut activity, waiting_reason, mut conversation_id, mut provider_verified) =
                 match by_pid.remove(&pid) {
                     Some((act, wait, conv)) => (act, wait, conv, true),
                     None => (RuntimeActivity::Unknown, None, None, false),
                 };
+            let mut binding_reason = None;
             if conversation_id.is_none() && single_candidate {
                 if let Some(ref b) = hook_binding {
-                    conversation_id = Some(b.claude_session_id.clone());
+                    if b.event != nession_claude_code::binding::HookEvent::SessionEnd {
+                        conversation_id = Some(b.claude_session_id.clone());
+                        provider_verified = true;
+                        if activity == RuntimeActivity::Unknown {
+                            activity = match b.event {
+                                nession_claude_code::binding::HookEvent::UserPromptSubmit
+                                | nession_claude_code::binding::HookEvent::PreToolUse
+                                | nession_claude_code::binding::HookEvent::PostToolUse => {
+                                    RuntimeActivity::Busy
+                                }
+                                nession_claude_code::binding::HookEvent::Stop
+                                | nession_claude_code::binding::HookEvent::SessionStart => {
+                                    RuntimeActivity::Idle
+                                }
+                                _ => RuntimeActivity::Unknown,
+                            };
+                        }
+                    } else {
+                        binding_reason = Some("stale_process_evidence".to_string());
+                    }
                 }
+            }
+            if conversation_id.is_none() && binding_reason.is_none() {
+                binding_reason = Some(if !single_candidate {
+                    "multiple_candidates".to_string()
+                } else if !hook_env_present {
+                    "missing_hook_env".to_string()
+                } else if !plugin_installed {
+                    "missing_hook_plugin".to_string()
+                } else {
+                    "pre_first_turn".to_string()
+                });
             }
             processes.push(ClaudeObservedProcess {
                 pid,
@@ -486,6 +560,7 @@ impl ClaudeHost for ClaudeSessionHost {
                 waiting_reason,
                 conversation_id,
                 provider_verified,
+                binding_reason,
             });
         }
 

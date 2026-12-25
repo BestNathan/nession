@@ -132,6 +132,8 @@ pub struct ClaudeObservedProcess {
     pub conversation_id: Option<String>,
     /// True when activity/identity came from `claude agents --json` or hooks.
     pub provider_verified: bool,
+    /// Optional diagnostic explaining why `conversation_id` is absent or unbound.
+    pub binding_reason: Option<String>,
 }
 
 /// Point-in-time host observation of one Session for `ClaudeProvider::status`.
@@ -767,9 +769,7 @@ impl Provider for ClaudeProvider {
                     activity: RuntimeActivity::Waiting,
                     waiting_reason: Some("stream_json_initializing".to_string()),
                     native_turn_ref: None,
-                    binding: Binding::Verified {
-                        conversation_ref: p.conversation_ref.clone(),
-                    },
+                    binding: Binding::Unbound,
                     observed_at: now,
                     source: ObservationSource::Provider,
                     freshness: Freshness::Current,
@@ -777,41 +777,58 @@ impl Provider for ClaudeProvider {
                     recovery_hint: Some(RecoveryHint::None),
                     control_transport: Some(RuntimeControlTransport::NativeStreamJson),
                     delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
+                    binding_reason: Some("pending_handshake".to_string()),
+                    last_verified_conversation_ref: None,
                 });
             }
             SlotSnapshot::Ready(rt) => {
                 let state = rt.client.state().await;
-                let (process, activity, waiting_reason, native_turn_ref, recovery_hint) =
-                    match state {
-                        StreamJsonState::Idle => (
-                            ProcessPresence::Running,
-                            RuntimeActivity::Idle,
-                            None,
-                            None,
-                            RecoveryHint::None,
-                        ),
-                        StreamJsonState::Busy { turn_ref } => (
-                            ProcessPresence::Running,
-                            RuntimeActivity::Busy,
-                            None,
-                            turn_ref,
-                            RecoveryHint::None,
-                        ),
-                        StreamJsonState::WaitingPermission(_) => (
-                            ProcessPresence::Running,
-                            RuntimeActivity::Waiting,
-                            Some("permission_required".to_string()),
-                            None,
-                            RecoveryHint::ResolvePermission,
-                        ),
-                        StreamJsonState::Exited => (
-                            ProcessPresence::NotRunning,
-                            RuntimeActivity::Unknown,
-                            Some("stream_json_exited".to_string()),
-                            None,
-                            RecoveryHint::ResumeAfterRestart,
-                        ),
-                    };
+                let (
+                    process,
+                    activity,
+                    waiting_reason,
+                    native_turn_ref,
+                    recovery_hint,
+                    freshness,
+                    binding_reason,
+                ) = match state {
+                    StreamJsonState::Idle => (
+                        ProcessPresence::Running,
+                        RuntimeActivity::Idle,
+                        None,
+                        None,
+                        RecoveryHint::None,
+                        Freshness::Current,
+                        None,
+                    ),
+                    StreamJsonState::Busy { turn_ref } => (
+                        ProcessPresence::Running,
+                        RuntimeActivity::Busy,
+                        None,
+                        turn_ref,
+                        RecoveryHint::None,
+                        Freshness::Current,
+                        None,
+                    ),
+                    StreamJsonState::WaitingPermission(_) => (
+                        ProcessPresence::Running,
+                        RuntimeActivity::Waiting,
+                        Some("permission_required".to_string()),
+                        None,
+                        RecoveryHint::ResolvePermission,
+                        Freshness::Current,
+                        None,
+                    ),
+                    StreamJsonState::Exited => (
+                        ProcessPresence::NotRunning,
+                        RuntimeActivity::Unknown,
+                        Some("stream_json_exited".to_string()),
+                        None,
+                        RecoveryHint::ResumeAfterRestart,
+                        Freshness::Stale,
+                        Some("stream_json_exited".to_string()),
+                    ),
+                };
                 observations.push(RuntimeObservation {
                     runtime_ref: rt.runtime_ref.clone(),
                     process,
@@ -823,11 +840,13 @@ impl Provider for ClaudeProvider {
                     },
                     observed_at: now,
                     source: ObservationSource::Provider,
-                    freshness: Freshness::Current,
+                    freshness,
                     control_mode: Some(RuntimeControlMode::NativeManaged),
                     recovery_hint: Some(recovery_hint),
                     control_transport: Some(RuntimeControlTransport::NativeStreamJson),
                     delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
+                    binding_reason,
+                    last_verified_conversation_ref: Some(rt.conversation_ref.clone()),
                 });
             }
             SlotSnapshot::Failed(runtime_ref, reason) => {
@@ -846,6 +865,8 @@ impl Provider for ClaudeProvider {
                         recovery_hint: Some(RecoveryHint::None),
                         control_transport: Some(RuntimeControlTransport::ObservationOnly),
                         delivery_guarantee: Some(DeliveryGuarantee::None),
+                        binding_reason: Some(reason.to_string()),
+                        last_verified_conversation_ref: None,
                     });
                 }
             }
@@ -856,6 +877,7 @@ impl Provider for ClaudeProvider {
                         .load_restart_record(session, &observed.session_instance_id)
                         .await
                     {
+                        let last_verified = record.conversation_ref.clone();
                         let binding = match (&observed.scope, &observed.authorized_config_dir) {
                             (Some(scope), Some(root))
                                 if *scope == record.conversation_ref.scope
@@ -890,6 +912,8 @@ impl Provider for ClaudeProvider {
                             recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
                             control_transport: Some(RuntimeControlTransport::ObservationOnly),
                             delivery_guarantee: Some(DeliveryGuarantee::None),
+                            binding_reason: Some("orphaned_on_restart".to_string()),
+                            last_verified_conversation_ref: Some(last_verified),
                         });
                     }
                 }
@@ -898,21 +922,44 @@ impl Provider for ClaudeProvider {
 
         // Manual Claude TUIs remain strictly observation-only.
         for proc_entry in observed.processes {
-            let binding = match (&proc_entry.conversation_id, &observed.scope) {
-                (Some(conv_id), Some(scope)) if conversation_resource::valid_identity(conv_id) => {
+            let (binding, binding_reason) = match (&proc_entry.conversation_id, &observed.scope) {
+                (Some(conv_id), Some(scope)) if conversation_resource::valid_identity(conv_id) => (
                     Binding::Verified {
                         conversation_ref: ConversationRef {
                             scope: scope.clone(),
                             provider_conversation_id: conv_id.clone(),
                         },
-                    }
-                }
-                _ => Binding::Unbound,
+                    },
+                    None,
+                ),
+                (Some(_), None) => (
+                    Binding::Unbound,
+                    Some("storage_scope_unavailable".to_string()),
+                ),
+                _ => (
+                    Binding::Unbound,
+                    proc_entry
+                        .binding_reason
+                        .or_else(|| Some("pre_first_turn".to_string())),
+                ),
             };
             let source = if proc_entry.provider_verified {
                 ObservationSource::Provider
             } else {
                 ObservationSource::ProcessProbe
+            };
+            let recovery_hint = if proc_entry
+                .waiting_reason
+                .as_deref()
+                .is_some_and(|r| r.contains("permission") || r.contains("approval"))
+            {
+                RecoveryHint::ResolvePermission
+            } else {
+                RecoveryHint::None
+            };
+            let last_verified = match &binding {
+                Binding::Verified { conversation_ref } => Some(conversation_ref.clone()),
+                _ => None,
             };
             observations.push(RuntimeObservation {
                 runtime_ref: proc_entry.runtime_ref,
@@ -925,9 +972,11 @@ impl Provider for ClaudeProvider {
                 source,
                 freshness: Freshness::Current,
                 control_mode: Some(RuntimeControlMode::ObservationOnly),
-                recovery_hint: Some(RecoveryHint::None),
+                recovery_hint: Some(recovery_hint),
                 control_transport: Some(RuntimeControlTransport::ObservationOnly),
                 delivery_guarantee: Some(DeliveryGuarantee::None),
+                binding_reason,
+                last_verified_conversation_ref: last_verified,
             });
         }
 

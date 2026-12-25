@@ -1114,8 +1114,11 @@ impl SessionEventProducer {
         )
     }
 
+    /// Emit a coding-agent binding transition carrying full additive `#5707`
+    /// observation metadata (`storage_scope_id`, `runtime_instance_id`,
+    /// `binding_state`, `control_mode`, `activity`, `waiting_reason`, `freshness`).
     #[allow(clippy::too_many_arguments)]
-    fn emit_binding_event(
+    pub fn observe_binding_transition(
         &self,
         event_type: SessionEventType,
         session_name: &str,
@@ -1123,6 +1126,14 @@ impl SessionEventProducer {
         provider_id: &str,
         conversation_id: Option<&str>,
         reason: Option<&str>,
+        storage_scope_id: Option<&str>,
+        runtime_instance_id: Option<&str>,
+        binding_state: Option<&str>,
+        control_mode: Option<&str>,
+        activity: Option<&str>,
+        waiting_reason: Option<&str>,
+        freshness: Option<&str>,
+        provenance: SessionEventProvenance,
         now_ms: i64,
     ) -> Option<String> {
         self.outbox.enqueue(SessionEventDraft {
@@ -1134,7 +1145,7 @@ impl SessionEventProducer {
             source: SessionEventSource {
                 kind: SessionEventSourceKind::Provider,
                 provider_id: Some(provider_id.to_string()),
-                provenance: SessionEventProvenance::Native,
+                provenance,
             },
             execution_ref: None,
             correlation_id: None,
@@ -1144,8 +1155,52 @@ impl SessionEventProducer {
                 provider_id: provider_id.to_string(),
                 conversation_id: conversation_id.map(str::to_string),
                 reason: reason.map(str::to_string),
+                storage_scope_id: storage_scope_id.map(str::to_string),
+                runtime_instance_id: runtime_instance_id.map(str::to_string),
+                binding_state: binding_state.map(str::to_string),
+                control_mode: control_mode.map(str::to_string),
+                activity: activity.map(str::to_string),
+                waiting_reason: waiting_reason.map(str::to_string),
+                freshness: freshness.map(str::to_string),
             },
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_binding_event(
+        &self,
+        event_type: SessionEventType,
+        session_name: &str,
+        instance_id: &str,
+        provider_id: &str,
+        conversation_id: Option<&str>,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Option<String> {
+        let binding_state = match event_type {
+            SessionEventType::BindingEstablished | SessionEventType::BindingRestored => {
+                Some("verified")
+            }
+            SessionEventType::BindingInvalidated => Some("unbound"),
+            _ => None,
+        };
+        self.observe_binding_transition(
+            event_type,
+            session_name,
+            instance_id,
+            provider_id,
+            conversation_id,
+            reason,
+            None,
+            None,
+            binding_state,
+            None,
+            None,
+            None,
+            Some("current"),
+            SessionEventProvenance::Native,
+            now_ms,
+        )
     }
 
     /// Record an authoritative Session termination (`session.terminated`).

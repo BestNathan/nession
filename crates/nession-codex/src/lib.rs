@@ -9,8 +9,10 @@ pub mod pty;
 mod rpc;
 pub mod runtime_state;
 
+pub use history::{verify_rollout_and_tail, VerifiedRolloutObservation};
 pub use native::{native_activity, require_idle};
 pub use provider::{
-    runtime_reference, CodexLifecycleEvent, CodexProvider, Host, LaunchContext, Window,
+    runtime_reference, CodexLifecycleEvent, CodexObservedProcess, CodexProvider, Host,
+    LaunchContext, Window,
 };
 pub use runtime_state::CodexRuntimeRecord;

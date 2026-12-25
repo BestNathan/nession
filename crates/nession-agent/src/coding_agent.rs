@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
 use crate::{
+    coding_agent_observer::{CodingAgentObserver, CodingAgentObserverHandle},
     execution::{MutationLane, ResourceKey},
     session::events::SessionEventProducer,
     tmux::manager::SessionManager,
@@ -37,6 +38,7 @@ pub struct CodingAgentEndpoint {
     lane: MutationLane,
     service: Arc<CodingAgentService>,
     event_producer: Option<Arc<SessionEventProducer>>,
+    observer: std::sync::OnceLock<CodingAgentObserverHandle>,
 }
 
 impl CodingAgentEndpoint {
@@ -76,6 +78,7 @@ impl CodingAgentEndpoint {
                 receipts,
             )?),
             event_producer: None,
+            observer: std::sync::OnceLock::new(),
         })
     }
 
@@ -84,6 +87,28 @@ impl CodingAgentEndpoint {
     pub fn with_event_producer(mut self, producer: Arc<SessionEventProducer>) -> Self {
         self.event_producer = Some(producer);
         self
+    }
+
+    /// Attach the single continuous [`CodingAgentObserverHandle`] (#5707).
+    pub fn attach_observer(&self, handle: CodingAgentObserverHandle) {
+        let _ = self.observer.set(handle);
+    }
+
+    /// Access the shared [`CodingAgentService`] (used by [`CodingAgentObserver`]).
+    pub fn service(&self) -> &Arc<CodingAgentService> {
+        &self.service
+    }
+
+    /// Access the attached [`CodingAgentObserver`], if composed.
+    pub fn observer(&self) -> Option<&Arc<CodingAgentObserver>> {
+        self.observer.get().map(CodingAgentObserverHandle::observer)
+    }
+
+    /// Trigger a non-blocking coalesced reconciliation for `session_name`.
+    pub fn notify_session_changed(&self, session_name: &str) {
+        if let Some(handle) = self.observer.get() {
+            handle.notify_session_changed(session_name);
+        }
     }
 
     fn verify_owner(&self, agent_id: &str) -> Result<(), Refusal> {
@@ -95,8 +120,12 @@ impl CodingAgentEndpoint {
 
     fn session_target(&self, agent_id: String, session: String) -> Result<SessionRef, Refusal> {
         self.verify_owner(&agent_id)?;
-        validate_session_name(&session).map_err(|_| Refusal::InvalidArgument)?;
-        Ok(SessionRef { agent_id, session })
+        let normalized = nession_coding_agent::normalize_session_target(&agent_id, &session)?;
+        validate_session_name(&normalized).map_err(|_| Refusal::InvalidArgument)?;
+        Ok(SessionRef {
+            agent_id,
+            session: normalized,
+        })
     }
 
     pub(crate) async fn dispatch(&self, wire: &str, payload: Value) -> Option<Value> {
@@ -220,74 +249,38 @@ impl Endpoint for CodingAgentEndpoint {
 
     async fn status(&self, args: StatusArguments) -> Result<Vec<ProviderStatus>, Refusal> {
         let target = self.session_target(args.agent_id, args.session)?;
-        observed_instance(&self.tmux, &target).await?;
+        let instance_id = observed_instance(&self.tmux, &target).await?;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let observer = self.observer.get().map(CodingAgentObserverHandle::observer);
         let statuses: Vec<ProviderStatus> = self
             .service
             .status(&target, args.provider_id.as_deref())
             .await?
             .into_iter()
-            .map(|(provider_id, discovery)| ProviderStatus {
-                provider_id,
-                discovery,
-            })
-            .collect();
-        if let Some(producer) = self.event_producer.as_ref() {
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            for status in &statuses {
-                if let nession_coding_agent::Discovery::Present { observation } = &status.discovery
-                {
-                    let is_controllable_driver = observation.control_mode
-                        == Some(nession_coding_agent::RuntimeControlMode::NativeManaged)
-                        || matches!(
-                            observation.control_transport,
-                            Some(
-                                nession_coding_agent::RuntimeControlTransport::ManagedPty
-                                    | nession_coding_agent::RuntimeControlTransport::ObservedPty
-                            )
+            .map(|(provider_id, mut discovery)| {
+                if let Some(obs) = observer {
+                    if let Some(ref inst) = instance_id {
+                        obs.apply_discovery(
+                            &target.session,
+                            inst,
+                            &provider_id,
+                            &discovery,
+                            now_ms,
                         );
-                    if is_controllable_driver
-                        && observation.activity == nession_coding_agent::RuntimeActivity::Waiting
+                    }
+                    if let nession_coding_agent::Discovery::Present {
+                        ref mut observation,
+                    } = discovery
                     {
-                        if let Some(reason_code) = observation.waiting_reason.as_deref() {
-                            if reason_code == "permission_required"
-                                || reason_code.starts_with("startup_")
-                            {
-                                let reason = match reason_code {
-                                    "permission_required" | "startup_trust" => {
-                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Approval
-                                    }
-                                    "startup_authentication" => {
-                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Auth
-                                    }
-                                    "startup_update" => {
-                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Update
-                                    }
-                                    _ => {
-                                        nession_protocol::contracts::session::v1::SessionAttentionReason::Input
-                                    }
-                                };
-                                producer.observe_native_workload(
-                                    &target.session,
-                                    &observation.runtime_ref.session_instance_id,
-                                    crate::session::events::NativeWorkloadObservation::HumanBlocker {
-                                        source_kind: nession_protocol::contracts::session::v1::SessionEventSourceKind::Provider,
-                                        provider_id: status.provider_id.clone(),
-                                        blocker_key: format!("{}:{reason_code}", status.provider_id),
-                                        reason,
-                                        severity: nession_protocol::contracts::session::v1::SessionAttentionSeverity::Urgent,
-                                        title: format!("{} requires attention ({reason_code})", status.provider_id),
-                                        summary: format!("Runtime is waiting on {reason_code}"),
-                                        reference: observation.native_turn_ref.clone(),
-                                        execution_ref: observation.native_turn_ref.clone(),
-                                    },
-                                    now_ms,
-                                );
-                            }
-                        }
+                        obs.enrich_observation(&provider_id, observation);
                     }
                 }
-            }
-        }
+                ProviderStatus {
+                    provider_id,
+                    discovery,
+                }
+            })
+            .collect();
         Ok(statuses)
     }
 
@@ -304,46 +297,50 @@ impl Endpoint for CodingAgentEndpoint {
             provider_id: args.provider_id,
             mode,
         };
-        self.mutate(session, move |admitted| async move {
-            let is_resume = matches!(request.mode, EnterMode::Resume { .. });
-            let outcome = admitted
-                .service
-                .enter(&admitted.authority(), &request, &args.operation_request_id)
-                .await?;
-            if let Some(producer) = admitted.event_producer.as_ref() {
-                if let EnterOutcome::Entered {
-                    ref conversation_ref,
-                    ..
-                } = outcome
-                {
-                    let now_ms = chrono::Utc::now().timestamp_millis();
-                    let conv_id = conversation_ref
-                        .as_ref()
-                        .map(|c| c.provider_conversation_id.as_str());
-                    if is_resume {
-                        let _ = producer.observe_binding_restored(
-                            &admitted.target.session,
-                            &admitted.instance,
-                            &request.provider_id,
-                            conv_id,
-                            Some("enter_resume"),
-                            now_ms,
-                        );
-                    } else {
-                        let _ = producer.observe_binding_established(
-                            &admitted.target.session,
-                            &admitted.instance,
-                            &request.provider_id,
-                            conv_id,
-                            Some("enter_new"),
-                            now_ms,
-                        );
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let is_resume = matches!(request.mode, EnterMode::Resume { .. });
+                let outcome = admitted
+                    .service
+                    .enter(&admitted.authority(), &request, &args.operation_request_id)
+                    .await?;
+                if let Some(producer) = admitted.event_producer.as_ref() {
+                    if let EnterOutcome::Entered {
+                        ref conversation_ref,
+                        ..
+                    } = outcome
+                    {
+                        let now_ms = chrono::Utc::now().timestamp_millis();
+                        let conv_id = conversation_ref
+                            .as_ref()
+                            .map(|c| c.provider_conversation_id.as_str());
+                        if is_resume {
+                            let _ = producer.observe_binding_restored(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &request.provider_id,
+                                conv_id,
+                                Some("enter_resume"),
+                                now_ms,
+                            );
+                        } else {
+                            let _ = producer.observe_binding_established(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &request.provider_id,
+                                conv_id,
+                                Some("enter_new"),
+                                now_ms,
+                            );
+                        }
                     }
                 }
-            }
-            Ok(outcome)
-        })
-        .await
+                Ok(outcome)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
     }
 
     async fn submit(&self, args: SubmitArguments) -> Result<SubmitOutcome, Refusal> {
@@ -357,61 +354,65 @@ impl Endpoint for CodingAgentEndpoint {
             },
             expected_conversation_ref: args.expected_conversation_ref,
         };
-        self.mutate(session, move |admitted| async move {
-            let outcome = admitted
-                .service
-                .submit(
-                    &admitted.authority(),
-                    &target,
-                    &args.operation_request_id,
-                    &args.prompt,
-                )
-                .await?;
-            if let Some(producer) = admitted.event_producer.as_ref() {
-                let now_ms = chrono::Utc::now().timestamp_millis();
-                match &outcome {
-                    SubmitOutcome::Accepted {
-                        native_turn_ref, ..
-                    } => {
-                        let exec_ref = native_turn_ref
-                            .as_deref()
-                            .unwrap_or(&args.operation_request_id);
-                        let submitted_id = producer.observe_execution_submitted(
-                            &admitted.target.session,
-                            &admitted.instance,
-                            &target.runtime_ref.provider_id,
-                            exec_ref,
-                            Some(&args.operation_request_id),
-                            None,
-                            now_ms,
-                        );
-                        let _ = producer.observe_execution_started(
-                            &admitted.target.session,
-                            &admitted.instance,
-                            &target.runtime_ref.provider_id,
-                            exec_ref,
-                            Some(&args.operation_request_id),
-                            submitted_id.as_deref(),
-                            now_ms,
-                        );
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let outcome = admitted
+                    .service
+                    .submit(
+                        &admitted.authority(),
+                        &target,
+                        &args.operation_request_id,
+                        &args.prompt,
+                    )
+                    .await?;
+                if let Some(producer) = admitted.event_producer.as_ref() {
+                    let now_ms = chrono::Utc::now().timestamp_millis();
+                    match &outcome {
+                        SubmitOutcome::Accepted {
+                            native_turn_ref, ..
+                        } => {
+                            let exec_ref = native_turn_ref
+                                .as_deref()
+                                .unwrap_or(&args.operation_request_id);
+                            let submitted_id = producer.observe_execution_submitted(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &target.runtime_ref.provider_id,
+                                exec_ref,
+                                Some(&args.operation_request_id),
+                                None,
+                                now_ms,
+                            );
+                            let _ = producer.observe_execution_started(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &target.runtime_ref.provider_id,
+                                exec_ref,
+                                Some(&args.operation_request_id),
+                                submitted_id.as_deref(),
+                                now_ms,
+                            );
+                        }
+                        SubmitOutcome::InputDispatched => {
+                            let _ = producer.observe_execution_submitted(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &target.runtime_ref.provider_id,
+                                &args.operation_request_id,
+                                Some(&args.operation_request_id),
+                                None,
+                                now_ms,
+                            );
+                        }
+                        SubmitOutcome::RefusedBeforeSend { .. } | SubmitOutcome::Indeterminate => {}
                     }
-                    SubmitOutcome::InputDispatched => {
-                        let _ = producer.observe_execution_submitted(
-                            &admitted.target.session,
-                            &admitted.instance,
-                            &target.runtime_ref.provider_id,
-                            &args.operation_request_id,
-                            Some(&args.operation_request_id),
-                            None,
-                            now_ms,
-                        );
-                    }
-                    SubmitOutcome::RefusedBeforeSend { .. } | SubmitOutcome::Indeterminate => {}
                 }
-            }
-            Ok(outcome)
-        })
-        .await
+                Ok(outcome)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
     }
 
     async fn cancel(&self, args: CancelArguments) -> Result<CancelOutcome, Refusal> {
@@ -428,37 +429,41 @@ impl Endpoint for CodingAgentEndpoint {
             },
             expected_native_turn_ref: args.expected_native_turn_ref,
         };
-        self.mutate(session, move |admitted| async move {
-            let outcome = admitted
-                .service
-                .cancel(&admitted.authority(), &target, &args.operation_request_id)
-                .await?;
-            if let Some(producer) = admitted.event_producer.as_ref() {
-                if matches!(outcome, CancelOutcome::Requested | CancelOutcome::Confirmed) {
-                    let exec_ref = target
-                        .expected_native_turn_ref
-                        .as_deref()
-                        .unwrap_or(&args.operation_request_id);
-                    let reason = if matches!(outcome, CancelOutcome::Confirmed) {
-                        "cancel_confirmed"
-                    } else {
-                        "cancel_requested"
-                    };
-                    let _ = producer.observe_execution_interrupted(
-                        &admitted.target.session,
-                        &admitted.instance,
-                        &target.target.runtime_ref.provider_id,
-                        exec_ref,
-                        Some(reason),
-                        Some(&args.operation_request_id),
-                        None,
-                        chrono::Utc::now().timestamp_millis(),
-                    );
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let outcome = admitted
+                    .service
+                    .cancel(&admitted.authority(), &target, &args.operation_request_id)
+                    .await?;
+                if let Some(producer) = admitted.event_producer.as_ref() {
+                    if matches!(outcome, CancelOutcome::Requested | CancelOutcome::Confirmed) {
+                        let exec_ref = target
+                            .expected_native_turn_ref
+                            .as_deref()
+                            .unwrap_or(&args.operation_request_id);
+                        let reason = if matches!(outcome, CancelOutcome::Confirmed) {
+                            "cancel_confirmed"
+                        } else {
+                            "cancel_requested"
+                        };
+                        let _ = producer.observe_execution_interrupted(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &target.target.runtime_ref.provider_id,
+                            exec_ref,
+                            Some(reason),
+                            Some(&args.operation_request_id),
+                            None,
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                    }
                 }
-            }
-            Ok(outcome)
-        })
-        .await
+                Ok(outcome)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
     }
 
     async fn exit(&self, args: ExitArguments) -> Result<ExitOutcome, Refusal> {
@@ -472,30 +477,34 @@ impl Endpoint for CodingAgentEndpoint {
             },
             expected_conversation_ref: args.expected_conversation_ref,
         };
-        self.mutate(session, move |admitted| async move {
-            let outcome = admitted
-                .service
-                .exit(&admitted.authority(), &target, &args.operation_request_id)
-                .await?;
-            if let Some(producer) = admitted.event_producer.as_ref() {
-                if matches!(outcome, ExitOutcome::Exited) {
-                    let conv_id = target
-                        .expected_conversation_ref
-                        .as_ref()
-                        .map(|c| c.provider_conversation_id.as_str());
-                    let _ = producer.observe_binding_invalidated(
-                        &admitted.target.session,
-                        &admitted.instance,
-                        &target.runtime_ref.provider_id,
-                        conv_id,
-                        Some("provider_exit"),
-                        chrono::Utc::now().timestamp_millis(),
-                    );
+        let session_name = session.session.clone();
+        let outcome = self
+            .mutate(session, move |admitted| async move {
+                let outcome = admitted
+                    .service
+                    .exit(&admitted.authority(), &target, &args.operation_request_id)
+                    .await?;
+                if let Some(producer) = admitted.event_producer.as_ref() {
+                    if matches!(outcome, ExitOutcome::Exited) {
+                        let conv_id = target
+                            .expected_conversation_ref
+                            .as_ref()
+                            .map(|c| c.provider_conversation_id.as_str());
+                        let _ = producer.observe_binding_invalidated(
+                            &admitted.target.session,
+                            &admitted.instance,
+                            &target.runtime_ref.provider_id,
+                            conv_id,
+                            Some("provider_exit"),
+                            chrono::Utc::now().timestamp_millis(),
+                        );
+                    }
                 }
-            }
-            Ok(outcome)
-        })
-        .await
+                Ok(outcome)
+            })
+            .await;
+        self.notify_session_changed(&session_name);
+        outcome
     }
 
     async fn conversations(&self, args: ConversationsArguments) -> Result<HistoryPage, Refusal> {

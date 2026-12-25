@@ -2,6 +2,7 @@ import type {
   ProjectAttentionCount,
   SessionAttentionReason,
   SessionAttentionRequest,
+  SessionCodingAgentBindingProjection,
   SessionExecutionProjection,
   SessionExecutionState,
 } from '@/generated/protocol/core/server-session-event-list/v1';
@@ -254,7 +255,84 @@ export function sortAttentionRequestsForSession(
 }
 
 /**
- * Resolve the orthogonal four-axis status for one Session (#5658 SC-02).
+ * Resolve the single authoritative Coding Agent binding projection for a
+ * Session incarnation (#5707).
+ *
+ * - Fences `executionBySession` by `session.instance_id` so a recreated Session
+ *   with the same name never inherits a predecessor's binding.
+ * - Degrades `freshness` to `'stale'` whenever the hosting Agent or Server is
+ *   not online while preserving `last_verified_conversation_id`.
+ */
+export function resolveSessionCodingAgentBinding(
+  session: Session,
+  executionBySession: ReadonlyMap<string, SessionExecutionProjection> | undefined,
+  online: boolean,
+): SessionCodingAgentBindingProjection | null {
+  const execProjection = executionBySession?.get(session.session_id);
+  const matchingExecution =
+    execProjection &&
+    (!session.instance_id || execProjection.instance_id === session.instance_id)
+      ? execProjection
+      : undefined;
+
+  const binding =
+    matchingExecution?.coding_agent_binding ?? session.coding_agent_binding ?? null;
+  if (!binding) {
+    return null;
+  }
+  if (!online && binding.freshness !== 'stale') {
+    return { ...binding, freshness: 'stale' };
+  }
+  return binding;
+}
+
+function executionStateFromBindingActivity(activity: string): SessionExecutionState {
+  if (activity === 'busy') {
+    return 'running';
+  }
+  if (activity === 'waiting') {
+    return 'waiting';
+  }
+  if (activity === 'idle') {
+    return 'idle';
+  }
+  return 'unknown';
+}
+
+function executionStateFromSessionActivity(
+  activity: NonNullable<Session['activity']>,
+): SessionExecutionState {
+  if (activity.attention === 'input_required') {
+    return 'waiting';
+  }
+  if (activity.state === 'working') {
+    return 'running';
+  }
+  if (activity.state === 'idle') {
+    return 'idle';
+  }
+  return 'unknown';
+}
+
+function resolveOnlineExecutionState(
+  matchingExecution: SessionExecutionProjection | undefined,
+  resolvedBinding: SessionCodingAgentBindingProjection | null,
+  sessionActivity: Session['activity'],
+): SessionExecutionState {
+  if (matchingExecution && matchingExecution.execution !== 'unknown') {
+    return matchingExecution.execution;
+  }
+  if (resolvedBinding && resolvedBinding.activity !== 'unknown') {
+    return executionStateFromBindingActivity(resolvedBinding.activity);
+  }
+  if (matchingExecution) {
+    return matchingExecution.execution;
+  }
+  return sessionActivity ? executionStateFromSessionActivity(sessionActivity) : 'unknown';
+}
+
+/**
+ * Resolve the orthogonal four-axis status for one Session (#5658 SC-02, #5707).
  */
 export function projectOrthogonalSessionStatus({
   session,
@@ -272,12 +350,18 @@ export function projectOrthogonalSessionStatus({
   executionBySession: ReadonlyMap<string, SessionExecutionProjection>;
 }): OrthogonalSessionStatus {
   const connectivity = resolveAgentReachability(agent, staleAgentIds);
+  const isOnline = serverConnected && connectivity === 'online';
   const execProjection = executionBySession.get(session.session_id);
   const matchingExecution =
     execProjection &&
     (!session.instance_id || execProjection.instance_id === session.instance_id)
       ? execProjection
       : undefined;
+  const resolvedBinding = resolveSessionCodingAgentBinding(
+    session,
+    executionBySession,
+    isOnline,
+  );
 
   const rawRequests = openAttentionBySession.get(session.session_id) ?? [];
   const openRequests = sortAttentionRequestsForSession(
@@ -290,6 +374,7 @@ export function projectOrthogonalSessionStatus({
 
   const primaryProviderId =
     matchingExecution?.provider_id ??
+    resolvedBinding?.provider_id ??
     openRequests[0]?.source.provider_id ??
     session.activity?.capability_id;
   const { facet: provider, label: providerLabel } = normalizeProviderFacet(
@@ -297,22 +382,9 @@ export function projectOrthogonalSessionStatus({
     session,
   );
 
-  let execution: SessionExecutionState = 'unknown';
-  if (serverConnected && connectivity === 'online') {
-    if (matchingExecution) {
-      execution = matchingExecution.execution;
-    } else if (session.activity) {
-      if (session.activity.attention === 'input_required') {
-        execution = 'waiting';
-      } else if (session.activity.state === 'working') {
-        execution = 'running';
-      } else if (session.activity.state === 'idle') {
-        execution = 'idle';
-      } else {
-        execution = 'unknown';
-      }
-    }
-  }
+  const execution = isOnline
+    ? resolveOnlineExecutionState(matchingExecution, resolvedBinding, session.activity)
+    : 'unknown';
 
   const precedence: OrthogonalSessionStatus['precedence'] =
     openRequests.length > 0

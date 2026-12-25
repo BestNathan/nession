@@ -36,6 +36,13 @@ description: Product capability boundaries for Nession's AGY integration — sup
   silent takeover between a manual TUI and a managed ACP runtime is forbidden.
   An idle native TUI is never treated as an ACP writer grant, and pending
   permission approvals are never auto-approved.
+- **Shared-server hook cross-talk fence**: under a live shared `agy server`
+  (`daemon/cli-server.json`), manual clients without a standalone
+  `daemon/cli_*.json` discovery file cannot safely attribute hook events to an
+  individual tmux Session; Nession fails closed with `unbound` /
+  `shared_server_hook_crosstalk_fenced`. Supported mitigations are launching
+  manual sessions with `agy --no-server` or using managed ACP
+  `nession_coding_agent_enter`.
 - **No foreign-target fallback**: every Tool validates `agent_id` matches the
   owning Agent and `session_id` starts with `agent_id:`. Mismatches fail
   immediately without rerouting.

@@ -5154,6 +5154,8 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
                     recovery_hint: None,
                     control_transport: None,
                     delivery_guarantee: None,
+                    binding_reason: None,
+                    last_verified_conversation_ref: None,
                 }),
             })
         }

@@ -1,6 +1,9 @@
 // Type definitions for nession Web UI
 
 import type { ProtocolManifest } from '@/platform/protocol';
+import type { SessionCodingAgentBindingProjection } from '@/generated/protocol/core/server-session-list/v1';
+
+export type { SessionCodingAgentBindingProjection };
 
 export interface Agent {
   agent_id: string;
@@ -120,6 +123,11 @@ export interface Session {
    * render `unknown` regardless of the last reported value.
    */
   activity?: SessionActivity | null;
+  /**
+   * Authoritative Coding Agent binding & activity projection (#5707), populated
+   * in batch from `session_execution_projections` without N+1 provider scans.
+   */
+  coding_agent_binding?: SessionCodingAgentBindingProjection | null;
   last_activity: string; // ISO 8601 timestamp
 }
 

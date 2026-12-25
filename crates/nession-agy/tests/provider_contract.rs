@@ -144,6 +144,9 @@ impl AgyHost for FakeAgyHost {
                 storage_scope_id: scope_id,
             }),
             shared_server_pid: None,
+            hook_env_present: true,
+            plugin_installed: true,
+            process_descendants: Default::default(),
         })
     }
 

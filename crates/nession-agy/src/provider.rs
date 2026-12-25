@@ -40,9 +40,7 @@ use crate::acp_client::{
     AcpClient, AcpEventObserver, AcpHandshakeError, AcpLaunchSpec, AcpTurnEvent,
     PendingPermissionRequest, PermissionDecision,
 };
-use crate::binding::{
-    resolve_binding_and_activity_with_shared_server, AgyBindingState, AgyHookEvidence,
-};
+use crate::binding::{resolve_binding_and_activity_with_context, AgyBindingState, AgyHookEvidence};
 use crate::conversations::ParsedConversationList;
 use crate::history;
 use crate::process::{AgyActivityState, ObservedAgyProcess};
@@ -187,6 +185,13 @@ pub struct AgyObservedSession {
     pub scope: Option<HistoryScope>,
     /// Live shared `agy server` PID detected in `authorized_app_data_root`, if any.
     pub shared_server_pid: Option<u32>,
+    /// Whether `NESSION_AGY_BINDING_HISTORY` is present in the Session's tmux env.
+    /// Defaults to `true` for older host adapters / test fixtures.
+    pub hook_env_present: bool,
+    /// Whether the Nession AGY observation plugin bundle is installed/ready.
+    pub plugin_installed: bool,
+    /// Optional map from observed `agy` PID to descendant PIDs for hook lineage matching.
+    pub process_descendants: std::collections::BTreeMap<u32, Vec<u32>>,
 }
 
 /// Verified execution context prepared by the Agent host for `enter`.
@@ -909,6 +914,8 @@ impl Provider for AgyProvider {
                         recovery_hint: Some(recovery_hint),
                         control_transport: Some(RuntimeControlTransport::NativeAcp),
                         delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
+                        binding_reason: None,
+                        last_verified_conversation_ref: Some(rt.conversation_ref.clone()),
                     });
                 }
             }
@@ -928,6 +935,8 @@ impl Provider for AgyProvider {
                         recovery_hint: Some(RecoveryHint::None),
                         control_transport: Some(RuntimeControlTransport::NativeAcp),
                         delivery_guarantee: Some(DeliveryGuarantee::NativeRpcAck),
+                        binding_reason: Some("pending_handshake".to_string()),
+                        last_verified_conversation_ref: None,
                     });
                 }
             }
@@ -949,6 +958,8 @@ impl Provider for AgyProvider {
                         recovery_hint: Some(RecoveryHint::None),
                         control_transport: Some(RuntimeControlTransport::ObservationOnly),
                         delivery_guarantee: Some(DeliveryGuarantee::None),
+                        binding_reason: Some(failed.diagnostic_reason.to_string()),
+                        last_verified_conversation_ref: None,
                     });
                 }
             }
@@ -961,6 +972,7 @@ impl Provider for AgyProvider {
                         .load_restart_record(session, &observed.session_instance_id)
                         .await
                     {
+                        let last_verified = record.conversation_ref.clone();
                         let binding = match (&observed.scope, &observed.authorized_app_data_root) {
                             (Some(scope), Some(root))
                                 if *scope == record.conversation_ref.scope
@@ -995,6 +1007,8 @@ impl Provider for AgyProvider {
                             recovery_hint: Some(RecoveryHint::ResumeAfterRestart),
                             control_transport: Some(RuntimeControlTransport::ObservationOnly),
                             delivery_guarantee: Some(DeliveryGuarantee::None),
+                            binding_reason: Some("orphaned_on_restart".to_string()),
+                            last_verified_conversation_ref: Some(last_verified),
                         });
                     }
                 }
@@ -1008,38 +1022,72 @@ impl Provider for AgyProvider {
                 .iter()
                 .map(|p| p.process.clone())
                 .collect();
-            let (binding_state, hook_activity) = resolve_binding_and_activity_with_shared_server(
+            let descendants_opt =
+                (!observed.process_descendants.is_empty()).then_some(&observed.process_descendants);
+            let (binding_state, hook_activity) = resolve_binding_and_activity_with_context(
                 &observed.session_instance_id,
                 &raw_procs,
                 &observed.hook_events,
                 observed.authorized_app_data_root.as_deref(),
                 observed.shared_server_pid,
+                descendants_opt,
             );
 
             for proc_entry in &observed.processes {
-                let (binding, activity) = if observed.processes.len() == 1 {
-                    let b = match &binding_state {
+                let (binding, activity, binding_reason) = if observed.processes.len() == 1 {
+                    let (b, reason) = match &binding_state {
                         AgyBindingState::Bound { binding } => match &observed.scope {
-                            Some(scope) => Binding::Verified {
-                                conversation_ref: ConversationRef {
-                                    scope: scope.clone(),
-                                    provider_conversation_id: binding.conversation_id.clone(),
+                            Some(scope) => (
+                                Binding::Verified {
+                                    conversation_ref: ConversationRef {
+                                        scope: scope.clone(),
+                                        provider_conversation_id: binding.conversation_id.clone(),
+                                    },
                                 },
-                            },
-                            None => Binding::Unbound,
+                                None,
+                            ),
+                            None => (
+                                Binding::Unbound,
+                                Some("storage_scope_unavailable".to_string()),
+                            ),
                         },
-                        AgyBindingState::Unbound { .. } => Binding::Unbound,
-                        AgyBindingState::Stale { .. } => Binding::Stale,
-                        AgyBindingState::Ambiguous { .. } => Binding::Ambiguous,
-                        AgyBindingState::Unsupported { .. } => Binding::Unsupported,
+                        AgyBindingState::Unbound { reason } => {
+                            let diagnosed = if reason == "shared_server_hook_crosstalk_fenced" {
+                                reason.clone()
+                            } else if !observed.hook_env_present {
+                                "missing_hook_env".to_string()
+                            } else if !observed.plugin_installed {
+                                "missing_hook_plugin".to_string()
+                            } else if reason == "no_authoritative_hook_evidence" {
+                                "pre_first_turn".to_string()
+                            } else {
+                                reason.clone()
+                            };
+                            (Binding::Unbound, Some(diagnosed))
+                        }
+                        AgyBindingState::Stale { reason } => (Binding::Stale, Some(reason.clone())),
+                        AgyBindingState::Ambiguous { reason, .. } => {
+                            (Binding::Ambiguous, Some(reason.clone()))
+                        }
+                        AgyBindingState::Unsupported { reason } => {
+                            (Binding::Unsupported, Some(reason.clone()))
+                        }
                     };
                     let act = match &binding_state {
                         AgyBindingState::Bound { .. } => Self::map_hook_activity(hook_activity),
                         _ => RuntimeActivity::Unknown,
                     };
-                    (b, act)
+                    (b, act, reason)
                 } else {
-                    (Binding::Ambiguous, RuntimeActivity::Unknown)
+                    (
+                        Binding::Ambiguous,
+                        RuntimeActivity::Unknown,
+                        Some("multiple_candidates".to_string()),
+                    )
+                };
+                let last_verified = match &binding {
+                    Binding::Verified { conversation_ref } => Some(conversation_ref.clone()),
+                    _ => None,
                 };
 
                 observations.push(RuntimeObservation {
@@ -1056,6 +1104,8 @@ impl Provider for AgyProvider {
                     recovery_hint: Some(RecoveryHint::None),
                     control_transport: Some(RuntimeControlTransport::ObservationOnly),
                     delivery_guarantee: Some(DeliveryGuarantee::None),
+                    binding_reason,
+                    last_verified_conversation_ref: last_verified,
                 });
             }
         }

@@ -15,7 +15,7 @@ multi-select status filtering and persistent Needs attention section*).
 |---|---|---|
 | Protocol contracts & codegen | `crates/nession-protocol/src/contracts/session/events_v1.rs`, `crates/nession-protocol-codegen/src/catalog.rs` | Canonical wire vocabulary (`server.session.event.publish`, `server.session.event.list`, `server.session.event.subscribe`, `server.session.event.ack`, `server.session.attention.act`), SSE frame constants, orthogonal axis enums, subscription/ACK DTOs, and deterministic detail sanitization/redaction |
 | Agent producer & durable outbox | `crates/nession-agent/src/session/events.rs`, `crates/nession-agent/src/coding_agent.rs`, `crates/nession-agent/src/sync/session_watcher.rs`, `crates/nession-agent/src/connection/server_client.rs`, `crates/nession-agent/src/runtime.rs` | Runtime lifecycle events (`created`/`started`/`terminating`/`terminated`/`creation_failed`), Coding Agent binding/execution events (`binding.*`, `execution.*`), native provider state translation (`agy` ACP, `claude-code`, `codex`, `workflow`), false-positive exclusion, bounded disk-backed 0600 outbox with 7-day expiry, peer capability pause (`contract_not_supported`), and ACK-gated reconnect replay |
-| Server durable log, subscriptions, projection & HTTP/SSE | `crates/nession-server/src/db/migration/m015_session_events.rs`, `crates/nession-server/src/db/migration/m016_event_subscriptions.rs`, `crates/nession-server/src/events.rs`, `crates/nession-server/src/server/handler/server_session_event_{publish,list,subscribe,ack}_v1.rs`, `crates/nession-server/src/server/handler/server_session_attention_act_v1.rs`, `crates/nession-server/src/server/websocket.rs` | SQLite append log, 7-day idempotent dedup + expiry horizon, instance ownership validation, durable owner-scoped subscriptions + exclusive lease fencing + cumulative ACK, open attention request state, execution projection, Project + Agent ACL isolation, CSRF/Origin checks, operational metrics, snapshot + offset recovery (`GET /api/v1/events`), and bounded SSE fan-out (`GET /api/v1/events/stream`) |
+| Server durable log, subscriptions, projection & HTTP/SSE | `crates/nession-server/src/db/migration/m015_session_events.rs`, `crates/nession-server/src/db/migration/m016_event_subscriptions.rs`, `crates/nession-server/src/db/migration/m021_session_binding_projection.rs`, `crates/nession-server/src/events.rs`, `crates/nession-server/src/server/handler/server_session_event_{publish,list,subscribe,ack}_v1.rs`, `crates/nession-server/src/server/handler/server_session_attention_act_v1.rs`, `crates/nession-server/src/server/websocket.rs` | SQLite append log, 7-day idempotent dedup + expiry horizon, instance ownership validation, durable owner-scoped subscriptions + exclusive lease fencing + cumulative ACK, open attention request state, execution + `#5707` Coding Agent binding projection (single batch `IN (...)` lookup with offline `freshness = "stale"`), Project + Agent ACL isolation, CSRF/Origin checks, operational metrics, snapshot + offset recovery (`GET /api/v1/events`), and bounded SSE fan-out (`GET /api/v1/events/stream`) |
 | Reverse proxy (SSE) | `deploy/nginx.conf.template` | Exact-match `location = /api/v1/events/stream` with `proxy_http_version 1.1`, `Connection ""`, `proxy_buffering off`, `proxy_cache off`, header forwarding (`Authorization`, `Origin`, `Last-Event-ID`), and 86400s streaming timeouts |
 | Web & App consumption & selectors | `web/src/product/session/model/sessionAttention.ts`, `web/src/product/session/sessionEventStream.ts`, `web/src/product/session/hooks/useSessionAttention.tsx`, `web/src/app/patterns/` | Generated-contract HTTP/SSE clients (including durable subscription & ACK helpers), single live snapshot/stream reducer, orthogonal 4-axis row projection, independent `Needs attention` queue, per-Project multi-select filter facets, and non-blocking attention acknowledgement |
 
@@ -323,3 +323,37 @@ designs:
   `initialFocus={false}`, token-sized `280px` width and `360px` max-height with
   viewport collision avoidance), keeping the Sidebar and mounted Terminal live
   without backdrop, `inert`, or focus trapping.
+
+## 10. Automatic Coding Agent binding projection (#5707)
+
+Requirement [#5707](https://github.com/BestNathan/nession/issues/5707) extends
+this single `#5581` pipeline (with zero parallel event bus or duplicate store)
+to project automatic Coding Agent bindings alongside execution state:
+
+- **Agent producer (`CodingAgentObserver`).** One coalescing observer per Agent
+  (`crates/nession-agent/src/coding_agent_observer.rs`) reconciles live
+  Sessions on lifecycle/mutation/hook-file-stat (`1s` metadata-only watch) and
+  bounded `10s` periodic ticks (max concurrency `4`, backoff `2s..30s`). It
+  maintains a separate `last_verified_conversation_ref` within each Session
+  incarnation and emits `binding.established` / `binding.restored` /
+  `binding.invalidated` and `attention.required` / `attention.resolved` only on
+  genuine transitions (zero duplicate emits on unchanged polls, strict
+  `session_instance_id` fencing).
+- **Additive `SessionEventDetail::Binding` fields.** Optional
+  `storage_scope_id`, `runtime_instance_id`, `binding_state`, `control_mode`,
+  `activity`, `waiting_reason`, and `freshness` travel on the existing
+  `binding.*` wire events and are sanitized through `sanitized()`.
+- **Server batch projection (`m021_session_binding_projection`).** Thirteen
+  nullable `binding_*` / `last_verified_*` columns on
+  `session_execution_projections` persist the live binding separately from
+  `last_verified_*` (invalidation clears live `binding_conversation_id` while
+  preserving `last_verified_*` within the same incarnation).
+  `EventService::batch_binding_projections` loads bindings for `server.session.list`,
+  `client.sessions.list`, and `sessions.changed` broadcasts in a single SQLite
+  `IN (...)` query (zero N+1 provider scans) and degrades `freshness` to
+  `"stale"` when the hosting Agent is offline.
+- **Web & App parity.** `SessionCodingAgentBindingProjection` is carried on
+  `WebSessionInfo` and `SessionExecutionProjection`. The shared pure selector
+  `resolveSessionCodingAgentBinding` in `sessionAttention.ts` fences by
+  `session_instance_id`, degrades `freshness` to `'stale'` offline, and feeds
+  both `projectOrthogonalSessionStatus` and `SessionDetails`.

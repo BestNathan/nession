@@ -968,6 +968,77 @@ impl SessionManager {
         self.sdk_ops().show_environment(session_name, name).await
     }
 
+    /// Idempotently install missing Nession observation environment variables
+    /// (`NESSION_SESSION_ID`, `NESSION_SESSION_INSTANCE_ID`,
+    /// `NESSION_AGY_BINDING_HISTORY`, `NESSION_RUNTIME_SESSION_ID`,
+    /// `NESSION_RUNTIME_BINDING_FILE`, `NESSION_RUNTIME_BINDING_HISTORY`) on
+    /// one live primary Session incarnation (#5707).
+    ///
+    /// Strictly non-disruptive: never overwrites an existing key, never sends
+    /// input to or restarts any running shell or user process, and skips
+    /// Sessions without a verified `@nession_instance_id`.
+    pub async fn ensure_observation_env_for_session(
+        &self,
+        session_name: &str,
+        native_session_id: &str,
+        instance_id: &str,
+    ) -> usize {
+        let ops = self.sdk_ops();
+        let mut desired: Vec<(String, String)> = Vec::new();
+        if !self.agent_id.is_empty() {
+            desired.push((
+                SESSION_ID_ENV.to_string(),
+                format!("{}:{session_name}", self.agent_id),
+            ));
+        }
+        desired.push((SESSION_INSTANCE_ID_ENV.to_string(), instance_id.to_string()));
+        desired.extend(claude_binding_env(session_name, instance_id));
+        desired.extend(crate::agy_binding::env_for(session_name, instance_id));
+
+        let mut updated = 0usize;
+        for (key, value) in desired {
+            let existing = match ops.inherited_environment(native_session_id, &key).await {
+                Ok(val) => val,
+                Err(_) => continue,
+            };
+            if existing.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                continue;
+            }
+            if ops
+                .set_environment(native_session_id, &key, &value)
+                .await
+                .is_ok()
+            {
+                updated += 1;
+            }
+        }
+        updated
+    }
+
+    /// Upgrade/reapply missing observation environment variables across all live
+    /// primary Sessions owned by this Agent (#5707).
+    pub async fn ensure_observation_env_for_existing_sessions(&self) -> usize {
+        let Ok(sessions) = self.sdk_ops().list_sessions_observing().await else {
+            return 0;
+        };
+        let mut updated_sessions = 0usize;
+        for session in sessions {
+            let Some(instance_id) = session.instance_id.as_deref() else {
+                continue;
+            };
+            if instance_id.trim().is_empty() {
+                continue;
+            }
+            let count = self
+                .ensure_observation_env_for_session(&session.name, &session.name, instance_id)
+                .await;
+            if count > 0 {
+                updated_sessions += 1;
+            }
+        }
+        updated_sessions
+    }
+
     async fn display_message(&self, session_name: &str, format: &str) -> Result<String> {
         self.sdk_ops().display_message(session_name, format).await
     }
