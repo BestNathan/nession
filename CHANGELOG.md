@@ -1955,3 +1955,10 @@
 - Categories: agents, instructions, knowledge, skills, design
 - Reason: Add reciprocal cross-link to Local Rust build cache and per-worktree target disk bounds (#5704, PR #5705, 7c60a78d1703c0739b2aa552de2b1221e92baf29)
 - Source: https://github.com/BestNathan/nession/issues/5704
+
+## 2026-12-25T12:59:27Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record #5689/#5695 closeout (PR #5708, aa9fcbe71f2efa067714ad5892264a831b178627): Claude dual-driver registration (stream-json + opt-in ClaudePtyDriver) with shared canonical reader, uniform #5581 Session Events across Claude Code/Codex/AGY, codex-cli >= 0.180.0 loaded-thread notLoaded idle verification via thread/turns/list, and post-merge SC-07 real-provider Acceptance Cases (run 51787535583)
+- Source: https://github.com/BestNathan/nession/issues/5695

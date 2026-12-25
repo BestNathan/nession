@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "session", "ownership", "integration"]
 status: verified
 created_at: 2026-12-04T02:39:34Z
-updated_at: 2026-12-25T07:42:46Z
-sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/blob/0bcd54562833858df786e1fa236555504817d806/docs/architecture/coding-agent.md"]
+updated_at: 2026-12-25T12:59:27Z
+sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md"]
 ---
 
 # Coding Agent Runtime integration standard
@@ -133,6 +133,34 @@ authentication (such as macOS LaunchAgent runners with `SessionCreate=true`),
 `0600` zero-byte `antigravity-oauth-token-unified-session` marker alongside
 legacy `antigravity-oauth-token` under `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`.
 
+## Claude dual-driver registration, uniform Session Events, and `codex-cli >= 0.180.0` idle semantics
+
+With [PR #5708](https://github.com/BestNathan/nession/pull/5708)
+(`aa9fcbe71f2efa067714ad5892264a831b178627`), `claude` registers alongside
+`codex` and `agy` in both `CodingAgentService` and `RoutedHistoryScopeResolver`,
+sharing one canonical `ClaudeActivityProvider` and one
+`ClaudeCodeAgentExtension` reader across legacy `nession_claude_*` MCP read
+routes and `ClaudePtyDriver`'s post-write transcript readback verifier (zero
+duplicate state engines). `ClaudeProvider` composes dual drivers — primary
+managed `stream-json` plus explicit opt-in `ClaudePtyDriver` attached via
+`OnceLock` — while `Provider::enter`/`submit`/`cancel`/`exit` stay strictly
+`stream-json` with zero silent RPC-to-PTY fallback.
+
+All three providers (`claude`, `codex`, and `agy`) emit uniform `#5581` Session
+Events (`ExecutionSubmitted`, `ExecutionStarted`, `ExecutionCompleted`,
+`ExecutionInterrupted`, `ExecutionFailed`, `AttentionRequired`,
+`AttentionResolved`, `BindingInvalidated`, `BindingRestored`) through the
+shared `SessionEventProducer`, including `ManagedPty`/`ObservedPty` attention
+forwarding in `CodingAgentService`.
+
+On `codex-cli >= 0.180.0`, `thread/read` can return `status.type == "notLoaded"`
+for a thread already listed by `thread/loaded/list` (both before the first turn,
+where `thread/turns/list` rejects with `-32600` `"not materialized yet"`, and
+after a turn completes). `CodexProvider::native_thread()` verifies idleness via
+`thread/turns/list` only for those loaded threads, normalizing to `idle` only
+when unmaterialized or when no turn is `inProgress`, while `native_activity()`
+and `require_idle()` remain fail-closed on raw `notLoaded`.
+
 ## Evidence and limits
 
 The provider contract and initial transport evidence are tracked in
@@ -140,13 +168,16 @@ The provider contract and initial transport evidence are tracked in
 is tracked in [#5094](https://github.com/BestNathan/nession/issues/5094), durable
 `ReceiptStore` and Codex App Server restart reattachment are tracked in
 [#5692](https://github.com/BestNathan/nession/issues/5692) (PR #5697, PR #5699),
-the unified multi-driver adapter, transport metadata, `InteractivePtyDriver`, and
-AGY hook/ACP hardening are tracked in
-[#5695](https://github.com/BestNathan/nession/issues/5695) (PR #5698), and the
-AGY standard adapter, native ACP control, and authorized history are tracked in
-[#5416](https://github.com/BestNathan/nession/issues/5416) and the
-[exact-source Coding Agent architecture](https://github.com/BestNathan/nession/blob/0bcd54562833858df786e1fa236555504817d806/docs/architecture/coding-agent.md).
-Claude native `stream-json` provider registration (`SC-06` / `#5693`) remains
-pending in sibling work; [#4949](https://github.com/BestNathan/nession/issues/4949)
-and [#4950](https://github.com/BestNathan/nession/issues/4950) retain the original
+the unified multi-driver adapter, transport metadata, `InteractivePtyDriver`,
+AGY hook/ACP hardening, Claude dual-driver registration, uniform `#5581` Session
+Events, and `SC-07` real-provider Acceptance Cases are tracked in
+[#5689](https://github.com/BestNathan/nession/issues/5689) and
+[#5695](https://github.com/BestNathan/nession/issues/5695) (PR #5698,
+PR #5708, post-merge `execute-macos-self-hosted` run
+`51787535583` verifying `claude 2.1.358`, `codex-cli 0.180.0`, and `agy 1.6.4`),
+and the AGY standard adapter, native ACP control, and authorized history are
+tracked in [#5416](https://github.com/BestNathan/nession/issues/5416) and the
+[exact-source Coding Agent architecture](https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md).
+[#4949](https://github.com/BestNathan/nession/issues/4949) and
+[#4950](https://github.com/BestNathan/nession/issues/4950) retain the original
 delivery evidence.
