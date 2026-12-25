@@ -227,6 +227,10 @@ qualification record.
 
 ### Per-worktree target disk bounds (#5704)
 
+Full controlled measurement tables, exact commands, and `build-cache-verify.sh` results
+are recorded in
+[local-build-cache-qualification.md](../../../../docs/engineering/local-build-cache-qualification.md#5704-per-worktree-target-disk-bounds-qualification-2026-12-25).
+
 Measured on macOS arm64 (27.2) / `rustc 1.96.0` / pinned `sccache 0.21.0` on 2026-12-25:
 
 - Baseline linked worktrees (before #5704): `target/debug/incremental` consumed 18–22 GB

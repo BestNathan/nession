@@ -181,6 +181,106 @@ entrypoint or hook seed block returns.
 macOS APFS only; repeated edits covered `nession-common`; CoW physical allocation is a
 `df`-delta approximation.
 
+## #5704 per-worktree target disk bounds qualification (2026-12-25)
+
+Controlled native measurement for Requirement
+[#5704](https://github.com/BestNathan/nession/issues/5704) at implementation commit
+`d0bc86395141a3ae84b7f495f54aa58b74bc6790` (PR #5705).
+
+### Environment
+
+| Fact | Value |
+|---|---|
+| Host | macOS Darwin 27.2, arm64, OS user `admin` |
+| Rust | `rustc 1.96.0 (ac68faa20 2026-05-25)`, `cargo 1.96.0 (30a34c682 2026-05-25)` |
+| sccache | pinned `0.21.0`, `sha256=64d017986906adbec6cadbae46d3c43ede9ce9a330c5a79fc4f00aaa80abecb1` |
+| Scope identity | Git common dir `nession-1187071682` (private store budget `10G`) |
+| Measurement timestamp | `2026-12-25T09:35:12Z` |
+| Measured commit | `d0bc86395141a3ae84b7f495f54aa58b74bc6790` (linked worktree `.claude/worktrees/feat-5704-worktree-target-size`) |
+
+### Exact reproducible commands
+
+```bash
+# Fresh linked worktree gate measurement
+rm -rf target && ./gates/run rust-clippy rust-test-unit
+
+# Read-only status and disk breakdown
+bash scripts/build-cache-status.sh
+du -sk target && du -sh target target/debug/*
+
+# Synthetic cross-checkout & stale-path probe (private disposable store)
+bash ./scripts/build-cache-verify.sh
+
+# Real cross-worktree Nession library hit probe (second detached linked worktree, empty target)
+CARGO_INCREMENTAL=0 cargo build -p nession-common --lib
+
+# Profile / DWARF verification
+env -u CARGO_INCREMENTAL cargo test -p nession-common --no-run
+dwarfdump --debug-line <extracted-obj>
+```
+
+### Before vs after (`target/` disk footprint)
+
+| Worktree / run | Total `target/` | `target/debug/incremental` | `target/debug/deps` | Notes |
+|---|---|---|---|---|
+| `feat-5670-app-sessions` (baseline, 2026-12-25) | 27 GB (live during verify: 36G) | 22 GB (325 subdirs) | 4.2 GB | Issue #5704 baseline |
+| `feat-p3-claude-stream-json-provider` (baseline) | 26 GB | 21 GB | 5.1 GB | Issue #5704 baseline |
+| `feat-5700-skill-discovery` (baseline, <1h old) | 26 GB (live during verify: 32G) | 18 GB | 8.4 GB | Issue #5704 baseline |
+| `feat-5660-agent-lifecycle` (baseline, no inc) | 10 GB | 0 B | 9.5 GB | Issue #5704 baseline |
+| **`feat-5704-worktree-target-size` (after `#5704`)** | **2.003 GiB** (`2,100,028 KiB`) | **0 B** (`0 KiB`, `0` subdirs) | **1.9G** | `./gates/run rust-clippy rust-test-unit` from empty `target/`, wall `390 s` (`build` 55M, `examples` 28K) |
+| **`feat-5704-worktree-target-size` (post-`pre-push`)** | **2.88 GiB** | **0 KiB** (`0` subdirs) | — | After 21 content Gates (`rust-clippy`, `rust-test-unit`, `protocol-codegen-drift`, etc.) |
+
+### `target/debug/deps` breakdown (after `./gates/run rust-clippy rust-test-unit`)
+
+| File class | After `#5704` count | After `#5704` size | Baseline (`feat-5700-skill-discovery`) |
+|---|---|---|---|
+| `.rlib` | 367 files | 782.4 MiB | 1,037 files / 3.69 GB |
+| `.rmeta` | 786 files | 656.1 MiB | 1,490 files / 1.83 GB |
+| executables | 33 files | 444.6 MiB | 54 files / 2.14 GB |
+| cdylib / proc-macro | 27 files | 85.0 MiB | — |
+| `.d` | 846 files | 4.3 MiB | — |
+| loose `.o` | 0 files | 0 B | 13,467 files / 866 MB |
+
+### `sccache --show-stats` counters
+
+| Run | Rust cache hits | Rust cache misses | `incremental` skips | Cache errors | Target / incremental |
+|---|---|---|---|---|---|
+| `./gates/run rust-clippy rust-test-unit` (empty `target/`, `390 s`) | `158 -> 507` (**+349**) | `144 -> 469` (+325) | `7 -> 7` (**+0**) | 0 | `2.003 GiB` / `0 KiB` (`0` subdirs) |
+| Real cross-worktree `tmp-5704-cross-probe`: `CARGO_INCREMENTAL=0 cargo build -p nession-common --lib` (empty `target/`, `13.87 s`, removed afterward) | `550 -> 706` (**+156**) | `488 -> 488` (**+0**, **100.0% hit rate**) | `7 -> 7` (**+0**) | 0 | `436.0 MiB` / `0 KiB` (`0` subdirs) |
+
+### Synthetic cross-checkout probe (`bash ./scripts/build-cache-verify.sh`)
+
+| Probe | Result |
+|---|---|
+| `checkout A` (cold, incremental off) | hits `+0`, misses `+3`; `cli` prints `124751 <A>/pathlib g0` |
+| `checkout B` (different path, empty target) | hits **`+2`**, misses `+1`; `cli` prints `124751 <B>/pathlib g0` |
+| `control A` (same path, empty target) | hits `+3`, misses `+0` |
+| Producer `A` deleted, `B` rebuilt | hits `+3`, misses `+0`; `B` binary correct |
+| `cargo clean -p app` in `B` | hits `+1`, misses `+0`; `B` binary correct |
+| Changed source input | hits `+1`, misses `+2`; `cli` prints `4712` |
+| Changed build-script generated input | hits `+2`, misses `+1`; `cli` prints `g1` |
+| Private daemon restart | hits `+3`, misses `+0`; `B` binary correct |
+| Changed `RUSTFLAGS` | hits `+0`, misses `+3`; `B` binary correct |
+| Wrapper bypass (`NSESSION_DISABLE_SCCACHE=1`) | binary agrees; cache counters untouched |
+| Four concurrent checkouts, one store | hits `+8`, misses `+4`; all four binaries correct |
+| Verdict | `build-cache-verify: no structural violations ✓` |
+
+### Profile & DWARF line-table verification (SC-01)
+
+- Clean `env -u CARGO_INCREMENTAL cargo test -p nession-common --no-run`: `target/debug/incremental/` contained **0 subdirs, 0 KiB** (empty container directory only).
+- Workspace `dev` build (`libnession_common-29046b9aea82ec0f.rlib`): compiled with `-C debuginfo=line-tables-only -C split-debuginfo=unpacked`; `dwarfdump --debug-line` found **991** `name:` entries across 251 `.o` files (including `crates/nession-common/src`).
+- Third-party crates (`libserde-a7825615861976e9.rlib`, `libtokio-458610a5835728ac.rlib`): compiled with `-C strip=debuginfo`; `dwarfdump --debug-line` found **0** `name:` entries.
+
+### SC-03 threshold verdict
+
+| Criterion | Target | Measured | Status |
+|---|---|---|---|
+| `target/debug/incremental` after `./gates/run rust-clippy rust-test-unit` | `0 B` | **`0 B`** (`0 KiB`, `0` subdirs) | **met** |
+| Total `target/` after `./gates/run rust-clippy rust-test-unit` | `<= 10 GiB` | **`2.003 GiB`** (`2.88 GiB` after 21-gate `pre-push`) | **met** |
+| Cross-worktree `sccache` workspace library hits & zero stale-path regressions | positive hits, 0 stale hits | **`+349`** hits in gate run; **`156/156 = 100.0%`** real cross-worktree `nession-common`; `build-cache-verify.sh` all probes ✓ | **met** |
+
+*Operational note*: During SC-01 setup, the pre-existing private `sccache` daemon had inherited a deleted test-runtime `TMPDIR` (`/private/tmp/nession-test-runtime.gK0KaK/tmp`), causing `Failed to create temp dir`; stopping only the project socket let the daemon restart cleanly with the normal `TMPDIR`.
+
 ## Limits and non-claims
 
 - One host/user, one run per row; timings are wall-clock under other Agent load, not a
