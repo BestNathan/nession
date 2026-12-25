@@ -1,15 +1,18 @@
 //! One versioned Server Protocol Unit.
 //! Route identity, version and execution policy are owned by routes.rs.
+//!
+//! Legacy `server.agent.delete` is **fail-closed disabled** (#5660 Decision #1)
+//! so no caller can cascade Sessions or bypass blocker checks, revision CAS,
+//! connectivity generation fencing, or durable tombstones.
 
 use super::{
-    current_timestamp, info, json, AgentStatus, Arc, ConnectionHandler, HandlerAction,
-    ProtocolMessage, WsFrame,
+    current_timestamp, json, AgentStatus, ConnectionHandler, HandlerAction, ProtocolMessage,
+    WsFrame,
 };
 use crate::registry::agent::AgentDeleteClaim;
 
 impl ConnectionHandler {
-    /// Handle `server.agent.delete` — permanently remove an offline agent and its sessions.
-    /// Rejects if the agent is online or degraded.
+    /// Handle legacy `server.agent.delete` — fail-closed refusal (#5660).
     pub(super) async fn handle_client_agent_delete(
         &mut self,
         msg: ProtocolMessage<serde_json::Value>,
@@ -22,6 +25,7 @@ impl ConnectionHandler {
                     "timestamp": current_timestamp(),
                     "payload": {
                         "success": false,
+                        "code": "not_authenticated",
                         "error": "Not authenticated"
                     }
                 })
@@ -43,6 +47,7 @@ impl ConnectionHandler {
                     "timestamp": current_timestamp(),
                     "payload": {
                         "success": false,
+                        "code": "invalid_request",
                         "error": "agent_id is required"
                     }
                 })
@@ -50,13 +55,6 @@ impl ConnectionHandler {
             ))));
         }
 
-        // The destructive transition must be ordered against registration and
-        // heartbeat recovery for this Agent id. The broker gate is the one a
-        // registration holds; the registry gate is the one `register` and
-        // heartbeat recovery take. Taking both, then revalidating Offline under
-        // the registry gate, closes the TOCTOU where an Agent reconnected
-        // between the old status snapshot and the first destructive write. Both
-        // guards stay alive until the last removal below.
         let _registration_order = self.command_broker.begin_deletion(agent_id).await;
         let _deletion = match self.agent_registry.begin_agent_deletion(agent_id).await {
             AgentDeleteClaim::Claimed(guard) => guard,
@@ -68,6 +66,7 @@ impl ConnectionHandler {
                         "timestamp": current_timestamp(),
                         "payload": {
                             "success": false,
+                            "code": "not_found",
                             "error": format!("Agent '{}' not found", agent_id)
                         }
                     })
@@ -82,6 +81,7 @@ impl ConnectionHandler {
                         "timestamp": current_timestamp(),
                         "payload": {
                             "success": false,
+                            "code": "agent_not_offline",
                             "error": format!(
                                 "Agent '{}' is {} — only offline agents can be deleted",
                                 agent_id,
@@ -98,82 +98,27 @@ impl ConnectionHandler {
             }
         };
 
-        info!("Deleting offline agent {} and its sessions", agent_id);
-
-        // Delete sessions and their durable Project memberships from the DB,
-        // then the agent. This is an explicit Agent deletion, unlike a
-        // reconnect/offline cache clear which must preserve memberships.
+        let actor = self
+            .browser_client_id
+            .as_deref()
+            .unwrap_or("authenticated_client");
         if let Err(e) = self
             .db
-            .delete_sessions_and_project_bindings_by_agent(agent_id)
+            .record_agent_lifecycle_audit(
+                actor,
+                "legacy_delete",
+                agent_id,
+                "rejected_disabled",
+                "legacy server.agent.delete is fail-closed disabled (#5660)",
+            )
             .await
         {
-            tracing::error!("Failed to delete sessions for agent {}: {:?}", agent_id, e);
-            return Ok(HandlerAction::Reply(Some(WsFrame::Text(
-                json!({
-                    "msg_type": "server.agent.delete",
-                    "id": msg.id,
-                    "timestamp": current_timestamp(),
-                    "payload": {
-                        "success": false,
-                        "error": format!("Failed to delete sessions: {e}")
-                    }
-                })
-                .to_string(),
-            ))));
+            tracing::warn!(
+                "Failed to record legacy_delete audit for {}: {:#}",
+                agent_id,
+                e
+            );
         }
-
-        if let Err(e) = self.db.delete_agent(agent_id).await {
-            tracing::error!("Failed to delete agent {}: {:?}", agent_id, e);
-            return Ok(HandlerAction::Reply(Some(WsFrame::Text(
-                json!({
-                    "msg_type": "server.agent.delete",
-                    "id": msg.id,
-                    "timestamp": current_timestamp(),
-                    "payload": {
-                        "success": false,
-                        "error": format!("Failed to delete agent: {e}")
-                    }
-                })
-                .to_string(),
-            ))));
-        }
-
-        // Remove from in-memory registries. The broker entry goes with them,
-        // but not through the disconnect path: this is a verdict about the
-        // *agent* (it is offline), and it is not the release of a claim — see
-        // `CommandBroker::forget_agent`, which is the one removal that may drop
-        // the generation high-water mark, because the agent it belonged to is
-        // gone rather than quiet.
-        self.session_registry.remove_by_agent(agent_id).await;
-        // Sessions and their bindings are gone with the Agent; a desired row
-        // for a session nobody can serve is not intent worth keeping.
-        self.env_service.clear_agent_state(agent_id).await;
-        self.command_broker.forget_agent(agent_id).await;
-        // The registry entry is the last removal. `unregister` also drops the
-        // liveness gate map entry, so a registration that resolved the gate
-        // before this point still waits on its own Arc until this handler
-        // returns; a registration that arrives after it starts a new
-        // incarnation and cannot be erased by the cleanup above.
-        self.agent_registry.unregister(agent_id).await;
-        // The Agent is gone, so its contributed MCP Tools are no longer a
-        // capability anyone can serve (#3778). Removal is explicit, unlike an
-        // offline transition which keeps the Tools listed and refuses at call
-        // time.
-        if let Some(tools) = self.extension_tools.as_ref() {
-            if let Err(error) = tools.clear_manifest(agent_id) {
-                tracing::warn!(
-                    agent = %agent_id,
-                    "could not clear the deleted Agent's MCP Tool manifest: {error}"
-                );
-            }
-        }
-
-        // Broadcast updated lists to all connected web clients.
-        self.web_client_registry
-            .broadcast_agents_changed(Arc::clone(&self.agent_registry))
-            .await;
-        self.broadcast_sessions().await;
 
         Ok(HandlerAction::Reply(Some(WsFrame::Text(
             json!({
@@ -181,7 +126,9 @@ impl ConnectionHandler {
                 "id": msg.id,
                 "timestamp": current_timestamp(),
                 "payload": {
-                    "success": true
+                    "success": false,
+                    "code": "legacy_delete_disabled",
+                    "error": "Legacy server.agent.delete is disabled (no cascade removal). Use server.agent.remove.preview and server.agent.remove with expected_revision, expected_connectivity_generation, and idempotency_key."
                 }
             })
             .to_string(),

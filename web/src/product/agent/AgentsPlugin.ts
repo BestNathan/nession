@@ -1,10 +1,36 @@
 import { WIRE as AGENT_DELETE_WIRE } from '@/generated/protocol/core/server-agent-delete/v1';
+import { WIRE as AGENT_GET_WIRE } from '@/generated/protocol/core/server-agent-get/v1';
 import { WIRE as AGENT_LIST_WIRE } from '@/generated/protocol/core/server-agent-list/v1';
+import { WIRE as AGENT_REENROLL_WIRE } from '@/generated/protocol/core/server-agent-reenroll/v1';
+import { WIRE as AGENT_REMOVE_PREVIEW_WIRE } from '@/generated/protocol/core/server-agent-remove-preview/v1';
+import { WIRE as AGENT_REMOVE_WIRE } from '@/generated/protocol/core/server-agent-remove/v1';
 import { WIRE as AGENT_RENAME_WIRE } from '@/generated/protocol/core/server-agent-rename/v1';
 import { manifestsOf } from '@/platform/protocol';
 import type { TransportPlugin, PluginSurface } from '@/platform/socket/types';
 import type { Agent } from '@/types';
-import type { AgentDeleteResponse, AgentRenameResponse, AgentsListResponse } from './types';
+import {
+  AgentLifecycleApiError,
+  type AgentDeleteResponse,
+  type AgentGetResponse,
+  type AgentLifecycleError,
+  type AgentReenrollResponse,
+  type AgentRemovePreviewResponse,
+  type AgentRemoveRequest,
+  type AgentRemoveResponse,
+  type AgentRenameResponse,
+  type AgentsListResponse,
+} from './types';
+
+function isLifecycleError(res: unknown): res is AgentLifecycleError {
+  if (typeof res !== 'object' || res === null) {
+    return false;
+  }
+  const candidate = res as Record<string, unknown>;
+  if (!('code' in candidate) || !('error' in candidate)) {
+    return false;
+  }
+  return 'success' in candidate ? candidate.success === false : true;
+}
 
 type AgentsCallback = (agents: Agent[]) => void;
 
@@ -156,6 +182,51 @@ export class AgentsPlugin implements TransportPlugin {
     if (!response.success) {
       throw new Error(response.error || 'Delete failed');
     }
+  }
+
+  /** Fetch live Agent state or durable tombstone info (#5660). */
+  async getAgent(agentId: string): Promise<AgentGetResponse> {
+    const response = await this.requireConnection().request<AgentGetResponse | AgentLifecycleError>(
+      AGENT_GET_WIRE,
+      { agent_id: agentId },
+    );
+    if (isLifecycleError(response)) {
+      throw new AgentLifecycleApiError(response);
+    }
+    return response;
+  }
+
+  /** Preview whether an offline Agent can be safely removed from the registry (#5660). */
+  async previewRemoveAgent(agentId: string): Promise<AgentRemovePreviewResponse> {
+    const response = await this.requireConnection().request<
+      AgentRemovePreviewResponse | AgentLifecycleError
+    >(AGENT_REMOVE_PREVIEW_WIRE, { agent_id: agentId });
+    if (isLifecycleError(response)) {
+      throw new AgentLifecycleApiError(response);
+    }
+    return response;
+  }
+
+  /** Remove an offline unreferenced Agent from the registry with CAS fencing (#5660). */
+  async removeAgent(req: AgentRemoveRequest): Promise<AgentRemoveResponse> {
+    const response = await this.requireConnection().request<
+      AgentRemoveResponse | AgentLifecycleError
+    >(AGENT_REMOVE_WIRE, req);
+    if (isLifecycleError(response)) {
+      throw new AgentLifecycleApiError(response);
+    }
+    return response;
+  }
+
+  /** Authorize explicit re-enrollment for a tombstoned Agent ID (#5660). */
+  async reenrollAgent(agentId: string): Promise<AgentReenrollResponse> {
+    const response = await this.requireConnection().request<
+      AgentReenrollResponse | AgentLifecycleError
+    >(AGENT_REENROLL_WIRE, { agent_id: agentId });
+    if (isLifecycleError(response)) {
+      throw new AgentLifecycleApiError(response);
+    }
+    return response;
   }
 
   /** Subscribe to agent list changes (server push or list response). */

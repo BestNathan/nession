@@ -180,6 +180,70 @@ impl ConnectionHandler {
             _ => payload.display_name.clone(),
         };
 
+        // Durable tombstone & connectivity-generation fence (#5660).
+        // Under `begin_registration`, a tombstoned Agent is rejected unless
+        // an authenticated client explicitly authorized re-enrollment via
+        // `server.agent.reenroll`.
+        let lifecycle = match self
+            .db
+            .record_agent_registration_lifecycle(
+                &payload.agent_id,
+                display_name.as_deref(),
+                &payload.hostname,
+                &format!("agent:{}", payload.agent_id),
+            )
+            .await
+        {
+            Ok(crate::db::agent_lifecycle::AgentRegistrationLifecycleOutcome::Accepted(row)) => row,
+            Ok(
+                crate::db::agent_lifecycle::AgentRegistrationLifecycleOutcome::RejectedTombstoned {
+                    tombstoned_revision,
+                    min_connectivity_generation,
+                },
+            ) => {
+                info!(
+                    "Agent {} rejected: tombstoned at rev {} (min_gen {}) — explicit re-enrollment required",
+                    payload.agent_id, tombstoned_revision, min_connectivity_generation
+                );
+                return Ok(HandlerAction::Reply(Some(WsFrame::Text(
+                    json!({
+                        "msg_type": "server.agent.register",
+                        "id": msg.id,
+                        "timestamp": current_timestamp(),
+                        "payload": {
+                            "status": "rejected",
+                            "code": "agent_removed_requires_reenrollment",
+                            "message": format!(
+                                "Agent '{}' was removed from the Server registry (rev {}). Explicit authenticated re-enrollment is required before it can register again.",
+                                payload.agent_id, tombstoned_revision
+                            )
+                        }
+                    })
+                    .to_string(),
+                ))));
+            }
+            Err(e) => {
+                tracing::error!(
+                    "Failed to record lifecycle state for agent {}: {:#}",
+                    payload.agent_id,
+                    e
+                );
+                return Ok(HandlerAction::Reply(Some(WsFrame::Text(
+                    json!({
+                        "msg_type": "server.agent.register",
+                        "id": msg.id,
+                        "timestamp": current_timestamp(),
+                        "payload": {
+                            "status": "rejected",
+                            "code": "coordination_failed",
+                            "message": "Server could not verify Agent lifecycle state; failing closed."
+                        }
+                    })
+                    .to_string(),
+                ))));
+            }
+        };
+
         let agent_info = AgentInfo {
             agent_id: payload.agent_id.clone(),
             hostname: payload.hostname,
@@ -205,6 +269,8 @@ impl ConnectionHandler {
                 .then(|| nession_common::SecretString::new(payload.agent_token.as_str())),
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: lifecycle.registry_revision,
+            connectivity_generation: lifecycle.connectivity_generation,
         };
 
         // Install this Agent's Extension-contributed MCP Tool manifest (#3778),

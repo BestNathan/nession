@@ -417,6 +417,7 @@ fn test_agent_register_response_payload_accepted() {
         status: "accepted".to_string(),
         message: "ok".to_string(),
         heartbeat_interval_secs: Some(15),
+        code: None,
     };
 
     let json = serde_json::to_string(&payload).unwrap();
@@ -431,6 +432,7 @@ fn test_agent_register_response_payload_rejected() {
         status: "rejected".to_string(),
         message: "bad token".to_string(),
         heartbeat_interval_secs: None,
+        code: None,
     };
 
     let json = serde_json::to_string(&payload).unwrap();
@@ -474,6 +476,69 @@ fn test_agent_status_serialization() {
         serde_json::to_string(&AgentStatus::Online).unwrap(),
         "\"online\""
     );
+}
+
+#[test]
+fn test_agent_lifecycle_contracts_roundtrip() {
+    let remove = AgentRemovePayload {
+        agent_id: "agent-retired".to_string(),
+        expected_revision: 11,
+        expected_connectivity_generation: 3,
+        idempotency_key: "rm-agent-retired-11".to_string(),
+    };
+    let json = serde_json::to_string(&remove).unwrap();
+    let decoded: AgentRemovePayload = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.agent_id, "agent-retired");
+    assert_eq!(decoded.expected_revision, 11);
+    assert_eq!(decoded.expected_connectivity_generation, 3);
+    assert_eq!(decoded.idempotency_key, "rm-agent-retired-11");
+
+    let blocked = AgentRemovePreviewReply::Preview(Box::new(AgentRemovePreviewResponse {
+        agent_id: "agent-gpu".to_string(),
+        display_name: Some("gpu-03".to_string()),
+        hostname: "gpu-03.internal".to_string(),
+        status: "offline".to_string(),
+        registry_revision: 22,
+        connectivity_generation: 6,
+        permitted: false,
+        blockers: vec![AgentRemovalBlocker {
+            kind: AgentRemovalBlockerKind::Attention,
+            code: "unresolved_attention".to_string(),
+            ref_id: Some("att-1".to_string()),
+            display_name: "Pending approval".to_string(),
+            remediation: "Resolve pending attention request first.".to_string(),
+            redacted: false,
+        }],
+        historical_records_preserved: true,
+        scope_summary: "Server registry only".to_string(),
+    }));
+    let blocked_json = serde_json::to_string(&blocked).unwrap();
+    let decoded_blocked: AgentRemovePreviewReply = serde_json::from_str(&blocked_json).unwrap();
+    assert!(matches!(
+        decoded_blocked,
+        AgentRemovePreviewReply::Preview(_)
+    ));
+
+    let refused = AgentRemoveReply::Refused(AgentLifecycleError {
+        success: false,
+        code: AgentLifecycleErrorCode::StaleConnectivityGeneration,
+        error: "Agent reconnected".to_string(),
+        current_revision: Some(23),
+        current_connectivity_generation: Some(7),
+        blockers: None,
+    });
+    let refused_json = serde_json::to_string(&refused).unwrap();
+    let decoded_refused: AgentRemoveReply = serde_json::from_str(&refused_json).unwrap();
+    match decoded_refused {
+        AgentRemoveReply::Refused(err) => {
+            assert_eq!(
+                err.code,
+                AgentLifecycleErrorCode::StaleConnectivityGeneration
+            );
+            assert_eq!(err.current_connectivity_generation, Some(7));
+        }
+        other => panic!("expected refused reply, got {other:?}"),
+    }
 }
 
 #[test]

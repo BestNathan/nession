@@ -362,6 +362,27 @@ async fn register_real_agent_with(
 ///
 /// This is how a Web client reaches the real `server_routes!` table. The
 /// connection is closed after the reply; only the reply payload is returned.
+async fn remove_offline_agent(server_addr: std::net::SocketAddr, agent_id: &str) -> Value {
+    let preview = server_call(
+        server_addr,
+        "server.agent.remove.preview",
+        json!({ "agent_id": agent_id }),
+    )
+    .await;
+    assert_eq!(preview["permitted"], true, "preview refused: {preview}");
+    server_call(
+        server_addr,
+        "server.agent.remove",
+        json!({
+            "agent_id": agent_id,
+            "expected_revision": preview["registry_revision"],
+            "expected_connectivity_generation": preview["connectivity_generation"],
+            "idempotency_key": format!("rm-{agent_id}-{}", uuid::Uuid::new_v4()),
+        }),
+    )
+    .await
+}
+
 async fn server_call(addr: SocketAddr, wire: &str, payload: Value) -> Value {
     websocket_call(addr, "server.auth", SERVER_TOKEN, wire, payload).await
 }
@@ -4810,12 +4831,7 @@ async fn identical_packages_from_two_agents_publish_one_skill() {
     let _ = handle_a.shutdown().await;
     let _ = linked_a.shutdown().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let deleted = server_call(
-        server_addr,
-        "server.agent.delete",
-        json!({ "agent_id": CLUSTER_AGENT }),
-    )
-    .await;
+    let deleted = remove_offline_agent(server_addr, CLUSTER_AGENT).await;
     assert_eq!(deleted["success"], true, "{deleted}");
     let skills = client.list_all_skills().await.expect("skills/list");
     assert!(
@@ -4865,12 +4881,7 @@ async fn a_running_standalone_host_drops_a_revoked_capability_skill() {
     let _ = agent_handle.shutdown().await;
     let _ = linked.shutdown().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let deleted = server_call(
-        server_addr,
-        "server.agent.delete",
-        json!({ "agent_id": CLUSTER_AGENT }),
-    )
-    .await;
+    let deleted = remove_offline_agent(server_addr, CLUSTER_AGENT).await;
     assert_eq!(deleted["success"], true, "{deleted}");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -4981,12 +4992,7 @@ async fn conflicting_capability_versions_withhold_only_the_skill() {
     // Deletion is only permitted for an offline Agent; the heartbeat timeout is
     // one second in this harness.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let deleted = server_call(
-        server_addr,
-        "server.agent.delete",
-        json!({ "agent_id": "conflict-agent" }),
-    )
-    .await;
+    let deleted = remove_offline_agent(server_addr, "conflict-agent").await;
     assert_eq!(deleted["success"], true, "{deleted}");
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
@@ -5033,12 +5039,7 @@ async fn deleting_an_offline_contributor_revokes_its_skill() {
     let _ = agent_handle.shutdown().await;
     let _ = linked.shutdown().await;
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let deleted = server_call(
-        server_addr,
-        "server.agent.delete",
-        json!({ "agent_id": CLUSTER_AGENT }),
-    )
-    .await;
+    let deleted = remove_offline_agent(server_addr, CLUSTER_AGENT).await;
     assert_eq!(deleted["success"], true, "{deleted}");
 
     // The Skill is gone, and a cached file URI is refused rather than served.

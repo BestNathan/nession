@@ -48,6 +48,8 @@ async fn test_agent_registration() {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     };
 
     registry.register(agent.clone()).await;
@@ -87,6 +89,8 @@ async fn test_agent_heartbeat_update() {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     };
 
     registry.register(agent).await;
@@ -134,6 +138,8 @@ async fn test_heartbeat_status_transition_is_meaningful() {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     };
     registry.register(agent).await;
 
@@ -175,6 +181,8 @@ async fn test_agent_list_all() {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 0,
+            connectivity_generation: 0,
         })
         .await;
     registry
@@ -204,6 +212,8 @@ async fn test_agent_list_all() {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 0,
+            connectivity_generation: 0,
         })
         .await;
 
@@ -241,6 +251,8 @@ async fn test_agent_unregister() {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 0,
+            connectivity_generation: 0,
         })
         .await;
 
@@ -279,6 +291,8 @@ async fn test_agent_check_offline() {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     };
     registry.register(agent.clone()).await;
 
@@ -324,6 +338,8 @@ async fn test_agent_check_offline_skips_already_offline() {
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     };
     registry.register(agent).await;
 

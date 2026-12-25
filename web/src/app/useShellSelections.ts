@@ -12,6 +12,14 @@ export function useProjectSelection() {
   return { selectedProjectId, selectProject, closeProject };
 }
 
+/** The Agent Details destination is independent of the selected Session (#5660). */
+export function useAgentSelection() {
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
+  const selectAgent = useCallback((agentId: string) => setSelectedAgentId(agentId), []);
+  const closeAgent = useCallback(() => setSelectedAgentId(null), []);
+  return { selectedAgentId, selectAgent, closeAgent };
+}
+
 /** Settings Save: persist the profile only — never attach or reconnect. */
 export function useAttachSettingsPersistence(cancelAttach: () => void) {
   return useCallback((session: Session, choice: AttachChoice) => {

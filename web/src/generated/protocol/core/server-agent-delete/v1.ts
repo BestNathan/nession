@@ -22,7 +22,7 @@ export const VERSION = 1;
 // ── Shapes ──
 
 export type ClientAgentDeletePayload = { agent_id: string, };
-export type ClientAgentDeleteResponsePayload = { success: boolean, error?: string | null, };
+export type ClientAgentDeleteResponsePayload = { success: boolean, code?: string | null, error?: string | null, };
 
 // ── Operations ──
 
@@ -30,5 +30,5 @@ export type ClientAgentDeleteResponsePayload = { success: boolean, error?: strin
 export type AgentDeleteCall = { agent_id: string, };
 
 /** The payload the provider answers with. */
-export type AgentDeleteReply = { success: boolean, error?: string | null, };
+export type AgentDeleteReply = { success: boolean, code?: string | null, error?: string | null, };
 

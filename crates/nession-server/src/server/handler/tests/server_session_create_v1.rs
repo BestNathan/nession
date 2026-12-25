@@ -209,6 +209,8 @@ async fn project_session_create_reports_an_offline_agent_without_creating() {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 1,
+            registry_revision: 1,
+            connectivity_generation: 0,
         })
         .await;
     seed_project(&h, PROJECT_ID, vec![location("offline", "/srv/project")]).await;

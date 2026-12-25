@@ -76,6 +76,10 @@ pub struct AgentInfo {
     /// `register` preserves the current value rather than resetting it, because
     /// a reset would make an older cleanup's episode id current again.
     pub offline_generation: u64,
+    /// Monotonic persisted registry revision used for removal CAS (#5660).
+    pub registry_revision: u64,
+    /// Monotonic persisted connectivity generation used to fence reconnects (#5660).
+    pub connectivity_generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,6 +174,14 @@ impl AgentRegistry {
                     variant: None,
                 });
             let addresses = decode_addresses(&row.addresses);
+            let lifecycle = self
+                .db
+                .ensure_agent_lifecycle_state(
+                    &row.agent_id,
+                    row.display_name.as_deref(),
+                    Some(&row.hostname),
+                )
+                .await?;
             let info = AgentInfo {
                 agent_id: row.agent_id.clone(),
                 hostname: row.hostname,
@@ -197,6 +209,8 @@ impl AgentRegistry {
                 probe_generation: 0,
                 // No offline episode has been opened in this process.
                 offline_generation: 0,
+                registry_revision: lifecycle.registry_revision,
+                connectivity_generation: lifecycle.connectivity_generation,
             };
             agents.insert(row.agent_id, info);
         }
@@ -250,6 +264,30 @@ impl AgentRegistry {
             .await
         {
             tracing::error!("Failed to persist agent {}: {:#}", info.agent_id, e);
+        }
+
+        if info.registry_revision == 0 {
+            match self
+                .db
+                .ensure_agent_lifecycle_state(
+                    &info.agent_id,
+                    info.display_name.as_deref(),
+                    Some(&info.hostname),
+                )
+                .await
+            {
+                Ok(lifecycle) => {
+                    info.registry_revision = lifecycle.registry_revision;
+                    info.connectivity_generation = lifecycle.connectivity_generation;
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "Failed to initialize lifecycle state for agent {}: {:#}",
+                        info.agent_id,
+                        e
+                    );
+                }
+            }
         }
 
         let mut agents = self.agents.write().await;
@@ -386,10 +424,24 @@ impl AgentRegistry {
                 e
             );
         }
+        let next_rev = match self.db.bump_agent_registry_revision(agent_id).await {
+            Ok(rev) => Some(rev),
+            Err(e) => {
+                tracing::error!(
+                    "Failed to bump registry_revision for agent {}: {:#}",
+                    agent_id,
+                    e
+                );
+                None
+            }
+        };
 
         let mut agents = self.agents.write().await;
         if let Some(agent) = agents.get_mut(agent_id) {
             agent.display_name = display_name;
+            if let Some(rev) = next_rev {
+                agent.registry_revision = rev;
+            }
             Some(agent.clone())
         } else {
             None
@@ -981,6 +1033,8 @@ mod tests {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 1,
+            connectivity_generation: 0,
         }
     }
 
