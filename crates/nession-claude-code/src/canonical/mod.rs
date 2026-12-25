@@ -40,7 +40,48 @@ pub(crate) mod adapter;
 pub mod read;
 
 pub use adapter::Outcome;
-pub use read::{read_page, CanonicalPage, ParseStats};
+pub use read::{read_canonical_timeline, read_page, CanonicalPage, CanonicalTimeline, ParseStats};
+
+/// Record-level provenance extracted by [`adapter::adapt`] alongside facts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordProvenance {
+    pub has_native_uid: bool,
+    pub parent_uuid: Option<String>,
+    pub subagent_ref: Option<String>,
+    pub native_turn_ref: Option<String>,
+    pub is_sidechain: bool,
+}
+
+/// Safe metadata for inline non-text content blocks (image/document/file)
+/// without carrying raw base64 payloads or credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineAttachmentMeta {
+    pub native_kind: String,
+    pub is_image: bool,
+    pub name: Option<String>,
+    pub media_type: Option<String>,
+    pub safe_ref: Option<String>,
+}
+
+/// Extra canonical metadata attached to an [`MessageBlock::Unknown`] slot so
+/// legacy `messages.rs`/`transcript.rs` projections stay untouched while the
+/// #5709 canonical read model exposes full typed metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativeContentMeta {
+    Attachment(InlineAttachmentMeta),
+    Unknown {
+        native_kind: String,
+        safe_summary: Option<String>,
+    },
+}
+
+/// Associates [`NativeContentMeta`] with a specific record block index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineBlockDetail {
+    pub message_id: String,
+    pub block_index: usize,
+    pub meta: NativeContentMeta,
+}
 
 /// Where a message came from, semantically.
 ///
@@ -163,6 +204,9 @@ pub struct Reasoning {
     /// Claude adds next. Data, not an enum.
     pub reasoning_type: String,
     pub text: String,
+    /// Explicitly authorized visible summary when present on the upstream block.
+    /// Raw `thinking` and `redacted_thinking.data` are NEVER copied here.
+    pub visible_summary: Option<String>,
 }
 
 /// Something Claude Code injected into the conversation as context.
@@ -232,6 +276,8 @@ pub struct UnknownEvent {
     pub upstream_type: Option<String>,
     pub upstream_subtype: Option<String>,
     pub timestamp: Option<String>,
+    /// A single line of bounded safe context for observability.
+    pub safe_summary: Option<String>,
 }
 
 /// One thing the transcript recorded, in the transcript's order.

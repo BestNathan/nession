@@ -1,6 +1,6 @@
 //! Read-only access to Codex's native rollout storage.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     fs::File,
     io::{BufRead, BufReader, Read},
     os::{
@@ -11,6 +11,20 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use nession_coding_agent::read_model::{
+    build_bounded_payload, build_safe_summary, build_text_block, correlate_tool_blocks,
+    preview_of_record, sanitize_safe_ref, scoped_block_id, scoped_message_id_native,
+    scoped_message_id_synthetic, stable_source_generation, AttachmentKind, ConversationSource,
+    ConversationSummary as CanonicalConversationSummary, Coverage, IdentityProvenance,
+    MessageActor, MessageBlock as CanonicalMessageBlock, MessageRecord as CanonicalMessageRecord,
+    MessageRole, ObservedBinding, PayloadFormat, ProjectionFilter, ReadLimits,
+    RuntimeStatusCategory, TextFormat, ToolCorrelation, ToolOutcome, TurnRef, TurnRefProvenance,
+    MAX_REASONING_SUMMARY_BYTES, MAX_TEXT_BLOCK_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_OUTPUT_BYTES,
+};
+use nession_coding_agent::read_pagination::{
+    build_watermark, empty_live_canonical_snapshot, CanonicalHistorySnapshot,
+    CanonicalMessageSnapshot, RetentionBoundary,
+};
 use nession_coding_agent::{
     Activity, Completeness, ConversationRef, ConversationSummary, HistoryScope, HistorySnapshot,
     MessageBlock, MessageKind, MessageRecord, MessageSnapshot, Refusal,
@@ -64,6 +78,8 @@ struct Rollout {
     summary: ConversationSummary,
     records: BufReader<File>,
     header_bytes: usize,
+    header_line: Vec<u8>,
+    file_bytes: u64,
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -116,6 +132,7 @@ fn rollout(
     if field(&header, "type") != Some("session_meta") || field(meta, "id") != Some(id) {
         return Err(Refusal::BackendError);
     }
+    let header_line = line.clone();
     Ok(Rollout {
         summary: ConversationSummary {
             conversation_ref: ConversationRef {
@@ -133,6 +150,8 @@ fn rollout(
         },
         records,
         header_bytes: line.len(),
+        header_line,
+        file_bytes: metadata.len(),
     })
 }
 
@@ -393,7 +412,7 @@ pub(crate) fn empty_live_messages(
         activity: Activity::Unknown,
     };
     let items = Vec::new();
-    let completeness = Completeness::Complete;
+    let completeness = Completeness::Pending;
     let generation = fingerprint(&(&summary, 0usize, completeness, &items))?;
     Ok(MessageSnapshot {
         generation,
@@ -401,6 +420,887 @@ pub(crate) fn empty_live_messages(
         items,
         completeness,
     })
+}
+
+enum RolloutLine {
+    Eof,
+    PartialTail,
+    Oversized,
+    Malformed,
+    Parsed(Value),
+}
+
+fn read_rollout_line(reader: &mut BufReader<File>, line: &mut Vec<u8>) -> RolloutLine {
+    line.clear();
+    let read = match reader.take(RECORD_LIMIT + 1).read_until(b'\n', line) {
+        Ok(n) => n,
+        Err(_) => return RolloutLine::Malformed,
+    };
+    if read == 0 {
+        return RolloutLine::Eof;
+    }
+    if u64::try_from(read).unwrap_or(u64::MAX) > RECORD_LIMIT {
+        return RolloutLine::Oversized;
+    }
+    if !line.ends_with(b"\n") {
+        return RolloutLine::PartialTail;
+    }
+    match serde_json::from_slice::<Value>(line) {
+        Ok(value) => RolloutLine::Parsed(value),
+        Err(_) => RolloutLine::Malformed,
+    }
+}
+
+fn canonical_summary_from_legacy(summary: &ConversationSummary) -> CanonicalConversationSummary {
+    let source_generation =
+        fingerprint(&(&summary.conversation_ref, summary.created_at)).unwrap_or_default();
+    CanonicalConversationSummary {
+        conversation_ref: summary.conversation_ref.clone(),
+        source: ConversationSource {
+            provider_id: summary.conversation_ref.scope.provider_id.clone(),
+            source_kind: "codex_rollout".to_string(),
+            resource_id: Some(summary.conversation_ref.provider_conversation_id.clone()),
+            source_generation,
+        },
+        title: summary.title.clone(),
+        cwd: summary.cwd.clone(),
+        created_at: summary.created_at,
+        last_activity_at: summary.last_activity_at,
+        last_message_preview: summary.last_message_preview.clone(),
+        activity: Activity::Unknown,
+        coverage: Coverage::unknown_empty(),
+        binding: ObservedBinding::Unbound,
+    }
+}
+
+/// List authorized Codex rollouts using the canonical read model (#5709).
+pub fn list_canonical_conversations(
+    root: &Path,
+    scope: &HistoryScope,
+) -> Result<CanonicalHistorySnapshot, Refusal> {
+    let scan = scan(root, scope, None)?;
+    let items: Vec<_> = scan
+        .summaries
+        .into_values()
+        .map(|s| canonical_summary_from_legacy(&s))
+        .collect();
+    let completeness = if scan.partial {
+        Completeness::Partial
+    } else {
+        Completeness::Complete
+    };
+    let generation = fingerprint(&(&items, completeness))?;
+    Ok(CanonicalHistorySnapshot {
+        generation,
+        completeness,
+        items,
+        boundary: RetentionBoundary::default(),
+    })
+}
+
+/// Read the canonical conversation timeline for one Codex rollout using
+/// default bounded retention limits (#5709).
+pub fn read_canonical_messages(
+    root: &Path,
+    conversation: &ConversationRef,
+) -> Result<CanonicalMessageSnapshot, Refusal> {
+    read_canonical_messages_with_limits(root, conversation, ReadLimits::default())
+}
+
+/// Read the canonical conversation timeline for one Codex rollout using
+/// explicit [`ReadLimits`] (#5709). Reuses the existing `openat`/`NOFOLLOW`
+/// containment scanner.
+pub fn read_canonical_messages_with_limits(
+    root: &Path,
+    conversation: &ConversationRef,
+    limits: ReadLimits,
+) -> Result<CanonicalMessageSnapshot, Refusal> {
+    let id = &conversation.provider_conversation_id;
+    if !Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) {
+        return Err(Refusal::InvalidArgument);
+    }
+    let scan = scan(root, &conversation.scope, Some(id))?;
+    let mut rollout = scan.selected.ok_or(if scan.partial {
+        Refusal::BackendError
+    } else {
+        Refusal::NotFound
+    })?;
+    let source_generation = stable_source_generation(&rollout.header_line);
+    let mut offset = rollout.header_bytes;
+    let mut line = Vec::new();
+    let mut active_turn: Option<TurnRef> = None;
+    let mut coverage = Coverage {
+        source_completeness: Completeness::Complete,
+        raw_records: 0,
+        projected_records: 0,
+        filtered_records: 0,
+        unknown_records: 0,
+        malformed_records: 0,
+        unreadable_records: 0,
+        partial_tail: false,
+        applied_filters: Vec::new(),
+    };
+    let mut older_history_truncated = false;
+    let mut newer_history_truncated = false;
+    let mut omitted_older_records = 0u64;
+    let mut limit_reason = None;
+    let mut next_order = 0u64;
+    let mut retained: VecDeque<CanonicalMessageRecord> = VecDeque::new();
+    let max_items = limits.max_snapshot_items.max(1);
+
+    let push_record = |retained: &mut VecDeque<CanonicalMessageRecord>,
+                       rec: CanonicalMessageRecord,
+                       older_trunc: &mut bool,
+                       omitted: &mut u64,
+                       reason: &mut Option<String>,
+                       cov: &mut Coverage| {
+        retained.push_back(rec);
+        while retained.len() > max_items {
+            retained.pop_front();
+            *older_trunc = true;
+            *omitted = omitted.saturating_add(1);
+            *reason = Some("max_snapshot_items_exceeded".to_string());
+            cov.add_filter(ProjectionFilter::HistoryWindowCapped);
+        }
+    };
+
+    loop {
+        let position = offset as u64;
+        let row = match read_rollout_line(&mut rollout.records, &mut line) {
+            RolloutLine::Eof => break,
+            RolloutLine::PartialTail => {
+                coverage.partial_tail = true;
+                coverage.source_completeness = Completeness::Partial;
+                break;
+            }
+            RolloutLine::Oversized => {
+                coverage.raw_records = coverage.raw_records.saturating_add(1);
+                coverage.unreadable_records = coverage.unreadable_records.saturating_add(1);
+                coverage.source_completeness = Completeness::Partial;
+                let msg_id = scoped_message_id_synthetic(id, &source_generation, position);
+                let block_id = scoped_block_id(&msg_id, 0);
+                push_record(
+                    &mut retained,
+                    CanonicalMessageRecord {
+                        message_id: msg_id,
+                        identity_provenance: IdentityProvenance::SyntheticOffset,
+                        revision: 1,
+                        source_order: next_order,
+                        source_offset: Some(position),
+                        created_at: None,
+                        role: MessageRole::Unknown,
+                        actor: MessageActor::Unknown,
+                        parent_ref: None,
+                        subagent_ref: None,
+                        is_sidechain: false,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref: None,
+                        blocks: vec![CanonicalMessageBlock::Unknown {
+                            block_id,
+                            native_kind: "oversized_record".to_string(),
+                            safe_summary: Some("record_exceeds_line_limit".to_string()),
+                            source_ref: Some(format!("offset:{position}")),
+                        }],
+                    },
+                    &mut older_history_truncated,
+                    &mut omitted_older_records,
+                    &mut limit_reason,
+                    &mut coverage,
+                );
+                break;
+            }
+            RolloutLine::Malformed => {
+                offset = offset.saturating_add(line.len());
+                coverage.raw_records = coverage.raw_records.saturating_add(1);
+                coverage.malformed_records = coverage.malformed_records.saturating_add(1);
+                coverage.source_completeness = Completeness::Partial;
+                let msg_id = scoped_message_id_synthetic(id, &source_generation, position);
+                let block_id = scoped_block_id(&msg_id, 0);
+                push_record(
+                    &mut retained,
+                    CanonicalMessageRecord {
+                        message_id: msg_id,
+                        identity_provenance: IdentityProvenance::SyntheticOffset,
+                        revision: 1,
+                        source_order: next_order,
+                        source_offset: Some(position),
+                        created_at: None,
+                        role: MessageRole::Unknown,
+                        actor: MessageActor::Unknown,
+                        parent_ref: None,
+                        subagent_ref: None,
+                        is_sidechain: false,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref: None,
+                        blocks: vec![CanonicalMessageBlock::Unknown {
+                            block_id,
+                            native_kind: "malformed_record".to_string(),
+                            safe_summary: Some("invalid_json_record".to_string()),
+                            source_ref: Some(format!("offset:{position}")),
+                        }],
+                    },
+                    &mut older_history_truncated,
+                    &mut omitted_older_records,
+                    &mut limit_reason,
+                    &mut coverage,
+                );
+                next_order = next_order.saturating_add(1);
+                continue;
+            }
+            RolloutLine::Parsed(row) => row,
+        };
+
+        offset = offset.saturating_add(line.len());
+        coverage.raw_records = coverage.raw_records.saturating_add(1);
+        if offset > limits.max_snapshot_bytes {
+            newer_history_truncated = true;
+            limit_reason = Some("max_snapshot_bytes_exceeded".to_string());
+            coverage.source_completeness = Completeness::Partial;
+            coverage.add_filter(ProjectionFilter::HistoryWindowCapped);
+            break;
+        }
+
+        let Some(payload) = row.get("payload") else {
+            coverage.malformed_records = coverage.malformed_records.saturating_add(1);
+            coverage.source_completeness = Completeness::Partial;
+            continue;
+        };
+
+        let created_at = timestamp(&row);
+        let row_type = field(&row, "type");
+        if let Some(rec) = map_codex_record(
+            id,
+            &source_generation,
+            position,
+            next_order,
+            row_type,
+            payload,
+            created_at,
+            &mut active_turn,
+            &mut coverage,
+        ) {
+            push_record(
+                &mut retained,
+                rec,
+                &mut older_history_truncated,
+                &mut omitted_older_records,
+                &mut limit_reason,
+                &mut coverage,
+            );
+            next_order = next_order.saturating_add(1);
+        }
+    }
+
+    let mut items: Vec<CanonicalMessageRecord> = retained.into_iter().collect();
+    correlate_tool_blocks(&mut items);
+    coverage.projected_records = u64::try_from(items.len()).unwrap_or(u64::MAX);
+    if older_history_truncated
+        || newer_history_truncated
+        || coverage.partial_tail
+        || coverage.malformed_records > 0
+        || coverage.unreadable_records > 0
+    {
+        coverage.source_completeness = Completeness::Partial;
+    }
+
+    let watermark = build_watermark(&items, rollout.file_bytes);
+    let boundary = RetentionBoundary {
+        older_history_truncated,
+        newer_history_truncated,
+        omitted_older_records: older_history_truncated.then_some(omitted_older_records),
+        limit_reason,
+    };
+
+    let mut summary = canonical_summary_from_legacy(&rollout.summary);
+    summary.source = ConversationSource {
+        provider_id: conversation.scope.provider_id.clone(),
+        source_kind: "codex_rollout".to_string(),
+        resource_id: Some(id.clone()),
+        source_generation: source_generation.clone(),
+    };
+    summary.last_message_preview = items.iter().rev().find_map(preview_of_record);
+    summary.coverage = coverage.clone();
+
+    Ok(CanonicalMessageSnapshot {
+        source_generation,
+        conversation: summary,
+        items,
+        coverage,
+        watermark,
+        boundary,
+    })
+}
+
+fn codex_identity(
+    conv_id: &str,
+    source_generation: &str,
+    position: u64,
+    payload: &Value,
+) -> (String, IdentityProvenance, Option<String>) {
+    if let Some(native_id) = field(payload, "id").filter(|s| !s.is_empty()) {
+        (
+            scoped_message_id_native(conv_id, native_id),
+            IdentityProvenance::NativeUid,
+            Some(native_id.to_string()),
+        )
+    } else {
+        (
+            scoped_message_id_synthetic(conv_id, source_generation, position),
+            IdentityProvenance::SyntheticOffset,
+            None,
+        )
+    }
+}
+
+fn extract_visible_reasoning_summary(payload: &Value) -> Option<String> {
+    match payload.get("summary")? {
+        Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        Value::Array(items) => {
+            let parts: Vec<&str> = items
+                .iter()
+                .filter_map(|item| {
+                    if let Some(s) = item.as_str() {
+                        Some(s)
+                    } else {
+                        item.get("text").and_then(Value::as_str)
+                    }
+                })
+                .filter(|s| !s.trim().is_empty())
+                .collect();
+            (!parts.is_empty()).then(|| parts.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+fn codex_tool_input(payload: &Value) -> Option<(String, PayloadFormat)> {
+    let raw = payload.get("arguments").or_else(|| payload.get("input"))?;
+    match raw {
+        Value::String(s) if !s.is_empty() => {
+            let is_json = serde_json::from_str::<Value>(s).is_ok();
+            Some((
+                s.clone(),
+                if is_json {
+                    PayloadFormat::Json
+                } else {
+                    PayloadFormat::Text
+                },
+            ))
+        }
+        Value::Object(_) | Value::Array(_) => serde_json::to_string_pretty(raw)
+            .ok()
+            .map(|s| (s, PayloadFormat::Json)),
+        Value::Null => None,
+        other => Some((other.to_string(), PayloadFormat::Json)),
+    }
+}
+
+fn codex_tool_outcome(payload: &Value) -> ToolOutcome {
+    if let Some(is_error) = payload.get("is_error").and_then(Value::as_bool) {
+        return if is_error {
+            ToolOutcome::Error
+        } else {
+            ToolOutcome::Success
+        };
+    }
+    match field(payload, "status").map(str::to_ascii_lowercase) {
+        Some(ref s) if matches!(s.as_str(), "error" | "failed" | "failure") => ToolOutcome::Error,
+        Some(ref s) if matches!(s.as_str(), "ok" | "success" | "succeeded" | "completed") => {
+            ToolOutcome::Success
+        }
+        _ => ToolOutcome::Unknown,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn map_codex_record(
+    conv_id: &str,
+    source_generation: &str,
+    position: u64,
+    order: u64,
+    row_type: Option<&str>,
+    payload: &Value,
+    created_at: Option<DateTime<Utc>>,
+    active_turn: &mut Option<TurnRef>,
+    coverage: &mut Coverage,
+) -> Option<CanonicalMessageRecord> {
+    let (message_id, identity_provenance, native_item_ref) =
+        codex_identity(conv_id, source_generation, position, payload);
+    let parent_ref = field(payload, "parent_id")
+        .or_else(|| field(payload, "parent_item_id"))
+        .map(str::to_owned);
+    let subagent_ref = field(payload, "subagent_id")
+        .or_else(|| field(payload, "agent_id"))
+        .map(str::to_owned);
+    let is_sidechain = payload
+        .get("is_sidechain")
+        .and_then(Value::as_bool)
+        .unwrap_or(subagent_ref.is_some());
+
+    match row_type {
+        Some("event_msg") => {
+            let subtype = field(payload, "type").unwrap_or("unknown");
+            match subtype {
+                "task_started" => {
+                    if let Some(tid) = field(payload, "turn_id").filter(|s| !s.is_empty()) {
+                        *active_turn = Some(TurnRef {
+                            turn_id: tid.to_string(),
+                            provenance: TurnRefProvenance::Native,
+                        });
+                    }
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::System,
+                        actor: MessageActor::System,
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::RuntimeStatus {
+                            block_id,
+                            category: RuntimeStatusCategory::Lifecycle,
+                            native_name: subtype.to_string(),
+                            summary: None,
+                        }],
+                    })
+                }
+                "task_complete" | "turn_aborted" => {
+                    let turn_ref = active_turn.clone();
+                    *active_turn = None;
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::System,
+                        actor: MessageActor::System,
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref,
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::RuntimeStatus {
+                            block_id,
+                            category: RuntimeStatusCategory::Lifecycle,
+                            native_name: subtype.to_string(),
+                            summary: None,
+                        }],
+                    })
+                }
+                "agent_reasoning" | "reasoning" => {
+                    let Some(summary_text) = extract_visible_reasoning_summary(payload) else {
+                        coverage.filtered_records = coverage.filtered_records.saturating_add(1);
+                        coverage.add_filter(ProjectionFilter::HiddenReasoningFiltered);
+                        return None;
+                    };
+                    let bounded = build_bounded_payload(
+                        &summary_text,
+                        PayloadFormat::Text,
+                        MAX_REASONING_SUMMARY_BYTES,
+                        false,
+                    );
+                    if bounded.metadata.redacted {
+                        coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                    }
+                    if bounded.metadata.truncated {
+                        coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    }
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::Assistant,
+                        actor: if is_sidechain {
+                            MessageActor::Subagent
+                        } else {
+                            MessageActor::Agent
+                        },
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::ReasoningSummary {
+                            block_id,
+                            summary: bounded,
+                            authorization_source: "codex_reasoning_summary".to_string(),
+                        }],
+                    })
+                }
+                other => {
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::System,
+                        actor: MessageActor::System,
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::RuntimeStatus {
+                            block_id,
+                            category: RuntimeStatusCategory::Runtime,
+                            native_name: other.to_string(),
+                            summary: None,
+                        }],
+                    })
+                }
+            }
+        }
+        Some("response_item") => {
+            let native_kind = field(payload, "type").unwrap_or("unknown");
+            match native_kind {
+                "message" => {
+                    let (role, actor) = match field(payload, "role").unwrap_or("unknown") {
+                        "user" => (MessageRole::User, MessageActor::Human),
+                        "assistant" => (
+                            MessageRole::Assistant,
+                            if is_sidechain {
+                                MessageActor::Subagent
+                            } else {
+                                MessageActor::Agent
+                            },
+                        ),
+                        "system" => (MessageRole::System, MessageActor::System),
+                        "developer" => {
+                            coverage.filtered_records = coverage.filtered_records.saturating_add(1);
+                            coverage.add_filter(ProjectionFilter::DeveloperInstructionsFiltered);
+                            return None;
+                        }
+                        _ => (MessageRole::Unknown, MessageActor::Unknown),
+                    };
+                    let mut blocks = Vec::new();
+                    if let Some(content_items) = payload.get("content").and_then(Value::as_array) {
+                        for (idx, content) in content_items.iter().enumerate() {
+                            let block_id = scoped_block_id(&message_id, idx);
+                            let ctype = field(content, "type").unwrap_or("unknown");
+                            if let Some(text) = field(content, "text") {
+                                let built = build_text_block(
+                                    block_id,
+                                    text,
+                                    TextFormat::Markdown,
+                                    MAX_TEXT_BLOCK_BYTES,
+                                    false,
+                                );
+                                if built.has_redaction() {
+                                    coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                                }
+                                if built.has_truncation() {
+                                    coverage.add_filter(ProjectionFilter::PayloadBounded);
+                                }
+                                blocks.push(built);
+                            } else if matches!(
+                                ctype,
+                                "input_image" | "image_url" | "input_file" | "file" | "attachment"
+                            ) {
+                                let attachment_kind = if ctype.contains("image") {
+                                    AttachmentKind::Image
+                                } else {
+                                    AttachmentKind::File
+                                };
+                                let raw_ref = field(content, "image_url")
+                                    .or_else(|| {
+                                        content.get("image_url").and_then(|v| field(v, "url"))
+                                    })
+                                    .or_else(|| field(content, "file_url"))
+                                    .or_else(|| field(content, "url"))
+                                    .or_else(|| field(content, "path"));
+                                let safe_ref = raw_ref.and_then(sanitize_safe_ref);
+                                blocks.push(CanonicalMessageBlock::Attachment {
+                                    block_id,
+                                    attachment_kind,
+                                    native_kind: ctype.to_string(),
+                                    name: field(content, "filename")
+                                        .or_else(|| field(content, "name"))
+                                        .map(str::to_owned),
+                                    media_type: field(content, "media_type")
+                                        .or_else(|| field(content, "mime_type"))
+                                        .map(str::to_owned),
+                                    safe_ref,
+                                    byte_size: content.get("byte_size").and_then(Value::as_u64),
+                                    summary: None,
+                                });
+                            } else {
+                                coverage.unknown_records =
+                                    coverage.unknown_records.saturating_add(1);
+                                let safe_summary = Some(build_safe_summary(ctype).0);
+                                blocks.push(CanonicalMessageBlock::Unknown {
+                                    block_id,
+                                    native_kind: ctype.to_string(),
+                                    safe_summary,
+                                    source_ref: Some(format!("offset:{position}")),
+                                });
+                            }
+                        }
+                    }
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role,
+                        actor,
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks,
+                    })
+                }
+                "function_call" | "custom_tool_call" => {
+                    let name = field(payload, "name").unwrap_or("tool").to_string();
+                    let call_ref = field(payload, "call_id")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let input = codex_tool_input(payload).map(|(raw, fmt)| {
+                        let bounded = build_bounded_payload(&raw, fmt, MAX_TOOL_INPUT_BYTES, false);
+                        if bounded.metadata.redacted {
+                            coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                        }
+                        if bounded.metadata.truncated {
+                            coverage.add_filter(ProjectionFilter::PayloadBounded);
+                        }
+                        bounded
+                    });
+                    let summary = input.as_ref().map(|p| {
+                        let (s, redacted) = build_safe_summary(&p.content);
+                        if redacted {
+                            coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                        }
+                        s
+                    });
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::Tool,
+                        actor: if is_sidechain {
+                            MessageActor::Subagent
+                        } else {
+                            MessageActor::Agent
+                        },
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::ToolCall {
+                            block_id,
+                            name,
+                            call_ref,
+                            summary,
+                            input,
+                            correlation: ToolCorrelation::Unknown,
+                            outcome: ToolOutcome::Unknown,
+                        }],
+                    })
+                }
+                "function_call_output" | "custom_tool_call_output" => {
+                    let call_ref = field(payload, "call_id")
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let raw_output = field(payload, "output").map(str::to_owned).or_else(|| {
+                        payload
+                            .get("output")
+                            .and_then(|v| serde_json::to_string_pretty(v).ok())
+                    });
+                    let output = raw_output.map(|raw| {
+                        let bounded = build_bounded_payload(
+                            &raw,
+                            PayloadFormat::Text,
+                            MAX_TOOL_OUTPUT_BYTES,
+                            false,
+                        );
+                        if bounded.metadata.redacted {
+                            coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                        }
+                        if bounded.metadata.truncated {
+                            coverage.add_filter(ProjectionFilter::PayloadBounded);
+                        }
+                        bounded
+                    });
+                    let outcome = codex_tool_outcome(payload);
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::Tool,
+                        actor: if is_sidechain {
+                            MessageActor::Subagent
+                        } else {
+                            MessageActor::Agent
+                        },
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::ToolResult {
+                            block_id,
+                            call_ref,
+                            tool_name: None,
+                            output,
+                            outcome,
+                            correlation: ToolCorrelation::Unknown,
+                        }],
+                    })
+                }
+                "reasoning" => {
+                    // Never expose `encrypted_content` or private thinking.
+                    let Some(summary_text) = extract_visible_reasoning_summary(payload) else {
+                        coverage.filtered_records = coverage.filtered_records.saturating_add(1);
+                        coverage.add_filter(ProjectionFilter::HiddenReasoningFiltered);
+                        return None;
+                    };
+                    let bounded = build_bounded_payload(
+                        &summary_text,
+                        PayloadFormat::Text,
+                        MAX_REASONING_SUMMARY_BYTES,
+                        false,
+                    );
+                    if bounded.metadata.redacted {
+                        coverage.add_filter(ProjectionFilter::SecretsRedacted);
+                    }
+                    if bounded.metadata.truncated {
+                        coverage.add_filter(ProjectionFilter::PayloadBounded);
+                    }
+                    let block_id = scoped_block_id(&message_id, 0);
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::Assistant,
+                        actor: if is_sidechain {
+                            MessageActor::Subagent
+                        } else {
+                            MessageActor::Agent
+                        },
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::ReasoningSummary {
+                            block_id,
+                            summary: bounded,
+                            authorization_source: "codex_reasoning_summary".to_string(),
+                        }],
+                    })
+                }
+                other => {
+                    coverage.unknown_records = coverage.unknown_records.saturating_add(1);
+                    let block_id = scoped_block_id(&message_id, 0);
+                    let safe_summary = payload.as_object().map(|map| {
+                        let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+                        keys.sort_unstable();
+                        build_safe_summary(&format!("keys: {}", keys.join(", "))).0
+                    });
+                    Some(CanonicalMessageRecord {
+                        message_id,
+                        identity_provenance,
+                        revision: 1,
+                        source_order: order,
+                        source_offset: Some(position),
+                        created_at,
+                        role: MessageRole::Unknown,
+                        actor: MessageActor::Unknown,
+                        parent_ref,
+                        subagent_ref,
+                        is_sidechain,
+                        turn_ref: active_turn.clone(),
+                        native_item_ref,
+                        blocks: vec![CanonicalMessageBlock::Unknown {
+                            block_id,
+                            native_kind: other.to_string(),
+                            safe_summary,
+                            source_ref: Some(format!("offset:{position}")),
+                        }],
+                    })
+                }
+            }
+        }
+        Some(other) => {
+            coverage.unknown_records = coverage.unknown_records.saturating_add(1);
+            let block_id = scoped_block_id(&message_id, 0);
+            Some(CanonicalMessageRecord {
+                message_id,
+                identity_provenance,
+                revision: 1,
+                source_order: order,
+                source_offset: Some(position),
+                created_at,
+                role: MessageRole::Unknown,
+                actor: MessageActor::Unknown,
+                parent_ref,
+                subagent_ref,
+                is_sidechain,
+                turn_ref: active_turn.clone(),
+                native_item_ref,
+                blocks: vec![CanonicalMessageBlock::Unknown {
+                    block_id,
+                    native_kind: other.to_string(),
+                    safe_summary: None,
+                    source_ref: Some(format!("offset:{position}")),
+                }],
+            })
+        }
+        None => {
+            coverage.malformed_records = coverage.malformed_records.saturating_add(1);
+            coverage.source_completeness = Completeness::Partial;
+            None
+        }
+    }
+}
+
+/// Explicit empty `Pending` canonical baseline for a live Codex conversation
+/// whose rollout file has not materialized yet.
+pub fn empty_live_canonical_messages(
+    conversation: &ConversationRef,
+    cwd: Option<String>,
+) -> Result<CanonicalMessageSnapshot, Refusal> {
+    let id = &conversation.provider_conversation_id;
+    if !Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == *id) {
+        return Err(Refusal::InvalidArgument);
+    }
+    Ok(empty_live_canonical_snapshot(
+        conversation,
+        &conversation.scope.provider_id,
+        cwd,
+    ))
 }
 
 #[cfg(test)]

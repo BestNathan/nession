@@ -62,4 +62,32 @@ pub trait Provider: Send + Sync {
 
     async fn conversations(&self, scope: &HistoryScope) -> Result<HistorySnapshot, Refusal>;
     async fn messages(&self, conversation: &ConversationRef) -> Result<MessageSnapshot, Refusal>;
+
+    /// Canonical conversation inventory read model (#5709).
+    ///
+    /// Default implementation upcasts [`Self::conversations`] so existing
+    /// providers remain compatible until they adopt the richer snapshot.
+    async fn canonical_conversations(
+        &self,
+        scope: &HistoryScope,
+    ) -> Result<crate::read_pagination::CanonicalHistorySnapshot, Refusal> {
+        let legacy = self.conversations(scope).await?;
+        Ok(crate::read_pagination::canonical_history_from_legacy(
+            legacy,
+        ))
+    }
+
+    /// Canonical conversation message read model (#5709).
+    ///
+    /// Default implementation upcasts [`Self::messages`] so existing providers
+    /// remain compatible until they adopt the richer snapshot.
+    async fn canonical_messages(
+        &self,
+        conversation: &ConversationRef,
+    ) -> Result<crate::read_pagination::CanonicalMessageSnapshot, Refusal> {
+        let legacy = self.messages(conversation).await?;
+        Ok(crate::read_pagination::canonical_messages_from_legacy(
+            legacy,
+        ))
+    }
 }
