@@ -1616,6 +1616,8 @@ mod tests {
                 agent_token: None,
                 probe_generation: 0,
                 offline_generation: 0,
+                registry_revision: 1,
+                connectivity_generation: 0,
             })
             .await;
     }

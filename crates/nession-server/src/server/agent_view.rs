@@ -62,6 +62,8 @@ pub fn agent_to_view(a: &AgentInfo) -> WebAgentInfo {
         // Field for field `AgentMetadata`, which the contract already had. The
         // one in this whole run where the obvious type was the right one.
         metadata: a.metadata.clone(),
+        registry_revision: Some(a.registry_revision),
+        connectivity_generation: Some(a.connectivity_generation),
     }
 }
 
@@ -105,6 +107,8 @@ mod tests {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 1,
+            connectivity_generation: 0,
         }
     }
 

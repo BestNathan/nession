@@ -20,7 +20,14 @@ import {
 import { ProjectDetail } from '@/product/project/components/ProjectDetail';
 import { SessionProjectDialog } from '@/product/project/components/SessionProjectDialog';
 import { resolveFocusedProject, relatedSessionsFor } from '@/product/project/model/focusedProject';
+import { ArrowLeft } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { chromeSansRole } from '@/shared/typography/chromeRoles';
+import { agentDisplayName } from '@/shared/lib/format';
 import { AppProjectDetail } from '@/app/patterns/AppProjectDetail';
+import { AppAgentDetail } from '@/app/patterns/AppAgentDetail';
+import { AgentLifecycleDetail } from '@/product/agent/components/AgentLifecycleDetail';
+import { emptyAgentShell, type AgentShellProps } from '@/product/agent/types';
 import { useSessionProjectBinding } from '@/app/useSessionProjectBinding';
 
 export interface WorkspaceRegionProps {
@@ -79,6 +86,8 @@ export interface WorkspaceRegionProps {
   onBackToSessions?: () => void;
   /** Project data and maintenance callbacks; a Project is independent of Session. */
   projectShell?: ProjectShellProps;
+  /** Agent Details and registry removal callbacks; independent of Session (#5660). */
+  agentShell?: AgentShellProps;
   /**
    * Fixture/testing override for the terminal. Defaults to the real attached
    * terminal. Applies only to the wide (non-spatial) render path; the spatial
@@ -86,6 +95,97 @@ export interface WorkspaceRegionProps {
    * and function forms.
    */
   terminal?: MainProps['terminal'];
+}
+
+function buildAgentDetailNodes({
+  agentShell,
+  agents,
+  sessions,
+  staleAgents,
+}: {
+  agentShell: AgentShellProps;
+  agents: Agent[];
+  sessions: Session[];
+  staleAgents: string[];
+}) {
+  const selectedDetailAgentId = agentShell.selectedAgentId;
+  if (!selectedDetailAgentId) {
+    return { agentDetail: undefined, appAgentDetail: null };
+  }
+  const selectedDetailAgent =
+    agents.find((agent) => agent.agent_id === selectedDetailAgentId) ?? null;
+  const detailTitle = selectedDetailAgent
+    ? agentDisplayName(selectedDetailAgent)
+    : agentShell.committedAgentLabel ?? selectedDetailAgentId;
+  const sharedProps = {
+    agent: selectedDetailAgent,
+    agentId: selectedDetailAgentId,
+    sessions,
+    staleAgentIds: staleAgents,
+    openRemovalPreview: agentShell.removalIntentAgentId === selectedDetailAgentId,
+    committedRemoval: agentShell.committedRemoval,
+    committedAgentLabel: agentShell.committedAgentLabel,
+    onViewSessions: agentShell.onViewSessions,
+    onPreviewRemove: agentShell.onPreviewRemove,
+    onConfirmRemove: agentShell.onConfirmRemove,
+    onCancelRemove: agentShell.onCancelRemove,
+  };
+  return {
+    agentDetail: (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <header className="flex shrink-0 items-center gap-[var(--nession-shell-space-3)] border-b border-border px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-2)]">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="agent-detail-back"
+            onClick={() => agentShell.onCloseDetails()}
+          >
+            <ArrowLeft aria-hidden />
+            Back to session
+          </Button>
+          <h1 data-testid="agent-detail-title" className={chromeSansRole('title')}>
+            {detailTitle}
+          </h1>
+        </header>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <AgentLifecycleDetail {...sharedProps} />
+        </div>
+      </div>
+    ),
+    appAgentDetail: (
+      <AppAgentDetail {...sharedProps} onBack={agentShell.onCloseDetails} />
+    ),
+  };
+}
+
+function buildProjectDetailNodes(
+  projectShell: ProjectShellProps,
+  agents: Agent[],
+) {
+  const selectedProject =
+    projectShell.projects.find(
+      (project) => project.project_id === projectShell.selectedProjectId,
+    ) ?? null;
+  return {
+    projectDetail: selectedProject ? (
+      <ProjectDetail
+        project={selectedProject}
+        agents={agents}
+        onCreateSession={projectShell.onCreateSession}
+        onSettings={projectShell.onSettings}
+      />
+    ) : undefined,
+    appProjectDetail: selectedProject ? (
+      <AppProjectDetail
+        project={selectedProject}
+        agents={agents}
+        onCreateSession={projectShell.onCreateSession}
+        onSettings={projectShell.onSettings}
+        onBack={projectShell.onClose}
+      />
+    ) : null,
+  };
 }
 
 export function WorkspaceRegion(props: WorkspaceRegionProps) {
@@ -98,6 +198,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
     onSurfaceChange, onToolChange, onOpenWorktreeSession, isWide,
     experienceOverride, showList, onBackToSessions, onCloseDrawer, terminal,
     projectShell = emptyProjectShell(),
+    agentShell = emptyAgentShell(),
   } = props;
 
   // Which experience renders is a **viewport** fact by default (#1082), with
@@ -150,32 +251,20 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
     onConfigure, onKill, onViewDetails: onViewSessionDetails, onEditDetails: onEditSessionDetails,
     onAssociateProject: (session: Session) => projectBinding.open(session),
     projectShell,
+    agentShell,
   };
 
-  // A Project's detail is a sibling destination, not a Session-scoped
-  // Workspace view: both experiences render it without touching the current
-  // Session selection, so the mounted Terminal survives the round trip.
-  const selectedProject =
-    projectShell.projects.find(
-      (project) => project.project_id === projectShell.selectedProjectId,
-    ) ?? null;
-  const projectDetail = selectedProject ? (
-    <ProjectDetail
-      project={selectedProject}
-      agents={agents}
-      onCreateSession={projectShell.onCreateSession}
-      onSettings={projectShell.onSettings}
-    />
-  ) : undefined;
-  const appProjectDetail = selectedProject ? (
-    <AppProjectDetail
-      project={selectedProject}
-      agents={agents}
-      onCreateSession={projectShell.onCreateSession}
-      onSettings={projectShell.onSettings}
-      onBack={projectShell.onClose}
-    />
-  ) : null;
+  const { projectDetail, appProjectDetail } = buildProjectDetailNodes(
+    projectShell,
+    agents,
+  );
+
+  const { agentDetail, appAgentDetail } = buildAgentDetailNodes({
+    agentShell,
+    agents,
+    sessions,
+    staleAgents,
+  });
 
   const mainShared = {
     selectedSession, selectedAgent, agents, domain, tool, fileOps,
@@ -202,6 +291,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
           mainShared={mainShared}
           workspaceAvailable={workspaceAvailable}
           projectDetail={appProjectDetail}
+          agentDetail={appAgentDetail}
           terminal={terminal}
         />
         {sessionProjectDialog}
@@ -223,6 +313,7 @@ export function WorkspaceRegion(props: WorkspaceRegionProps) {
         surface={surface}
         terminal={terminal}
         projectDetail={projectDetail}
+        agentDetail={agentDetail}
       />
       {sessionProjectDialog}
     </>

@@ -13,7 +13,7 @@ import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
 import type { Session } from '@/types';
 import { useOpenWorktreeSession } from '@/app/useOpenWorktreeSession';
-import { useAttachSettingsPersistence, useProjectSelection } from '@/app/useShellSelections';
+import { useAttachSettingsPersistence, useAgentSelection, useProjectSelection } from '@/app/useShellSelections';
 import { useSelectedSession } from '@/app/useSelectedSession';
 import { sessionFromCreateAck } from '@/product/session/model/sessionFromCreateAck';
 
@@ -51,20 +51,57 @@ function useSessionSelectionCommands(commands: {
   setTool: (tool: CapabilityId) => void;
   openDetail: () => void;
   clearProject: () => void;
+  clearAgent: () => void;
 }) {
-  const { setSelectedId, setSurface, setTool, openDetail, clearProject } = commands;
+  const { setSelectedId, setSurface, setTool, openDetail, clearProject, clearAgent } = commands;
   const restore = useCallback((s: Session) => {
     clearProject();
+    clearAgent();
     setSelectedId(s.session_id);
     setSurface('terminal');
     setTool('files');
     openDetail();
-  }, [clearProject, openDetail, setSelectedId, setSurface, setTool]);
+  }, [clearAgent, clearProject, openDetail, setSelectedId, setSurface, setTool]);
   const sync = useCallback((s: Session) => {
     setSelectedId(s.session_id);
     openDetail();
   }, [openDetail, setSelectedId]);
   return { restore, sync };
+}
+
+function useSiblingDestinations() {
+  const {
+    selectedProjectId,
+    selectProject: rawSelectProject,
+    closeProject: handleCloseProject,
+  } = useProjectSelection();
+  const {
+    selectedAgentId,
+    selectAgent: rawSelectAgent,
+    closeAgent: handleCloseAgent,
+  } = useAgentSelection();
+  const handleSelectProject = useCallback(
+    (projectId: string) => {
+      handleCloseAgent();
+      rawSelectProject(projectId);
+    },
+    [handleCloseAgent, rawSelectProject],
+  );
+  const handleSelectAgent = useCallback(
+    (agentId: string) => {
+      handleCloseProject();
+      rawSelectAgent(agentId);
+    },
+    [handleCloseProject, rawSelectAgent],
+  );
+  return {
+    selectedProjectId,
+    selectedAgentId,
+    handleSelectProject,
+    handleCloseProject,
+    handleSelectAgent,
+    handleCloseAgent,
+  };
 }
 
 export function useShellState() {
@@ -103,9 +140,12 @@ export function useShellState() {
 
   const {
     selectedProjectId,
-    selectProject: handleSelectProject,
-    closeProject: handleCloseProject,
-  } = useProjectSelection();
+    selectedAgentId,
+    handleSelectProject,
+    handleCloseProject,
+    handleSelectAgent,
+    handleCloseAgent,
+  } = useSiblingDestinations();
   const [surface, setSurface] = useState<Surface>('terminal');
   const [tool, setTool] = useState<CapabilityId>('files');
 
@@ -127,11 +167,12 @@ export function useShellState() {
   const handleSelect = useCallback((s: Session) => {
     setSelectedId(s.session_id);
     handleCloseProject();
+    handleCloseAgent();
     setSurface('terminal');
     setTool('files');
     openDetail();
     requestAttach(s);
-  }, [handleCloseProject, openDetail, requestAttach]);
+  }, [handleCloseAgent, handleCloseProject, openDetail, requestAttach]);
 
   const selectSessionInWorkspace = useCallback((s: Session) => {
     setSelectedId(s.session_id);
@@ -152,6 +193,7 @@ export function useShellState() {
       setTool,
       openDetail,
       clearProject: handleCloseProject,
+      clearAgent: handleCloseAgent,
     });
 
   /** Settings Save: persist the profile only — never attach or reconnect. */
@@ -175,37 +217,12 @@ export function useShellState() {
   });
 
   return {
-    serverScope: wsService.getUrl?.(),
-    data,
-    selectedId,
-    selectedProjectId,
-    surface,
-    tool,
-    selectedSession,
-    selectedAgent,
-    domain,
-    fileOps,
-    clientSessionId,
-    attachDialogSession,
-    attachDialogIntent,
-    requestAttach,
-    confirmAttach,
-    cancelAttach,
-    openAttachSettings,
-    saveAttachSettings,
-    onKilled,
-    handleSelect,
-    handleSelectProject,
-    handleCloseProject,
-    selectCreatedSession,
-    handleOpenWorktreeSession,
-    setSurface,
-    setTool,
-    isRestoringDeepLink,
-    isWide,
-    showList,
-    showDetail,
-    openList,
-    openDetail,
+    serverScope: wsService.getUrl?.(), data, selectedId, selectedProjectId, selectedAgentId,
+    surface, tool, selectedSession, selectedAgent, domain, fileOps, clientSessionId,
+    attachDialogSession, attachDialogIntent, requestAttach, confirmAttach, cancelAttach,
+    openAttachSettings, saveAttachSettings, onKilled, handleSelect, handleSelectProject,
+    handleCloseProject, handleSelectAgent, handleCloseAgent, selectCreatedSession,
+    handleOpenWorktreeSession, setSurface, setTool, isRestoringDeepLink, isWide,
+    showList, showDetail, openList, openDetail,
   };
 }

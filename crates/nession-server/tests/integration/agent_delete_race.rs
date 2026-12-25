@@ -186,6 +186,8 @@ fn agent_info(agent_id: &str, last_heartbeat: chrono::DateTime<Utc>) -> AgentInf
         agent_token: None,
         probe_generation: 0,
         offline_generation: 0,
+        registry_revision: 0,
+        connectivity_generation: 0,
     }
 }
 
@@ -386,16 +388,18 @@ async fn sc01_deletion_claim_orders_a_concurrent_registration() -> anyhow::Resul
     Ok(())
 }
 
-/// SC-02: an Agent that stays Offline is fully deletable, and the same process
-/// can register normally after the completed deletion.
+/// SC-02: an unreferenced Offline Agent is removed with a durable tombstone;
+/// passive re-registration is rejected until explicit `server.agent.reenroll`.
+/// Legacy `server.agent.delete` fails closed (#5660).
 #[tokio::test]
 async fn sc02_offline_deletion_removes_all_state_and_allows_reregistration() -> anyhow::Result<()> {
     let f = fixture().await?;
     offline_agent(&f.agents, AGENT_ID).await;
-    let session = add_session_with_binding(&f, AGENT_ID, "dev").await?;
+    let info = f.agents.get(AGENT_ID).await.unwrap();
 
     let mut client = f.client().await?;
-    let deleted = parse_reply(
+    // Legacy server.agent.delete must fail closed without deleting the Agent.
+    let legacy = parse_reply(
         client
             .handle_message(text_message(
                 "server.agent.delete",
@@ -403,18 +407,53 @@ async fn sc02_offline_deletion_removes_all_state_and_allows_reregistration() -> 
             ))
             .await?,
     )?;
-    assert_eq!(success(&deleted), Some(true));
+    assert_eq!(success(&legacy), Some(false));
+    assert_eq!(legacy["payload"]["code"], "legacy_delete_disabled");
+    assert!(f.agents.get(AGENT_ID).await.is_some());
+
+    let removed = parse_reply(
+        client
+            .handle_message(text_message(
+                "server.agent.remove",
+                serde_json::json!({
+                    "agent_id": AGENT_ID,
+                    "expected_revision": info.registry_revision,
+                    "expected_connectivity_generation": info.connectivity_generation,
+                    "idempotency_key": "sc02-remove-key",
+                }),
+            ))
+            .await?,
+    )?;
+    assert_eq!(success(&removed), Some(true), "{removed}");
     assert_agent_gone(&f).await?;
-    assert!(
-        f.env.bindings.get(&session).await?.is_none(),
-        "the Environment Binding is removed with the Agent"
-    );
-    assert!(
-        f.env.observed.get(&session).is_none(),
-        "the observed Environment state is removed with the Agent"
+
+    // Passive reconnect without explicit re-enrollment is rejected by tombstone.
+    let mut reborn = f.agent()?;
+    let rejected = parse_reply(
+        reborn
+            .handle_message(text_message(
+                "server.agent.register",
+                register_payload(AGENT_ID),
+            ))
+            .await?,
+    )?;
+    assert_eq!(status(&rejected), Some("rejected"), "{rejected}");
+    assert_eq!(
+        rejected["payload"]["code"],
+        "agent_removed_requires_reenrollment"
     );
 
-    let mut reborn = f.agent()?;
+    // Explicit re-enrollment authorizes registration on a higher generation.
+    let reenroll = parse_reply(
+        client
+            .handle_message(text_message(
+                "server.agent.reenroll",
+                serde_json::json!({ "agent_id": AGENT_ID }),
+            ))
+            .await?,
+    )?;
+    assert_eq!(success(&reenroll), Some(true), "{reenroll}");
+
     let accepted = parse_reply(
         reborn
             .handle_message(text_message(
@@ -423,7 +462,7 @@ async fn sc02_offline_deletion_removes_all_state_and_allows_reregistration() -> 
             ))
             .await?,
     )?;
-    assert_eq!(status(&accepted), Some("accepted"));
+    assert_eq!(status(&accepted), Some("accepted"), "{accepted}");
     assert_eq!(
         f.agents.get(AGENT_ID).await.map(|agent| agent.status),
         Some(AgentStatus::Online)
@@ -432,27 +471,38 @@ async fn sc02_offline_deletion_removes_all_state_and_allows_reregistration() -> 
         agent_row_exists(&f.db.list_agents().await?),
         "the new incarnation persists its own row"
     );
+    // Avoid unused warning for existing helper kept for SC-01 test above.
+    let _ = add_session_with_binding;
     Ok(())
 }
 
-/// SC-03: two overlapping delete requests for the same Offline Agent settle
-/// consistently — exactly one success, one truthful not-found failure — and the
-/// Agent's state is removed once.
+/// SC-03: two overlapping remove requests (distinct keys) for the same Offline
+/// Agent settle consistently — exactly one commits, one reports already_removed.
 #[tokio::test]
 async fn sc03_overlapping_deletes_settle_with_one_success() -> anyhow::Result<()> {
     let f = fixture().await?;
     offline_agent(&f.agents, AGENT_ID).await;
-    add_session_with_binding(&f, AGENT_ID, "dev").await?;
+    let info = f.agents.get(AGENT_ID).await.unwrap();
 
     let mut first = f.client().await?;
     let mut second = f.client().await?;
     let first_delete = first.handle_message(text_message(
-        "server.agent.delete",
-        delete_payload(AGENT_ID),
+        "server.agent.remove",
+        serde_json::json!({
+            "agent_id": AGENT_ID,
+            "expected_revision": info.registry_revision,
+            "expected_connectivity_generation": info.connectivity_generation,
+            "idempotency_key": "race-key-1",
+        }),
     ));
     let second_delete = second.handle_message(text_message(
-        "server.agent.delete",
-        delete_payload(AGENT_ID),
+        "server.agent.remove",
+        serde_json::json!({
+            "agent_id": AGENT_ID,
+            "expected_revision": info.registry_revision,
+            "expected_connectivity_generation": info.connectivity_generation,
+            "idempotency_key": "race-key-2",
+        }),
     ));
     let (first_reply, second_reply) = tokio::join!(first_delete, second_delete);
     let first_reply = parse_reply(first_reply?)?;
@@ -464,7 +514,7 @@ async fn sc03_overlapping_deletes_settle_with_one_success() -> anyhow::Result<()
         .count();
     assert_eq!(
         successes, 1,
-        "exactly one concurrent deletion may report success: {first_reply} / {second_reply}"
+        "exactly one concurrent removal may commit: {first_reply} / {second_reply}"
     );
     let failure = if success(&first_reply) == Some(true) {
         &second_reply
@@ -472,34 +522,37 @@ async fn sc03_overlapping_deletes_settle_with_one_success() -> anyhow::Result<()
         &first_reply
     };
     assert_eq!(success(failure), Some(false));
-    assert!(
-        error(failure).is_some_and(|message| message.contains("not found")),
-        "the losing deletion must report the Agent is gone: {failure}"
-    );
+    assert_eq!(failure["payload"]["code"], "already_removed", "{failure}");
     assert_agent_gone(&f).await?;
     Ok(())
 }
 
-/// SC-01: the delete handler itself waits on the per-Agent registration gate
+/// SC-01: the remove handler waits on the per-Agent registration gate
 /// the registration handler uses. Holding that gate externally parks the
 /// destructive transition before any write.
 #[tokio::test]
 async fn sc01_delete_handler_waits_for_the_registration_gate() -> anyhow::Result<()> {
     let f = fixture().await?;
     offline_agent(&f.agents, AGENT_ID).await;
+    let info = f.agents.get(AGENT_ID).await.unwrap();
 
     let gate = f.broker.begin_deletion(AGENT_ID).await;
     let mut client = f.client().await?;
     let mut delete = Box::pin(client.handle_message(text_message(
-        "server.agent.delete",
-        delete_payload(AGENT_ID),
+        "server.agent.remove",
+        serde_json::json!({
+            "agent_id": AGENT_ID,
+            "expected_revision": info.registry_revision,
+            "expected_connectivity_generation": info.connectivity_generation,
+            "idempotency_key": "gate-reg-key",
+        }),
     )));
     assert!(
         matches!(
             futures_util::poll!(delete.as_mut()),
             std::task::Poll::Pending
         ),
-        "the delete handler must wait on the registration gate before writing"
+        "the remove handler must wait on the registration gate before writing"
     );
     assert!(
         f.agents.get(AGENT_ID).await.is_some(),
@@ -508,17 +561,18 @@ async fn sc01_delete_handler_waits_for_the_registration_gate() -> anyhow::Result
 
     drop(gate);
     let reply = parse_reply(delete.await?)?;
-    assert_eq!(success(&reply), Some(true));
+    assert_eq!(success(&reply), Some(true), "{reply}");
     assert_agent_gone(&f).await?;
     Ok(())
 }
 
-/// SC-01: the delete handler revalidates Offline under the Agent's liveness
+/// SC-01: the remove handler revalidates Offline under the Agent's liveness
 /// gate, the same gate registration and heartbeat recovery take.
 #[tokio::test]
 async fn sc01_delete_handler_waits_for_the_liveness_gate() -> anyhow::Result<()> {
     let f = fixture().await?;
     offline_agent(&f.agents, AGENT_ID).await;
+    let info = f.agents.get(AGENT_ID).await.unwrap();
 
     let claim = match f.agents.begin_agent_deletion(AGENT_ID).await {
         AgentDeleteClaim::Claimed(guard) => guard,
@@ -526,15 +580,20 @@ async fn sc01_delete_handler_waits_for_the_liveness_gate() -> anyhow::Result<()>
     };
     let mut client = f.client().await?;
     let mut delete = Box::pin(client.handle_message(text_message(
-        "server.agent.delete",
-        delete_payload(AGENT_ID),
+        "server.agent.remove",
+        serde_json::json!({
+            "agent_id": AGENT_ID,
+            "expected_revision": info.registry_revision,
+            "expected_connectivity_generation": info.connectivity_generation,
+            "idempotency_key": "gate-live-key",
+        }),
     )));
     assert!(
         matches!(
             futures_util::poll!(delete.as_mut()),
             std::task::Poll::Pending
         ),
-        "the delete handler must revalidate under the liveness gate"
+        "the remove handler must revalidate under the liveness gate"
     );
     assert!(
         f.agents.get(AGENT_ID).await.is_some(),
@@ -543,7 +602,7 @@ async fn sc01_delete_handler_waits_for_the_liveness_gate() -> anyhow::Result<()>
 
     drop(claim);
     let reply = parse_reply(delete.await?)?;
-    assert_eq!(success(&reply), Some(true));
+    assert_eq!(success(&reply), Some(true), "{reply}");
     assert_agent_gone(&f).await?;
     Ok(())
 }

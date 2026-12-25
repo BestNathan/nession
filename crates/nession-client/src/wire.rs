@@ -110,8 +110,20 @@ pub const SERVER_SESSION_CAPTURE_PREVIEW: &str = "server.session.capture-preview
 /// `server.agent.rename` — set or clear an Agent display name.
 pub const SERVER_AGENT_RENAME: &str = "server.agent.rename";
 
-/// `server.agent.delete` — remove an offline Agent.
+/// `server.agent.delete` — legacy endpoint (fail-closed disabled in #5660).
 pub const SERVER_AGENT_DELETE: &str = "server.agent.delete";
+
+/// `server.agent.get` — read one Agent record or its tombstone (#5660).
+pub const SERVER_AGENT_GET: &str = "server.agent.get";
+
+/// `server.agent.remove.preview` — inspect removal eligibility and blockers (#5660).
+pub const SERVER_AGENT_REMOVE_PREVIEW: &str = "server.agent.remove.preview";
+
+/// `server.agent.remove` — CAS-guarded non-cascading registry removal (#5660).
+pub const SERVER_AGENT_REMOVE: &str = "server.agent.remove";
+
+/// `server.agent.reenroll` — explicitly authorize a tombstoned Agent to re-register (#5660).
+pub const SERVER_AGENT_REENROLL: &str = "server.agent.reenroll";
 
 /// Server-owned ENV file management (including Agent files routed by Server).
 pub const SERVER_ENV_LIST: &str = "server.env.list";

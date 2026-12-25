@@ -43,6 +43,11 @@ export interface WebLayoutProps {
    * mounted behind it in the App and selecting a Session returns to it.
    */
   projectDetail?: ReactNode;
+  /**
+   * A standalone Agent Details destination (#5660). Same sibling overlay
+   * contract as `projectDetail` so the mounted Terminal survives Back.
+   */
+  agentDetail?: ReactNode;
 }
 
 const sidebarColumnWidth = 'w-[length:var(--nession-shell-sidebar-width)]';
@@ -136,6 +141,25 @@ function CompactSidebar({
   workRef: React.RefObject<HTMLElement | null>;
 }) {
   const drawerDestination = useRef<'trigger' | 'work' | 'operation'>('trigger');
+  const wrappedAgentShell = sidebarProps.agentShell
+    ? {
+        ...sidebarProps.agentShell,
+        onOpenDetails: (agent: Parameters<NonNullable<SidebarProps['agentShell']>['onOpenDetails']>[0]) => {
+          drawerDestination.current = 'work';
+          sidebarProps.agentShell?.onOpenDetails(agent);
+          onCloseDrawer();
+        },
+        onStartRemove: (agent: Parameters<NonNullable<SidebarProps['agentShell']>['onStartRemove']>[0]) => {
+          drawerDestination.current = 'work';
+          sidebarProps.agentShell?.onStartRemove(agent);
+          onCloseDrawer();
+        },
+        onViewSessions: (agent: Parameters<NonNullable<SidebarProps['agentShell']>['onViewSessions']>[0]) => {
+          sidebarProps.agentShell?.onViewSessions(agent);
+          onCloseDrawer();
+        },
+      }
+    : undefined;
   return (
     <SessionDrawer
       open={showList}
@@ -152,6 +176,7 @@ function CompactSidebar({
           {...sidebarProps}
           collapsible={false}
           onCloseDrawer={onCloseDrawer}
+          agentShell={wrappedAgentShell}
           projectShell={{
             ...projectShell,
             onSelect: (project) => {
@@ -284,6 +309,7 @@ export function WebLayout(props: WebLayoutProps) {
     surface,
     terminal,
     projectDetail,
+    agentDetail,
   } = props;
   const drawerTriggerRef = useRef<HTMLButtonElement>(null);
   const workRef = useRef<HTMLElement>(null);
@@ -371,7 +397,14 @@ export function WebLayout(props: WebLayoutProps) {
           incomingFocus={filesNavigation.incomingFileFocus}
           onIncomingFocusApplied={filesNavigation.clearIncomingFileFocus}
         />
-        {projectDetail ? (
+        {agentDetail ? (
+          <div
+            data-testid="web-agent-detail"
+            className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-hidden bg-background"
+          >
+            {agentDetail}
+          </div>
+        ) : projectDetail ? (
           <div
             data-testid="web-project-detail"
             className="absolute inset-0 z-10 flex min-h-0 flex-col overflow-y-auto bg-background"

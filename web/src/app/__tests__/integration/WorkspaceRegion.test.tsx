@@ -7,6 +7,7 @@ import {
 } from '@/app/WorkspaceRegion';
 import type { DomainState } from '@/product/session/model/domainState';
 import { emptyProjectShell } from '@/product/project/types';
+import { emptyAgentShell } from '@/product/agent/types';
 import type { Agent, Session } from '@/types';
 
 const agent: Agent = {
@@ -370,6 +371,50 @@ describe('WorkspaceRegion app layer composition', () => {
 
     expect(screen.getByTestId('app-layer-root')).toBeInTheDocument();
     expect(screen.queryByTestId('sidebar-column')).not.toBeInTheDocument();
+  });
+
+  it('renders sibling Agent detail in Web and App modes and invokes onCloseDetails', async () => {
+    const user = userEvent.setup();
+    const onCloseDetails = vi.fn();
+    const agentShell = {
+      ...emptyAgentShell(),
+      selectedAgentId: agent.agent_id,
+      onCloseDetails,
+    };
+
+    const { rerender } = render(
+      <WorkspaceRegion
+        {...baseProps({
+          isWide: true,
+          selectedId: sess.session_id,
+          selectedSession: sess,
+          selectedAgent: agent,
+          domain,
+          agentShell,
+        })}
+      />,
+    );
+
+    expect(screen.getByTestId('web-agent-detail')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-detail-title')).toHaveTextContent('devbox-01');
+    await user.click(screen.getByTestId('agent-detail-back'));
+    expect(onCloseDetails).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <WorkspaceRegion
+        {...baseProps({
+          isWide: false,
+          selectedId: sess.session_id,
+          selectedSession: sess,
+          selectedAgent: agent,
+          domain,
+          agentShell,
+        })}
+      />,
+    );
+
+    await user.click(screen.getByTestId('app-header-sessions'));
+    expect(screen.getByTestId('app-agent-detail')).toBeInTheDocument();
   });
 
   // Capsule V2 (#1347): removed test that navigated to Claude Code via disclosure menu.

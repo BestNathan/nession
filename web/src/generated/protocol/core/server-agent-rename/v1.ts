@@ -91,7 +91,15 @@ protocols: ProtocolManifest | null,
 /**
  * What the Agent reported about its runtime and build.
  */
-metadata: AgentMetadata, };
+metadata: AgentMetadata, 
+/**
+ * Monotonic persisted registry revision used for removal CAS (#5660).
+ */
+registry_revision?: number | null, 
+/**
+ * Monotonic persisted connectivity generation used to fence reconnect races (#5660).
+ */
+connectivity_generation?: number | null, };
 export type ProbedAddress = { 
 /**
  * The server's latest TCP probe result for the endpoint.

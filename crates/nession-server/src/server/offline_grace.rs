@@ -23,7 +23,7 @@ use tracing::{error, info};
 use crate::db::Database;
 use crate::env::EnvService;
 use crate::registry::agent::AgentDeleteClaim;
-use crate::registry::{AgentRegistry, OfflineCleanupGuard, SessionRegistry};
+use crate::registry::{AgentRegistry, AgentStatus, OfflineCleanupGuard, SessionRegistry};
 use crate::server::command_broker::CommandBroker;
 use crate::server::WebClientRegistry;
 
@@ -138,24 +138,71 @@ pub async fn reclaim_expired_offline_agents(
             AgentDeleteClaim::NotFound | AgentDeleteClaim::NotOffline(_) => continue,
         };
 
-        if let Err(e) = db
-            .delete_sessions_and_project_bindings_by_agent(&agent_id)
+        // Decision #3 (#5660): TTL reclamation must respect the exact same
+        // reference/blocker checks as explicit removal and must persist a
+        // durable tombstone rather than cascading Sessions/Projects/Timers.
+        let live_sessions = session_registry.list_by_agent(&agent_id).await;
+        let (pending_commands, _) = command_broker.pending_snapshot(&agent_id).await;
+        let live_ctx = crate::db::agent_lifecycle::AgentRemovalLiveContext {
+            status: Some(AgentStatus::Offline),
+            live_session_ids: live_sessions.into_iter().map(|s| s.session_id).collect(),
+            pending_command_count: pending_commands,
+            redact_restricted: false,
+        };
+        let Some(lifecycle) = db.get_agent_lifecycle_state(&agent_id).await.ok().flatten() else {
+            continue;
+        };
+        let blockers = match db
+            .collect_agent_removal_blockers(&agent_id, &live_ctx)
             .await
         {
-            error!(
+            Ok(b) => b,
+            Err(e) => {
+                error!(
+                    agent_id = %agent_id,
+                    "Offline Agent TTL sweep failed to check blockers (failing closed): {:#}",
+                    e
+                );
+                continue;
+            }
+        };
+        if !blockers.is_empty() {
+            info!(
                 agent_id = %agent_id,
-                "Offline Agent TTL sweep failed to delete sessions: {:#}",
-                e
+                blocker_count = blockers.len(),
+                "Offline Agent TTL sweep skipped referenced agent"
             );
             continue;
         }
-        if let Err(e) = db.delete_agent(&agent_id).await {
-            error!(
-                agent_id = %agent_id,
-                "Offline Agent TTL sweep failed to delete agent row: {:#}",
-                e
-            );
-            continue;
+        let idempotency_key = format!("ttl-{}-rev{}", agent_id, lifecycle.registry_revision);
+        match db
+            .commit_agent_removal_atomic(
+                &agent_id,
+                lifecycle.registry_revision,
+                lifecycle.connectivity_generation,
+                &idempotency_key,
+                "system:offline_agent_ttl",
+                &live_ctx,
+            )
+            .await
+        {
+            Ok(crate::db::agent_lifecycle::AgentRemoveCommitOutcome::Committed(_)) => {}
+            Ok(crate::db::agent_lifecycle::AgentRemoveCommitOutcome::Refused { code, .. }) => {
+                info!(
+                    agent_id = %agent_id,
+                    ?code,
+                    "Offline Agent TTL sweep skipped agent after atomic recheck"
+                );
+                continue;
+            }
+            Err(e) => {
+                error!(
+                    agent_id = %agent_id,
+                    "Offline Agent TTL sweep failed to commit removal: {:#}",
+                    e
+                );
+                continue;
+            }
         }
 
         let removed = session_registry.remove_by_agent(&agent_id).await;
@@ -171,7 +218,7 @@ pub async fn reclaim_expired_offline_agents(
         info!(
             agent_id = %agent_id,
             ttl_secs = ttl.as_secs(),
-            "Reclaimed expired offline agent"
+            "Reclaimed expired unreferenced offline agent"
         );
     }
 
@@ -256,6 +303,8 @@ mod tests {
             agent_token: None,
             probe_generation: 0,
             offline_generation: 0,
+            registry_revision: 0,
+            connectivity_generation: 0,
         }
     }
 
@@ -346,5 +395,81 @@ mod tests {
         assert!(!persisted_ids.contains(&"agent-expired".to_string()));
         assert!(persisted_ids.contains(&"agent-recent-offline".to_string()));
         assert!(persisted_ids.contains(&"agent-online".to_string()));
+
+        // Durable tombstone must exist for the reclaimed agent (#5660).
+        let state = db
+            .get_agent_lifecycle_state("agent-expired")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(state.tombstoned);
+    }
+
+    #[tokio::test]
+    async fn ttl_sweep_skips_referenced_offline_agents() {
+        use sea_orm::{ConnectionTrait, Statement};
+        let db = Arc::new(Database::new(":memory:").await.unwrap());
+        let agent_registry = Arc::new(AgentRegistry::new(10, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+        let command_broker = Arc::new(CommandBroker::new());
+        let env_service = Arc::new(EnvService::new(Arc::clone(&db)));
+        let web_client_registry = Arc::new(WebClientRegistry::new());
+        let old = Utc::now() - ChronoDuration::seconds(7200);
+
+        for id in [
+            "agent-proj",
+            "agent-timer",
+            "agent-att",
+            "agent-unreferenced",
+        ] {
+            agent_registry.register(make_agent(id, old, 0)).await;
+        }
+        let _ = agent_registry.check_offline_agents().await;
+
+        db.connection()
+            .execute_raw(Statement::from_sql_and_values(
+                db.connection().get_database_backend(),
+                "INSERT INTO projects (project_id, name, locations_json, created_at, updated_at) \
+                 VALUES ('p1', 'proj', '[{\"agent_id\":\"agent-proj\",\"path\":\"/srv\"}]', 1, 1)",
+                vec![],
+            ))
+            .await
+            .unwrap();
+        db.connection()
+            .execute_raw(Statement::from_sql_and_values(
+                db.connection().get_database_backend(),
+                "INSERT INTO timer_assignments \
+                 (timer_id, agent_id, epoch, desired_revision, deployment_status, updated_at_ms) \
+                 VALUES ('t1', 'agent-timer', 1, 1, 'pending', 1)",
+                vec![],
+            ))
+            .await
+            .unwrap();
+        db.connection()
+            .execute_raw(Statement::from_sql_and_values(
+                db.connection().get_database_backend(),
+                "INSERT INTO session_attention_requests \
+                 (instance_id, attention_ref, agent_id, session_id, source_json, reason, severity, title, summary, revision, created_at_ms, updated_at_ms, status) \
+                 VALUES ('inst1', 'att1', 'agent-att', 'agent-att:s1', '{}', 'input_required', 'urgent', 'Approve', 'Needs approval', 1, 1, 1, 'pending')",
+                vec![],
+            ))
+            .await
+            .unwrap();
+
+        let reclaimed = reclaim_expired_offline_agents(
+            &agent_registry,
+            &session_registry,
+            &command_broker,
+            &env_service,
+            &web_client_registry,
+            &db,
+            std::time::Duration::from_secs(3600),
+        )
+        .await;
+        assert_eq!(reclaimed, 1, "only the unreferenced agent may be reclaimed");
+        assert!(agent_registry.get("agent-proj").await.is_some());
+        assert!(agent_registry.get("agent-timer").await.is_some());
+        assert!(agent_registry.get("agent-att").await.is_some());
+        assert!(agent_registry.get("agent-unreferenced").await.is_none());
     }
 }

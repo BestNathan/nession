@@ -91,7 +91,11 @@ message: string,
 /**
  * Heartbeat interval the agent should use, in seconds. Absent on rejection.
  */
-heartbeat_interval_secs?: number | null, };
+heartbeat_interval_secs?: number | null, 
+/**
+ * Optional machine-readable rejection reason code (#5660).
+ */
+code?: string | null, };
 export type AgentAddress = { 
 /**
  * Complete WebSocket URL, e.g. `ws://192.168.1.5:8080/ws`.
@@ -386,5 +390,9 @@ message: string,
 /**
  * Heartbeat interval the agent should use, in seconds. Absent on rejection.
  */
-heartbeat_interval_secs?: number | null, };
+heartbeat_interval_secs?: number | null, 
+/**
+ * Optional machine-readable rejection reason code (#5660).
+ */
+code?: string | null, };
 

@@ -374,11 +374,131 @@ describe('AgentsPlugin', () => {
     });
   });
 
+  describe('agent lifecycle endpoints (#5660)', () => {
+    beforeEach(() => {
+      plugin.install(surface);
+    });
+
+    it('getAgent sends server.agent.get and resolves live agent or tombstone', async () => {
+      const pending = plugin.getAgent('a1');
+      expect(surface.requests[0]).toMatchObject({
+        type: 'server.agent.get',
+        payload: { agent_id: 'a1' },
+      });
+
+      const payload = {
+        agent: makeAgent('a1'),
+        registry_revision: 3,
+        connectivity_generation: 2,
+        tombstone: null,
+      };
+      surface.resolveNext('server.agent.get', payload);
+      await expect(pending).resolves.toEqual(payload);
+    });
+
+    it('getAgent throws AgentLifecycleApiError on refusal', async () => {
+      const pending = plugin.getAgent('missing');
+      surface.resolveNext('server.agent.get', {
+        success: false,
+        code: 'not_found',
+        error: 'Agent not found',
+      });
+      await expect(pending).rejects.toMatchObject({
+        name: 'AgentLifecycleApiError',
+        code: 'not_found',
+        message: 'Agent not found',
+      });
+    });
+
+    it('previewRemoveAgent returns blockers and revision metadata', async () => {
+      const pending = plugin.previewRemoveAgent('gpu-01');
+      expect(surface.requests[0]).toMatchObject({
+        type: 'server.agent.remove.preview',
+        payload: { agent_id: 'gpu-01' },
+      });
+      const preview = {
+        agent_id: 'gpu-01',
+        hostname: 'gpu-01',
+        status: 'offline',
+        registry_revision: 9,
+        connectivity_generation: 3,
+        permitted: false,
+        blockers: [
+          {
+            kind: 'attention',
+            code: 'unresolved_attention',
+            ref_id: 'att-1',
+            display_name: 'Pending approval',
+            remediation: 'Resolve attention request.',
+            redacted: false,
+          },
+        ],
+        historical_records_preserved: true,
+        scope_summary: 'Registry only.',
+      };
+      surface.resolveNext('server.agent.remove.preview', preview);
+      await expect(pending).resolves.toEqual(preview);
+    });
+
+    it('removeAgent sends CAS fields and throws typed refusal on stale_revision', async () => {
+      const req = {
+        agent_id: 'a1',
+        expected_revision: 4,
+        expected_connectivity_generation: 2,
+        idempotency_key: 'k-1',
+      };
+      const pending = plugin.removeAgent(req);
+      expect(surface.requests[0]).toMatchObject({
+        type: 'server.agent.remove',
+        payload: req,
+      });
+      surface.resolveNext('server.agent.remove', {
+        success: false,
+        code: 'stale_revision',
+        error: 'Revision mismatch',
+        current_revision: 5,
+        current_connectivity_generation: 2,
+      });
+      await expect(pending).rejects.toMatchObject({
+        name: 'AgentLifecycleApiError',
+        code: 'stale_revision',
+        currentRevision: 5,
+      });
+    });
+
+    it('reenrollAgent sends server.agent.reenroll and resolves response', async () => {
+      const pending = plugin.reenrollAgent('a1');
+      expect(surface.requests[0]).toMatchObject({
+        type: 'server.agent.reenroll',
+        payload: { agent_id: 'a1' },
+      });
+      const res = {
+        success: true,
+        agent_id: 'a1',
+        registry_revision: 6,
+        min_connectivity_generation: 3,
+      };
+      surface.resolveNext('server.agent.reenroll', res);
+      await expect(pending).resolves.toEqual(res);
+    });
+  });
+
   describe('unbound plugin', () => {
     it('rejects every method with "agents feature is not connected" and sends nothing', async () => {
       await expect(plugin.listAgents()).rejects.toThrow('agents feature is not connected');
       await expect(plugin.renameAgent('a1', 'x')).rejects.toThrow('agents feature is not connected');
       await expect(plugin.deleteAgent('a1')).rejects.toThrow('agents feature is not connected');
+      await expect(plugin.getAgent('a1')).rejects.toThrow('agents feature is not connected');
+      await expect(plugin.previewRemoveAgent('a1')).rejects.toThrow('agents feature is not connected');
+      await expect(
+        plugin.removeAgent({
+          agent_id: 'a1',
+          expected_revision: 1,
+          expected_connectivity_generation: 1,
+          idempotency_key: 'k',
+        }),
+      ).rejects.toThrow('agents feature is not connected');
+      await expect(plugin.reenrollAgent('a1')).rejects.toThrow('agents feature is not connected');
       expect(surface.requests).toHaveLength(0);
     });
   });

@@ -9,6 +9,7 @@ import { currentExperienceMode, resolveExperienceMode } from '@/app/experienceMo
 import { SessionDetailsDialog } from '@/app/patterns/SessionDetailsDialog';
 import { useSessionDetails } from '@/app/useSessionDetails';
 import { useProjectShell } from '@/app/useProjectShell';
+import { useAgentShell } from '@/app/useAgentShell';
 import { getToken } from '@/app/auth';
 import { LiveSessionAttentionProvider } from '@/product/session/hooks/useSessionAttention';
 import { deriveServerSocketUrl } from '@/shared/lib/serverSocketUrl';
@@ -95,6 +96,7 @@ export function Shell({ connectionStatus, onRetry }: ShellProps) {
     [data, state],
   );
   const { projectShell, projectDialogs } = useProjectShell(state, handleSessionCreated, experience);
+  const agentShell = useAgentShell(state);
   const serverUrl = resolveShellServerUrl();
 
   return (
@@ -166,6 +168,7 @@ export function Shell({ connectionStatus, onRetry }: ShellProps) {
             onBackToSessions={state.openList}
             onCloseDrawer={state.openDetail}
             projectShell={projectShell}
+            agentShell={agentShell}
           />
         )}
       </div>
