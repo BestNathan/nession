@@ -31,6 +31,47 @@ use crate::{
     runtime_state::{self, CodexRuntimeRecord},
 };
 
+/// Structured lifecycle events forwarded to the Agent's `#5581` `SessionEventProducer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodexLifecycleEvent {
+    BindingEstablished {
+        conversation_id: String,
+        reason: &'static str,
+    },
+    BindingRestored {
+        conversation_id: String,
+        reason: &'static str,
+    },
+    BindingInvalidated {
+        conversation_id: Option<String>,
+        reason: &'static str,
+    },
+    ExecutionCompleted {
+        execution_ref: String,
+    },
+    ExecutionInterrupted {
+        execution_ref: String,
+        reason: &'static str,
+    },
+    ExecutionFailed {
+        execution_ref: String,
+        summary: String,
+    },
+    AttentionRequired {
+        request_id: String,
+        summary: String,
+    },
+    AttentionResolved,
+}
+
+#[derive(Debug, Default)]
+struct CodexEventTracker {
+    last_turn_ref: Option<String>,
+    last_turn_terminal: Option<(String, String)>,
+    attention_active: bool,
+    last_thread_id: Option<String>,
+}
+
 const PROVIDER: &str = "codex";
 const MAX_RUNTIMES: usize = 64;
 
@@ -111,6 +152,16 @@ pub trait Host: Send + Sync {
     ) -> Result<bool, Refusal> {
         Ok(false)
     }
+
+    /// Optional lifecycle event hook forwarding structured runtime transitions
+    /// to the Agent's `#5581` `SessionEventProducer`.
+    fn on_lifecycle_event(
+        &self,
+        _session: &SessionRef,
+        _session_instance_id: &str,
+        _event: CodexLifecycleEvent,
+    ) {
+    }
 }
 
 pub struct CodexProvider {
@@ -141,6 +192,7 @@ struct Runtime {
     tui: Mutex<Option<Window>>,
     thread: Mutex<Option<String>>,
     claimed: AtomicBool,
+    events: Mutex<CodexEventTracker>,
 }
 
 impl Runtime {
@@ -185,8 +237,8 @@ impl Runtime {
 fn read_error(error: RpcError) -> Refusal {
     match error {
         RpcError::Unavailable | RpcError::Uncertain => Refusal::Unavailable,
-        RpcError::Rejected(-32601) => Refusal::Unsupported,
-        RpcError::Rejected(_) | RpcError::InvalidReply => Refusal::BackendError,
+        RpcError::Rejected(-32601, _) => Refusal::Unsupported,
+        RpcError::Rejected(_, _) | RpcError::InvalidReply => Refusal::BackendError,
     }
 }
 
@@ -266,6 +318,7 @@ impl CodexProvider {
             tui: Mutex::new(record.tui),
             thread: Mutex::new(record.thread_id),
             claimed: AtomicBool::new(record.claimed),
+            events: Mutex::new(CodexEventTracker::default()),
         });
         let mut runtimes = self.runtimes.lock().await;
         if let Some(existing) = runtimes
@@ -342,9 +395,27 @@ impl CodexProvider {
             }
             selected = Some(thread);
         }
-        let Some(thread) = selected else {
+        let Some(mut thread) = selected else {
             return Ok(None);
         };
+        // codex-cli >= 0.180.0 can return status "notLoaded" from thread/read
+        // for a thread that is already listed in thread/loaded/list, both before
+        // the first user turn (unmaterialized, -32600 "not materialized yet")
+        // and after a turn completes. Confirm idleness via thread/turns/list;
+        // fail closed if any turn is inProgress or another error occurs.
+        if thread.status.get("type").and_then(Value::as_str) == Some("notLoaded") {
+            match turn_page(client, &thread.id, None, "desc").await {
+                Ok(page) if !page.data.iter().any(|turn| turn.status == "inProgress") => {
+                    thread.status = json!({"type": "idle"});
+                }
+                Err(RpcError::Rejected(-32600, ref message))
+                    if message.contains("not materialized yet") =>
+                {
+                    thread.status = json!({"type": "idle"});
+                }
+                _ => {}
+            }
+        }
         let mut changed = false;
         let mut bound = runtime.thread.lock().await;
         match bound.as_ref() {
@@ -477,6 +548,7 @@ impl CodexProvider {
             tui: Mutex::new(None),
             thread: Mutex::new(resume),
             claimed: AtomicBool::new(false),
+            events: Mutex::new(CodexEventTracker::default()),
         });
         runtime.persist().await;
         self.runtimes.lock().await.insert(
@@ -552,13 +624,13 @@ impl CodexProvider {
                             }
                             return Ok(client);
                         }
-                        Err(RpcError::Rejected(-32601) | RpcError::InvalidReply) => {
+                        Err(RpcError::Rejected(-32601, _) | RpcError::InvalidReply) => {
                             return Err(Refusal::Unsupported);
                         }
                         Err(RpcError::Unavailable | RpcError::Uncertain) => {}
                         Err(error) => return Err(read_error(error)),
                     },
-                    Err(RpcError::Rejected(-32601) | RpcError::InvalidReply) => {
+                    Err(RpcError::Rejected(-32601, _) | RpcError::InvalidReply) => {
                         return Err(Refusal::Unsupported);
                     }
                     Err(RpcError::Unavailable | RpcError::Uncertain) => {}
@@ -727,78 +799,152 @@ impl Provider for CodexProvider {
                 observation: Box::new(observation),
             });
         };
-        let (activity, binding, native_turn_ref, recovery_hint) =
-            match self.native_thread(&runtime, &mut client).await {
-                Ok(Some(thread)) => {
-                    let activity = native_activity(&thread.status);
-                    let turn =
-                        if matches!(activity, RuntimeActivity::Busy | RuntimeActivity::Waiting) {
-                            turn_page(&mut client, &thread.id, None, "desc")
-                                .await
-                                .ok()
-                                .and_then(|page| {
-                                    page.data
-                                        .into_iter()
-                                        .find(|turn| turn.status == "inProgress")
-                                })
-                                .map(|turn| turn.id)
+        let (activity, binding, native_turn_ref, recovery_hint) = match self
+            .native_thread(&runtime, &mut client)
+            .await
+        {
+            Ok(Some(thread)) => {
+                let activity = native_activity(&thread.status);
+                let waiting_on_approval = thread
+                    .status
+                    .get("activeFlags")
+                    .and_then(Value::as_array)
+                    .is_some_and(|flags| {
+                        flags
+                            .iter()
+                            .any(|flag| flag.as_str() == Some("waitingOnApproval"))
+                    });
+                let waiting_on_user = thread
+                    .status
+                    .get("activeFlags")
+                    .and_then(Value::as_array)
+                    .is_some_and(|flags| {
+                        flags
+                            .iter()
+                            .any(|flag| flag.as_str() == Some("waitingOnUserInput"))
+                    });
+                let is_attention = waiting_on_approval || waiting_on_user;
+                let latest_turn = turn_page(&mut client, &thread.id, None, "desc")
+                    .await
+                    .ok()
+                    .and_then(|page| page.data.into_iter().next());
+                let active_turn_ref = latest_turn
+                    .as_ref()
+                    .filter(|t| t.status == "inProgress")
+                    .map(|t| t.id.clone());
+                let mut emitted = Vec::new();
+                {
+                    let mut tracker = runtime.events.lock().await;
+                    if tracker.last_thread_id.as_deref() != Some(thread.id.as_str()) {
+                        let prev = tracker.last_thread_id.replace(thread.id.clone());
+                        if let Some(prev_id) = prev {
+                            emitted.push(CodexLifecycleEvent::BindingInvalidated {
+                                conversation_id: Some(prev_id),
+                                reason: "thread_switched",
+                            });
+                            emitted.push(CodexLifecycleEvent::BindingRestored {
+                                conversation_id: thread.id.clone(),
+                                reason: "thread_switched",
+                            });
+                        }
+                    }
+                    if let Some(t) = latest_turn.as_ref() {
+                        if t.status == "inProgress" {
+                            tracker.last_turn_ref = Some(t.id.clone());
+                        } else if matches!(
+                            t.status.as_str(),
+                            "completed" | "interrupted" | "failed"
+                        ) {
+                            let marker = (t.id.clone(), t.status.clone());
+                            if tracker.last_turn_terminal.as_ref() != Some(&marker) {
+                                tracker.last_turn_terminal = Some(marker);
+                                let event = match t.status.as_str() {
+                                    "completed" => CodexLifecycleEvent::ExecutionCompleted {
+                                        execution_ref: t.id.clone(),
+                                    },
+                                    "interrupted" => CodexLifecycleEvent::ExecutionInterrupted {
+                                        execution_ref: t.id.clone(),
+                                        reason: "codex_turn_interrupted",
+                                    },
+                                    _ => CodexLifecycleEvent::ExecutionFailed {
+                                        execution_ref: t.id.clone(),
+                                        summary: "codex turn failed".to_string(),
+                                    },
+                                };
+                                emitted.push(event);
+                            }
+                        }
+                    }
+                    if is_attention && !tracker.attention_active {
+                        tracker.attention_active = true;
+                        let reason_label = if waiting_on_approval {
+                            "permission_required"
                         } else {
-                            None
+                            "user_input_required"
                         };
-                    let waiting_on_approval = thread
-                        .status
-                        .get("activeFlags")
-                        .and_then(Value::as_array)
-                        .is_some_and(|flags| {
-                            flags
-                                .iter()
-                                .any(|flag| flag.as_str() == Some("waitingOnApproval"))
+                        emitted.push(CodexLifecycleEvent::AttentionRequired {
+                            request_id: active_turn_ref
+                                .clone()
+                                .unwrap_or_else(|| format!("codex:{reason_label}")),
+                            summary: format!("Codex requires attention ({reason_label})"),
                         });
-                    let hint = if waiting_on_approval {
-                        RecoveryHint::ResolvePermission
-                    } else {
-                        RecoveryHint::None
-                    };
-                    (
-                        activity,
-                        Binding::Verified {
-                            conversation_ref: runtime.conversation(thread.id),
-                        },
-                        turn,
-                        hint,
-                    )
+                    } else if !is_attention && tracker.attention_active {
+                        tracker.attention_active = false;
+                        emitted.push(CodexLifecycleEvent::AttentionResolved);
+                    }
                 }
-                Ok(None) => {
-                    let screen = match window.as_ref() {
-                        Some(window) => self
-                            .host
-                            .startup_screen(&runtime.context, window)
-                            .await
-                            .ok(),
-                        None => None,
-                    };
-                    observation.waiting_reason =
-                        Some(crate::native::startup_reason(screen.as_deref()).into());
-                    (
-                        RuntimeActivity::Waiting,
-                        Binding::Unbound,
-                        None,
-                        RecoveryHint::ResolveStartupPrompt,
-                    )
+                for event in emitted {
+                    self.host.on_lifecycle_event(
+                        &runtime.context.session,
+                        &runtime.context.instance,
+                        event,
+                    );
                 }
-                Err(Refusal::Conflict) => (
-                    RuntimeActivity::Unknown,
-                    Binding::Ambiguous,
+                let hint = if waiting_on_approval {
+                    RecoveryHint::ResolvePermission
+                } else {
+                    RecoveryHint::None
+                };
+                (
+                    activity,
+                    Binding::Verified {
+                        conversation_ref: runtime.conversation(thread.id),
+                    },
+                    active_turn_ref,
+                    hint,
+                )
+            }
+            Ok(None) => {
+                let screen = match window.as_ref() {
+                    Some(window) => self
+                        .host
+                        .startup_screen(&runtime.context, window)
+                        .await
+                        .ok(),
+                    None => None,
+                };
+                observation.waiting_reason =
+                    Some(crate::native::startup_reason(screen.as_deref()).into());
+                (
+                    RuntimeActivity::Waiting,
+                    Binding::Unbound,
                     None,
-                    RecoveryHint::None,
-                ),
-                Err(_) => (
-                    RuntimeActivity::Unknown,
-                    Binding::Stale,
-                    None,
-                    RecoveryHint::None,
-                ),
-            };
+                    RecoveryHint::ResolveStartupPrompt,
+                )
+            }
+            Err(Refusal::Conflict) => (
+                RuntimeActivity::Unknown,
+                Binding::Ambiguous,
+                None,
+                RecoveryHint::None,
+            ),
+            Err(_) => (
+                RuntimeActivity::Unknown,
+                Binding::Stale,
+                None,
+                RecoveryHint::None,
+            ),
+        };
         observation.activity = activity;
         observation.binding = binding;
         observation.native_turn_ref = native_turn_ref;

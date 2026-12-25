@@ -16,8 +16,8 @@ use aes_siv::{
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use nession_codex::{
-    runtime_reference, runtime_state, CodexProvider, CodexRuntimeRecord, Host, LaunchContext,
-    Window,
+    runtime_reference, runtime_state, CodexLifecycleEvent, CodexProvider, CodexRuntimeRecord, Host,
+    LaunchContext, Window,
 };
 #[cfg(test)]
 use nession_coding_agent::Provider;
@@ -25,13 +25,19 @@ use nession_coding_agent::{
     ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Refusal,
     RuntimeRef, SessionRef,
 };
-use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
+use nession_protocol::contracts::{
+    sandbox::v1::SandboxContextStatus,
+    session::v1::{SessionAttentionReason, SessionAttentionSeverity, SessionEventSourceKind},
+};
 use nession_tmux::ops::{NewWindow, PaneSummary};
 use rand::{rngs::OsRng, RngCore};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    session::process_discovery::{process_start, ProcessTable},
+    session::{
+        events::{NativeWorkloadObservation, SessionEventProducer},
+        process_discovery::{process_start, ProcessTable},
+    },
     tmux::manager::SessionManager,
 };
 
@@ -64,6 +70,7 @@ fn thread_marker(conversation: &ConversationRef) -> String {
 pub(crate) fn integration(
     tmux: Arc<SessionManager>,
     version: Option<String>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 ) -> (Arc<CodexProvider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
@@ -77,6 +84,7 @@ pub(crate) fn integration(
         scope_key: key,
         version,
         runtimes_dir,
+        event_producer,
     });
     (Arc::new(CodexProvider::new(host.clone())), host)
 }
@@ -102,6 +110,7 @@ struct CodexSessionHost {
     scope_key: Option<Aes256SivAead>,
     version: Option<String>,
     runtimes_dir: Option<PathBuf>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 }
 
 fn uid() -> u32 {
@@ -212,6 +221,7 @@ impl CodexSessionHost {
             scope_key,
             version: None,
             runtimes_dir: None,
+            event_producer: None,
         }
     }
 
@@ -850,6 +860,135 @@ impl Host for CodexSessionHost {
         };
         Ok(self.scope_for(&context.session.agent_id, &root)? == context.scope)
     }
+
+    fn on_lifecycle_event(
+        &self,
+        session: &SessionRef,
+        session_instance_id: &str,
+        event: CodexLifecycleEvent,
+    ) {
+        let Some(producer) = self.event_producer.as_ref() else {
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match event {
+            CodexLifecycleEvent::BindingEstablished {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_established(
+                    &session.session,
+                    session_instance_id,
+                    "codex",
+                    Some(&conversation_id),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::BindingRestored {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_restored(
+                    &session.session,
+                    session_instance_id,
+                    "codex",
+                    Some(&conversation_id),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::BindingInvalidated {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_invalidated(
+                    &session.session,
+                    session_instance_id,
+                    "codex",
+                    conversation_id.as_deref(),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::ExecutionCompleted { execution_ref } => {
+                let _ = producer.observe_execution_completed(
+                    &session.session,
+                    session_instance_id,
+                    "codex",
+                    &execution_ref,
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::ExecutionInterrupted {
+                execution_ref,
+                reason,
+            } => {
+                let _ = producer.observe_execution_interrupted(
+                    &session.session,
+                    session_instance_id,
+                    "codex",
+                    &execution_ref,
+                    Some(reason),
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::ExecutionFailed {
+                execution_ref,
+                summary,
+            } => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::Failed {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: Some("codex".to_string()),
+                        execution_ref: Some(execution_ref),
+                        summary,
+                    },
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::AttentionRequired {
+                request_id,
+                summary,
+            } => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::HumanBlocker {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: "codex".to_string(),
+                        blocker_key: format!("codex:perm:{request_id}"),
+                        reason: SessionAttentionReason::Approval,
+                        severity: SessionAttentionSeverity::Urgent,
+                        title: "Codex requires attention".to_string(),
+                        summary,
+                        reference: Some(request_id),
+                        execution_ref: None,
+                    },
+                    now_ms,
+                );
+            }
+            CodexLifecycleEvent::AttentionResolved => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::Idle {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: Some("codex".to_string()),
+                        execution_ref: None,
+                        completed_turn: false,
+                    },
+                    now_ms,
+                );
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -882,6 +1021,24 @@ impl HistoryScopeResolver for CodexSessionHost {
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn emit_event_for_test(
+    tmux: &Arc<SessionManager>,
+    producer: Arc<SessionEventProducer>,
+    session: &SessionRef,
+    session_instance_id: &str,
+    event: CodexLifecycleEvent,
+) {
+    let host = CodexSessionHost {
+        tmux: Arc::clone(tmux),
+        scope_key: None,
+        version: None,
+        runtimes_dir: None,
+        event_producer: Some(producer),
+    };
+    host.on_lifecycle_event(session, session_instance_id, event);
 }
 
 #[cfg(test)]

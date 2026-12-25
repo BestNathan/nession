@@ -41,8 +41,8 @@ use nession_agy::{
     },
     process::{is_agy_command, ObservedAgyProcess},
     provider::{
-        agy_runtime_reference, AgyHost, AgyLaunchContext, AgyObservedProcess, AgyObservedSession,
-        AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
+        agy_runtime_reference, AgyHost, AgyLaunchContext, AgyLifecycleEvent, AgyObservedProcess,
+        AgyObservedSession, AgyProvider, AGY_CONTROL_MODE_ENV_KEY, AGY_PROVIDER_ID,
     },
     restart_state::{
         delete_record as delete_restart_record, prune_stale_for_session,
@@ -54,13 +54,19 @@ use nession_agy::{
 use nession_coding_agent::{
     EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Provider, Refusal, SessionRef,
 };
-use nession_protocol::contracts::sandbox::v1::SandboxContextStatus;
+use nession_protocol::contracts::{
+    sandbox::v1::SandboxContextStatus,
+    session::v1::{SessionAttentionReason, SessionAttentionSeverity, SessionEventSourceKind},
+};
 use nession_tmux::ops::PaneSummary;
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    session::process_discovery::{process_start, ProcessTable},
+    session::{
+        events::{NativeWorkloadObservation, SessionEventProducer},
+        process_discovery::{process_start, ProcessTable},
+    },
     tmux::manager::SessionManager,
 };
 
@@ -78,15 +84,20 @@ struct SealedAgyScope {
 }
 
 /// Compose the AGY [`Provider`] and its [`HistoryScopeResolver`], sharing the
-/// Agent's single [`AgyAgentExtension`] instance.
+/// Agent's single [`AgyAgentExtension`] instance and `#5581` event producer.
 pub fn integration(
     tmux: Arc<SessionManager>,
     agy_extension: Arc<AgyAgentExtension>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 ) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("agy-scope-key")).ok());
-    let host = Arc::new(AgySessionHost::new(tmux, agy_extension, key));
+    let mut host = AgySessionHost::new(tmux, agy_extension, key);
+    if let Some(producer) = event_producer {
+        host = host.with_event_producer(producer);
+    }
+    let host = Arc::new(host);
     (Arc::new(AgyProvider::new(host.clone())), host)
 }
 
@@ -95,6 +106,7 @@ pub struct AgySessionHost {
     agy_extension: Arc<AgyAgentExtension>,
     scope_key: Option<Aes256SivAead>,
     runtimes_dir: Option<PathBuf>,
+    event_producer: Option<Arc<SessionEventProducer>>,
 }
 
 fn uid() -> u32 {
@@ -236,7 +248,13 @@ impl AgySessionHost {
             agy_extension,
             scope_key,
             runtimes_dir: nession_common::paths::agent_agy_runtimes_dir().ok(),
+            event_producer: None,
         }
+    }
+
+    pub fn with_event_producer(mut self, producer: Arc<SessionEventProducer>) -> Self {
+        self.event_producer = Some(producer);
+        self
     }
 
     #[cfg(test)]
@@ -1063,6 +1081,135 @@ impl AgyHost for AgySessionHost {
         list_conversations_via_cli(&binary, &ctx, CONVERSATION_LIST_CEILING, true)
             .await
             .ok()
+    }
+
+    fn on_lifecycle_event(
+        &self,
+        session: &SessionRef,
+        session_instance_id: &str,
+        event: AgyLifecycleEvent,
+    ) {
+        let Some(producer) = self.event_producer.as_ref() else {
+            return;
+        };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match event {
+            AgyLifecycleEvent::BindingEstablished {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_established(
+                    &session.session,
+                    session_instance_id,
+                    AGY_PROVIDER_ID,
+                    Some(&conversation_id),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::BindingRestored {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_restored(
+                    &session.session,
+                    session_instance_id,
+                    AGY_PROVIDER_ID,
+                    Some(&conversation_id),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::BindingInvalidated {
+                conversation_id,
+                reason,
+            } => {
+                let _ = producer.observe_binding_invalidated(
+                    &session.session,
+                    session_instance_id,
+                    AGY_PROVIDER_ID,
+                    conversation_id.as_deref(),
+                    Some(reason),
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::ExecutionCompleted { execution_ref } => {
+                let _ = producer.observe_execution_completed(
+                    &session.session,
+                    session_instance_id,
+                    AGY_PROVIDER_ID,
+                    &execution_ref,
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::ExecutionInterrupted {
+                execution_ref,
+                reason,
+            } => {
+                let _ = producer.observe_execution_interrupted(
+                    &session.session,
+                    session_instance_id,
+                    AGY_PROVIDER_ID,
+                    &execution_ref,
+                    Some(reason),
+                    None,
+                    None,
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::ExecutionFailed {
+                execution_ref,
+                summary,
+            } => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::Failed {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: Some(AGY_PROVIDER_ID.to_string()),
+                        execution_ref: Some(execution_ref),
+                        summary,
+                    },
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::AttentionRequired {
+                request_id,
+                summary,
+            } => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::HumanBlocker {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: AGY_PROVIDER_ID.to_string(),
+                        blocker_key: format!("agy:perm:{request_id}"),
+                        reason: SessionAttentionReason::Approval,
+                        severity: SessionAttentionSeverity::Urgent,
+                        title: "AGY permission required".to_string(),
+                        summary,
+                        reference: Some(request_id),
+                        execution_ref: None,
+                    },
+                    now_ms,
+                );
+            }
+            AgyLifecycleEvent::AttentionResolved => {
+                producer.observe_native_workload(
+                    &session.session,
+                    session_instance_id,
+                    NativeWorkloadObservation::Idle {
+                        source_kind: SessionEventSourceKind::Provider,
+                        provider_id: Some(AGY_PROVIDER_ID.to_string()),
+                        execution_ref: None,
+                        completed_turn: false,
+                    },
+                    now_ms,
+                );
+            }
+        }
     }
 }
 

@@ -256,7 +256,19 @@ acceptance and evidence for this integration.
 
 Claude Code (`provider_id = "claude"`, `display_name = "Claude Code"`) registers
 statically alongside Codex and AGY in `CodingAgentService` and
-`RoutedHistoryScopeResolver` (#5693).
+`RoutedHistoryScopeResolver` (#5693, #5695).
+
+`ClaudeProvider` composes dual drivers cleanly without duplicate state engines:
+its primary structured driver runs a Nession-managed headless bidirectional
+`stream-json` child (`Provider::enter` / `submit` / `cancel` / `exit`), while
+an optional explicit opt-in [`ClaudePtyDriver`](../../crates/nession-claude-code/src/pty.rs)
+is attached at runtime composition using the Agent's `ScopedPtyTransport` and
+the single canonical `ClaudeCodeAgentExtension` reader (`pty_*` methods).
+Attaching `ClaudePtyDriver` never enables silent RPC-to-PTY fallback on
+`Provider::submit`, `cancel`, or `exit`. `ClaudeSessionHost`,
+`AgySessionHost`, and `CodexSessionHost` all forward structured lifecycle,
+turn, and attention transitions to the Agent's shared `#5581`
+`SessionEventProducer` across both driver classes.
 
 Programmatic Coding Agent `enter` (`new` / `resume`) for Claude Code
 exclusively launches a Nession-managed headless bidirectional `stream-json`

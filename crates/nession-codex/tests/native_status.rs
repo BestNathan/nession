@@ -1137,3 +1137,274 @@ async fn durable_codex_runtime_reattaches_after_provider_restart_and_cleans_sock
     assert!(!dead_sock.exists());
     assert!(runtime_state::list_records_in(&runtime_dir).is_empty());
 }
+
+#[tokio::test]
+async fn loaded_thread_not_loaded_status_verifies_idle_via_turns_list_and_fails_closed() {
+    use std::path::PathBuf;
+    use std::sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        Arc,
+    };
+
+    use async_trait::async_trait;
+    use futures_util::{SinkExt, StreamExt};
+    use nession_codex::{CodexProvider, Host, LaunchContext, Window};
+    use nession_coding_agent::{
+        ConversationRef, Discovery, EnterMode, EnterOutcome, EnterTarget, HistoryScope, Provider,
+        RuntimeRef, SessionRef,
+    };
+    use tokio::net::UnixListener;
+    use tokio_tungstenite::{accept_async, tungstenite::Message};
+
+    const THREAD_ID: &str = "01a2a1ec-fb78-77f0-bd87-9173eade3399";
+    // 0 = unmaterialized (-32600 "not materialized yet") -> Idle
+    // 1 = completed turn only -> Idle
+    // 2 = inProgress turn -> Unknown (fail closed)
+    // 3 = different -32600 error -> Unknown (fail closed)
+    struct ModeCodexHost {
+        scope: HistoryScope,
+        history_root: PathBuf,
+        server_alive: AtomicBool,
+        tui_alive: AtomicBool,
+        mode: Arc<AtomicU8>,
+    }
+
+    #[async_trait]
+    impl Host for ModeCodexHost {
+        async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal> {
+            Ok(LaunchContext {
+                session: target.session.clone(),
+                instance: target.expected_session_instance_id.clone(),
+                native_session_id: "$1".into(),
+                anchor: Window {
+                    id: "@0".into(),
+                    pane: "%0".into(),
+                    pid: 100,
+                    start: (1, 1),
+                },
+                cwd: "/workspace".into(),
+                binary: PathBuf::from("codex"),
+                scope: self.scope.clone(),
+            })
+        }
+
+        async fn discover(&self, session: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal> {
+            if self.tui_alive.load(Ordering::Acquire) {
+                Ok(vec![nession_codex::runtime_reference(
+                    session,
+                    "inst-1",
+                    "%2",
+                    202,
+                    (10, 2),
+                )])
+            } else {
+                Ok(Vec::new())
+            }
+        }
+
+        async fn history_root(&self, _: &HistoryScope) -> Result<PathBuf, Refusal> {
+            Ok(self.history_root.clone())
+        }
+
+        async fn verify_unowned(&self, _: &ConversationRef) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn verify_writer(
+            &self,
+            _: &LaunchContext,
+            _: &Window,
+            _: &ConversationRef,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn claim_thread(
+            &self,
+            _: &LaunchContext,
+            _: &Window,
+            _: &ConversationRef,
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn launch(
+            &self,
+            _: &LaunchContext,
+            name: &str,
+            args: Vec<String>,
+        ) -> Result<Window, Refusal> {
+            if name == "nession-codex-runtime" {
+                let listen = args
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("unix://"))
+                    .expect("app-server unix socket arg")
+                    .to_string();
+                let listener = UnixListener::bind(&listen).expect("bind mock app-server socket");
+                let mode = self.mode.clone();
+                tokio::spawn(async move {
+                    while let Ok((stream, _)) = listener.accept().await {
+                        let mode = mode.clone();
+                        tokio::spawn(async move {
+                            let Ok(mut ws) = accept_async(stream).await else {
+                                return;
+                            };
+                            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                                let Ok(req) = serde_json::from_str::<serde_json::Value>(&text)
+                                else {
+                                    continue;
+                                };
+                                let Some(id) = req.get("id").and_then(serde_json::Value::as_u64)
+                                else {
+                                    continue;
+                                };
+                                let method = req.get("method").and_then(serde_json::Value::as_str);
+                                let reply = match method {
+                                    Some("initialize") => json!({
+                                        "id": id,
+                                        "result": {"serverInfo": {"name": "mock"}}
+                                    }),
+                                    Some("thread/loaded/list") => json!({
+                                        "id": id,
+                                        "result": {"data": [THREAD_ID], "nextCursor": null}
+                                    }),
+                                    Some("thread/read") => json!({
+                                        "id": id,
+                                        "result": {
+                                            "thread": {
+                                                "id": THREAD_ID,
+                                                "ephemeral": false,
+                                                "status": {"type": "notLoaded"}
+                                            }
+                                        }
+                                    }),
+                                    Some("thread/turns/list") => match mode.load(Ordering::Acquire)
+                                    {
+                                        0 => json!({
+                                            "id": id,
+                                            "error": {
+                                                "code": -32600,
+                                                "message": format!("thread {THREAD_ID} is not materialized yet; thread/turns/list is unavailable before first user message")
+                                            }
+                                        }),
+                                        1 => json!({
+                                            "id": id,
+                                            "result": {
+                                                "data": [{"id": "turn-1", "status": "completed"}]
+                                            }
+                                        }),
+                                        2 => json!({
+                                            "id": id,
+                                            "result": {
+                                                "data": [{"id": "turn-2", "status": "inProgress"}]
+                                            }
+                                        }),
+                                        _ => json!({
+                                            "id": id,
+                                            "error": {
+                                                "code": -32600,
+                                                "message": "unexpected invalid request"
+                                            }
+                                        }),
+                                    },
+                                    _ => json!({"id": id, "result": {}}),
+                                };
+                                let _ = ws.send(Message::Text(reply.to_string())).await;
+                            }
+                        });
+                    }
+                });
+                self.server_alive.store(true, Ordering::Release);
+                Ok(Window {
+                    id: "@1".into(),
+                    pane: "%1".into(),
+                    pid: 201,
+                    start: (10, 1),
+                })
+            } else {
+                self.tui_alive.store(true, Ordering::Release);
+                Ok(Window {
+                    id: "@2".into(),
+                    pane: "%2".into(),
+                    pid: 202,
+                    start: (10, 2),
+                })
+            }
+        }
+
+        async fn exists(&self, _: &LaunchContext, window: &Window) -> Result<bool, Refusal> {
+            Ok(match window.id.as_str() {
+                "@1" => self.server_alive.load(Ordering::Acquire),
+                "@2" => self.tui_alive.load(Ordering::Acquire),
+                _ => false,
+            })
+        }
+
+        async fn startup_screen(&self, _: &LaunchContext, _: &Window) -> Result<String, Refusal> {
+            Ok(String::new())
+        }
+
+        async fn focus(&self, _: &LaunchContext, _: &Window) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        async fn close(&self, _: &LaunchContext, window: &Window) -> Result<(), Refusal> {
+            match window.id.as_str() {
+                "@1" => self.server_alive.store(false, Ordering::Release),
+                "@2" => self.tui_alive.store(false, Ordering::Release),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mode = Arc::new(AtomicU8::new(0));
+    let host = Arc::new(ModeCodexHost {
+        scope: HistoryScope {
+            agent_id: "agent-1".into(),
+            provider_id: "codex".into(),
+            storage_scope_id: "scope-not-loaded".into(),
+        },
+        history_root: tmp.path().canonicalize().unwrap(),
+        server_alive: AtomicBool::new(false),
+        tui_alive: AtomicBool::new(false),
+        mode: mode.clone(),
+    });
+    let provider = CodexProvider::new(host);
+    let session = SessionRef {
+        agent_id: "agent-1".into(),
+        session: "not-loaded-mode".into(),
+    };
+
+    assert!(matches!(
+        provider
+            .enter(&EnterTarget {
+                session: session.clone(),
+                expected_session_instance_id: "inst-1".into(),
+                provider_id: "codex".into(),
+                mode: EnterMode::New,
+            })
+            .await
+            .unwrap(),
+        EnterOutcome::Entered { .. }
+    ));
+
+    for (test_mode, expected) in [
+        (0u8, RuntimeActivity::Idle),
+        (1u8, RuntimeActivity::Idle),
+        (2u8, RuntimeActivity::Unknown),
+        (3u8, RuntimeActivity::Unknown),
+    ] {
+        mode.store(test_mode, Ordering::Release);
+        match provider.status(&session).await.unwrap() {
+            Discovery::Present { observation } => {
+                assert_eq!(
+                    observation.activity, expected,
+                    "unexpected activity for mode {test_mode}"
+                );
+            }
+            other => panic!("expected Present for mode {test_mode}, got {other:?}"),
+        }
+    }
+}

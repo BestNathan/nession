@@ -18,7 +18,7 @@ pub(crate) struct Client(WebSocketStream<UnixStream>, u64);
 pub(crate) enum RpcError {
     Unavailable,
     InvalidReply,
-    Rejected(i64),
+    Rejected(i64, String),
     Uncertain,
 }
 
@@ -107,6 +107,11 @@ impl Client {
                             .get("code")
                             .and_then(Value::as_i64)
                             .unwrap_or_default(),
+                        error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
                     ));
                 }
                 return reply

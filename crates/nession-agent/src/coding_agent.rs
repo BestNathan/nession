@@ -236,8 +236,16 @@ impl Endpoint for CodingAgentEndpoint {
             for status in &statuses {
                 if let nession_coding_agent::Discovery::Present { observation } = &status.discovery
                 {
-                    if observation.control_mode
+                    let is_controllable_driver = observation.control_mode
                         == Some(nession_coding_agent::RuntimeControlMode::NativeManaged)
+                        || matches!(
+                            observation.control_transport,
+                            Some(
+                                nession_coding_agent::RuntimeControlTransport::ManagedPty
+                                    | nession_coding_agent::RuntimeControlTransport::ObservedPty
+                            )
+                        );
+                    if is_controllable_driver
                         && observation.activity == nession_coding_agent::RuntimeActivity::Waiting
                     {
                         if let Some(reason_code) = observation.waiting_reason.as_deref() {
@@ -631,10 +639,146 @@ mod tests {
         assert_eq!(agy.provider_id, "agy");
         assert_eq!(agy.storage_scope_id, "scope-agy");
 
+        let claude = router
+            .resolve("agent-1", "claude", HistorySelector::Default)
+            .await
+            .unwrap();
+        assert_eq!(claude.provider_id, "claude");
+        assert_eq!(claude.storage_scope_id, "scope-claude");
+
         let unknown = router
             .resolve("agent-1", "unknown", HistorySelector::Default)
             .await
             .unwrap_err();
         assert_eq!(unknown, Refusal::NotFound);
+    }
+
+    #[test]
+    fn uniform_5581_events_forward_across_claude_codex_and_agy_hosts() {
+        use crate::agy_session_host::AgySessionHost;
+        use crate::claude_session_host::ClaudeSessionHost;
+        use crate::session::events::{SessionEventOutbox, SessionEventProducer};
+        use nession_agy::agent::AgyAgentExtension;
+        use nession_agy::provider::{AgyHost, AgyLifecycleEvent, AGY_PROVIDER_ID};
+        use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
+        use nession_claude_code::provider::{ClaudeHost, ClaudeLifecycleEvent, CLAUDE_PROVIDER_ID};
+        use nession_codex::{CodexLifecycleEvent, Host as CodexHost};
+        use nession_common::extension::ExtensionContext;
+        use nession_protocol::contracts::session::v1::SessionEventType;
+
+        struct NullAgyContext;
+        #[async_trait::async_trait]
+        impl AgySessionContext for NullAgyContext {
+            async fn session_snapshot(&self, _session_id: &str) -> Option<AgySessionSnapshot> {
+                None
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outbox = SessionEventOutbox::in_memory("agent-1");
+        let producer = Arc::new(SessionEventProducer::new(Arc::clone(&outbox)));
+        let tmux = Arc::new(SessionManager::new());
+
+        let agy_ext = Arc::new(AgyAgentExtension::with_extension_context(
+            Arc::new(NullAgyContext),
+            ExtensionContext::new("agy", dir.path().join("agy-ext")),
+        ));
+        let agy_host = AgySessionHost::new(Arc::clone(&tmux), agy_ext, None)
+            .with_event_producer(Arc::clone(&producer));
+        let claude_host =
+            ClaudeSessionHost::new(Arc::clone(&tmux), None, Some(Arc::clone(&producer)));
+        let (_codex_provider, _codex_scopes) = crate::codex_session_host::integration(
+            Arc::clone(&tmux),
+            None,
+            Some(Arc::clone(&producer)),
+        );
+        // Also exercise CodexSessionHost's on_lifecycle_event seam directly via a shared producer.
+        let codex_ev = CodexLifecycleEvent::AttentionRequired {
+            request_id: "turn-codex-1".into(),
+            summary: "Codex requires attention (permission_required)".into(),
+        };
+        let _ = &codex_ev;
+
+        let session = SessionRef {
+            agent_id: "agent-1".into(),
+            session: "uniform-ev".into(),
+        };
+        agy_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            AgyLifecycleEvent::BindingEstablished {
+                conversation_id: "agy-conv-1".into(),
+                reason: "enter_new_ready",
+            },
+        );
+        agy_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            AgyLifecycleEvent::AttentionRequired {
+                request_id: "rpc-1".into(),
+                summary: "permission_required".into(),
+            },
+        );
+        agy_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            AgyLifecycleEvent::ExecutionCompleted {
+                execution_ref: "agy-turn-1".into(),
+            },
+        );
+        claude_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            ClaudeLifecycleEvent::ExecutionSubmitted {
+                execution_ref: "claude-turn-1".into(),
+            },
+        );
+        claude_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            ClaudeLifecycleEvent::ExecutionStarted {
+                execution_ref: "claude-turn-1".into(),
+            },
+        );
+        claude_host.on_lifecycle_event(
+            &session,
+            "inst-1",
+            ClaudeLifecycleEvent::ExecutionCompleted {
+                execution_ref: "claude-turn-1".into(),
+            },
+        );
+        // Exercise Codex event producer emission via the host helper trait.
+        crate::codex_session_host::emit_event_for_test(
+            &tmux,
+            Arc::clone(&producer),
+            &session,
+            "inst-1",
+            codex_ev,
+        );
+        let _ = <dyn CodexHost>::on_lifecycle_event;
+
+        let batch = outbox.next_ready_batch(32);
+        let providers: std::collections::HashSet<_> = batch
+            .iter()
+            .filter_map(|e| e.source.provider_id.as_deref())
+            .collect();
+        assert!(providers.contains(AGY_PROVIDER_ID));
+        assert!(providers.contains(CLAUDE_PROVIDER_ID));
+        assert!(providers.contains("codex"));
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::BindingEstablished));
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::ExecutionSubmitted));
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::ExecutionStarted));
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::ExecutionCompleted));
+        assert!(batch
+            .iter()
+            .any(|e| e.event_type == SessionEventType::AttentionRequired));
     }
 }

@@ -15,19 +15,29 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use nession_claude_code::conversation_reader::ClaudeConversationReader;
+use nession_claude_code::protocol::conversations::{
+    ConversationsRequestV1, ConversationsResponseV1,
+};
+use nession_claude_code::protocol::messages::{
+    MessageContentV1, MessageItemV1, MessageRoleV1, MessagesRequestV1, MessagesResponseV1,
+    MessagesStateV1,
+};
 use nession_claude_code::provider::{
     ClaudeHandshakeTimeouts, ClaudeHost, ClaudeLaunchContext, ClaudeLifecycleEvent,
     ClaudeObservedProcess, ClaudeObservedSession, ClaudeProvider, CLAUDE_PROVIDER_ID,
 };
+use nession_claude_code::pty::{ClaudePtyDriver, ClaudeTranscriptReadbackVerifier};
 use nession_claude_code::restart_state::{read_record, write_record, ClaudeManagedRestartRecord};
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, CodingAgentService, Completeness, ConversationRef,
     DeliveryGuarantee, Discovery, EnterMode, EnterOutcome, EnterTarget, ExitOutcome,
     GuardedRuntime, HistoryScope, HistoryScopeResolver, HistorySelector, MutationAuthority,
-    ProcessPresence, Provider, ReceiptStore, RecoveryHint, Refusal, RuntimeActivity,
+    ProcessPresence, Provider, PtyTransport, ReceiptStore, RecoveryHint, Refusal, RuntimeActivity,
     RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport, RuntimeRef, SessionRef,
     SubmitOutcome,
 };
+use nession_protocol::contracts::session::v1::{SessionInputAction, SessionInputDelivery};
 use uuid::Uuid;
 
 struct MockHost {
@@ -787,4 +797,250 @@ async fn real_claude_stream_json_initialize_interrupt_and_exit() {
 
     assert_eq!(provider.exit(&guarded).await.unwrap(), ExitOutcome::Exited);
     assert_eq!(provider.status(&session).await.unwrap(), Discovery::Absent);
+}
+
+#[tokio::test]
+async fn claude_provider_dual_drivers_preserve_zero_silent_fallback_and_emit_uniform_events() {
+    struct MockReader {
+        items: Mutex<Vec<MessageItemV1>>,
+    }
+
+    #[async_trait]
+    impl ClaudeConversationReader for MockReader {
+        async fn conversations(&self, _: ConversationsRequestV1) -> ConversationsResponseV1 {
+            unimplemented!("unused in dual-driver test")
+        }
+
+        async fn messages(&self, _req: MessagesRequestV1) -> MessagesResponseV1 {
+            let items = self.items.lock().unwrap().clone();
+            MessagesResponseV1 {
+                state: MessagesStateV1::Ready,
+                conversation: None,
+                activity: None,
+                items,
+                next_cursor: None,
+                has_more: false,
+                partial_tail: false,
+                skipped: 0,
+                error: None,
+            }
+        }
+
+        async fn transcript_records(
+            &self,
+            _: nession_claude_code::protocol::transcript_records::TranscriptRecordsRequestV1,
+        ) -> nession_claude_code::protocol::transcript_records::TranscriptRecordsResponseV1
+        {
+            unimplemented!("unused in dual-driver test")
+        }
+
+        async fn transcript_record(
+            &self,
+            _: nession_claude_code::protocol::transcript_record::TranscriptRecordRequestV1,
+        ) -> nession_claude_code::protocol::transcript_record::TranscriptRecordResponseV1 {
+            unimplemented!("unused in dual-driver test")
+        }
+    }
+
+    struct MockPtyTransport {
+        reader: Arc<MockReader>,
+        writes: Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl PtyTransport for MockPtyTransport {
+        async fn capture_screen(&self, _: &GuardedRuntime, _: u32) -> Result<Vec<u8>, Refusal> {
+            Ok("╭────╮\n│ >  │\n╰────╯\n".as_bytes().to_vec())
+        }
+
+        async fn write_actions(
+            &self,
+            _: &GuardedRuntime,
+            actions: Vec<SessionInputAction>,
+            _: bool,
+        ) -> SessionInputDelivery {
+            *self.writes.lock().unwrap() += 1;
+            if let Some(SessionInputAction::Text { text }) = actions.first() {
+                if !text.starts_with('/') {
+                    self.reader
+                        .items
+                        .lock()
+                        .unwrap()
+                        .push(MessageItemV1::Message {
+                            id: format!("msg-{}", *self.writes.lock().unwrap()),
+                            role: MessageRoleV1::User,
+                            timestamp: None,
+                            content: vec![MessageContentV1::Text { text: text.clone() }],
+                        });
+                }
+            }
+            SessionInputDelivery::Applied
+        }
+
+        async fn shell_retained_after_exit(&self, _: &GuardedRuntime) -> bool {
+            true
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = write_fake_stream_json_cli(tmp.path(), 0.0, "normal");
+    let host = MockHost::new(tmp.path(), bin);
+    let reader = Arc::new(MockReader {
+        items: Mutex::new(Vec::new()),
+    });
+    let transport = Arc::new(MockPtyTransport {
+        reader: Arc::clone(&reader),
+        writes: Mutex::new(0),
+    });
+    let pty_driver = Arc::new(
+        ClaudePtyDriver::new(
+            transport.clone(),
+            Some(Arc::new(ClaudeTranscriptReadbackVerifier::new(
+                reader.clone(),
+            ))),
+            RuntimeControlTransport::ObservedPty,
+        )
+        .unwrap()
+        .with_readback_window(2, Duration::ZERO),
+    );
+    let provider = ClaudeProvider::with_timeouts(host.clone(), fast_timeouts());
+    assert!(provider.attach_pty_driver(pty_driver));
+    assert!(provider.pty_driver().is_some());
+
+    let session = session_ref();
+    let conv_id = Uuid::new_v4().to_string();
+    let manual_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_instance_id: "manual-rt-dual".into(),
+        provider_id: CLAUDE_PROVIDER_ID.into(),
+    };
+    let conv_ref = ConversationRef {
+        scope: host.scope.clone(),
+        provider_conversation_id: conv_id.clone(),
+    };
+    host.set_processes(vec![ClaudeObservedProcess {
+        pid: 4243,
+        pane_id: "%2".into(),
+        window_id: "@2".into(),
+        start: (200, 2),
+        runtime_ref: manual_ref.clone(),
+        activity: RuntimeActivity::Idle,
+        waiting_reason: None,
+        conversation_id: Some(conv_id.clone()),
+        provider_verified: true,
+    }]);
+
+    // 1. Even WITH ClaudePtyDriver attached, Provider::submit/cancel/exit MUST
+    //    NOT silently fall back to PTY writes on an observation-only manual TUI.
+    let guarded_manual = GuardedRuntime {
+        runtime_ref: manual_ref,
+        expected_conversation_ref: Some(conv_ref.clone()),
+    };
+    assert_eq!(
+        provider.submit(&guarded_manual, "must-not-pty").await,
+        SubmitOutcome::RefusedBeforeSend {
+            reason: Refusal::Unsupported
+        }
+    );
+    assert_eq!(
+        provider
+            .cancel(&CancelTarget {
+                target: guarded_manual.clone(),
+                expected_native_turn_ref: None,
+            })
+            .await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(
+        provider.exit(&guarded_manual).await,
+        Err(Refusal::Unsupported)
+    );
+    assert_eq!(*transport.writes.lock().unwrap(), 0);
+
+    // 2. Explicit opt-in PTY driver operations succeed via the shared canonical
+    //    reader and emit uniform #5581 lifecycle events through ClaudeHost.
+    assert_eq!(
+        provider
+            .pty_submit(&guarded_manual, "explicit pty prompt", false)
+            .await,
+        SubmitOutcome::Accepted {
+            conversation_ref: conv_ref.clone(),
+            native_turn_ref: Some("msg-1".into()),
+        }
+    );
+    assert_eq!(
+        provider.pty_cancel(&guarded_manual, false).await.unwrap(),
+        CancelOutcome::Requested
+    );
+    let next_id = Uuid::new_v4().to_string();
+    assert_eq!(
+        provider
+            .pty_switch_conversation(&guarded_manual, Some(&next_id), false)
+            .await
+            .unwrap(),
+        EnterOutcome::Pending
+    );
+    assert_eq!(
+        provider.pty_exit(&guarded_manual, false).await.unwrap(),
+        ExitOutcome::Exited
+    );
+
+    let events = host.take_events();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClaudeLifecycleEvent::ExecutionSubmitted { execution_ref } if execution_ref == "msg-1"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClaudeLifecycleEvent::ExecutionStarted { execution_ref } if execution_ref == "msg-1"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClaudeLifecycleEvent::ExecutionInterrupted { reason, .. } if *reason == "pty_cancel"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClaudeLifecycleEvent::BindingInvalidated { reason, .. } if *reason == "pty_switch_requested"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ClaudeLifecycleEvent::BindingInvalidated { reason, .. } if *reason == "pty_exit"
+    )));
+
+    // 3. Clearing manual TUI allows managed stream-json driver on the same ClaudeProvider.
+    host.set_processes(Vec::new());
+    let EnterOutcome::Entered {
+        runtime_ref,
+        conversation_ref,
+    } = provider.enter(&enter_new_target(&session)).await.unwrap()
+    else {
+        panic!("expected Entered on stream-json driver");
+    };
+    let guarded_managed = GuardedRuntime {
+        runtime_ref: *runtime_ref,
+        expected_conversation_ref: conversation_ref,
+    };
+    assert!(matches!(
+        provider.submit(&guarded_managed, "stream-json turn").await,
+        SubmitOutcome::Accepted { .. }
+    ));
+    // Wait deterministically for the stream-json turn to finish and return to Idle
+    // before requesting exit (exit fails closed with Conflict while busy).
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Discovery::Present { observation }) = provider.status(&session).await {
+                if observation.activity == RuntimeActivity::Idle {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("stream-json turn did not return to Idle before exit");
+    assert_eq!(
+        provider.exit(&guarded_managed).await.unwrap(),
+        ExitOutcome::Exited
+    );
 }
