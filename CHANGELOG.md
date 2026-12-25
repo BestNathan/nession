@@ -1878,3 +1878,17 @@
 - Categories: agent, architecture, sandbox, security
 - Reason: Record #5559 (PR #5687, 8313061aa3bbd3dda380489e5cd8c92fcbd137fd) Option A Server operator SandboxPolicy catalog, pure nession_sandbox::compile reuse, fail-closed refusal boundaries, exec::prepare disabled-sandbox enforcement fix, and authoritative readback contract
 - Source: https://github.com/BestNathan/nession/issues/5559
+
+## 2026-12-25T07:42:46Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record #5695 (PR #5698, 0bcd54562833858df786e1fa236555504817d806) additive control_transport and delivery_guarantee on RuntimeObservation, first-class InteractivePtyDriver over ControlLease, always-ACP AGY hardening, durable ReceiptStore with unreconciled Indeterminate TTL retention (PR #5697, PR #5699), and Codex App Server durable socket reattachment
+- Source: https://github.com/BestNathan/nession/issues/5695
+
+## 2026-12-25T07:42:46Z | update | Native Antigravity CLI extension and transcript contract
+- Path: topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership, security, web
+- Reason: Record #5695 (PR #5698, 0bcd54562833858df786e1fa236555504817d806) and #5691 (PR #5696) verified agy 1.6.4 flat hooks.json schema, atomic <= 4 KiB PID/start-time/instance-id stamping, rootConversationId subagent filtering, per-(pid, start_time_ms) switch binding, activity mapping, shared-server crosstalk fence, always-ACP --process-per-session with persisted permission RPC ID, AgyPtyDriver --no-server launch, and stream-json signed-out hang exclusion
+- Source: https://github.com/BestNathan/nession/issues/5695
