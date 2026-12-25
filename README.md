@@ -20,6 +20,8 @@
 
 ## Catalog
 
+| Native Coding Agent Workspace · canonical read model, native control, permission and recovery · Web / App | [#5711](https://github.com/BestNathan/nession/issues/5711) · [#5709](https://github.com/BestNathan/nession/issues/5709) · [#5710](https://github.com/BestNathan/nession/issues/5710) | [Interactive HTML](native-coding-agent-5711/index.html) · [Scenario & fidelity](native-coding-agent-5711/README.md) |
+
 | Agent Lifecycle Management & Registry Removal · anchored non-modal row menu, Details/Back preserving Session & filters, online/offline/unknown/stale snapshots, server-fenced removal preview with blockers & redaction, confirmation, idempotency & tombstone convergence · Web / App | [#5660](https://github.com/BestNathan/nession/issues/5660) | [Interactive HTML](agent-lifecycle-5660/index.html) · [Scenario & fidelity](agent-lifecycle-5660/README.md) |
 
 | App Sessions Spatial Layer · icon-first header, on-demand 16px search, List / By Project / By Agent views, Filter & Sort bottom sheet, Current session locator, symmetric collapsible Projects & Agents in scroll footer, 844×390 landscape preservation · App | [#5670](https://github.com/BestNathan/nession/issues/5670) | [Interactive HTML](app-sessions-5670/index.html) · [Scenario & fidelity](app-sessions-5670/README.md) |
@@ -218,3 +220,4 @@ The Project/EROFS prototype now provides Projects + Create, per-row edit/delete 
 The shared Project prototype now shows a context-sensed Terminal Project Capsule/Peek derived from the focused Session's explicit project_id, an in-Session Project capability view, and an explicit Associate/Change/Remove form. Sidebar Project remains an independent resource. No Workspace/Project identity conflation or runtime migration.
 
 - [#5658 · Session status & human attention](session-attention-5658/index.html) · [Scenario and fidelity](session-attention-5658/README.md)
+
