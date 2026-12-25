@@ -26,6 +26,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   '**/clippy.toml'
   '**/.clippy.toml'
 )
@@ -33,6 +34,7 @@ GATE_REQUIRES=('cargo' 'clippy')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   gate_run_invariant cargo clippy --workspace --all-targets -- -D warnings
 }
 

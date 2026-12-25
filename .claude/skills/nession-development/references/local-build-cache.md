@@ -50,10 +50,11 @@ The scope comes from the **Git common directory** of the worktree's repository, 
 `nession-build-cache-scope-v2` inside that common directory. Linked worktrees of one
 repository share the scope and store; unrelated repositories, OS users, hosts and pinned
 tool versions do not. The checkout path and branch are deliberately not part of the
-identity. One-shot `pre-push` verification snapshots (`git clone --shared` in
-`gates/lib/hook-impact.mjs`) pass `NSESSION_BUILD_CACHE_COMMON_DIR` pointing at the
-pushing repository's canonical Git common directory so they reuse the same sccache scope
-and daemon while keeping their own isolated `target/` directory.
+identity. After [#5648](https://github.com/BestNathan/nession/issues/5648), `pre-push`
+(`gates/lib/hook-impact.mjs`) executes content Gates directly in the clean linked
+worktree (no ephemeral `git clone --shared` snapshots). `NSESSION_BUILD_CACHE_COMMON_DIR`
+remains supported for standalone verification snapshots that need to reuse the owning
+repository's sccache scope and daemon while keeping their own isolated `target/` directory.
 `NSESSION_BUILD_CACHE_HOME`, `NSESSION_BUILD_CACHE_SOCKET_DIR` and
 `NSESSION_BUILD_CACHE_COMMON_DIR` are absolute test/advanced overrides; invalid values
 fail closed to plain rustc.
@@ -129,9 +130,19 @@ Build-script generated inputs under `OUT_DIR` are tracked as source inputs and a
 revalidated when they change. The synthetic probe proves both behaviours, including a
 stale-path check after the producer checkout is deleted.
 
-## Incremental policy
+## Incremental policy and target disk bounds
 
-The selected default preserves Cargo's dev/test incremental behaviour:
+The Cargo profile and Gate/hook layers separate interactive single-worktree iteration
+from automated verification ([#5704](https://github.com/BestNathan/nession/issues/5704)):
+
+| Surface | Setting | Effect |
+|---|---|---|
+| `[profile.dev]` | `debug = "line-tables-only"`, `incremental = true` | Preserves workspace file:line panic info and incremental compilation for direct human `cargo build/check` |
+| `[profile.dev.package."*"]` | `debug = 0` | Strips debug line tables from third-party dependency `.rlib` archives; workspace crates retain `[profile.dev]` debug |
+| `[profile.test]` | `debug = 0`, `opt-level = 0`, `incremental = false` | Prevents unbounded per-hash `target/debug/incremental/` growth on direct `cargo test` runs |
+| Gates, hooks, and test runner | `CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"` (and `env.CARGO_INCREMENTAL ??= '0'` in `gates/lib/hook-impact.mjs`) | Applies to `gates/checks/rust-{clippy,test-unit,test-integration,coverage}.sh`, `scripts/filtered-test.sh`, and `pre-push` content Gates; honors explicit caller `CARGO_INCREMENTAL=1` and leaves CI `RUSTC_WRAPPER=""` / `rust-cache` untouched |
+
+The wrapper default preserves Cargo's incremental behavior when a developer enables it:
 
 ```text
 SCCACHE_ALLOW_INCREMENTAL=1       # default (NSESSION_BUILD_CACHE_INCREMENTAL unset)
@@ -139,10 +150,13 @@ SCCACHE_ALLOW_INCREMENTAL=1       # default (NSESSION_BUILD_CACHE_INCREMENTAL un
 
 Eligible non-incremental units are shared. Workspace crates compiled with
 `-C incremental` stay **uncached** — private, per-checkout incremental state is preserved,
-and the cache never restores an object without its incremental query state. This is the
-main coverage limit in day-to-day `dev` builds.
+and the cache never restores an object without its incremental query state. Because
+Gates, `pre-push`, and `filtered-test.sh` now default `CARGO_INCREMENTAL=0`, workspace
+library units compiled by those entrypoints are shared through the pinned sccache daemon
+instead of writing 18–22 GB of un-GC'd per-hash directories into every linked worktree
+while bypassing the cache.
 
-Optional modes, only with evidence and an explicit owner decision:
+Optional wrapper modes, only with evidence and an explicit owner decision:
 
 | Setting | Effect | Measured on real `nession-common` |
 |---|---|---|
@@ -150,12 +164,12 @@ Optional modes, only with evidence and an explicit owner decision:
 | `NSESSION_BUILD_CACHE_INCREMENTAL=cache` | pinned tool's experimental incremental-output caching | 66 units; B 66 hits, 0 misses; a hit restores outputs, not incremental query state |
 | `CARGO_INCREMENTAL=0` | disable incremental to maximize sharing | 66 units; B 66 hits, 0 misses |
 
-`cache` and `CARGO_INCREMENTAL=0` are not forced on developers. The default keeps
-repeated-edit behaviour: measured median 0.341 s with the wrapper bypassed vs 0.367 s with
-the cache enabled (+7.6%) on the representative crate. One-shot `pre-push` verification
-snapshots (`gates/lib/hook-impact.mjs`) set `CARGO_INCREMENTAL=0` by default (unless the
-caller explicitly overrides it) because the snapshot directory is deleted immediately
-after verification and never benefits from incremental reuse.
+`NSESSION_BUILD_CACHE_INCREMENTAL=cache` is not enabled by default, and direct human
+`cargo build/check` outside Gates/hooks retains `[profile.dev] incremental = true`
+(measured median 0.341 s with the wrapper bypassed vs 0.367 s with the cache enabled,
++7.6%, on the representative crate). Post-#5648, `pre-push` runs directly in the clean
+linked worktree (`gates/lib/hook-impact.mjs`), so defaulting `CARGO_INCREMENTAL=0` there
+restores the #5629 safeguard that had only existed inside deleted clone snapshots.
 
 Known non-cacheable work (reported by `sccache --show-stats`): incremental units,
 `crate-type (bin)`, `crate-type (proc-macro)`, linker-invoking steps, metadata-only calls,
@@ -168,15 +182,18 @@ compiled": Cargo still runs the compiler driver and links.
 ## Status, verification and diagnostics
 
 ```bash
-just build-cache-status     # read-only: identity, store, config, budget, tool/provenance,
-                            # store bytes, volume headroom, daemon/stats (never starts one)
+just build-cache-status     # read-only: target/ and target/debug/incremental bytes,
+                            # Cargo profile & CARGO_INCREMENTAL policy, identity, store,
+                            # config, budget, tool/provenance, store bytes, volume
+                            # headroom, daemon/stats (never starts one)
 just build-cache-verify     # heavy diagnostic with a private disposable store/socket
 just build-cache-setup-check
 ```
 
-`build-cache-status` never starts, resets or stops a daemon and never resets counters. A
-stopped daemon is reported as `daemon: not running`; zero counters are not presented as
-historical evidence.
+`build-cache-status` never creates directories, starts/resets/stops a daemon, or resets
+counters. A stopped daemon is reported as `daemon: not running`; zero counters are not
+presented as historical evidence. Missing `target/` and `target/debug/incremental/`
+directories are reported as `0 B` without creating them.
 
 `build-cache-verify` uses two byte-identical synthetic worktrees (plus same-path control)
 and a private store/socket/daemon. It checks:
@@ -207,6 +224,42 @@ wall-time target comes from that full-share mode; the default trades part of it 
 repeated edits. No default cutover follows from this measurement without an explicit
 owner decision. The #5193 seed-retirement decision is recorded separately in the
 qualification record.
+
+### Per-worktree target disk bounds (#5704)
+
+Full controlled measurement tables, exact commands, and `build-cache-verify.sh` results
+are recorded in
+[local-build-cache-qualification.md](../../../../docs/engineering/local-build-cache-qualification.md#5704-per-worktree-target-disk-bounds-qualification-2026-12-25).
+
+Measured on macOS arm64 (27.2) / `rustc 1.96.0` / pinned `sccache 0.21.0` on 2026-12-25:
+
+- Baseline linked worktrees (before #5704): `target/debug/incremental` consumed 18–22 GB
+  per worktree (26–27 GB total worktree footprint; sibling worktrees on the same host
+  during verification held 32G–36G `target/`).
+- After #5704 (`./gates/run rust-clippy rust-test-unit` from an empty `target/` in a
+  fresh linked worktree, wall `390 s`):
+  - `target/debug/incremental`: **`0 B`** (`0 KiB`, `0` subdirs; Cargo may leave an empty
+    container directory).
+  - Total `target/`: **`2.003 GiB`** (`2100028 KiB`: `deps` 1.9G, `build` 55M, `examples`
+    28K) — well under the `10 GiB` bound.
+  - `deps` breakdown: `.rlib` 367 files (`782.4 MiB`), `.rmeta` 786 files (`656.1 MiB`),
+    executables 33 files (`444.6 MiB`), cdylib/proc-macro 27 files (`85.0 MiB`), `.d`
+    846 files (`4.3 MiB`).
+  - `sccache` counters during the run: `+349` Rust cache hits (`158 -> 507`), `+0` new
+    `incremental` skips (`7 -> 7`), `0` cache errors.
+- Real cross-worktree workspace library probe (`CARGO_INCREMENTAL=0 cargo build -p
+  nession-common --lib` from an empty `target/` in a second linked worktree): `+156` Rust
+  cache hits (`550 -> 706`), `+0` misses (`488 -> 488`, 100% hit rate), `0` cache errors,
+  `target` `436.0 MiB`, `target/debug/incremental` `0 KiB (0 subdirs)`, `13.87 s`.
+- Debug info verification: `dwarfdump --debug-line` on workspace dev
+  `libnession_common` retained 991 `name:` entries (including `crates/nession-common/src`)
+  with `-C debuginfo=line-tables-only`; third-party `libserde` and `libtokio` compiled
+  with `-C strip=debuginfo` and `0` `debug_line` `name:` entries.
+- Tradeoff: direct `cargo build/check` in a single worktree retains `[profile.dev]
+  incremental = true`; the #5704 disk bound applies to `cargo test`, Gates, `pre-push`,
+  and `filtered-test.sh`. If the private daemon is ever started by a process with an
+  ephemeral `TMPDIR` that is later deleted, stop only that project socket (below) so the
+  next compile restarts it with the normal `TMPDIR`.
 
 ## Seed retirement and migration
 

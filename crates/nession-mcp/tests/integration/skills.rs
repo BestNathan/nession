@@ -861,3 +861,172 @@ async fn the_entry_point_bytes_are_served_verbatim_including_the_frontmatter() {
     assert_eq!(skill.frontmatter.name, ROOT);
     client.cancel().await.expect("cancel");
 }
+
+fn extract_skill_uris(text: &str) -> Vec<String> {
+    let mut uris = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("skill://") {
+        let after = &rest[start..];
+        let end = after
+            .find(|ch: char| {
+                !(ch.is_ascii_alphanumeric() || matches!(ch, ':' | '/' | '-' | '_' | '.'))
+            })
+            .unwrap_or(after.len());
+        let candidate = after[..end].trim_end_matches('.');
+        if candidate.len() > "skill://".len() && !candidate.ends_with('/') {
+            uris.push(candidate.to_string());
+        }
+        rest = &after[end..];
+    }
+    uris
+}
+
+fn assert_no_skill_docs_or_help_tool(name: &str) {
+    let lower = name.to_ascii_lowercase();
+    for exact in ["nession_skill_read", "nession_docs", "nession_help"] {
+        assert_ne!(lower, exact, "forbidden MCP tool exposed: {name}");
+    }
+    for needle in [
+        "_skill",
+        "_docs",
+        "_help",
+        "skill_read",
+        "read_skill",
+        "list_skill",
+        "get_skill",
+    ] {
+        assert!(
+            !lower.contains(needle),
+            "forbidden skill/docs/help MCP tool exposed: {name} (matched {needle:?})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn initialize_instructions_follow_protocol_era_and_published_catalog() {
+    // 1. Modern 2026-07-28 discovery with core + fixture Skill.
+    let harness = serve(providers(), 32).await;
+    let client = modern(harness).await;
+    let info = client.peer_info().expect("peer info");
+    assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
+    let instructions = info.instructions.as_deref().expect("instructions");
+    assert!(
+        instructions.contains("resources/list") && instructions.contains("resources/read"),
+        "must direct clients to standard MCP Resources: {instructions}"
+    );
+    assert!(
+        !instructions.contains("call `skills/list`"),
+        "must not direct clients to call skills/list as a tool: {instructions}"
+    );
+    assert!(
+        instructions.contains("skill://nession/SKILL.md")
+            && instructions.contains(&format!("skill://{ROOT}/SKILL.md")),
+        "must enumerate active published Skill entry URIs: {instructions}"
+    );
+    assert!(
+        !instructions.contains("skill://unpublished/SKILL.md"),
+        "must never list an unpublished root: {instructions}"
+    );
+    client.cancel().await.expect("cancel");
+
+    // 2. Modern 2026-07-28 discovery with core only (no fixture).
+    let core_harness = serve(Vec::new(), 32).await;
+    let core_client = modern(core_harness).await;
+    let core_instructions = core_client
+        .peer_info()
+        .expect("peer info")
+        .instructions
+        .clone()
+        .expect("instructions");
+    assert!(
+        core_instructions.contains("skill://nession/SKILL.md"),
+        "core Skill URI must be listed: {core_instructions}"
+    );
+    assert!(
+        !core_instructions.contains(&format!("skill://{ROOT}/SKILL.md")),
+        "removed/unpublished fixture Skill must not be listed: {core_instructions}"
+    );
+    core_client.cancel().await.expect("cancel");
+
+    // 3. Legacy 2025-03-26 initialize stays strictly Tools-only.
+    let legacy_client = legacy(harness).await;
+    let legacy_info = legacy_client.peer_info().expect("peer info");
+    assert_eq!(legacy_info.protocol_version, ProtocolVersion::V_2025_03_26);
+    assert!(legacy_info.capabilities.resources.is_none());
+    assert!(!legacy_info.capabilities.supports_skills());
+    let legacy_instructions = legacy_info.instructions.as_deref().expect("instructions");
+    for forbidden in [
+        "resources/list",
+        "resources/read",
+        "skills/list",
+        "skill://",
+    ] {
+        assert!(
+            !legacy_instructions.contains(forbidden),
+            "2025-03-26 instructions must remain Tools-only (found {forbidden:?}): {legacy_instructions}"
+        );
+    }
+    legacy_client.cancel().await.expect("cancel");
+}
+
+#[tokio::test]
+async fn baseline_tool_pointers_resolve_and_zero_skill_tools_exist() {
+    let harness = serve(providers(), 32).await;
+    let client = modern(harness).await;
+    let tools = client.list_tools(None).await.expect("tools/list");
+    for tool in &tools.tools {
+        assert_no_skill_docs_or_help_tool(&tool.name);
+    }
+
+    let baseline = nession_mcp::McpCatalog::baseline().expect("baseline catalog");
+    let snapshot = baseline.snapshot();
+    let skills = snapshot.skills();
+
+    for required in ["nession_session_create", "nession_agent_session_input"] {
+        let tool = snapshot
+            .tools()
+            .into_iter()
+            .find(|t| t.name == required)
+            .unwrap_or_else(|| panic!("missing baseline tool {required}"));
+        let desc = tool.description.as_deref().unwrap_or("");
+        let uris = extract_skill_uris(desc);
+        assert!(
+            !uris.is_empty(),
+            "entry tool {required} must cite a canonical skill:// URI: {desc}"
+        );
+        for uri in uris {
+            let pkg = skills
+                .package_for_uri(&uri)
+                .unwrap_or_else(|| panic!("{required} cites unresolvable URI {uri}"));
+            assert!(
+                pkg.entry(&uri).is_some() && pkg.read_result(&uri).is_some(),
+                "{required} cites unreadable URI {uri}"
+            );
+        }
+    }
+
+    for tool in snapshot.tools() {
+        let desc = tool.description.as_deref().unwrap_or("");
+        for uri in extract_skill_uris(desc) {
+            let pkg = skills
+                .package_for_uri(&uri)
+                .unwrap_or_else(|| panic!("{} cites unresolvable URI {uri}", tool.name));
+            assert!(
+                pkg.entry(&uri).is_some() && pkg.read_result(&uri).is_some(),
+                "{} cites unreadable URI {uri}",
+                tool.name
+            );
+        }
+    }
+
+    let owners: nession_mcp::OwnerContractsDocument =
+        serde_json::from_str(nession_mcp::canonical::OWNER_CONTRACTS_JSON)
+            .expect("owner contracts JSON");
+    for owner in &owners.owners {
+        for tool in &owner.tools {
+            assert_no_skill_docs_or_help_tool(&tool.name);
+        }
+    }
+
+    client.cancel().await.expect("cancel");
+}

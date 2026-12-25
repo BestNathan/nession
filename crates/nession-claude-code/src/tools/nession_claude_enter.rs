@@ -27,7 +27,8 @@ pub const NAME: &str = "nession_claude_enter";
 /// The approved Tool description (`#4825`).
 pub const DESCRIPTION: &str = "Enter a new or explicitly selected Claude conversation in one \
      named Nession Session. Returns the actual verified conversation id, or a truthful \
-     pending/refused state; never redirects a busy or unknown Claude into a second writer.";
+     pending/refused state; never redirects a busy or unknown Claude into a second writer. \
+     See skill://nession-claude/SKILL.md.";
 
 /// The Tool's typed arguments.
 #[derive(Debug, Deserialize, JsonSchema)]

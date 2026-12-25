@@ -29,6 +29,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   'scripts/check-coverage.sh'
   'scripts/filtered-test.sh'
   'scripts/rust-test-route.mjs'
@@ -45,6 +46,7 @@ gate_check() {
   gate_require_path "./scripts/rust-test-route.mjs" "Restore scripts/rust-test-route.mjs." || return $?
   gate_require_path "./scripts/filtered-test.sh" "Restore scripts/filtered-test.sh." || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   gate_run_invariant repository_health_run "$GATE_ID" ./scripts/filtered-test.sh --route unit
 }
 

@@ -200,7 +200,10 @@ function pushed() {
   let status = 0;
   if (contentIds.length) {
     console.error('Pre-push ' + head + ': verifying ' + contentIds.length + ' content Gates directly in current worktree');
-    status = run(root, contentIds, cleanHookEnv());
+    const contentEnv = cleanHookEnv();
+    if (!contentEnv.CARGO_INCREMENTAL) delete contentEnv.CARGO_INCREMENTAL;
+    contentEnv.CARGO_INCREMENTAL ??= '0';
+    status = run(root, contentIds, contentEnv);
   }
   verifyState('post-check');
   return status;

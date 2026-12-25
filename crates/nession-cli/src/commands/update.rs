@@ -36,7 +36,13 @@ pub async fn run(
         policy_overrides,
         local_artifact: None,
     })
-    .await
+    .await?;
+    if !dry_run {
+        eprintln!(
+            "Tip: run `nession skills sync` to refresh local AI client product Skills for this version."
+        );
+    }
+    Ok(())
 }
 
 async fn check(

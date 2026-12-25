@@ -28,6 +28,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   'scripts/test-runtime.sh'
   'scripts/tmux-run-socket.sh'
   'scripts/check-coverage.sh'
@@ -44,6 +45,7 @@ gate_check() {
   gate_require_command cargo-llvm-cov "Install with `cargo install cargo-llvm-cov` and add llvm-tools-preview." || return $?
   gate_require_command tmux "Install tmux; coverage executes the Rust tests." || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   gate_run_invariant repository_health_run "$GATE_ID" ./scripts/check-coverage.sh
 }
 

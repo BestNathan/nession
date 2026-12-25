@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2287,
+    "entries": 2289,
     "references": 1472,
     "unresolved": 0
   },
@@ -1105,7 +1105,7 @@
       "file": "crates/nession-claude-code/src/tools/nession_claude_enter.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 205
+      "line": 206
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_get_conversation.rs",
@@ -1153,7 +1153,7 @@
       "file": "crates/nession-cli/src/args.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1315
+      "line": 1394
     },
     {
       "file": "crates/nession-cli/src/commands/agent/doctor.rs",
@@ -1171,7 +1171,7 @@
       "file": "crates/nession-cli/src/commands/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 744
+      "line": 760
     },
     {
       "file": "crates/nession-cli/src/commands/server/start.rs",
@@ -1207,7 +1207,7 @@
       "file": "crates/nession-cli/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 10
+      "line": 11
     },
     {
       "file": "crates/nession-cli/src/lifecycle/discovery.rs",
@@ -1328,6 +1328,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1474
+    },
+    {
+      "file": "crates/nession-cli/src/skills/mod.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1090
     },
     {
       "file": "crates/nession-cli/src/terminal/attach.rs",
@@ -1483,7 +1489,7 @@
       "file": "crates/nession-cli/src/versions/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 958
+      "line": 971
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
@@ -1577,6 +1583,12 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/session_commands.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/skills_sync.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -2461,7 +2473,7 @@
       "file": "crates/nession-mcp/src/service.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1163
+      "line": 1185
     },
     {
       "file": "crates/nession-mcp/src/skill_assets.rs",
@@ -2527,7 +2539,7 @@
       "file": "crates/nession-mcp/src/tools/nession_agent_session_input.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 164
+      "line": 165
     },
     {
       "file": "crates/nession-mcp/src/tools/nession_agent_update_session_metadata.rs",
@@ -2611,7 +2623,7 @@
       "file": "crates/nession-mcp/src/tools/nession_session_create.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 416
+      "line": 417
     },
     {
       "file": "crates/nession-mcp/tests/integration/main.rs",
@@ -14958,7 +14970,7 @@
     },
     {
       "file": "crates/nession-cli/src/versions/mod.rs",
-      "line": 1027,
+      "line": 1040,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14967,7 +14979,7 @@
     },
     {
       "file": "crates/nession-cli/src/versions/mod.rs",
-      "line": 1037,
+      "line": 1050,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -22752,7 +22764,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 26,
+      "line": 27,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22761,7 +22773,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 34,
+      "line": 35,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22770,7 +22782,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 73,
+      "line": 74,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22779,7 +22791,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 76,
+      "line": 77,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22788,7 +22800,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 88,
+      "line": 89,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22797,7 +22809,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 93,
+      "line": 94,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -22806,7 +22818,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 224,
+      "line": 238,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22815,7 +22827,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 228,
+      "line": 242,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22824,7 +22836,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 327,
+      "line": 342,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -22833,7 +22845,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 330,
+      "line": 345,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",

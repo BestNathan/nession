@@ -1,5 +1,32 @@
 # Install the Nession product plugin
 
+## Quick local install via `nession` CLI
+
+If you already have the `nession` CLI installed, you can install, check, sync, and uninstall all 5 canonical product Skills (`nession`, `nession-coding-agent`, `nession-claude`, `nession-agy`, `nession-chrome`) locally without cloning the `plugins` branch:
+
+```sh
+nession skills install              # install into all supported local client roots
+nession skills status               # inspect version and content drift (read-only)
+nession skills sync                 # refresh managed Skills after `nession update`
+nession skills uninstall            # remove only CLI-managed product Skills
+```
+
+Supported targets (`--target agy|agents|claude|all`, default `all`):
+
+- `agy`: `~/.gemini/config/plugins/nession/` (override with `--agy-root <PATH>`)
+- `agents`: `~/.agents/skills/<skill>/` for Antigravity CLI and Codex discovery (override with `--agents-root <PATH>`)
+- `claude`: `$CLAUDE_CONFIG_DIR/skills/nession/` or `~/.claude/skills/nession/` (override with `--claude-root <PATH>`)
+
+Each managed directory records a `.nession-skill-sync.json` provenance marker with the installed version and bundle SHA-256 digest. Sync replaces directories atomically and never writes or modifies your MCP credentials, tokens, client settings (`mcp_config.json`, `config.json`, `settings.json`), or non-Nession Skills/Plugins. It fails closed before making any change if a target directory is not owned by `nession-cli`, is a symlink, or has a malformed marker, manifest, or sibling client config. After running `nession update`, run `nession skills sync` to refresh local product Skills to match the updated CLI version.
+
+Use `--json` on any `nession skills` subcommand for machine-readable output.
+
+## MCP Resources discovery
+
+On `2026-07-28`-era MCP connections, Nession publishes the same 5 canonical product Skills as standard MCP resources (`skill://<name>/SKILL.md` and relative reference files). Use `resources/list` to enumerate them and `resources/read` to read any `skill://...` URI; `initialize.instructions` dynamically lists the active entry URIs and key entry Tools cite their owning `skill://...` URIs. Clients that support the MCP Skills extension may also use `skills/list`. Nession does not expose skill-reading, docs, or help MCP tools in `tools/list`. Legacy `2025-03-26` peers remain strictly Tools-only.
+
+## Install from Release ZIP or Git distribution
+
 Choose a release version. Download its ZIP and `checksums.txt` from the Nession GitHub Release, then verify the ZIP against the recorded SHA-256. To install from Git, clone only the distribution branch. Check out the published tag for your chosen version.
 
 ```sh

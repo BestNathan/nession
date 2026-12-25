@@ -16,6 +16,7 @@ pub mod install;
 pub mod profile;
 pub mod server;
 pub mod sessions;
+pub mod skills;
 pub mod update;
 pub mod version;
 
@@ -23,7 +24,8 @@ use anyhow::{Context, Result};
 
 use crate::args::{
     AgentAction, AgentsAction, ChromeAction, Cli, Commands, ConfigAction, ConfigSubAction,
-    CredentialAction, ImageAction, ProfileAction, ServerAction, SessionsAction, VersionAction,
+    CredentialAction, ImageAction, ProfileAction, ServerAction, SessionsAction, SkillsAction,
+    VersionAction,
 };
 use crate::connection;
 
@@ -55,6 +57,7 @@ fn consumes_server_url(command: &Commands) -> bool {
         Commands::Server { .. }
         | Commands::Config { .. }
         | Commands::Install { .. }
+        | Commands::Skills { .. }
         | Commands::Version { .. }
         | Commands::Chrome { .. }
         | Commands::Update { .. } => false,
@@ -83,6 +86,7 @@ fn consumes_auth_token(command: &Commands) -> bool {
         | Commands::Server { .. }
         | Commands::Config { .. }
         | Commands::Install { .. }
+        | Commands::Skills { .. }
         | Commands::Version { .. }
         | Commands::Chrome { .. }
         | Commands::Update { .. } => false,
@@ -214,6 +218,12 @@ fn command_path(command: &Commands) -> &'static str {
             },
         },
         Commands::Install { .. } => "install",
+        Commands::Skills { action } => match action {
+            SkillsAction::Install(_) => "skills install",
+            SkillsAction::Sync(_) => "skills sync",
+            SkillsAction::Status(_) => "skills status",
+            SkillsAction::Uninstall(_) => "skills uninstall",
+        },
         Commands::Version { action } => match action {
             VersionAction::List => "version list",
             VersionAction::Inspect { .. } => "version inspect",
@@ -709,6 +719,12 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
             )
             .await?
         }
+        Commands::Skills { action } => match action {
+            SkillsAction::Install(args) => skills::install::run(args)?,
+            SkillsAction::Sync(args) => skills::sync::run(args)?,
+            SkillsAction::Status(args) => skills::status::run(args)?,
+            SkillsAction::Uninstall(args) => skills::uninstall::run(args)?,
+        },
         Commands::Version { action } => match action {
             VersionAction::List => version::list::run().await?,
             VersionAction::Inspect { version } => version::inspect::run(version)?,
@@ -807,6 +823,10 @@ mod tests {
         "sessions/mount.rs",
         "sessions/mounts.rs",
         "sessions/unmount.rs",
+        "skills/install.rs",
+        "skills/status.rs",
+        "skills/sync.rs",
+        "skills/uninstall.rs",
         "update.rs",
         "version/inspect.rs",
         "version/list.rs",
@@ -959,6 +979,10 @@ mod tests {
                 false,
             ),
             (&["install", "0.35.0"], false, false, false),
+            (&["skills", "install"], false, false, false),
+            (&["skills", "sync"], false, false, false),
+            (&["skills", "status"], false, false, false),
+            (&["skills", "uninstall"], false, false, false),
             (&["version", "list"], false, false, false),
             (&["update"], false, false, false),
         ];
