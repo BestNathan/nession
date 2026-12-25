@@ -23,7 +23,7 @@ export const VERSION = 1;
 
 export type ProviderStatus = { provider_id: string, discovery: Discovery, };
 export type Discovery = { "state": "absent" } | { "state": "present", observation: RuntimeObservation, } | { "state": "ambiguous", observations: Array<RuntimeObservation>, } | { "state": "unknown" };
-export type RuntimeObservation = { runtime_ref: RuntimeRef, process: ProcessPresence, activity: RuntimeActivity, waiting_reason: string | null, native_turn_ref: string | null, binding: Binding, observed_at: string, source: ObservationSource, freshness: Freshness, control_mode?: RuntimeControlMode | null, recovery_hint?: RecoveryHint | null, };
+export type RuntimeObservation = { runtime_ref: RuntimeRef, process: ProcessPresence, activity: RuntimeActivity, waiting_reason: string | null, native_turn_ref: string | null, binding: Binding, observed_at: string, source: ObservationSource, freshness: Freshness, control_mode?: RuntimeControlMode | null, recovery_hint?: RecoveryHint | null, control_transport?: RuntimeControlTransport | null, delivery_guarantee?: DeliveryGuarantee | null, };
 export type RuntimeRef = { target: SessionRef, session_instance_id: string, runtime_instance_id: string, provider_id: string, };
 export type SessionRef = { agent_id: string, session: string, };
 export type ProcessPresence = "running" | "not_running" | "unknown";
@@ -33,6 +33,8 @@ export type ObservationSource = "provider" | "process_probe" | "terminal_fixture
 export type Freshness = "current" | "stale" | "unknown";
 export type RuntimeControlMode = "native_managed" | "observation_only";
 export type RecoveryHint = "none" | "resume_after_restart" | "reattach_available" | "resolve_startup_prompt" | "resolve_permission";
+export type RuntimeControlTransport = "native_acp" | "native_app_server" | "native_stream_json" | "managed_pty" | "observed_pty" | "observation_only";
+export type DeliveryGuarantee = "native_rpc_ack" | "hook_and_transcript_readback" | "pty_write_only" | "none";
 export type ConversationRef = { scope: HistoryScope, provider_conversation_id: string, };
 export type HistoryScope = { agent_id: string, provider_id: string, storage_scope_id: string, };
 export type StatusRequestV1 = { contract_version: number, agent_id: string, session: string, provider_id?: string | null, };

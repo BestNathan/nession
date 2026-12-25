@@ -367,6 +367,8 @@ async fn fences_stale_targets_and_replays_the_original_delivery_without_a_second
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
         observable: true.into(),
         ambiguous: false,
@@ -486,6 +488,8 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
         clean: false.into(),
         competing_writer: true.into(),
@@ -898,6 +902,8 @@ async fn a_dropped_submit_is_indeterminate_and_the_same_id_never_resends() {
                 freshness: Freshness::Current,
                 control_mode: None,
                 recovery_hint: None,
+                control_transport: None,
+                delivery_guarantee: None,
             },
             observable: true.into(),
             ambiguous: false,
@@ -1010,6 +1016,8 @@ async fn addressed_runtime_must_be_idle_unambiguous_and_match_its_binding() {
                 freshness: Freshness::Current,
                 control_mode: None,
                 recovery_hint: None,
+                control_transport: None,
+                delivery_guarantee: None,
             },
         });
         let service = CodingAgentService::new(
@@ -1065,6 +1073,8 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
     });
     let service = CodingAgentService::new(
@@ -1185,6 +1195,8 @@ async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous
         freshness,
         control_mode: None,
         recovery_hint: None,
+        control_transport: None,
+        delivery_guarantee: None,
     };
 
     let fixture = Arc::new(CapabilityProvider {
@@ -1321,8 +1333,9 @@ async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous
 #[test]
 fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
     use nession_coding_agent::{
-        Binding, Freshness, ObservationSource, ProcessPresence, RecoveryHint, RuntimeActivity,
-        RuntimeControlMode, RuntimeObservation, RuntimeRef,
+        Binding, DeliveryGuarantee, Freshness, ObservationSource, ProcessPresence, RecoveryHint,
+        RuntimeActivity, RuntimeControlMode, RuntimeControlTransport, RuntimeObservation,
+        RuntimeRef,
     };
 
     let base = RuntimeObservation {
@@ -1345,16 +1358,22 @@ fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
         freshness: Freshness::Current,
         control_mode: None,
         recovery_hint: None,
+        control_transport: None,
+        delivery_guarantee: None,
     };
 
     let mut value = serde_json::to_value(&base).unwrap();
     let obj = value.as_object_mut().unwrap();
     assert!(!obj.contains_key("control_mode"));
     assert!(!obj.contains_key("recovery_hint"));
+    assert!(!obj.contains_key("control_transport"));
+    assert!(!obj.contains_key("delivery_guarantee"));
 
     let legacy_decoded: RuntimeObservation = serde_json::from_value(value).unwrap();
     assert_eq!(legacy_decoded.control_mode, None);
     assert_eq!(legacy_decoded.recovery_hint, None);
+    assert_eq!(legacy_decoded.control_transport, None);
+    assert_eq!(legacy_decoded.delivery_guarantee, None);
 
     for (mode, mode_wire) in [
         (RuntimeControlMode::NativeManaged, "native_managed"),
@@ -1376,6 +1395,41 @@ fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
             let round_trip: RuntimeObservation = serde_json::from_value(encoded).unwrap();
             assert_eq!(round_trip.control_mode, Some(mode));
             assert_eq!(round_trip.recovery_hint, Some(hint));
+        }
+    }
+
+    for (transport, wire) in [
+        (RuntimeControlTransport::NativeAcp, "native_acp"),
+        (
+            RuntimeControlTransport::NativeAppServer,
+            "native_app_server",
+        ),
+        (
+            RuntimeControlTransport::NativeStreamJson,
+            "native_stream_json",
+        ),
+        (RuntimeControlTransport::ManagedPty, "managed_pty"),
+        (RuntimeControlTransport::ObservedPty, "observed_pty"),
+        (RuntimeControlTransport::ObservationOnly, "observation_only"),
+    ] {
+        for (guarantee, guarantee_wire) in [
+            (DeliveryGuarantee::NativeRpcAck, "native_rpc_ack"),
+            (
+                DeliveryGuarantee::HookAndTranscriptReadback,
+                "hook_and_transcript_readback",
+            ),
+            (DeliveryGuarantee::PtyWriteOnly, "pty_write_only"),
+            (DeliveryGuarantee::None, "none"),
+        ] {
+            let mut obs = base.clone();
+            obs.control_transport = Some(transport);
+            obs.delivery_guarantee = Some(guarantee);
+            let encoded = serde_json::to_value(&obs).unwrap();
+            assert_eq!(encoded["control_transport"], wire);
+            assert_eq!(encoded["delivery_guarantee"], guarantee_wire);
+            let round_trip: RuntimeObservation = serde_json::from_value(encoded).unwrap();
+            assert_eq!(round_trip.control_transport, Some(transport));
+            assert_eq!(round_trip.delivery_guarantee, Some(guarantee));
         }
     }
 }
@@ -1465,6 +1519,8 @@ async fn durable_receipt_store_replays_across_restart_and_separates_transient_vs
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
         submit_calls: AtomicUsize::new(0),
         next_submit: std::sync::Mutex::new(SubmitOutcome::InputDispatched),
@@ -1718,6 +1774,8 @@ async fn indeterminate_receipt_persists_blocks_new_keys_and_unlocks_after_readba
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
         status_unknown: AtomicBool::new(false),
         submits: AtomicUsize::new(0),
@@ -2043,6 +2101,8 @@ async fn unreconciled_indeterminate_receipt_survives_ttl_expiry_until_reconciled
             freshness: Freshness::Current,
             control_mode: None,
             recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
         },
         submits: AtomicUsize::new(0),
         return_indeterminate: AtomicBool::new(true),
