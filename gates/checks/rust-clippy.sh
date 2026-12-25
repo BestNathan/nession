@@ -26,6 +26,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   '**/clippy.toml'
   '**/.clippy.toml'
 )

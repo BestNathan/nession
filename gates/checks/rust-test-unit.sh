@@ -29,6 +29,7 @@ GATE_INPUTS=(
   'crates/*/skills/**'
   'crates/*/catalog/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
   'scripts/check-coverage.sh'
   'scripts/filtered-test.sh'
   'scripts/rust-test-route.mjs'

@@ -37,6 +37,7 @@ GATE_INPUTS=(
   'crates/nession-server/**'
   'crates/nession-tmux/**'
   'skills/nession/**'
+  'plugins/product/nession/metadata.json'
 )
 GATE_REQUIRES=('cargo' 'native-macos' 'tmux')
 

@@ -19,6 +19,7 @@ GATE_INPUTS=(
   'scripts/agent-plugins/**' 'plugins/product/nession/**' 'skills/nession/**'
   'crates/nession-claude-code/skills/**' 'crates/nession-claude-code/src/skill_assets.rs'
   'crates/nession-mcp/src/skill_assets.rs' 'crates/nession-mcp/src/skills.rs'
+  'crates/nession-cli/src/skills/**' 'crates/nession-cli/src/commands/skills/**'
 )
 GATE_REQUIRES=('bash' 'cargo' 'curl' 'git' 'jq' 'node' 'npm' 'python3')
 

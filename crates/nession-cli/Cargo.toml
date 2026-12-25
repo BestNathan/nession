@@ -16,7 +16,11 @@ nession-protocol = { path = "../nession-protocol" }
 # plans, which is why it is not in this crate.
 nession-client = { path = "../nession-client" }
 nession-agent = { path = "../nession-agent" }
+nession-agy = { path = "../nession-agy" }
 nession-chrome = { path = "../nession-chrome" }
+nession-claude-code = { path = "../nession-claude-code" }
+nession-coding-agent = { path = "../nession-coding-agent" }
+nession-mcp = { path = "../nession-mcp" }
 nession-server = { path = "../nession-server" }
 tokio.workspace = true
 tokio-tungstenite.workspace = true

@@ -245,6 +245,12 @@ pub enum Commands {
         #[command(flatten)]
         policy: TransferPolicyArgs,
     },
+    /// Manage local AI client product Skills/Plugins (canonical sync, #5700)
+    #[command(visible_alias = "skill")]
+    Skills {
+        #[command(subcommand)]
+        action: SkillsAction,
+    },
     /// Inspect installed and running releases
     Version {
         #[command(subcommand)]
@@ -993,6 +999,79 @@ pub enum ServerAction {
     },
     /// Read the Server's local logs (no Server connection required)
     Logs(LogsArgs),
+}
+
+/// Which local client discovery target(s) `nession skills` operates on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum SkillTargetArg {
+    /// All supported local client targets (agy, agents, claude).
+    #[default]
+    All,
+    /// Antigravity CLI native plugin root (~/.gemini/config/plugins/nession).
+    Agy,
+    /// Cross-agent skills root (~/.agents/skills/<skill>).
+    Agents,
+    /// Claude Code skills-dir plugin root ($CLAUDE_CONFIG_DIR/skills/nession or ~/.claude/skills/nession).
+    Claude,
+}
+
+impl SkillTargetArg {
+    pub fn resolve(self) -> Vec<crate::skills::SkillTarget> {
+        match self {
+            Self::All => crate::skills::SkillTarget::ALL.to_vec(),
+            Self::Agy => vec![crate::skills::SkillTarget::Agy],
+            Self::Agents => vec![crate::skills::SkillTarget::Agents],
+            Self::Claude => vec![crate::skills::SkillTarget::Claude],
+        }
+    }
+}
+
+/// Common flags shared by all `nession skills` subcommands.
+#[derive(clap::Args, Clone, Debug)]
+pub struct SkillsTargetArgs {
+    /// Target client discovery root(s)
+    #[arg(long, value_enum, default_value_t = SkillTargetArg::All)]
+    pub target: SkillTargetArg,
+
+    /// Override Antigravity CLI plugins root (default: ~/.gemini/config/plugins)
+    #[arg(long, value_name = "PATH")]
+    pub agy_root: Option<std::path::PathBuf>,
+
+    /// Override cross-agent skills root (default: ~/.agents/skills)
+    #[arg(long, value_name = "PATH")]
+    pub agents_root: Option<std::path::PathBuf>,
+
+    /// Override Claude Code skills root (default: $CLAUDE_CONFIG_DIR/skills or ~/.claude/skills)
+    #[arg(long, value_name = "PATH")]
+    pub claude_root: Option<std::path::PathBuf>,
+
+    /// Emit machine-readable JSON output
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl SkillsTargetArgs {
+    pub fn root_overrides(&self) -> crate::skills::RootOverrides {
+        crate::skills::RootOverrides {
+            agy_root: self.agy_root.clone(),
+            agents_root: self.agents_root.clone(),
+            claude_root: self.claude_root.clone(),
+        }
+    }
+}
+
+/// `nession skills …`
+#[derive(Subcommand)]
+pub enum SkillsAction {
+    /// Install the canonical product Skills/Plugins into selected client roots
+    Install(SkillsTargetArgs),
+    /// Synchronize/update managed product Skills/Plugins to match this CLI version
+    #[command(visible_alias = "update")]
+    Sync(SkillsTargetArgs),
+    /// Inspect installed product Skill/Plugin status and drift (read-only)
+    Status(SkillsTargetArgs),
+    /// Remove only CLI-managed product Skills/Plugins (leaves user files untouched)
+    Uninstall(SkillsTargetArgs),
 }
 
 /// `nession version …`
@@ -1814,6 +1893,46 @@ mod tests {
                     "--retries",
                     "--transfer-budget-secs",
                     "--yes",
+                ]),
+            ),
+            (
+                "skills install".to_string(),
+                strings(&[
+                    "--agents-root",
+                    "--agy-root",
+                    "--claude-root",
+                    "--json",
+                    "--target",
+                ]),
+            ),
+            (
+                "skills sync".to_string(),
+                strings(&[
+                    "--agents-root",
+                    "--agy-root",
+                    "--claude-root",
+                    "--json",
+                    "--target",
+                ]),
+            ),
+            (
+                "skills status".to_string(),
+                strings(&[
+                    "--agents-root",
+                    "--agy-root",
+                    "--claude-root",
+                    "--json",
+                    "--target",
+                ]),
+            ),
+            (
+                "skills uninstall".to_string(),
+                strings(&[
+                    "--agents-root",
+                    "--agy-root",
+                    "--claude-root",
+                    "--json",
+                    "--target",
                 ]),
             ),
             ("version list".to_string(), strings(&[])),
