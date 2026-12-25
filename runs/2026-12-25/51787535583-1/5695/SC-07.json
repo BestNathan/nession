@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "d34d8e30f1b66c9eb58ef1f508a4e136a5ab7987550e0e44040e6d3cd960a9ae",
+  "run_id": 51787535583,
+  "run_attempt": 1,
+  "issue": 5695,
+  "criterion": "SC-07",
+  "criterion_text": "Isolated real-provider Acceptance Cases on authorized macOS/Linux lanes pass the Section 5 Acceptance Matrix across Claude Code, Codex, and AGY with zero silent RPC-to-PTY fallback and zero leaked child processes.",
+  "stage": "post-merge",
+  "target_sha": "aa9fcbe71f2efa067714ad5892264a831b178627",
+  "contract_sha256": "2ab65bb12d14ff0d8a2addad9dd1eae2850b1a1fab2daaf81969934458eb380c",
+  "case_revision": "aa9fcbe71f2efa067714ad5892264a831b178627",
+  "case_tree_sha": "4a7df5186d64123b15b6d26096927f1e32c0ca56",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-25T12:55:34.285Z",
+  "finished_at": "2026-12-25T12:56:01.283Z",
+  "duration_ms": 26998,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Isolated real-provider and deterministic Section 5 Acceptance Matrix (structured + first-class PTY drivers, AGY hooks.json strict validation, 5-layer fence, uniform #5581 events) verified across Claude Code, Codex, and AGY with zero silent RPC-to-PTY fallback and zero leaked child processes.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "aa9fcbe71f2efa067714ad5892264a831b178627, darwin, 27.2.0, arm64, claude=2.1.358 (Claude Code) sha256=82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89, codex=codex-cli 0.180.0 sha256=f9b71b1aa583ce0044f5b064997068db96696706e1922eff0dd071e25d9e6004, agy=1.6.4 sha256=13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926"
+        },
+        {
+          "type": "runtime",
+          "value": "native_agy_plugin_hooks_strict_validate_and_zero_leak, native-process agy-plugin-validate=ok errors=0 warnings=0, native-process agy-manual-observation-only=ok zero-leak=ok"
+        },
+        {
+          "type": "runtime",
+          "value": "native_claude_manual_observation_only_and_stream_json_zero_leak, native-process claude-manual-observation-only=ok zero-leak=ok, native-process claude-stream-json=ok zero-leak=ok"
+        },
+        {
+          "type": "runtime",
+          "value": "agy_session_host::tests::native_agy_manual_discovery_enter_resume_refusal_and_exit, native-process manual-discovered runtime_ref=d88b11e3b6d7dc5cb092fe6dfe1f42b68b7b101c58ad4c0b73a9803ca3a2b1e5, native-process replacement-fenced runtime_ref=b005db0bb6afa4b10c1ba09fe163ae8f866153029c962ba7a7425a27bf299e8a"
+        },
+        {
+          "type": "runtime",
+          "value": "codex_session_host::tests::native_codex_reattaches_after_service_recreation_and_cleans_socket_on_exit"
+        },
+        {
+          "type": "runtime",
+          "value": "#5695 SC-07: deterministic matrix passed across coding-agent, claude-code, codex, agy, and agent (zero silent RPC-to-PTY fallback, uniform #5581 events, legacy read compatibility, durable ReceiptStore, NeverAutoApprove, 5-layer fence)."
+        }
+      ],
+      "duration_ms": 19512,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 51787535583,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "aa9fcbe71f2efa067714ad5892264a831b178627",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/51787535583",
+    "record_path": "runs/2026-12-25/51787535583-1/5695/SC-07.json",
+    "source_result_sha256": "ab9633cc2a60aae326c08dec4d679c47d3bb90b858a6d6437474a8f215738faf"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-51787535583-1",
+    "sha256": "ab9633cc2a60aae326c08dec4d679c47d3bb90b858a6d6437474a8f215738faf",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/51787535583",
+    "durability": "time-limited; object archival not configured"
+  }
+}
