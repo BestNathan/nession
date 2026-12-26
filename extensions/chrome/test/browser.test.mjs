@@ -750,6 +750,7 @@ async function startMockRelayServer() {
   let activeSocket;
   const sockets = new Set();
   let registered = false;
+  let registrationCount = 0;
   const pending = new Map();
   let seq = 0;
 
@@ -813,6 +814,7 @@ async function startMockRelayServer() {
         }
         if (msg.msg_type === "server.agent.register") {
           registered = true;
+          registrationCount += 1;
           const reply = JSON.stringify({
             msg_type: "server.agent.register",
             id: msg.id,
@@ -848,6 +850,7 @@ async function startMockRelayServer() {
   return {
     url,
     isRegistered: () => registered && Boolean(activeSocket),
+    registrationCount: () => registrationCount,
     sendCommand: (wire, payload) =>
       new Promise((resolve, reject) => {
         if (!activeSocket) return reject(new Error("mock relay not connected"));
@@ -958,13 +961,21 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
           : "<!doctype html><html><body>Unauthorized</body></html>");
         return;
       }
+      if (req.url === "/redirect-to-b") {
+        res.writeHead(302, { location: `${originB}/other` });
+        res.end();
+        return;
+      }
       res.writeHead(hasCookie(req) ? 200 : 401, { "content-type": "text/html; charset=utf-8" });
       res.end(hasCookie(req)
         ? `<!doctype html><html><head><title>Dashboard</title></head><body style="height:2200px"><main>
             <p>Logged in as synth-5712</p>
-            <div id="owned-count">0</div>
-            <button id="owned-btn" onclick="document.getElementById('owned-count').textContent = String(Number(document.getElementById('owned-count').textContent)+1)">Click Owned</button>
-            <input id="owned-input" aria-label="Owned Input" />
+            <div id="owned-count">Click Count: 0</div>
+            <button id="owned-btn" onclick="const n=(window.__cnt=(window.__cnt||0)+1);document.getElementById('owned-count').textContent='Click Count: '+n;">Click Owned</button>
+            <input id="owned-input" aria-label="Owned Input" oninput="document.getElementById('owned-typed').textContent='Typed Value: '+this.value;" />
+            <div id="owned-typed">Typed Value: </div>
+            <div id="owned-scroll">Scroll Y: 0</div>
+            <script>window.addEventListener('scroll', () => { document.getElementById('owned-scroll').textContent = 'Scroll Y: ' + Math.round(window.scrollY); });</script>
             <a href="/settings">Settings</a>
           </main></body></html>`
         : "<!doctype html><html><body>Unauthorized</body></html>");
@@ -1146,6 +1157,19 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     const tabsListed = await mcpCall("nession_chrome_tabs", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
     });
+    assert.equal(tabsListed.tabs.every((t) => !t.url.includes("/personal") && t.title !== "Personal"), true, "user personal tab must not be listed");
+    const personalDebuggerAttached = await popup.evaluate(async (personalUrl) => {
+      const target = (await chrome.debugger.getTargets()).find((t) => t.url === personalUrl);
+      if (target?.tabId === undefined) return false;
+      try {
+        await chrome.debugger.sendCommand({ tabId: target.tabId }, "Page.getFrameTree");
+        return true;
+      } catch {
+        return false;
+      }
+    }, `${originA}/personal`);
+    assert.equal(personalDebuggerAttached, false, "extension debugger must not attach to user personal tab");
+    assert.equal(await popup.getByLabel("Tab access").inputValue(), "not_shared", "manual Share Tab must stay unused");
     const leakSurface = JSON.stringify({ snap, authStatus, tabsListed });
     assert.equal(leakSurface.includes(cookieSecret), false, "HttpOnly cookie must never leak");
 
@@ -1186,6 +1210,21 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     });
     assert.equal(scrollRes.outcome, "ok", JSON.stringify(scrollRes));
 
+    let postActionSnap;
+    await until(async () => {
+      const s = await mcpCall("nession_chrome_snapshot", {
+        agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
+      });
+      assert.equal(s.outcome, "ok", JSON.stringify(s));
+      assert.match(s.snapshot.readable_text, /Click Count: 1/);
+      assert.match(s.snapshot.readable_text, /Typed Value: hello-owned-5712/);
+      const scrollY = s.snapshot.viewport?.scroll_y ?? 0;
+      const scrollMatch = s.snapshot.readable_text.match(/Scroll Y: (\d+)/);
+      assert.ok(scrollY > 0 || (scrollMatch && Number(scrollMatch[1]) > 0), `expected scroll > 0, viewport=${JSON.stringify(s.snapshot.viewport)} text=${s.snapshot.readable_text}`);
+      postActionSnap = s;
+    });
+    const verifiedScrollY = Math.round(postActionSnap.snapshot.viewport?.scroll_y ?? 0);
+
     const activateDenied = await mcpCall("nession_chrome_tab_activate", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
     });
@@ -1216,26 +1255,157 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
     assert.equal(userPage.url(), `${originA}/personal`);
     assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
 
+    // SC-04: real automatic HTTP 302 cross-origin redirect triggers origin-drift revocation
+    const redirectNav = await mcpCall("nession_chrome_navigate", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      tab_id: ownedTabId, expected_document_epoch: navRes.receipt?.document_epoch ?? snap.snapshot.document_epoch,
+      lease_id: leaseId, lease_generation: leaseGen, url: `${originA}/redirect-to-b`,
+    });
+    let redirectRevoked = redirectNav.outcome === "permission_denied";
+    if (!redirectRevoked) {
+      await until(async () => {
+        const afterRedirect = await mcpCall("nession_chrome_snapshot", {
+          agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
+        });
+        assert.ok(
+          afterRedirect.outcome === "permission_denied" || afterRedirect.outcome === "not_found",
+          `expected redirect revocation, got ${JSON.stringify(afterRedirect)}`,
+        );
+        redirectRevoked = true;
+      });
+    }
+    assert.equal(redirectRevoked, true);
+
     const closeRes = await mcpCall("nession_chrome_tab_close", {
       agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId, tab_id: ownedTabId,
       lease_id: leaseId, lease_generation: leaseGen,
     });
-    assert.equal(closeRes.outcome, "ok", JSON.stringify(closeRes));
-    assert.equal(closeRes.closed, true);
+    if (redirectNav.outcome === "permission_denied") {
+      assert.equal(closeRes.outcome, "ok", JSON.stringify(closeRes));
+    } else {
+      assert.ok(closeRes.outcome === "not_found" || closeRes.outcome === "ok", JSON.stringify(closeRes));
+      const originBDebuggerAttached = await popup.evaluate(async (otherUrl) => {
+        const target = (await chrome.debugger.getTargets()).find((t) => t.url === otherUrl);
+        if (target?.tabId === undefined) return false;
+        try {
+          await chrome.debugger.sendCommand({ tabId: target.tabId }, "Page.getFrameTree");
+          return true;
+        } catch {
+          return false;
+        }
+      }, `${originB}/other`);
+      assert.equal(originBDebuggerAttached, false, "extension debugger must detach on cross-origin 302 redirect");
+    }
+    assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
+    assert.equal(await userPage.evaluate(() => document.visibilityState), "visible");
+
+    // SC-05: real Agent restart + MV3 extension reconnect preserves remembered policy & fences stale generation
+    const prevExit = once(daemon, "exit");
+    daemon.kill("SIGTERM");
+    const forcePrev = setTimeout(() => daemon.kill("SIGKILL"), 3_000);
+    try { await prevExit; } finally { clearTimeout(forcePrev); }
+
+    daemon = spawn(agent, [config], { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+    let restartErrors = "";
+    daemon.stderr.setEncoding("utf8");
+    daemon.stderr.on("data", (chunk) => { restartErrors = (restartErrors + chunk).slice(-3000); });
+    await until(async () => {
+      assert.equal(daemon.exitCode, null, restartErrors.replaceAll(fixtureToken, "[fixture-token]") || "Restarted Agent exited early");
+      assert.ok(relay.registrationCount() >= 2, `expected registrationCount >= 2, got ${relay.registrationCount()}`);
+    });
+
+    const reinitRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${fixtureToken}`,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "browser-test-5712-reconnect", version: "1.0.0" } },
+      }),
+    });
+    assert.equal(reinitRes.status, 200);
+    const reinitSessionId = reinitRes.headers.get("mcp-session-id");
+    assert.ok(reinitSessionId, "expected reinit mcp-session-id");
+    const mcpCall2 = async (name, args) => {
+      const res = await fetch(mcpUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${fixtureToken}`,
+          "mcp-session-id": reinitSessionId,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
+      });
+      assert.equal(res.status, 200);
+      const body = parseMcpBody(await res.text());
+      assert.ok(!body.error, `MCP error after reconnect: ${JSON.stringify(body.error)}`);
+      const text = body.result.content.find((c) => c.type === "text")?.text;
+      assert.ok(text, `missing text in ${name}`);
+      return JSON.parse(text);
+    };
+
+    let newInstanceId;
+    await until(async () => {
+      const listed = await mcpCall2("nession_chrome_list", { agent_id: "chrome-5712" });
+      assert.equal(listed.outcome, "ok");
+      const inst = listed.instances.find((i) => i.chrome_id === chromeId && i.connection === "connected");
+      assert.ok(inst?.instance_id, "expected reconnected external profile");
+      assert.notEqual(inst.instance_id, instanceId, "expected fresh instance_id after reconnect");
+      newInstanceId = inst.instance_id;
+    });
+
+    const staleOpen = await mcpCall2("nession_chrome_tab_open", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-stale",
+    });
+    assert.equal(staleOpen.outcome, "stale", JSON.stringify(staleOpen));
+
+    const reconnectedStatus = await mcpCall2("nession_chrome_auth_status", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
+    });
+    assert.equal(reconnectedStatus.outcome, "ok");
+    assert.equal(reconnectedStatus.remote_control.readiness, "ready");
+    assert.ok(reconnectedStatus.policies.some((p) => p.origin === originA && p.decision === "always_allow"));
+
+    const reconnectedOpen = await mcpCall2("nession_chrome_tab_open", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
+      url: `${originA}/dashboard`, activate: false, task_id: "task-5712-after-reconnect",
+    });
+    assert.equal(reconnectedOpen.outcome, "ok", JSON.stringify(reconnectedOpen));
+    assert.equal(reconnectedOpen.tab.active, false);
+    assert.equal(reconnectedOpen.tab.tab_ownership, "owned");
+
+    const reconnectedLease = await mcpCall2("nession_chrome_lease_acquire", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
+      tab_id: reconnectedOpen.tab.handle.tab_id, holder_id: "agent-5712-reconnect", holder_kind: "agent", ttl_ms: 60_000, takeover: true,
+    });
+    assert.equal(reconnectedLease.outcome, "ok", JSON.stringify(reconnectedLease));
+    const reconnectedClose = await mcpCall2("nession_chrome_tab_close", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
+      tab_id: reconnectedOpen.tab.handle.tab_id,
+      lease_id: reconnectedLease.lease.lease_id,
+      lease_generation: reconnectedLease.lease.lease_generation,
+    });
+    assert.equal(reconnectedClose.outcome, "ok", JSON.stringify(reconnectedClose));
+    assert.equal(reconnectedClose.closed, true);
     assert.equal(await userPage.textContent("main"), "User Personal Work Tab");
     assert.equal(await userPage.evaluate(() => document.visibilityState), "visible");
 
     const revoked = await relay.sendCommand("chrome.auth-revoke", {
       agent_id: "chrome-5712",
       chrome_id: chromeId,
-      expected_instance_id: instanceId,
+      expected_instance_id: newInstanceId,
       origin: originA,
       reason: "e2e_complete",
       authenticated_principal: "authenticated_owner",
     });
     assert.equal(revoked.outcome, "ok", JSON.stringify(revoked));
-    const afterRevoke = await mcpCall("nession_chrome_tab_open", {
-      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: instanceId,
+    const afterRevoke = await mcpCall2("nession_chrome_tab_open", {
+      agent_id: "chrome-5712", chrome_id: chromeId, expected_instance_id: newInstanceId,
       url: `${originA}/dashboard`, activate: false, task_id: "task-5712-after-revoke",
     });
     assert.equal(afterRevoke.outcome, "permission_denied", JSON.stringify(afterRevoke));
@@ -1248,11 +1418,19 @@ async function verifyRemoteAuthOwnedTabFlow5712({ cli, agent, tmux, executablePa
         default_opt_in_off: true,
         pre_approval_denied: true,
         owned_tab_inactive: true,
+        user_tab_unlisted: true,
+        user_tab_debugger_unattached: true,
         user_tab_remained_active_and_unchanged: true,
         http_only_cookie_not_exported: true,
         actions_verified: ["snapshot", "click", "type", "scroll", "same_origin_navigate", "close"],
+        dom_click_count: 1,
+        dom_typed_value_verified: true,
+        dom_scroll_y: verifiedScrollY,
         cross_origin_denied: true,
+        cross_origin_302_redirect_revoked: true,
         tab_activate_denied: true,
+        reconnect_policy_persisted: true,
+        reconnect_stale_instance_fenced: true,
         revoke_fenced_new_open: true,
       },
     }));
