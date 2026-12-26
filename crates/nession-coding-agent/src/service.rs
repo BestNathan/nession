@@ -4,6 +4,10 @@ use serde::Serialize;
 
 use crate::{
     history,
+    read_pagination::{
+        self, CanonicalHistoryPage, CanonicalHistoryQuery, CanonicalMessageQuery,
+        CanonicalPageOutcome,
+    },
     replay::{
         payload_sha256_hex, Admission, AttemptContext, ReceiptOperation, ReceiptOutcome,
         ReceiptStore,
@@ -214,6 +218,50 @@ impl CodingAgentService {
             next_cursor,
             completeness: snapshot.completeness,
         })
+    }
+
+    /// Query conversations using the canonical read model (#5709).
+    /// Existing [`Self::conversations`] remains untouched for v1/v2 consumers.
+    pub async fn canonical_conversations(
+        &self,
+        query: &CanonicalHistoryQuery,
+    ) -> Result<CanonicalHistoryPage, Refusal> {
+        self.authorize_scope(&query.scope).await?;
+        read_pagination::validate_limit(query.limit, read_pagination::DEFAULT_HISTORY_PAGE_LIMIT)?;
+        let provider = self.provider(&query.scope.provider_id)?;
+        let snapshot = provider.canonical_conversations(&query.scope).await?;
+        let page = read_pagination::page_conversations(query, snapshot)?;
+        self.receipts
+            .mark_reconciled_for_provider(&query.scope.agent_id, &query.scope.provider_id);
+        Ok(page)
+    }
+
+    /// Query conversation messages using the canonical read model (#5709),
+    /// with append-vs-rewrite invalidation and explicit retention boundaries.
+    /// Existing [`Self::messages`] remains untouched for v1/v2 consumers.
+    pub async fn canonical_messages(
+        &self,
+        query: &CanonicalMessageQuery,
+    ) -> Result<CanonicalPageOutcome, Refusal> {
+        read_pagination::validate_limit(query.limit, read_pagination::DEFAULT_MESSAGE_PAGE_LIMIT)?;
+        let conversation = &query.conversation_ref;
+        self.authorize_scope(&conversation.scope).await?;
+        if conversation.provider_conversation_id.is_empty() {
+            return Err(Refusal::InvalidArgument);
+        }
+        let provider = self.provider(&conversation.scope.provider_id)?;
+        let snapshot = provider.canonical_messages(conversation).await?;
+        if &snapshot.conversation.conversation_ref != conversation
+            || snapshot.source_generation.is_empty()
+        {
+            return Err(Refusal::BackendError);
+        }
+        let outcome = read_pagination::page_messages(query, snapshot)?;
+        self.receipts.mark_reconciled_for_provider(
+            &conversation.scope.agent_id,
+            &conversation.scope.provider_id,
+        );
+        Ok(outcome)
     }
 
     fn authorize_mutation(

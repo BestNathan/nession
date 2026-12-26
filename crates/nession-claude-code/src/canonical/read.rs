@@ -33,13 +33,124 @@
 //! how much one response may carry — and the projection that owns that contract
 //! applies them. This layer reports what the transcript says.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
-use crate::canonical::adapter::{adapt, Fact, Outcome, PendingCall};
+use nession_coding_agent::read_model::{stable_source_generation, ReadLimits};
+
+use crate::canonical::adapter::{adapt, Adapted, Fact, Outcome, PendingCall};
 use crate::canonical::{Entry, ToolCall, ToolStatus};
 use crate::conversation::{select_records, Discovered};
+
+/// One parsed JSONL record emitted by [`read_canonical_timeline`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TimelineRecord {
+    pub offset: u64,
+    pub adapted: Adapted,
+}
+
+/// Forward single-pass read of a Claude Code transcript for the #5709 canonical
+/// read model, reusing [`adapt`] with zero duplicate JSONL parsing.
+#[derive(Debug, Clone, Default)]
+pub struct CanonicalTimeline {
+    pub source_generation: String,
+    pub source_bytes: u64,
+    pub partial_tail: bool,
+    pub older_history_truncated: bool,
+    pub newer_history_truncated: bool,
+    pub omitted_older_records: u64,
+    pub limit_reason: Option<String>,
+    pub stats: ParseStats,
+    pub(crate) records: Vec<TimelineRecord>,
+}
+
+/// Read a Claude Code transcript once from start to EOF using [`adapt`].
+///
+/// - Computes `source_generation` from the first complete line so tail appends
+///   preserve generation while replacement/header rewrite changes it.
+/// - Detects a trailing incomplete line (without `\n`) as `partial_tail = true`
+///   without emitting it as a malformed record.
+/// - Retains the newest `limits.max_snapshot_items` records when history
+///   exceeds the cap and records exact `omitted_older_records`.
+pub fn read_canonical_timeline(
+    conversation: &Discovered,
+    limits: ReadLimits,
+) -> std::io::Result<CanonicalTimeline> {
+    let file = File::open(conversation.path())?;
+    let source_bytes = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
+    let mut offset = 0u64;
+    let mut first_complete_line: Option<Vec<u8>> = None;
+    let mut stats = ParseStats::default();
+    let mut partial_tail = false;
+    let mut older_history_truncated = false;
+    let mut newer_history_truncated = false;
+    let mut omitted_older_records = 0u64;
+    let mut limit_reason = None;
+    let mut retained: VecDeque<TimelineRecord> = VecDeque::new();
+    let max_items = limits.max_snapshot_items.max(1);
+    let max_bytes = limits.max_snapshot_bytes;
+    let mut scanned_bytes = 0usize;
+
+    loop {
+        line_buf.clear();
+        let read = reader.read_until(b'\n', &mut line_buf)?;
+        if read == 0 {
+            break;
+        }
+        if !line_buf.ends_with(b"\n") {
+            partial_tail = true;
+            break;
+        }
+        let line_offset = offset;
+        offset = offset.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        scanned_bytes = scanned_bytes.saturating_add(read);
+        if first_complete_line.is_none() {
+            let cap = read.min(4096);
+            first_complete_line = line_buf.get(..cap).map(<[u8]>::to_vec);
+        }
+        let trimmed = String::from_utf8_lossy(&line_buf);
+        if trimmed.trim().is_empty() {
+            continue;
+        }
+        if scanned_bytes > max_bytes {
+            newer_history_truncated = true;
+            limit_reason = Some("max_snapshot_bytes_exceeded".to_string());
+            break;
+        }
+        let adapted = adapt(trimmed.trim_end_matches(&['\r', '\n'][..]), line_offset);
+        stats.record(adapted.outcome);
+        retained.push_back(TimelineRecord {
+            offset: line_offset,
+            adapted,
+        });
+        while retained.len() > max_items {
+            retained.pop_front();
+            older_history_truncated = true;
+            omitted_older_records = omitted_older_records.saturating_add(1);
+            limit_reason = Some("max_snapshot_items_exceeded".to_string());
+        }
+    }
+
+    let source_generation = match first_complete_line.as_deref() {
+        Some(bytes) => stable_source_generation(bytes),
+        None => stable_source_generation(b""),
+    };
+
+    Ok(CanonicalTimeline {
+        source_generation,
+        source_bytes,
+        partial_tail,
+        older_history_truncated,
+        newer_history_truncated,
+        omitted_older_records,
+        limit_reason,
+        stats,
+        records: retained.into_iter().collect(),
+    })
+}
 
 /// How far past a page's end the pairing scan will look.
 ///

@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-mod history;
+pub mod history;
 mod native;
 mod provider;
 pub mod pty;
