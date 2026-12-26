@@ -1294,7 +1294,7 @@ impl ServerClient {
                 Some(Err(e)) => {
                     return Err(
                         anyhow::Error::from(e).context("error awaiting registration response")
-                    )
+                    );
                 }
                 None => anyhow::bail!("connection closed before registration response"),
             }
@@ -1588,25 +1588,25 @@ impl ServerClient {
     /// Absence of a declaration is the runtime's read-only default, which is
     /// every unit that existed before mutations did. A declared keyed mutation
     /// takes its resource from the request's `session` field — the only thing
-    /// the scheduler can read before the provider resolves a repository. A
-    /// declared mutation arriving without one stays on the default lane and is
-    /// refused by its typed handler before any repository is touched.
+    /// the scheduler can read before the provider resolves a repository. Reject missing keys before admission.
     fn extension_policy(
         &self,
         msg: &ProtocolMessage<serde_json::Value>,
-    ) -> execution::ExecutionPolicy {
-        let Some(registry) = self.extension_registry.as_ref() else {
-            return execution::UNSERVED;
-        };
-        match registry.unit_policy(&msg.msg_type) {
-            Some(ExtensionUnitPolicy::Query) | None => execution::UNSERVED,
+    ) -> Option<execution::ExecutionPolicy> {
+        match self
+            .extension_registry
+            .as_ref()
+            .and_then(|registry| registry.unit_policy(&msg.msg_type))
+        {
+            Some(ExtensionUnitPolicy::Query) | None => Some(execution::UNSERVED),
             Some(ExtensionUnitPolicy::SessionMutation) => msg
                 .payload
                 .get("session")
                 .and_then(serde_json::Value::as_str)
-                .map_or(execution::UNSERVED, |session| {
-                    Key(ResourceKey::Session(session.to_string()))
-                }),
+                // Git resolves the routed id to the same local name as Core and P2P.
+                .map(crate::server::websocket::extract_session_name)
+                .filter(|session| !session.trim().is_empty())
+                .map(|session| Key(ResourceKey::Session(session))),
         }
     }
 
@@ -1683,6 +1683,18 @@ impl ServerClient {
                         }
                     };
 
+                    let reply_wire = msg.msg_type.clone();
+                    let reply_id = msg.id.clone();
+                    // A brokered command carries the Server's own request id.
+                    // The refusal for it must be the wire the Server actually
+                    // correlates (`server.agent.command-response`), not the
+                    // command's own wire, or the Server drops it as unknown and
+                    // the browser caller waits out its broker timeout (#4433).
+                    let request_id = msg
+                        .payload
+                        .get("request_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
                     let policy = match core_policy(&msg) {
                         Some(policy) => policy,
                         // Not a unit this connection serves. Control (and
@@ -1697,21 +1709,24 @@ impl ServerClient {
                         // Its provider declares whether that is a read or a
                         // mutation (#974); an undeclared unit keeps the
                         // read-only default. See `extension_policy`.
-                        None => self.extension_policy(&msg),
+                        None => match self.extension_policy(&msg) {
+                            Some(policy) => policy,
+                            None => {
+                                let refusal = refusal_message(
+                                    &reply_wire,
+                                    &reply_id,
+                                    request_id.as_deref(),
+                                    "invalid_request",
+                                    "session must be a non-blank string",
+                                );
+                                if responses.try_send(WsMessage::Text(refusal)).is_err() {
+                                    break ConnectionOutcome::Disconnected;
+                                }
+                                continue;
+                            }
+                        },
                     };
 
-                    let reply_wire = msg.msg_type.clone();
-                    let reply_id = msg.id.clone();
-                    // A brokered command carries the Server's own request id.
-                    // The refusal for it must be the wire the Server actually
-                    // correlates (`server.agent.command-response`), not the
-                    // command's own wire, or the Server drops it as unknown and
-                    // the browser caller waits out its broker timeout (#4433).
-                    let request_id = msg
-                        .payload
-                        .get("request_id")
-                        .and_then(|value| value.as_str())
-                        .map(str::to_string);
                     let this = Arc::clone(&self);
                     let tx = responses.clone();
                     let work: Work = Box::pin(async move {
@@ -3638,6 +3653,23 @@ mod tests {
     /// #974: the scheduler reads the provider's declaration instead of
     /// guessing from the wire's spelling.
     #[test]
+    fn invalid_mutation_refusal_correlates_without_reporting_overload() {
+        let frame = refusal_message(
+            "demo.run",
+            "frame",
+            Some("broker"),
+            "invalid_request",
+            "missing session",
+        );
+        let reply: serde_json::Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(reply["msg_type"], "server.agent.command-response");
+        let payload = &reply["payload"];
+        assert_eq!(payload["request_id"], "broker");
+        assert_eq!(payload["success"], false);
+        assert_eq!(payload["result"]["error"], "invalid_request");
+    }
+
+    #[test]
     fn a_provider_declared_mutation_is_keyed_by_its_session() {
         use crate::connection::execution::ExecutionPolicy;
 
@@ -3655,10 +3687,19 @@ mod tests {
             ProtocolMessage::new("demo.run", "1", 0, serde_json::json!({"session": "a:work"}));
         assert_eq!(
             client.extension_policy(&mutation),
-            ExecutionPolicy::Key(ResourceKey::Session("a:work".to_string())),
+            core_policy(&ProtocolMessage::new(
+                "agent.session.kill",
+                "4",
+                0,
+                serde_json::json!({"name":"work"})
+            )),
             "a declared mutation must leave the query lane"
         );
 
+        assert_eq!(
+            client.extension_policy(&mutation),
+            Some(ExecutionPolicy::Key(ResourceKey::Session("work".into())))
+        );
         let read = ProtocolMessage::new(
             "demo.read",
             "2",
@@ -3667,15 +3708,20 @@ mod tests {
         );
         assert_eq!(
             client.extension_policy(&read),
-            ExecutionPolicy::Query,
+            Some(ExecutionPolicy::Query),
             "an undeclared unit keeps the read-only default"
         );
 
-        // Malformed rather than mis-scheduled: a declared mutation without a
-        // session stays on the default lane and its typed handler refuses it
-        // before any backend is touched.
-        let malformed = ProtocolMessage::new("demo.run", "3", 0, serde_json::json!({}));
-        assert_eq!(client.extension_policy(&malformed), ExecutionPolicy::Query);
+        for payload in [
+            serde_json::json!({}),
+            serde_json::json!({"session":null}),
+            serde_json::json!({"session":42}),
+            serde_json::json!({"session":""}),
+            serde_json::json!({"session":"  "}),
+        ] {
+            let malformed = ProtocolMessage::new("demo.run", "3", 0, payload);
+            assert_eq!(client.extension_policy(&malformed), None);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -5376,14 +5422,30 @@ fn env_file_by_name(payload: &serde_json::Value) -> ResourceKey {
 /// settles immediately instead of timing out. A direct id-correlated request
 /// keeps the reply on its own wire and `id`.
 fn overload_message(wire: &str, id: &str, request_id: Option<&str>) -> String {
+    refusal_message(
+        wire,
+        id,
+        request_id,
+        "overloaded",
+        "the connection is at its execution bound; retry after in-flight work completes",
+    )
+}
+
+fn refusal_message(
+    wire: &str,
+    id: &str,
+    request_id: Option<&str>,
+    error: &str,
+    message: &str,
+) -> String {
     let Some(request_id) = request_id else {
         return serde_json::json!({
             "msg_type": wire,
             "id": id,
             "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
             "payload": {
-                "error": "overloaded",
-                "message": "the connection is at its execution bound; retry after in-flight work completes",
+                "error": error,
+                "message": message,
             },
         })
         .to_string();
@@ -5398,11 +5460,11 @@ fn overload_message(wire: &str, id: &str, request_id: Option<&str>) -> String {
             // Core broker handlers read `success`/`error` from the payload;
             // extension callers unwrap `result`.
             "success": false,
-            "error": "overloaded",
-            "error_kind": "overloaded",
-            "message": "the connection is at its execution bound; retry after in-flight work completes",
+            "error": error,
+            "error_kind": error,
+            "message": message,
             "result": {
-                "error": "overloaded",
+                "error": error,
                 "available": false,
             },
         },
