@@ -1357,6 +1357,122 @@ impl ClientConnection {
         self.request(proto_msg(wire::SERVER_TIMER_KEEP_SESSION, payload))
             .await
     }
+
+    // ── Unified Coding Agent Protocol P0 consumers (#5710) ───────────────
+
+    pub async fn coding_agent_providers_v3(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::ProvidersRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::ProvidersResponseV3, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_PROVIDERS, payload))
+            .await
+    }
+
+    pub async fn coding_agent_status_v2(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::StatusRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::StatusResponseV2, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_STATUS, payload))
+            .await
+    }
+
+    pub async fn coding_agent_conversations_v3(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::ConversationsRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::ConversationsResponseV3, ClientError>
+    {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_CONVERSATIONS, payload))
+            .await
+    }
+
+    pub async fn coding_agent_messages_v3(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::MessagesRequestV3,
+    ) -> Result<nession_protocol::contracts::coding_agent::MessagesResponseV3, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_MESSAGES, payload))
+            .await
+    }
+
+    pub async fn coding_agent_changes_v1(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::ChangesRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::ChangesResponseV1, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_CHANGES, payload))
+            .await
+    }
+
+    pub async fn coding_agent_permissions_v1(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::PermissionsRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::PermissionsResponseV1, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_PERMISSIONS, payload))
+            .await
+    }
+
+    pub async fn coding_agent_enter_v2(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::EnterRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::EnterResponseV2, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_ENTER, payload))
+            .await
+    }
+
+    pub async fn coding_agent_submit_v2(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::SubmitRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::SubmitResponseV2, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_SUBMIT, payload))
+            .await
+    }
+
+    pub async fn coding_agent_cancel_v2(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::CancelRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::CancelResponseV2, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_CANCEL, payload))
+            .await
+    }
+
+    pub async fn coding_agent_exit_v2(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::ExitRequestV2,
+    ) -> Result<nession_protocol::contracts::coding_agent::ExitResponseV2, ClientError> {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_EXIT, payload))
+            .await
+    }
+
+    pub async fn coding_agent_permission_respond_v1(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::PermissionRespondRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::PermissionRespondResponseV1, ClientError>
+    {
+        self.request(proto_msg(
+            wire::AGENT_CODING_AGENT_PERMISSION_RESPOND,
+            payload,
+        ))
+        .await
+    }
+
+    pub async fn coding_agent_receipt_lookup_v1(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::ReceiptLookupRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::ReceiptLookupResponseV1, ClientError>
+    {
+        self.request(proto_msg(wire::AGENT_CODING_AGENT_RECEIPT, payload))
+            .await
+    }
+
+    pub async fn coding_agent_events_subscribe_v1(
+        &mut self,
+        payload: nession_protocol::contracts::coding_agent::EventsSubscribeRequestV1,
+    ) -> Result<nession_protocol::contracts::coding_agent::EventsSubscribeResponseV1, ClientError>
+    {
+        self.request(proto_msg(
+            wire::AGENT_CODING_AGENT_EVENTS_SUBSCRIBE,
+            payload,
+        ))
+        .await
+    }
 }
 
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCreatePayload {
@@ -1394,4 +1510,44 @@ impl UnitRequest for nession_protocol::contracts::timer::v1::TimerTriggerNowPayl
 }
 impl UnitRequest for nession_protocol::contracts::timer::v1::TimerCancelRunPayload {
     type Reply = nession_protocol::contracts::timer::v1::TimerCancelRunResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::coding_agent::ProvidersRequestV3 {
+    type Reply = nession_protocol::contracts::coding_agent::ProvidersResponseV3;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::StatusRequestV2 {
+    type Reply = nession_protocol::contracts::coding_agent::StatusResponseV2;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::ConversationsRequestV3 {
+    type Reply = nession_protocol::contracts::coding_agent::ConversationsResponseV3;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::MessagesRequestV3 {
+    type Reply = nession_protocol::contracts::coding_agent::MessagesResponseV3;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::ChangesRequestV1 {
+    type Reply = nession_protocol::contracts::coding_agent::ChangesResponseV1;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::PermissionsRequestV1 {
+    type Reply = nession_protocol::contracts::coding_agent::PermissionsResponseV1;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::EnterRequestV2 {
+    type Reply = nession_protocol::contracts::coding_agent::EnterResponseV2;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::SubmitRequestV2 {
+    type Reply = nession_protocol::contracts::coding_agent::SubmitResponseV2;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::CancelRequestV2 {
+    type Reply = nession_protocol::contracts::coding_agent::CancelResponseV2;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::ExitRequestV2 {
+    type Reply = nession_protocol::contracts::coding_agent::ExitResponseV2;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::PermissionRespondRequestV1 {
+    type Reply = nession_protocol::contracts::coding_agent::PermissionRespondResponseV1;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::ReceiptLookupRequestV1 {
+    type Reply = nession_protocol::contracts::coding_agent::ReceiptLookupResponseV1;
+}
+impl UnitRequest for nession_protocol::contracts::coding_agent::EventsSubscribeRequestV1 {
+    type Reply = nession_protocol::contracts::coding_agent::EventsSubscribeResponseV1;
 }

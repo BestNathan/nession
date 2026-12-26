@@ -276,3 +276,18 @@ pub const SERVER_TIMER_RUNS: &str = "server.timer.runs";
 pub const SERVER_TIMER_TRIGGER: &str = "server.timer.trigger";
 pub const SERVER_TIMER_CANCEL_RUN: &str = "server.timer.cancel-run";
 pub const SERVER_TIMER_KEEP_SESSION: &str = "server.timer.keep-session";
+
+/// Unified Coding Agent Protocol P0 units (#5710).
+pub const AGENT_CODING_AGENT_PROVIDERS: &str = "agent.coding-agent.providers";
+pub const AGENT_CODING_AGENT_STATUS: &str = "agent.coding-agent.status";
+pub const AGENT_CODING_AGENT_CONVERSATIONS: &str = "agent.coding-agent.conversations";
+pub const AGENT_CODING_AGENT_MESSAGES: &str = "agent.coding-agent.messages";
+pub const AGENT_CODING_AGENT_CHANGES: &str = "agent.coding-agent.changes";
+pub const AGENT_CODING_AGENT_PERMISSIONS: &str = "agent.coding-agent.permissions";
+pub const AGENT_CODING_AGENT_ENTER: &str = "agent.coding-agent.enter";
+pub const AGENT_CODING_AGENT_SUBMIT: &str = "agent.coding-agent.submit";
+pub const AGENT_CODING_AGENT_CANCEL: &str = "agent.coding-agent.cancel";
+pub const AGENT_CODING_AGENT_EXIT: &str = "agent.coding-agent.exit";
+pub const AGENT_CODING_AGENT_PERMISSION_RESPOND: &str = "agent.coding-agent.permission.respond";
+pub const AGENT_CODING_AGENT_RECEIPT: &str = "agent.coding-agent.receipt";
+pub const AGENT_CODING_AGENT_EVENTS_SUBSCRIBE: &str = "agent.coding-agent.events.subscribe";

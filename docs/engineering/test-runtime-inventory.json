@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2304,
+    "entries": 2306,
     "references": 1483,
     "unresolved": 0
   },
@@ -2740,6 +2740,12 @@
       "line": 11
     },
     {
+      "file": "crates/nession-protocol/src/contracts/coding_agent/mod.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 37
+    },
+    {
       "file": "crates/nession-protocol/src/contracts/directory/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2773,7 +2779,7 @@
       "file": "crates/nession-protocol/src/contracts/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 42
+      "line": 43
     },
     {
       "file": "crates/nession-protocol/src/contracts/project/mod.rs",
@@ -11215,6 +11221,11 @@
     },
     {
       "file": "web/src/platform/protocol/__tests__/unit/resolve.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/platform/protocol/__tests__/unit/unifiedCodingAgentBindings.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

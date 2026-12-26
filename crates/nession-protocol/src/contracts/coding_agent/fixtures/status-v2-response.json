@@ -1,0 +1,72 @@
+{
+  "contract_version": 2,
+  "session_ref": {
+    "agent_id": "agent-mac-1",
+    "session": "claude-refactor",
+    "session_instance_id": "sess-inst-001"
+  },
+  "entries": [
+    {
+      "provider_id": "claude",
+      "runtime_ref": {
+        "session_ref": {
+          "agent_id": "agent-mac-1",
+          "session": "claude-refactor",
+          "session_instance_id": "sess-inst-001"
+        },
+        "session_instance_id": "sess-inst-001",
+        "runtime_instance_id": "rt-claude-1",
+        "runtime_generation": 4,
+        "provider_id": "claude"
+      },
+      "binding": {
+        "state": "verified",
+        "conversation_ref": {
+          "scope": {
+            "agent_id": "agent-mac-1",
+            "provider_id": "claude",
+            "storage_scope_id": "default-profile"
+          },
+          "provider_conversation_id": "claude-7f2"
+        },
+        "confidence": "authoritative",
+        "source": "managed_handshake"
+      },
+      "active_turn": {
+        "turn_id": "turn-42",
+        "provenance": "native"
+      },
+      "state": "waiting_input",
+      "waiting_reason": "permission",
+      "control_mode": "native_managed",
+      "control_transport": "native_stream_json",
+      "freshness": "current",
+      "observed_at_ms": 1766677745000,
+      "revision": 12,
+      "capabilities": [
+        {
+          "operation": "submit_text",
+          "availability": "blocked",
+          "runtime_readiness": "waiting_input",
+          "authorization": "authorized",
+          "provider_affordance": "observed_supported",
+          "reason_code": "runtime_waiting_permission",
+          "generation": 4,
+          "observed_at_ms": 1766677745000
+        },
+        {
+          "operation": "permission_respond",
+          "availability": "available",
+          "runtime_readiness": "ready",
+          "authorization": "authorized",
+          "provider_affordance": "observed_supported",
+          "reason_code": "ready",
+          "generation": 4,
+          "observed_at_ms": 1766677745000
+        }
+      ],
+      "session_event_correlation_id": "evt-5581-99"
+    }
+  ],
+  "observed_at_ms": 1766677745000
+}
