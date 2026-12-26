@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2302,
+    "entries": 2304,
     "references": 1483,
     "unresolved": 0
   },
@@ -10414,6 +10414,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/app/fixture/__tests__/unit/fixtureChrome.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/app/fixture/__tests__/unit/fixtureConversation.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -10495,6 +10500,11 @@
     },
     {
       "file": "web/src/app/fixture/__tests__/unit/fixtureTranscripts.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/mcp-apps/__tests__/integration/ChromeContent.test.tsx",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

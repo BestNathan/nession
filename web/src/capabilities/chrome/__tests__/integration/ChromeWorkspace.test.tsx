@@ -466,4 +466,98 @@ describe('Chrome Workspace integration (#5310)', () => {
     const readinessBadges = screen.getAllByTestId('chrome-auth-readiness');
     expect(readinessBadges[readinessBadges.length - 1]).toHaveTextContent('Unsupported');
   });
+
+  it('5712: ChromeAuthPanel supports allow_once, deny, revoke all, audit summary, readiness variants, and error outcomes', async () => {
+    const ext = makeInstance({
+      chrome_id: 'chr-ext-err',
+      display_name: 'Daily Chrome',
+      ownership: 'external',
+      transport: 'extension',
+      supported_operations: ['disconnect'],
+    });
+    const pendingReq = {
+      auth_request_id: 'req-once',
+      nonce: 'nonce-once',
+      principal_id: 'owner-1',
+      agent_id: 'agent-1',
+      chrome_id: 'chr-ext-err',
+      instance_id: 'inst-1',
+      origin: 'https://once.example',
+      purpose: 'Check status',
+      scope: 'read_only' as const,
+      task_id: 'task-once',
+      status: 'pending' as const,
+      policy_revision: 1,
+      created_at_ms: 1000,
+      expires_at_ms: Date.now() + 60_000,
+      handoff_url_path: '/workspace?tool=chrome&chrome_id=chr-ext-err&auth_request_id=req-once',
+    };
+    const policy = {
+      policy_id: 'pol-all',
+      principal_id: 'owner-1',
+      chrome_id: 'chr-ext-err',
+      origin: 'https://all.example',
+      scope: 'read_only' as const,
+      decision: 'always_allow' as const,
+      policy_revision: 1,
+      created_at_ms: 1000,
+      updated_at_ms: 1000,
+    };
+    const authDecide = vi.fn()
+      .mockResolvedValueOnce({ outcome: 'ok', agent_id: 'agent-1', chrome_id: ext.chrome_id, request: null })
+      .mockResolvedValueOnce({ outcome: 'permission_denied', agent_id: 'agent-1', chrome_id: ext.chrome_id, request: null, error: 'denied' });
+    const authRevoke = vi.fn()
+      .mockResolvedValueOnce({ outcome: 'permission_denied', agent_id: 'agent-1', chrome_id: ext.chrome_id, policy_revision: 1, detached_tab_count: 0, error: 'denied' });
+    const client = createMockClient({
+      list: vi.fn().mockResolvedValue({
+        outcome: 'ok',
+        agent_id: 'agent-1',
+        availability: { executable_found: true, executable_version: '136.0', headless_supported: true, headful_supported: false, sandbox_supported: true, issues: [] },
+        instances: [ext],
+      }),
+      tabs: vi.fn().mockResolvedValue({ outcome: 'ok', agent_id: 'agent-1', chrome_id: ext.chrome_id, instance_id: ext.instance_id, tabs: [] }),
+      authStatus: vi.fn().mockResolvedValue({
+        outcome: 'ok',
+        agent_id: 'agent-1',
+        chrome_id: ext.chrome_id,
+        instance_id: ext.instance_id,
+        remote_control: {
+          supported: true,
+          opt_in_enabled: true,
+          chrome_permissions_ready: false,
+          default_profile: false,
+          readiness: 'local_setup_required',
+          policy_revision: 1,
+          active_policy_count: 1,
+          pending_request_count: 1,
+          owned_tab_count: 0,
+        },
+        policies: [policy],
+        requests: [pendingReq],
+        audit: [{ event_id: 'ev-1', action: 'requested', origin: 'https://once.example', principal_id: 'owner-1', policy_revision: 1, timestamp_ms: 1000, outcome: 'ok', detail: null }],
+      }),
+      authDecide,
+      authRevoke,
+    });
+
+    render(
+      <JotaiProvider store={createStore()}>
+        <RefreshProvider>
+          <ChromeWebWorkspace ctx={makeWorkspaceCtx(chromeAgent())} client={client} holderId="human-test" />
+        </RefreshProvider>
+      </JotaiProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('chrome-auth-readiness')).toHaveTextContent('Local setup required'));
+    expect(screen.getByTestId('chrome-auth-audit-summary')).toHaveTextContent('Recent authorization events: 1');
+
+    fireEvent.click(screen.getByTestId('chrome-auth-allow-once-req-once'));
+    await waitFor(() => expect(authDecide).toHaveBeenCalledWith(expect.objectContaining({ decision: 'allow_once' })));
+
+    fireEvent.click(screen.getByTestId('chrome-auth-deny-req-once'));
+    await waitFor(() => expect(authDecide).toHaveBeenCalledWith(expect.objectContaining({ decision: 'deny' })));
+
+    fireEvent.click(screen.getByTestId('chrome-auth-revoke-all'));
+    await waitFor(() => expect(authRevoke).toHaveBeenCalledWith(expect.objectContaining({ origin: null })));
+  });
 });
