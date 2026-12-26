@@ -97,6 +97,14 @@ pub struct Binding {
 pub enum HookEvent {
     /// Claude started — this conversation is running now.
     SessionStart,
+    /// User submitted a prompt — conversation is active/busy.
+    UserPromptSubmit,
+    /// Tool call started — conversation is busy.
+    PreToolUse,
+    /// Tool call finished — turn still active.
+    PostToolUse,
+    /// Turn finished — conversation is idle (not exited).
+    Stop,
     /// Claude finished — the conversation is readable and no longer live.
     SessionEnd,
     /// A lifecycle point this version does not model.
@@ -158,6 +166,10 @@ pub fn parse(raw: &str) -> Option<Binding> {
         cwd,
         event: match payload.hook_event_name.as_deref() {
             Some("SessionStart") => HookEvent::SessionStart,
+            Some("UserPromptSubmit") => HookEvent::UserPromptSubmit,
+            Some("PreToolUse") => HookEvent::PreToolUse,
+            Some("PostToolUse") => HookEvent::PostToolUse,
+            Some("Stop") => HookEvent::Stop,
             Some("SessionEnd") => HookEvent::SessionEnd,
             // Including absent: not knowing the lifecycle point is not the same
             // as knowing Claude started.

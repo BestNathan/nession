@@ -23,7 +23,7 @@ export const VERSION = 1;
 
 export type ProviderStatus = { provider_id: string, discovery: Discovery, };
 export type Discovery = { "state": "absent" } | { "state": "present", observation: RuntimeObservation, } | { "state": "ambiguous", observations: Array<RuntimeObservation>, } | { "state": "unknown" };
-export type RuntimeObservation = { runtime_ref: RuntimeRef, process: ProcessPresence, activity: RuntimeActivity, waiting_reason: string | null, native_turn_ref: string | null, binding: Binding, observed_at: string, source: ObservationSource, freshness: Freshness, control_mode?: RuntimeControlMode | null, recovery_hint?: RecoveryHint | null, control_transport?: RuntimeControlTransport | null, delivery_guarantee?: DeliveryGuarantee | null, };
+export type RuntimeObservation = { runtime_ref: RuntimeRef, process: ProcessPresence, activity: RuntimeActivity, waiting_reason: string | null, native_turn_ref: string | null, binding: Binding, observed_at: string, source: ObservationSource, freshness: Freshness, control_mode?: RuntimeControlMode | null, recovery_hint?: RecoveryHint | null, control_transport?: RuntimeControlTransport | null, delivery_guarantee?: DeliveryGuarantee | null, binding_reason?: string | null, last_verified_conversation_ref?: ConversationRef | null, };
 export type RuntimeRef = { target: SessionRef, session_instance_id: string, runtime_instance_id: string, provider_id: string, };
 export type SessionRef = { agent_id: string, session: string, };
 export type ProcessPresence = "running" | "not_running" | "unknown";

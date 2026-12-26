@@ -620,9 +620,44 @@ impl ConnectionHandler {
     /// manual refresh to notice changes.
     async fn broadcast_sessions(&self) {
         let project_memberships = self.session_registry.project_memberships().await;
+        let sessions = self.session_registry.list().await;
+        let bindings = self.batch_coding_agent_bindings(&sessions).await;
         self.web_client_registry
-            .broadcast_sessions_changed(Arc::clone(&self.session_registry), &project_memberships)
+            .broadcast_sessions_changed_with_bindings(
+                Arc::clone(&self.session_registry),
+                &project_memberships,
+                &bindings,
+            )
             .await;
+    }
+
+    pub(super) async fn batch_coding_agent_bindings(
+        &self,
+        sessions: &[crate::registry::SessionInfo],
+    ) -> std::collections::HashMap<
+        String,
+        nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+    > {
+        let instance_ids: Vec<String> = sessions
+            .iter()
+            .filter_map(|s| s.instance_id.clone())
+            .collect();
+        if instance_ids.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        let online_agents: std::collections::HashSet<String> = self
+            .agent_registry
+            .list()
+            .await
+            .into_iter()
+            .filter(|a| a.status == crate::registry::AgentStatus::Online)
+            .map(|a| a.agent_id)
+            .collect();
+        self.db
+            .events()
+            .batch_binding_projections(&instance_ids, &online_agents)
+            .await
+            .unwrap_or_default()
     }
 
     /// Query online agents for their live tmux sessions and rebuild the
@@ -1536,9 +1571,20 @@ fn current_timestamp() -> u64 {
 /// Serialise a session for the wire. Shared by `server.session.list` and the
 /// `server.sessions.changed` broadcast so both always agree on the field set — the
 /// web client feeds either straight into the same state setter.
+#[cfg(test)]
 pub(crate) fn session_to_info(
     s: &crate::registry::SessionInfo,
     project: Option<&SessionProjectMembership>,
+) -> WebSessionInfo {
+    session_to_info_with_binding(s, project, None)
+}
+
+pub(crate) fn session_to_info_with_binding(
+    s: &crate::registry::SessionInfo,
+    project: Option<&SessionProjectMembership>,
+    coding_agent_binding: Option<
+        &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+    >,
 ) -> WebSessionInfo {
     WebSessionInfo {
         session_id: s.session_id.clone(),
@@ -1572,15 +1618,32 @@ pub(crate) fn session_to_info(
         // The same shared serializer feeds `server.session.list` and
         // `server.sessions.changed`, so the two always agree on Activity too.
         activity: s.activity.clone(),
+        coding_agent_binding: coding_agent_binding.cloned(),
         last_activity: s.last_activity.to_rfc3339(),
     }
 }
 
+#[cfg(test)]
 pub(crate) fn session_to_json(
     s: &crate::registry::SessionInfo,
     project: Option<&SessionProjectMembership>,
 ) -> serde_json::Value {
     serde_json::to_value(session_to_info(s, project)).unwrap_or(json!({}))
+}
+
+pub(crate) fn session_to_json_with_binding(
+    s: &crate::registry::SessionInfo,
+    project: Option<&SessionProjectMembership>,
+    coding_agent_binding: Option<
+        &nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+    >,
+) -> serde_json::Value {
+    serde_json::to_value(session_to_info_with_binding(
+        s,
+        project,
+        coding_agent_binding,
+    ))
+    .unwrap_or(json!({}))
 }
 
 /// Convert an agent's `sessions.list` reply into registry entries.

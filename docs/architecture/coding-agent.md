@@ -16,10 +16,30 @@ Executable lookup belongs to launch. A failed launch has no effect on registry
 membership, history, or unrelated operations. CLI, App Server, native APIs and
 ACP are adapter implementation choices.
 
+Session targets accept either `<session_name>` or `<agent_id>:<session_name>`
+matching the owning `agent_id` (`normalize_session_target`); foreign agent
+prefixes fail closed with `Forbidden`. `conversations`'s optional `session`
+argument resolves that Session's authorized `HistoryScope` storage, not strict
+runtime membership filtering.
+
+The Agent owns one continuous [`CodingAgentObserver`](../../crates/nession-agent/src/coding_agent_observer.rs)
+that maintains the single current-state projection per `(session, provider)`
+plus a separate `last_verified_conversation_ref` retained across process exit or
+conversation switch within the same Session incarnation. Reconciliation is
+event-driven (Session create/change/removal, Coding Agent mutations, lightweight
+1s hook-file metadata stat watch, Agent startup/reconnect) plus a bounded 10s
+periodic tick with max 4 concurrent Sessions and 2s..30s exponential backoff —
+requiring zero external status polling and emitting zero duplicate `#5581`
+events on unchanged polls. On Agent startup,
+`ensure_observation_env_for_existing_sessions` idempotently installs missing
+observation ENV keys on existing live primary Sessions without overwriting user
+keys or restarting/mutating running processes.
+
 A Session incarnation and opaque process instance fence a runtime reference.
 A manually started CLI is eligible when the provider can verify membership.
 Observation records process presence, activity, conversation binding, source,
-freshness, and optional read-only `control_mode` (`native_managed` or
+freshness, and optional read-only `binding_reason` diagnostic,
+`last_verified_conversation_ref`, `control_mode` (`native_managed` or
 `observation_only`), `recovery_hint` (`none`, `resume_after_restart`,
 `reattach_available`, `resolve_startup_prompt`, or `resolve_permission`),
 `control_transport` (`native_acp`, `native_app_server`, `native_stream_json`,

@@ -94,6 +94,25 @@ pub(super) fn executable_path(pid: u32) -> Option<std::path::PathBuf> {
     fs::read_link(Path::new(PROC_ROOT).join(pid.to_string()).join("exe")).ok()
 }
 
+/// Read-only list of regular file paths currently held open by `pid` via
+/// `/proc/<pid>/fd`. Bounded and zero-shell; returns empty on error/permission denied.
+pub(super) fn open_file_paths(pid: u32) -> Vec<std::path::PathBuf> {
+    const MAX_FDS: usize = 4096;
+    let fd_dir = Path::new(PROC_ROOT).join(pid.to_string()).join("fd");
+    let Ok(entries) = fs::read_dir(fd_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.take(MAX_FDS).flatten() {
+        if let Ok(target) = fs::read_link(entry.path()) {
+            if target.is_absolute() {
+                out.push(target);
+            }
+        }
+    }
+    out
+}
+
 /// Read the command and I/O counters for one member.
 pub(super) fn details(pid: u32) -> ProcessDetails {
     let proc = PathBuf::from(PROC_ROOT).join(pid.to_string());

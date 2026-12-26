@@ -524,6 +524,28 @@ pub fn resolve_binding_and_activity_with_shared_server(
     authorized_agy_root: Option<&Path>,
     live_shared_server_pid: Option<u32>,
 ) -> (AgyBindingState, AgyActivityState) {
+    resolve_binding_and_activity_with_context(
+        expected_instance_id,
+        live_processes,
+        events,
+        authorized_agy_root,
+        live_shared_server_pid,
+        None,
+    )
+}
+
+/// Extended resolver accepting optional per-process descendant PID sets so
+/// hooks spawned by a child helper under an isolated `agy --no-server` process
+/// still correlate strictly to their owning pane process (never matching a
+/// shared `agy server` PID or foreign instance).
+pub fn resolve_binding_and_activity_with_context(
+    expected_instance_id: &str,
+    live_processes: &[ObservedAgyProcess],
+    events: &[AgyHookEvidence],
+    authorized_agy_root: Option<&Path>,
+    live_shared_server_pid: Option<u32>,
+    process_descendants: Option<&BTreeMap<u32, Vec<u32>>>,
+) -> (AgyBindingState, AgyActivityState) {
     // Filter to events belonging strictly to this immutable Session instance.
     let instance_events: Vec<&AgyHookEvidence> = events
         .iter()
@@ -535,9 +557,23 @@ pub fn resolve_binding_and_activity_with_shared_server(
             .iter()
             .any(|e| e.ppid == Some(server_pid) || e.pid == Some(server_pid));
         let unisolated_attached_tui = authorized_agy_root.is_some_and(|root| {
-            live_processes
-                .iter()
-                .any(|p| p.pid != server_pid && !has_standalone_daemon_file_for_pid(root, p.pid))
+            live_processes.iter().any(|p| {
+                if p.pid == server_pid {
+                    return false;
+                }
+                if has_standalone_daemon_file_for_pid(root, p.pid) {
+                    return false;
+                }
+                // Check direct descendants (e.g. embedded language server spawned by --no-server).
+                let has_descendant_daemon = process_descendants
+                    .and_then(|map| map.get(&p.pid))
+                    .is_some_and(|descendants| {
+                        descendants.iter().any(|&dpid| {
+                            dpid != server_pid && has_standalone_daemon_file_for_pid(root, dpid)
+                        })
+                    });
+                !has_descendant_daemon
+            })
         });
         if hook_from_shared_server || unisolated_attached_tui {
             return (
@@ -611,11 +647,17 @@ pub fn resolve_binding_and_activity_with_shared_server(
                 hook_pid
             }
             None => {
-                if let Some(ppid_match) = ev
-                    .ppid
-                    .and_then(|ppid| live_processes.iter().find(|p| p.pid == ppid))
-                {
-                    ppid_match.pid
+                let lineage_match = ev.ppid.and_then(|ppid| {
+                    live_processes.iter().find(|p| p.pid == ppid).or_else(|| {
+                        let map = process_descendants?;
+                        live_processes.iter().find(|p| {
+                            map.get(&p.pid)
+                                .is_some_and(|descendants| descendants.contains(&ppid))
+                        })
+                    })
+                });
+                if let Some(matched) = lineage_match {
+                    matched.pid
                 } else if live_processes.len() > 1 {
                     return (
                         AgyBindingState::Ambiguous {

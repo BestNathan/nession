@@ -369,6 +369,8 @@ async fn fences_stale_targets_and_replays_the_original_delivery_without_a_second
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
         observable: true.into(),
         ambiguous: false,
@@ -490,6 +492,8 @@ async fn terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
         clean: false.into(),
         competing_writer: true.into(),
@@ -904,6 +908,8 @@ async fn a_dropped_submit_is_indeterminate_and_the_same_id_never_resends() {
                 recovery_hint: None,
                 control_transport: None,
                 delivery_guarantee: None,
+                binding_reason: None,
+                last_verified_conversation_ref: None,
             },
             observable: true.into(),
             ambiguous: false,
@@ -1018,6 +1024,8 @@ async fn addressed_runtime_must_be_idle_unambiguous_and_match_its_binding() {
                 recovery_hint: None,
                 control_transport: None,
                 delivery_guarantee: None,
+                binding_reason: None,
+                last_verified_conversation_ref: None,
             },
         });
         let service = CodingAgentService::new(
@@ -1075,6 +1083,8 @@ async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
     });
     let service = CodingAgentService::new(
@@ -1197,6 +1207,8 @@ async fn observation_only_refuses_unsupported_while_busy_waiting_stale_ambiguous
         recovery_hint: None,
         control_transport: None,
         delivery_guarantee: None,
+        binding_reason: None,
+        last_verified_conversation_ref: None,
     };
 
     let fixture = Arc::new(CapabilityProvider {
@@ -1360,6 +1372,8 @@ fn runtime_observation_optional_control_mode_and_recovery_hint_serde_compat() {
         recovery_hint: None,
         control_transport: None,
         delivery_guarantee: None,
+        binding_reason: None,
+        last_verified_conversation_ref: None,
     };
 
     let mut value = serde_json::to_value(&base).unwrap();
@@ -1521,6 +1535,8 @@ async fn durable_receipt_store_replays_across_restart_and_separates_transient_vs
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
         submit_calls: AtomicUsize::new(0),
         next_submit: std::sync::Mutex::new(SubmitOutcome::InputDispatched),
@@ -1776,6 +1792,8 @@ async fn indeterminate_receipt_persists_blocks_new_keys_and_unlocks_after_readba
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
         status_unknown: AtomicBool::new(false),
         submits: AtomicUsize::new(0),
@@ -2103,6 +2121,8 @@ async fn unreconciled_indeterminate_receipt_survives_ttl_expiry_until_reconciled
             recovery_hint: None,
             control_transport: None,
             delivery_guarantee: None,
+            binding_reason: None,
+            last_verified_conversation_ref: None,
         },
         submits: AtomicUsize::new(0),
         return_indeterminate: AtomicBool::new(true),

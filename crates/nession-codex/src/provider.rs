@@ -94,10 +94,44 @@ pub struct LaunchContext {
     pub scope: HistoryScope,
 }
 
+/// One live Codex process observed in a Session Pane, optionally enriched with
+/// authoritative read-only open rollout FD correlation (#5707).
+#[derive(Debug, Clone)]
+pub struct CodexObservedProcess {
+    pub runtime_ref: RuntimeRef,
+    pub binding: Binding,
+    pub binding_reason: Option<String>,
+    pub activity: RuntimeActivity,
+    pub waiting_reason: Option<String>,
+    pub native_turn_ref: Option<String>,
+    pub source: ObservationSource,
+}
+
 #[async_trait]
 pub trait Host: Send + Sync {
     async fn context(&self, target: &EnterTarget) -> Result<LaunchContext, Refusal>;
     async fn discover(&self, session: &SessionRef) -> Result<Vec<RuntimeRef>, Refusal>;
+    /// Optional richer discovery carrying read-only verified manual binding
+    /// and activity evidence. Defaults to unbound `ProcessProbe` entries.
+    async fn discover_observed(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<CodexObservedProcess>, Refusal> {
+        Ok(self
+            .discover(session)
+            .await?
+            .into_iter()
+            .map(|runtime_ref| CodexObservedProcess {
+                runtime_ref,
+                binding: Binding::Unbound,
+                binding_reason: Some("unsupported_manual_correlation".to_string()),
+                activity: RuntimeActivity::Unknown,
+                waiting_reason: None,
+                native_turn_ref: None,
+                source: ObservationSource::ProcessProbe,
+            })
+            .collect())
+    }
     async fn history_root(&self, scope: &HistoryScope) -> Result<PathBuf, Refusal>;
 
     async fn verify_unowned(&self, conversation: &ConversationRef) -> Result<(), Refusal>;
@@ -723,21 +757,27 @@ pub fn runtime_reference(
     }
 }
 
-fn process_observation(runtime_ref: RuntimeRef) -> RuntimeObservation {
+fn observed_process_observation(proc_obs: CodexObservedProcess) -> RuntimeObservation {
+    let last_verified_conversation_ref = match &proc_obs.binding {
+        Binding::Verified { conversation_ref } => Some(conversation_ref.clone()),
+        _ => None,
+    };
     RuntimeObservation {
-        runtime_ref,
+        runtime_ref: proc_obs.runtime_ref,
         process: ProcessPresence::Running,
-        activity: RuntimeActivity::Unknown,
-        waiting_reason: None,
-        native_turn_ref: None,
-        binding: Binding::Unbound,
+        activity: proc_obs.activity,
+        waiting_reason: proc_obs.waiting_reason,
+        native_turn_ref: proc_obs.native_turn_ref,
+        binding: proc_obs.binding,
         observed_at: Utc::now(),
-        source: ObservationSource::ProcessProbe,
+        source: proc_obs.source,
         freshness: Freshness::Current,
         control_mode: Some(RuntimeControlMode::ObservationOnly),
         recovery_hint: Some(RecoveryHint::None),
         control_transport: Some(RuntimeControlTransport::ObservationOnly),
         delivery_guarantee: Some(DeliveryGuarantee::None),
+        binding_reason: proc_obs.binding_reason,
+        last_verified_conversation_ref,
     }
 }
 
@@ -751,10 +791,10 @@ impl Provider for CodexProvider {
     }
 
     async fn status(&self, session: &SessionRef) -> Result<Discovery, Refusal> {
-        let mut observations = match self.host.discover(session).await {
-            Ok(references) => references
+        let mut observations = match self.host.discover_observed(session).await {
+            Ok(entries) => entries
                 .into_iter()
-                .map(process_observation)
+                .map(observed_process_observation)
                 .collect::<Vec<_>>(),
             Err(Refusal::NotFound) => return Ok(Discovery::Absent),
             Err(_) => return Ok(Discovery::Unknown),
@@ -769,6 +809,7 @@ impl Provider for CodexProvider {
             ReattachOutcome::Attached(runtime) => runtime,
             ReattachOutcome::UnavailableButOwned => {
                 observation.recovery_hint = Some(RecoveryHint::ReattachAvailable);
+                observation.binding_reason = Some("reattach_available".to_string());
                 return Ok(Discovery::Present {
                     observation: Box::new(observation),
                 });
@@ -944,6 +985,20 @@ impl Provider for CodexProvider {
                 None,
                 RecoveryHint::None,
             ),
+        };
+        observation.last_verified_conversation_ref = match &binding {
+            Binding::Verified { conversation_ref } => Some(conversation_ref.clone()),
+            _ => observation.last_verified_conversation_ref,
+        };
+        observation.binding_reason = match &binding {
+            Binding::Verified { .. } => None,
+            Binding::Unbound => observation
+                .waiting_reason
+                .clone()
+                .or_else(|| Some("pre_first_turn".to_string())),
+            Binding::Ambiguous => Some("multiple_candidates".to_string()),
+            Binding::Stale => Some("stale_process_evidence".to_string()),
+            Binding::Unsupported => Some("unsupported_mode".to_string()),
         };
         observation.activity = activity;
         observation.binding = binding;

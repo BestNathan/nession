@@ -273,6 +273,20 @@ pub enum SessionEventDetail {
         conversation_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        storage_scope_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runtime_instance_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding_state: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        activity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        freshness: Option<String>,
     },
     Unknown {},
 }
@@ -328,11 +342,27 @@ impl SessionEventDetail {
                 provider_id,
                 conversation_id,
                 reason,
+                storage_scope_id,
+                runtime_instance_id,
+                binding_state,
+                control_mode,
+                activity,
+                waiting_reason,
+                freshness,
             } => Self::Binding {
                 provider_id: redact_and_bound_text(&provider_id, 64),
                 conversation_id: conversation_id
                     .map(|c| redact_and_bound_text(&c, ATTENTION_REFERENCE_MAX_CHARS)),
                 reason: reason.map(|r| redact_and_bound_text(&r, ATTENTION_REFERENCE_MAX_CHARS)),
+                storage_scope_id: storage_scope_id.map(|s| redact_and_bound_text(&s, 2048)),
+                runtime_instance_id: runtime_instance_id
+                    .map(|r| redact_and_bound_text(&r, ATTENTION_REFERENCE_MAX_CHARS)),
+                binding_state: binding_state.map(|b| redact_and_bound_text(&b, 64)),
+                control_mode: control_mode.map(|c| redact_and_bound_text(&c, 64)),
+                activity: activity.map(|a| redact_and_bound_text(&a, 64)),
+                waiting_reason: waiting_reason
+                    .map(|w| redact_and_bound_text(&w, ATTENTION_REFERENCE_MAX_CHARS)),
+                freshness: freshness.map(|f| redact_and_bound_text(&f, 64)),
             },
             Self::Unknown {} => Self::Unknown {},
         }
@@ -490,6 +520,52 @@ pub struct SessionAttentionRequest {
     pub resolution_reason: Option<String>,
 }
 
+/// Durable per-instance Coding Agent binding & activity projection (#5707).
+///
+/// Projected onto both `SessionExecutionProjection` and `WebSessionInfo` from
+/// the single `session_execution_projections` row so Session/Project lists,
+/// Web, and App share one authoritative read path with zero N+1 provider scans.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCodingAgentBindingProjection {
+    /// Canonical Coding Agent provider id (e.g. `agy`, `claude-code`, `codex`).
+    pub provider_id: String,
+    /// Current binding state (`verified`, `unbound`, `stale`, `ambiguous`, or `unsupported`).
+    pub binding_state: String,
+    /// Currently verified native conversation id; absent when not live-verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+    /// Opaque authorized history storage scope id for `conversation_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_scope_id: Option<String>,
+    /// Last verified native conversation id retained within the same Session incarnation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_conversation_id: Option<String>,
+    /// Opaque authorized history storage scope id for `last_verified_conversation_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_storage_scope_id: Option<String>,
+    /// Runtime instance id of the observed Coding Agent process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_instance_id: Option<String>,
+    /// Independent observed activity state (`busy`, `idle`, `waiting`, or `unknown`).
+    pub activity: String,
+    /// Specific wait reason when `activity` is `waiting` (e.g. `permission_required`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
+    /// Diagnostic reason explaining unbound, stale, ambiguous, or unsupported bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_reason: Option<String>,
+    /// Runtime control mode (`native_managed` or `observation_only`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_mode: Option<String>,
+    /// Projection freshness (`current`, `stale`, or `unknown`); degraded to `stale` when offline.
+    pub freshness: String,
+    /// Unix epoch milliseconds when this binding projection was last updated.
+    pub updated_at_ms: i64,
+}
+
 /// Durable per-instance execution projection (#5658).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -510,6 +586,9 @@ pub struct SessionExecutionProjection {
     pub updated_at_ms: i64,
     /// Last meaningful execution/lifecycle transition (excludes raw terminal bytes).
     pub last_meaningful_at_ms: i64,
+    /// Optional authoritative Coding Agent binding & activity projection (#5707).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding_agent_binding: Option<SessionCodingAgentBindingProjection>,
 }
 
 /// Authorized distinct-session attention count for one Project scope (#5658).

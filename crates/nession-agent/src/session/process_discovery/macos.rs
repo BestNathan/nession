@@ -207,6 +207,111 @@ pub(super) fn tty_name(dev: u32) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Read-only list of regular vnode paths currently held open by `pid` via
+/// libproc (`PROC_PIDLISTFDS` + `PROC_PIDFDVNODEPATHINFO`). Bounded and
+/// zero-shell; returns empty when denied or the process has exited.
+pub(super) fn open_file_paths(pid: u32) -> Vec<std::path::PathBuf> {
+    const PROC_PIDLISTFDS: libc::c_int = 1;
+    const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+    const PROX_FDTYPE_VNODE: u32 = 1;
+    const MAX_FDS: usize = 4096;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcFdInfo {
+        proc_fd: i32,
+        proc_fdtype: u32,
+    }
+
+    let Ok(pid_i32) = libc::c_int::try_from(pid) else {
+        return Vec::new();
+    };
+    let fd_size = std::mem::size_of::<ProcFdInfo>();
+    // SAFETY: passing null asks libproc for required byte size.
+    let needed =
+        unsafe { libc::proc_pidinfo(pid_i32, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Vec::new();
+    }
+    let capped_bytes = usize::try_from(needed)
+        .unwrap_or(0)
+        .min(MAX_FDS.saturating_mul(fd_size));
+    let count_cap = capped_bytes / fd_size;
+    if count_cap == 0 {
+        return Vec::new();
+    }
+    let mut fds = vec![
+        ProcFdInfo {
+            proc_fd: 0,
+            proc_fdtype: 0,
+        };
+        count_cap
+    ];
+    let buf_len = libc::c_int::try_from(count_cap * fd_size).unwrap_or(0);
+    // SAFETY: `fds` holds `count_cap * size_of::<ProcFdInfo>()` writable bytes.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid_i32,
+            PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            buf_len,
+        )
+    };
+    if written <= 0 {
+        return Vec::new();
+    }
+    let fd_count = (usize::try_from(written).unwrap_or(0) / fd_size).min(fds.len());
+
+    // `struct vnode_fdinfowithpath` is 1200 bytes on Darwin (proc_fileinfo 24 + vnode_info_path 1176).
+    // Reading into an oversized zeroed buffer guarantees libproc never writes past bounds.
+    let mut out = Vec::new();
+    let mut vnode_buf = vec![0u8; 2048];
+    const VIP_PATH_OFFSET: usize = 24 + 152; // offsetof(vnode_fdinfowithpath, pvip.vip_path)
+    const MAXPATHLEN: usize = 1024;
+    const EXPECTED_MIN_VNODE_INFO: usize = VIP_PATH_OFFSET + MAXPATHLEN;
+
+    for info in fds.iter().take(fd_count) {
+        if info.proc_fdtype != PROX_FDTYPE_VNODE {
+            continue;
+        }
+        vnode_buf.fill(0);
+        // SAFETY: `vnode_buf` is valid writable storage of size `vnode_buf.len()`.
+        let n = unsafe {
+            libc::proc_pidfdinfo(
+                pid_i32,
+                info.proc_fd,
+                PROC_PIDFDVNODEPATHINFO,
+                vnode_buf.as_mut_ptr().cast(),
+                libc::c_int::try_from(vnode_buf.len()).unwrap_or(0),
+            )
+        };
+        let n_usize = usize::try_from(n).unwrap_or(0);
+        if n_usize < EXPECTED_MIN_VNODE_INFO {
+            continue;
+        }
+        let Some(path_slice) = vnode_buf.get(VIP_PATH_OFFSET..VIP_PATH_OFFSET + MAXPATHLEN) else {
+            continue;
+        };
+        let nul = path_slice
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(path_slice.len());
+        if nul == 0 {
+            continue;
+        }
+        let Some(bytes) = path_slice.get(..nul) else {
+            continue;
+        };
+        if let Ok(path_str) = std::str::from_utf8(bytes) {
+            if path_str.starts_with('/') {
+                out.push(std::path::PathBuf::from(path_str));
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn executable_path(pid: u32) -> Option<String> {
     let mut buffer = [0u8; PATH_MAX];
     let buffer_size = u32::try_from(PATH_MAX).unwrap_or(u32::MAX);
@@ -469,6 +574,20 @@ mod tests {
             let info = rusage(pid).expect("probe sample");
             assert!(info.ri_resident_size > 0, "probe sample must be real");
         }
+    }
+
+    #[test]
+    fn open_file_paths_reports_a_live_regular_file_held_by_this_process() {
+        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
+        let expected = tmp.path().canonicalize().expect("canonicalize temp file");
+        let paths = open_file_paths(std::process::id());
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.canonicalize().ok().as_ref() == Some(&expected)),
+            "expected {expected:?} in open_file_paths(self) ({} entries)",
+            paths.len()
+        );
     }
 
     #[test]
