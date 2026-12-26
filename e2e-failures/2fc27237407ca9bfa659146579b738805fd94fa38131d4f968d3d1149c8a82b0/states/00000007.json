@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0",
+  "version": 7,
+  "epoch": 1,
+  "status": "in_flight",
+  "analysis_id": "2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0:1",
+  "lease_expires_at": "2026-12-25T15:18:41.558Z",
+  "dispatch_intent": {
+    "id": "2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0:1",
+    "status": "committed",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-25T14:18:41.558Z",
+      "wake_run_id": 51798490805,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 51798584088,
+    "run_attempt": 1
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 51793537768,
+    "run_attempt": 1,
+    "target_sha": "aa9fcbe71f2efa067714ad5892264a831b178627"
+  },
+  "latest_observation": {
+    "run_id": 51793537768,
+    "run_attempt": 1,
+    "target_sha": "aa9fcbe71f2efa067714ad5892264a831b178627"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 51798584088,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-25T14:18:41.558Z",
+    "by": "wake",
+    "wake_run_id": 51798490805,
+    "wake_attempt": 1,
+    "run_id": 51798584088,
+    "run_attempt": 1
+  },
+  "publication_triage": {
+    "status": "replay_pending",
+    "analysis_id": "2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0:1",
+    "source_sha": "aa9fcbe71f2efa067714ad5892264a831b178627",
+    "current_sha": "28503be1581519f0c45a6b281f9931ce48362b83",
+    "at": "2026-12-25T17:23:14.886Z",
+    "reason": "historical observation needs comparable current E2E evidence"
+  },
+  "selected_replay": {
+    "fingerprint": "e2e1:2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0",
+    "epoch": 1,
+    "test_id": "project-session-create",
+    "source": {
+      "run_id": 51793537768,
+      "run_attempt": 1,
+      "target_sha": "aa9fcbe71f2efa067714ad5892264a831b178627",
+      "artifact_digest": "sha256:d941aa3c929706cd081e4dd1e89c6d78ef64b5ea8873a8bcba23ad470d15a9f9"
+    },
+    "target_sha": "28503be1581519f0c45a6b281f9931ce48362b83",
+    "plan_digest": "ab6ec1b728f537487537a2826b0024a20139486dccc54a15b1e700d24d53bd3e",
+    "run_id": 51883524467,
+    "run_attempt": 1,
+    "completed_at": "2026-12-26T02:36:15Z",
+    "artifact_id": 17887491618,
+    "artifact_digest": "sha256:78e7e290c4b0a6449ab0e5e4cb2beca504123d2d6fead345e6bfb4f4954aa8ae",
+    "relevance": "reproduced-at-target"
+  },
+  "publication_intent": {
+    "status": "create_pending",
+    "id": "7df9c7232ca7e11936b537fecb6dd5762f8c3f9d34ec5b000580bfe6904a0595",
+    "analysis_id": "2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0:1",
+    "current_sha": "28503be1581519f0c45a6b281f9931ce48362b83",
+    "draft_digest": "71cc1f8135bcf107f151681290f4e94f722b3c189174abecf29bee1f74fe1d90",
+    "at": "2026-12-26T02:45:02.516Z"
+  }
+}
