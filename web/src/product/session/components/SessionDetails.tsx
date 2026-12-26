@@ -11,8 +11,14 @@ import {
 } from '@/components/ui/resource-detail';
 import { chromeMonoRole } from '@/shared/typography/chromeRoles';
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
+import { useSessionAttention } from '@/product/session/hooks/sessionAttentionState';
+import { resolveSessionCodingAgentBinding } from '@/product/session/model/sessionAttention';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import { SessionMetadataSection } from '@/product/session/components/SessionMetadataSection';
+
+function truncateId(id: string): string {
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
 
 export interface SessionDetailsProps {
   session: Session;
@@ -32,9 +38,15 @@ export interface SessionDetailsProps {
  */
 export function SessionDetails({ session, state, initialEditing = false }: SessionDetailsProps) {
   const entry = useSessionMetadata(session.session_id);
+  const { executionBySession } = useSessionAttention();
+  const codingAgentBinding = resolveSessionCodingAgentBinding(
+    session,
+    executionBySession,
+    state.agent.channel === 'online',
+  );
 
   return (
-    <DetailSurface data-testid="session-details" className="p-4">
+    <DetailSurface data-testid="session-details" className="p-[var(--nession-shell-space-4)]">
       <DetailHeader
         level="h2"
         title={metadataDisplayTitle(entry.metadata, session.session_name)}
@@ -45,7 +57,7 @@ export function SessionDetails({ session, state, initialEditing = false }: Sessi
       <ConnectionStatus state={state} />
 
       <DetailSection title="Runtime" level="h3">
-        <DetailFacts className="gap-1.5">
+        <DetailFacts className="gap-[var(--nession-rhythm-field-stack)]">
           <DetailFact label="Windows" inline>
             {session.window_count}
           </DetailFact>
@@ -59,6 +71,52 @@ export function SessionDetails({ session, state, initialEditing = false }: Sessi
           ) : null}
         </DetailFacts>
       </DetailSection>
+
+      {codingAgentBinding ? (
+        <DetailSection title="Coding Agent" level="h3" testId="session-coding-agent-section">
+          <DetailFacts className="gap-[var(--nession-rhythm-field-stack)]">
+            <DetailFact label="Provider" inline valueTestId="session-binding-provider">
+              {codingAgentBinding.provider_id}
+            </DetailFact>
+            <DetailFact label="Binding" inline valueTestId="session-binding-state">
+              {codingAgentBinding.binding_reason
+                ? `${codingAgentBinding.binding_state} (${codingAgentBinding.binding_reason})`
+                : codingAgentBinding.binding_state}
+            </DetailFact>
+            <DetailFact label="Activity" inline valueTestId="session-binding-activity">
+              {codingAgentBinding.waiting_reason
+                ? `${codingAgentBinding.activity} (${codingAgentBinding.waiting_reason})`
+                : codingAgentBinding.activity}
+            </DetailFact>
+            <DetailFact label="Freshness" inline valueTestId="session-binding-freshness">
+              {codingAgentBinding.freshness}
+            </DetailFact>
+            {codingAgentBinding.conversation_id ? (
+              <DetailFact
+                label="Conversation"
+                inline
+                mono
+                valueTestId="session-binding-conversation"
+              >
+                <span title={codingAgentBinding.conversation_id}>
+                  {truncateId(codingAgentBinding.conversation_id)}
+                </span>
+              </DetailFact>
+            ) : codingAgentBinding.last_verified_conversation_id ? (
+              <DetailFact
+                label="Last verified"
+                inline
+                mono
+                valueTestId="session-binding-last-verified"
+              >
+                <span title={codingAgentBinding.last_verified_conversation_id}>
+                  {truncateId(codingAgentBinding.last_verified_conversation_id)}
+                </span>
+              </DetailFact>
+            ) : null}
+          </DetailFacts>
+        </DetailSection>
+      ) : null}
 
       <SessionMetadataSection
         session={session}

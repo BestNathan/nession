@@ -3562,6 +3562,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // The Agent owns the metadata summary (#4007);
                                 // a direct Agent list answer is the truth here.
                                 metadata: s.metadata,
+                                coding_agent_binding: None,
                                 // Project membership is Server-owned (#3082);
                                 // a direct Agent view has no authority for it,
                                 // including its revision (#4234).

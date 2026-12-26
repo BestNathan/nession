@@ -564,6 +564,8 @@ pub async fn run(
         history_scopes: Arc<dyn nession_coding_agent::HistoryScopeResolver>,
         claude_provider: Option<Arc<nession_claude_code::provider::ClaudeProvider>>,
     }
+    let agy_plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let claude_plugin_ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(unix)]
     let coding_agent_composition = {
         let (codex_provider, codex_scopes) = crate::codex_session_host::integration(
@@ -575,16 +577,19 @@ pub async fn run(
         if cleaned > 0 {
             info!("cleaned {cleaned} stale Codex runtime record/socket(s)");
         }
-        let (agy_provider, agy_scopes) = crate::agy_session_host::integration(
+        let (agy_provider, agy_scopes) = crate::agy_session_host::integration_with_plugin_state(
             Arc::clone(&tmux_for_client),
             Arc::clone(&agy_extension),
             Some(Arc::clone(&shared_event_producer)),
+            Arc::clone(&agy_plugin_ready),
         );
-        let (claude_provider, claude_scopes) = crate::claude_session_host::integration(
-            Arc::clone(&tmux_for_client),
-            Some(Arc::clone(&shared_event_producer)),
-            Some(Arc::clone(&claude_activity)),
-        );
+        let (claude_provider, claude_scopes) =
+            crate::claude_session_host::integration_with_plugin_state(
+                Arc::clone(&tmux_for_client),
+                Some(Arc::clone(&shared_event_producer)),
+                Some(Arc::clone(&claude_activity)),
+                Arc::clone(&claude_plugin_ready),
+            );
         let routed_scopes = Arc::new(crate::coding_agent::RoutedHistoryScopeResolver::new([
             ("codex".to_string(), codex_scopes),
             (
@@ -646,7 +651,13 @@ pub async fn run(
             history_scopes,
             coding_agent_receipts,
         )?
-        .with_event_producer(shared_event_producer),
+        .with_event_producer(Arc::clone(&shared_event_producer)),
+    );
+    let coding_agent_observer = crate::coding_agent_observer::CodingAgentObserver::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::clone(coding_agent.service()),
+        Arc::clone(&shared_event_producer),
     );
     let session_executor_adapter = Arc::new(
         crate::timer::session_executor::LiveSessionRuntimeAdapter::new(
@@ -967,8 +978,36 @@ pub async fn run(
 
     // Before any session can exist, and before the server connection, so a
     // standalone agent installs it too.
-    install_claude_integration().await;
-    install_agy_integration().await;
+    let (claude_ok, claude_detail) = install_claude_integration().await;
+    claude_plugin_ready.store(claude_ok, std::sync::atomic::Ordering::Release);
+    crate::coding_agent_observer::note_plugin_install_outcome(
+        &coding_agent_observer,
+        "claude",
+        claude_ok,
+        &claude_detail,
+    );
+    let (agy_ok, agy_detail) = install_agy_integration().await;
+    agy_plugin_ready.store(agy_ok, std::sync::atomic::Ordering::Release);
+    crate::coding_agent_observer::note_plugin_install_outcome(
+        &coding_agent_observer,
+        "agy",
+        agy_ok,
+        &agy_detail,
+    );
+    let upgraded_sessions = tmux_for_client
+        .ensure_observation_env_for_existing_sessions()
+        .await;
+    if upgraded_sessions > 0 {
+        info!(
+            upgraded_sessions,
+            "installed missing observation env vars on existing primary Sessions (non-disruptive)"
+        );
+    }
+    let coding_agent_observer_handle = coding_agent_observer.start(
+        crate::coding_agent_observer::DEFAULT_PERIODIC_RECONCILE_INTERVAL,
+        crate::coding_agent_observer::DEFAULT_HOOK_STAT_INTERVAL,
+    );
+    coding_agent.attach_observer(coding_agent_observer_handle.clone());
 
     // Compose the Agent's extension registry once for BOTH standalone P2P and
     // Server-connected modes (#5238) and attach it to `SessionManager` so
@@ -1148,7 +1187,8 @@ pub async fn run(
             handle.clone(),
             Arc::clone(&tmux_for_client),
             config.session_poll_interval_secs,
-        );
+        )
+        .with_coding_agent_observer(coding_agent_observer_handle.clone());
         let watcher = match activity.clone() {
             Some(activity) => watcher.with_activity(activity),
             None => watcher,
@@ -1573,12 +1613,12 @@ fn reachable_loopback_or_ip(ip: std::net::IpAddr) -> String {
 /// A directory marketplace loads in place, so rewriting the tree *is* the
 /// update; comparing first would add a way to be wrong about whether it is
 /// current, in exchange for saving a file write.
-async fn install_claude_integration() {
+async fn install_claude_integration() -> (bool, String) {
     // The hook writes with `cat >`, so this must exist before any session runs
     // one. Created here rather than at session creation, which keeps that path
     // free of filesystem side effects.
     let Ok(bindings) = nession_common::paths::agent_claude_bindings_dir() else {
-        return;
+        return (false, "bindings_dir_unresolved".to_string());
     };
     if let Err(e) = std::fs::create_dir_all(&bindings) {
         warn!(
@@ -1586,7 +1626,7 @@ async fn install_claude_integration() {
             error = %e,
             "claude: the binding directory could not be created; conversations will not bind"
         );
-        return;
+        return (false, format!("bindings_dir_create_failed: {e}"));
     }
 
     if let Ok(runtimes_dir) = nession_common::paths::agent_claude_runtimes_dir() {
@@ -1607,7 +1647,7 @@ async fn install_claude_integration() {
     }
 
     let Ok(state_dir) = nession_common::paths::agent_dir() else {
-        return;
+        return (false, "agent_dir_unresolved".to_string());
     };
 
     let version = nession_claude_code::plugin::version();
@@ -1615,23 +1655,25 @@ async fn install_claude_integration() {
         Ok(root) => root,
         Err(e) => {
             warn!(error = %e, "claude: the integration plugin could not be written");
-            return;
+            return (false, format!("plugin_write_failed: {e}"));
         }
     };
 
     match nession_claude_code::plugin::reconcile(&root).await {
         nession_claude_code::plugin::Installed::Ready => {
             info!("claude: integration plugin {version} installed");
+            (true, format!("version {version}"))
         }
         nession_claude_code::plugin::Installed::Unavailable(reason) => {
             // `info`, not `warn`: this is an answer about the host, not a fault.
             info!("claude: integration unavailable ({reason})");
+            (false, reason)
         }
     }
 }
 
 /// Non-fatal setup of AGY observation hook directories and plugin (#5691).
-async fn install_agy_integration() {
+async fn install_agy_integration() -> (bool, String) {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
@@ -1640,7 +1682,7 @@ async fn install_agy_integration() {
         ("runtimes", nession_common::paths::agent_agy_runtimes_dir()),
     ] {
         let Ok(dir) = dir_res else {
-            return;
+            return (false, format!("{label}_dir_unresolved"));
         };
         if let Err(e) = std::fs::create_dir_all(&dir) {
             warn!(
@@ -1648,7 +1690,7 @@ async fn install_agy_integration() {
                 error = %e,
                 "agy: the {label} directory could not be created"
             );
-            return;
+            return (false, format!("{label}_dir_create_failed: {e}"));
         }
         #[cfg(unix)]
         {
@@ -1674,7 +1716,7 @@ async fn install_agy_integration() {
     }
 
     let Ok(state_dir) = nession_common::paths::agent_dir() else {
-        return;
+        return (false, "agent_dir_unresolved".to_string());
     };
 
     let version = nession_agy::plugin::version();
@@ -1682,16 +1724,18 @@ async fn install_agy_integration() {
         Ok(root) => root,
         Err(e) => {
             warn!(error = %e, "agy: the observation plugin could not be written");
-            return;
+            return (false, format!("plugin_write_failed: {e}"));
         }
     };
 
     match nession_agy::plugin::reconcile(&root).await {
         nession_agy::plugin::Installed::Ready => {
             info!("agy: observation plugin {version} installed");
+            (true, format!("version {version}"))
         }
         nession_agy::plugin::Installed::Unavailable(reason) => {
             info!("agy: observation plugin unavailable ({reason})");
+            (false, reason)
         }
     }
 }

@@ -8,6 +8,7 @@ import {
   loadPersistedAcknowledgedRefs,
   loadPersistedProjectFilters,
   projectOrthogonalSessionStatus,
+  resolveSessionCodingAgentBinding,
   savePersistedAcknowledgedRefs,
   savePersistedProjectFilters,
   toggleMultiFilterValue,
@@ -516,5 +517,73 @@ describe('sessionAttention domain model (#5658)', () => {
       searchQuery: 'project unavailable',
     });
     expect(searched.matching.map((s) => s.session_id)).toEqual(['a:deleted']);
+  });
+
+  it('resolves coding agent binding parity with incarnation fencing and offline staleness (#5707)', () => {
+    const boundSession: Session = {
+      ...SESSIONS[0],
+      foreground_command: 'zsh',
+      coding_agent_binding: {
+        provider_id: 'agy',
+        binding_state: 'verified',
+        conversation_id: 'conv-live-1',
+        storage_scope_id: 'scope-agy',
+        last_verified_conversation_id: 'conv-live-1',
+        last_verified_storage_scope_id: 'scope-agy',
+        runtime_instance_id: 'rt-1',
+        activity: 'busy',
+        waiting_reason: null,
+        binding_reason: null,
+        control_mode: 'observation_only',
+        freshness: 'current',
+        updated_at_ms: 1000,
+      },
+    };
+
+    const onlineBinding = resolveSessionCodingAgentBinding(boundSession, new Map(), true);
+    expect(onlineBinding?.freshness).toBe('current');
+    expect(onlineBinding?.conversation_id).toBe('conv-live-1');
+
+    const offlineBinding = resolveSessionCodingAgentBinding(boundSession, new Map(), false);
+    expect(offlineBinding?.freshness).toBe('stale');
+    expect(offlineBinding?.last_verified_conversation_id).toBe('conv-live-1');
+
+    const status = projectOrthogonalSessionStatus({
+      session: boundSession,
+      agent: AGENTS[0],
+      staleAgentIds: new Set(),
+      serverConnected: true,
+      openAttentionBySession: new Map(),
+      executionBySession: new Map(),
+    });
+    expect(status.provider).toBe('agy');
+    expect(status.execution).toBe('running');
+
+    const staleExec = new Map<string, SessionExecutionProjection>([
+      [
+        boundSession.session_id,
+        {
+          agent_id: boundSession.agent_id,
+          session_id: boundSession.session_id,
+          instance_id: 'different-instance-id',
+          execution: 'idle',
+          provider_id: 'codex',
+          provenance: 'native',
+          updated_at_ms: 2000,
+          last_meaningful_at_ms: 2000,
+          coding_agent_binding: {
+            provider_id: 'codex',
+            binding_state: 'verified',
+            conversation_id: 'conv-stale-incarnation',
+            activity: 'idle',
+            freshness: 'current',
+            updated_at_ms: 2000,
+          },
+        },
+      ],
+    ]);
+    const fenced = resolveSessionCodingAgentBinding(boundSession, staleExec, true);
+    expect(fenced?.provider_id).toBe('agy');
+    expect(fenced?.conversation_id).toBe('conv-live-1');
   });
 });

@@ -29,12 +29,13 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEventAckPayload, ClientSessionEventAckResponse, ClientSessionEventListPayload,
     ClientSessionEventListResponse, ClientSessionEventSubscribeResponse, DecodedSessionId,
     ProjectAttentionCount, SessionAttentionAction, SessionAttentionReason, SessionAttentionRequest,
-    SessionAttentionSeverity, SessionAttentionStatus, SessionConnectivityState, SessionEventDetail,
-    SessionEventErrorCode, SessionEventFilter, SessionEventProvenance, SessionEventPublishReceipt,
-    SessionEventRecord, SessionEventSource, SessionEventSourceKind, SessionEventStartPosition,
-    SessionEventStreamFrame, SessionEventSubscription, SessionEventSubscriptionAction,
-    SessionEventType, SessionExecutionProjection, SessionExecutionState, SessionLifecycleState,
-    SessionRoute, ATTENTION_REFERENCE_MAX_CHARS, SESSION_EVENT_SSE_CHECKPOINT_TYPE,
+    SessionAttentionSeverity, SessionAttentionStatus, SessionCodingAgentBindingProjection,
+    SessionConnectivityState, SessionEventDetail, SessionEventErrorCode, SessionEventFilter,
+    SessionEventProvenance, SessionEventPublishReceipt, SessionEventRecord, SessionEventSource,
+    SessionEventSourceKind, SessionEventStartPosition, SessionEventStreamFrame,
+    SessionEventSubscription, SessionEventSubscriptionAction, SessionEventType,
+    SessionExecutionProjection, SessionExecutionState, SessionLifecycleState, SessionRoute,
+    ATTENTION_REFERENCE_MAX_CHARS, SESSION_EVENT_SSE_CHECKPOINT_TYPE,
     SESSION_EVENT_SSE_RESET_REQUIRED_TYPE, SESSION_EVENT_SSE_SNAPSHOT_TYPE,
     SUBSCRIPTION_NAME_MAX_CHARS,
 };
@@ -1076,6 +1077,101 @@ impl EventService {
                 )
                 .await?;
             }
+            (
+                event_type @ (SessionEventType::BindingEstablished
+                | SessionEventType::BindingRestored
+                | SessionEventType::BindingInvalidated),
+                SessionEventDetail::Binding {
+                    provider_id,
+                    conversation_id,
+                    reason,
+                    storage_scope_id,
+                    runtime_instance_id,
+                    binding_state,
+                    control_mode,
+                    activity,
+                    waiting_reason,
+                    freshness,
+                },
+            ) => {
+                let is_verified = matches!(
+                    event_type,
+                    SessionEventType::BindingEstablished | SessionEventType::BindingRestored
+                ) && binding_state.as_deref().unwrap_or("verified") == "verified"
+                    && conversation_id.is_some();
+                let next_state = binding_state.as_deref().unwrap_or(if is_verified {
+                    "verified"
+                } else {
+                    "unbound"
+                });
+                let next_activity = activity.as_deref().unwrap_or("unknown");
+                let next_freshness =
+                    freshness
+                        .as_deref()
+                        .unwrap_or(if is_verified { "current" } else { "stale" });
+                let prov_str = serde_plain_enum(&source.provenance)?;
+                let live_conv = is_verified.then_some(conversation_id.as_deref()).flatten();
+                let live_scope = is_verified.then_some(storage_scope_id.as_deref()).flatten();
+                let verified_conv = is_verified.then_some(conversation_id.as_deref()).flatten();
+                let verified_scope = is_verified.then_some(storage_scope_id.as_deref()).flatten();
+                txn.execute_raw(Statement::from_sql_and_values(
+                    DbBackend::Sqlite,
+                    "INSERT INTO session_execution_projections \
+                     (instance_id, agent_id, session_id, project_id, lifecycle, execution, execution_ref, \
+                      provider_id, provenance, updated_at_ms, last_meaningful_at_ms, \
+                      binding_provider_id, binding_state, binding_conversation_id, binding_storage_scope_id, \
+                      last_verified_conversation_id, last_verified_storage_scope_id, \
+                      binding_runtime_instance_id, binding_activity, binding_waiting_reason, \
+                      binding_reason, binding_control_mode, binding_freshness, binding_updated_at_ms) \
+                     VALUES (?1, ?2, ?3, ?4, 'active', 'unknown', NULL, \
+                      ?5, ?6, ?7, ?8, \
+                      ?5, ?9, ?10, ?11, \
+                      ?12, ?13, \
+                      ?14, ?15, ?16, \
+                      ?17, ?18, ?19, ?8) \
+                     ON CONFLICT(instance_id) DO UPDATE SET \
+                       project_id = COALESCE(excluded.project_id, session_execution_projections.project_id), \
+                       provider_id = COALESCE(excluded.provider_id, session_execution_projections.provider_id), \
+                       updated_at_ms = MAX(session_execution_projections.updated_at_ms, excluded.updated_at_ms), \
+                       last_meaningful_at_ms = MAX(session_execution_projections.last_meaningful_at_ms, excluded.last_meaningful_at_ms), \
+                       binding_provider_id = excluded.binding_provider_id, \
+                       binding_state = excluded.binding_state, \
+                       binding_conversation_id = excluded.binding_conversation_id, \
+                       binding_storage_scope_id = excluded.binding_storage_scope_id, \
+                       last_verified_conversation_id = COALESCE(excluded.last_verified_conversation_id, session_execution_projections.last_verified_conversation_id), \
+                       last_verified_storage_scope_id = COALESCE(excluded.last_verified_storage_scope_id, session_execution_projections.last_verified_storage_scope_id), \
+                       binding_runtime_instance_id = COALESCE(excluded.binding_runtime_instance_id, session_execution_projections.binding_runtime_instance_id), \
+                       binding_activity = excluded.binding_activity, \
+                       binding_waiting_reason = excluded.binding_waiting_reason, \
+                       binding_reason = excluded.binding_reason, \
+                       binding_control_mode = COALESCE(excluded.binding_control_mode, session_execution_projections.binding_control_mode), \
+                       binding_freshness = excluded.binding_freshness, \
+                       binding_updated_at_ms = excluded.binding_updated_at_ms",
+                    [
+                        SeaValue::from(instance_id.to_string()),
+                        SeaValue::from(agent_id.to_string()),
+                        SeaValue::from(session_id.to_string()),
+                        SeaValue::from(project_id.map(str::to_string)),
+                        SeaValue::from(provider_id.clone()),
+                        SeaValue::from(prov_str),
+                        SeaValue::from(now_ms),
+                        SeaValue::from(occurred_at_ms),
+                        SeaValue::from(next_state.to_string()),
+                        SeaValue::from(live_conv.map(str::to_string)),
+                        SeaValue::from(live_scope.map(str::to_string)),
+                        SeaValue::from(verified_conv.map(str::to_string)),
+                        SeaValue::from(verified_scope.map(str::to_string)),
+                        SeaValue::from(runtime_instance_id.clone()),
+                        SeaValue::from(next_activity.to_string()),
+                        SeaValue::from(waiting_reason.clone()),
+                        SeaValue::from(reason.clone()),
+                        SeaValue::from(control_mode.clone()),
+                        SeaValue::from(next_freshness.to_string()),
+                    ],
+                ))
+                .await
+                .context("upsert coding agent binding projection")?;
+            }
             _ => {}
         }
 
@@ -1586,7 +1682,11 @@ impl EventService {
             .query_all_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 "SELECT instance_id, agent_id, session_id, project_id, execution, execution_ref, \
-                        provider_id, provenance, updated_at_ms, last_meaningful_at_ms \
+                        provider_id, provenance, updated_at_ms, last_meaningful_at_ms, \
+                        binding_provider_id, binding_state, binding_conversation_id, binding_storage_scope_id, \
+                        last_verified_conversation_id, last_verified_storage_scope_id, \
+                        binding_runtime_instance_id, binding_activity, binding_waiting_reason, \
+                        binding_reason, binding_control_mode, binding_freshness, binding_updated_at_ms \
                  FROM session_execution_projections \
                  WHERE lifecycle = 'active'"
                     .to_string(),
@@ -1609,6 +1709,9 @@ impl EventService {
             // project Unknown while offline, without erasing open attention.
             if !online_agents.contains(&proj.agent_id) {
                 proj.execution = SessionExecutionState::Unknown;
+                if let Some(ref mut binding) = proj.coding_agent_binding {
+                    binding.freshness = "stale".to_string();
+                }
             }
             executions.push(proj);
         }
@@ -2782,6 +2885,60 @@ impl EventService {
         row.map(|r| parse_attention_row(&r)).transpose()
     }
 
+    /// Batch read authoritative Coding Agent binding projections for a set of
+    /// live Session `instance_id`s in a single bounded SQLite query (#5707).
+    /// Zero N+1 provider scans; marks `freshness = "stale"` for offline Agents.
+    pub async fn batch_binding_projections(
+        &self,
+        instance_ids: &[String],
+        online_agents: &std::collections::HashSet<String>,
+    ) -> Result<HashMap<String, SessionCodingAgentBindingProjection>> {
+        if instance_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let capped = instance_ids
+            .get(..instance_ids.len().min(512))
+            .unwrap_or(instance_ids);
+        let placeholders = (1..=capped.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT instance_id, agent_id, binding_provider_id, binding_state, \
+                    binding_conversation_id, binding_storage_scope_id, \
+                    last_verified_conversation_id, last_verified_storage_scope_id, \
+                    binding_runtime_instance_id, binding_activity, binding_waiting_reason, \
+                    binding_reason, binding_control_mode, binding_freshness, binding_updated_at_ms \
+             FROM session_execution_projections \
+             WHERE instance_id IN ({placeholders}) \
+               AND lifecycle = 'active' \
+               AND binding_provider_id IS NOT NULL"
+        );
+        let values: Vec<SeaValue> = capped.iter().cloned().map(SeaValue::from).collect();
+        let rows = self
+            .db
+            .connection()
+            .query_all_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                sql,
+                values,
+            ))
+            .await
+            .context("batch query coding agent binding projections")?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let instance_id: String = row.try_get("", "instance_id")?;
+            let agent_id: String = row.try_get("", "agent_id")?;
+            if let Some(mut binding) = parse_binding_columns(&row)? {
+                if !online_agents.contains(&agent_id) {
+                    binding.freshness = "stale".to_string();
+                }
+                out.insert(instance_id, binding);
+            }
+        }
+        Ok(out)
+    }
+
     async fn lookup_execution_for_instance(
         &self,
         instance_id: &str,
@@ -2793,7 +2950,11 @@ impl EventService {
             .query_one_raw(Statement::from_sql_and_values(
                 DbBackend::Sqlite,
                 "SELECT instance_id, agent_id, session_id, project_id, execution, execution_ref, \
-                        provider_id, provenance, updated_at_ms, last_meaningful_at_ms \
+                        provider_id, provenance, updated_at_ms, last_meaningful_at_ms, \
+                        binding_provider_id, binding_state, binding_conversation_id, binding_storage_scope_id, \
+                        last_verified_conversation_id, last_verified_storage_scope_id, \
+                        binding_runtime_instance_id, binding_activity, binding_waiting_reason, \
+                        binding_reason, binding_control_mode, binding_freshness, binding_updated_at_ms \
                  FROM session_execution_projections \
                  WHERE instance_id = ?1 AND lifecycle = 'active'",
                 [SeaValue::from(instance_id.to_string())],
@@ -2809,6 +2970,9 @@ impl EventService {
             .is_some_and(|a| a.status == AgentStatus::Online);
         if !online {
             proj.execution = SessionExecutionState::Unknown;
+            if let Some(ref mut binding) = proj.coding_agent_binding {
+                binding.freshness = "stale".to_string();
+            }
         }
         Ok(Some(proj))
     }
@@ -3742,9 +3906,47 @@ fn parse_attention_row(row: &sea_orm::QueryResult) -> Result<SessionAttentionReq
     })
 }
 
+fn parse_binding_columns(
+    row: &sea_orm::QueryResult,
+) -> Result<Option<SessionCodingAgentBindingProjection>> {
+    let provider_id: Option<String> = row.try_get("", "binding_provider_id").ok().flatten();
+    let Some(provider_id) = provider_id.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let binding_state: Option<String> = row.try_get("", "binding_state").ok().flatten();
+    let activity: Option<String> = row.try_get("", "binding_activity").ok().flatten();
+    let freshness: Option<String> = row.try_get("", "binding_freshness").ok().flatten();
+    let updated_at_ms: Option<i64> = row.try_get("", "binding_updated_at_ms").ok().flatten();
+    Ok(Some(SessionCodingAgentBindingProjection {
+        provider_id,
+        binding_state: binding_state.unwrap_or_else(|| "unbound".to_string()),
+        conversation_id: row.try_get("", "binding_conversation_id").ok().flatten(),
+        storage_scope_id: row.try_get("", "binding_storage_scope_id").ok().flatten(),
+        last_verified_conversation_id: row
+            .try_get("", "last_verified_conversation_id")
+            .ok()
+            .flatten(),
+        last_verified_storage_scope_id: row
+            .try_get("", "last_verified_storage_scope_id")
+            .ok()
+            .flatten(),
+        runtime_instance_id: row
+            .try_get("", "binding_runtime_instance_id")
+            .ok()
+            .flatten(),
+        activity: activity.unwrap_or_else(|| "unknown".to_string()),
+        waiting_reason: row.try_get("", "binding_waiting_reason").ok().flatten(),
+        binding_reason: row.try_get("", "binding_reason").ok().flatten(),
+        control_mode: row.try_get("", "binding_control_mode").ok().flatten(),
+        freshness: freshness.unwrap_or_else(|| "unknown".to_string()),
+        updated_at_ms: updated_at_ms.unwrap_or(0),
+    }))
+}
+
 fn parse_execution_row(row: &sea_orm::QueryResult) -> Result<SessionExecutionProjection> {
     let exec_raw: String = row.try_get("", "execution")?;
     let prov_raw: String = row.try_get("", "provenance")?;
+    let coding_agent_binding = parse_binding_columns(row)?;
     Ok(SessionExecutionProjection {
         agent_id: row.try_get("", "agent_id")?,
         session_id: row.try_get("", "session_id")?,
@@ -3756,6 +3958,7 @@ fn parse_execution_row(row: &sea_orm::QueryResult) -> Result<SessionExecutionPro
         provenance: parse_plain_enum(&prov_raw).unwrap_or(SessionEventProvenance::Observed),
         updated_at_ms: row.try_get("", "updated_at_ms")?,
         last_meaningful_at_ms: row.try_get("", "last_meaningful_at_ms")?,
+        coding_agent_binding,
     })
 }
 
@@ -5057,6 +5260,166 @@ mod tests {
         assert!(text.contains("event: session.event.snapshot"));
         assert!(!text.contains("proj-beta"));
         assert!(!text.contains("unbound-sess"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn binding_projection_persists_last_verified_and_marks_offline_stale() -> Result<()> {
+        let db = Arc::new(Database::new(":memory:").await?);
+        let agent_registry = Arc::new(AgentRegistry::new(30, Arc::clone(&db)));
+        let session_registry = Arc::new(SessionRegistry::new(Arc::clone(&db)));
+
+        agent_registry
+            .register(sample_agent("agent-a", AgentStatus::Online))
+            .await;
+        session_registry
+            .update_session(sample_session("agent-a", "worker", INST_A))
+            .await;
+
+        // Establish verified binding.
+        db.events()
+            .publish_agent_event(
+                "agent-a",
+                AgentSessionEventPublishPayload {
+                    event_id: "evt-bind-1".to_string(),
+                    agent_id: "agent-a".to_string(),
+                    session_name: "worker".to_string(),
+                    instance_id: INST_A.to_string(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::BindingEstablished,
+                    source: provider_source("agy"),
+                    source_epoch: Some("ep-1".to_string()),
+                    source_sequence: Some(1),
+                    execution_ref: None,
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: 1_000,
+                    detail: SessionEventDetail::Binding {
+                        provider_id: "agy".to_string(),
+                        conversation_id: Some("conv-live-1".to_string()),
+                        reason: None,
+                        storage_scope_id: Some("scope-1".to_string()),
+                        runtime_instance_id: Some("rt-1".to_string()),
+                        binding_state: Some("verified".to_string()),
+                        control_mode: Some("observation_only".to_string()),
+                        activity: Some("busy".to_string()),
+                        waiting_reason: None,
+                        freshness: Some("current".to_string()),
+                    },
+                    source_gap_before: false,
+                },
+                &session_registry,
+                1_000,
+            )
+            .await?;
+
+        let mut online = std::collections::HashSet::new();
+        online.insert("agent-a".to_string());
+        let batch_online = db
+            .events()
+            .batch_binding_projections(&[INST_A.to_string()], &online)
+            .await?;
+        let p = batch_online
+            .get(INST_A)
+            .expect("binding projection present");
+        assert_eq!(p.provider_id, "agy");
+        assert_eq!(p.binding_state, "verified");
+        assert_eq!(p.conversation_id.as_deref(), Some("conv-live-1"));
+        assert_eq!(
+            p.last_verified_conversation_id.as_deref(),
+            Some("conv-live-1")
+        );
+        assert_eq!(p.activity, "busy");
+        assert_eq!(p.freshness, "current");
+
+        // Invalidate binding: live conversation clears, last_verified_* survives.
+        db.events()
+            .publish_agent_event(
+                "agent-a",
+                AgentSessionEventPublishPayload {
+                    event_id: "evt-bind-2".to_string(),
+                    agent_id: "agent-a".to_string(),
+                    session_name: "worker".to_string(),
+                    instance_id: INST_A.to_string(),
+                    server_instance_id: None,
+                    native_session_id: None,
+                    event_type: SessionEventType::BindingInvalidated,
+                    source: provider_source("agy"),
+                    source_epoch: Some("ep-1".to_string()),
+                    source_sequence: Some(2),
+                    execution_ref: None,
+                    correlation_id: None,
+                    causation_id: None,
+                    occurred_at_ms: 2_000,
+                    detail: SessionEventDetail::Binding {
+                        provider_id: "agy".to_string(),
+                        conversation_id: Some("conv-live-1".to_string()),
+                        reason: Some("process_absent".to_string()),
+                        storage_scope_id: Some("scope-1".to_string()),
+                        runtime_instance_id: Some("rt-1".to_string()),
+                        binding_state: Some("unbound".to_string()),
+                        control_mode: None,
+                        activity: Some("unknown".to_string()),
+                        waiting_reason: None,
+                        freshness: Some("current".to_string()),
+                    },
+                    source_gap_before: false,
+                },
+                &session_registry,
+                2_000,
+            )
+            .await?;
+
+        let batch_after = db
+            .events()
+            .batch_binding_projections(&[INST_A.to_string()], &online)
+            .await?;
+        let inv = batch_after
+            .get(INST_A)
+            .expect("projection after invalidation");
+        assert_eq!(inv.binding_state, "unbound");
+        assert_eq!(inv.conversation_id, None);
+        assert_eq!(
+            inv.last_verified_conversation_id.as_deref(),
+            Some("conv-live-1")
+        );
+        assert_eq!(inv.binding_reason.as_deref(), Some("process_absent"));
+        assert_eq!(inv.freshness, "current");
+
+        // Offline Agent degrades freshness to "stale" while preserving last_verified_*.
+        let empty_online = std::collections::HashSet::new();
+        let batch_offline = db
+            .events()
+            .batch_binding_projections(&[INST_A.to_string()], &empty_online)
+            .await?;
+        let off = batch_offline.get(INST_A).expect("projection while offline");
+        assert_eq!(off.freshness, "stale");
+        assert_eq!(
+            off.last_verified_conversation_id.as_deref(),
+            Some("conv-live-1")
+        );
+
+        // Snapshot execution projection exposes the same binding.
+        let snap = db
+            .events()
+            .list_events_and_snapshot(
+                &EventAclScope::full("owner"),
+                &ClientSessionEventListPayload {
+                    include_snapshot: true,
+                    ..Default::default()
+                },
+                &agent_registry,
+            )
+            .await?;
+        assert_eq!(snap.execution_states.len(), 1);
+        assert_eq!(
+            snap.execution_states[0]
+                .coding_agent_binding
+                .as_ref()
+                .and_then(|b| b.last_verified_conversation_id.as_deref()),
+            Some("conv-live-1")
+        );
         Ok(())
     }
 }

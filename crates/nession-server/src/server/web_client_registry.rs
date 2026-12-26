@@ -218,6 +218,28 @@ impl WebClientRegistry {
             crate::registry::SessionProjectMembership,
         >,
     ) {
+        self.broadcast_sessions_changed_with_bindings(
+            session_registry,
+            project_memberships,
+            &std::collections::HashMap::new(),
+        )
+        .await;
+    }
+
+    /// Same as [`Self::broadcast_sessions_changed`], attaching authoritative
+    /// batch-queried Coding Agent binding projections (#5707).
+    pub async fn broadcast_sessions_changed_with_bindings(
+        &self,
+        session_registry: Arc<crate::registry::SessionRegistry>,
+        project_memberships: &std::collections::HashMap<
+            String,
+            crate::registry::SessionProjectMembership,
+        >,
+        coding_agent_bindings: &std::collections::HashMap<
+            String,
+            nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection,
+        >,
+    ) {
         let sessions = session_registry.list().await;
         let payload = serde_json::json!({
             "msg_type": SESSIONS_CHANGED,
@@ -229,10 +251,17 @@ impl WebClientRegistry {
             "payload": {
                 "sessions": sessions
                     .iter()
-                    .map(|session| crate::server::handler::session_to_json(
-                        session,
-                        project_memberships.get(&session.session_id),
-                    ))
+                    .map(|session| {
+                        let binding = session
+                            .instance_id
+                            .as_deref()
+                            .and_then(|id| coding_agent_bindings.get(id));
+                        crate::server::handler::session_to_json_with_binding(
+                            session,
+                            project_memberships.get(&session.session_id),
+                            binding,
+                        )
+                    })
                     .collect::<Vec<_>>(),
             }
         });

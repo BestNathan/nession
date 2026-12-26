@@ -153,6 +153,7 @@ pub struct SessionWatcher {
     /// rows are removed even though the fresh registry has no record (#4601).
     #[cfg(unix)]
     external_state: Option<std::path::PathBuf>,
+    coding_agent_observer: Option<crate::coding_agent_observer::CodingAgentObserverHandle>,
     shutdown_tx: mpsc::Sender<()>,
     shutdown_rx: mpsc::Receiver<()>,
 }
@@ -242,9 +243,20 @@ impl SessionWatcher {
             prev_external: HashMap::new(),
             #[cfg(unix)]
             external_state: None,
+            coding_agent_observer: None,
             shutdown_tx,
             shutdown_rx,
         }
+    }
+
+    /// Attach the single continuous Coding Agent observer (#5707) so session
+    /// create/change/removal/reconnect trigger coalesced reconciliation.
+    pub fn with_coding_agent_observer(
+        mut self,
+        observer: crate::coding_agent_observer::CodingAgentObserverHandle,
+    ) -> Self {
+        self.coding_agent_observer = Some(observer);
+        self
     }
 
     /// Attach the read-only server registry used for per-server inventory.
@@ -595,6 +607,9 @@ impl SessionWatcher {
                 self.prev_sessions
                     .insert(session.name.clone(), session.clone());
             }
+            if let Some(ref obs) = self.coding_agent_observer {
+                obs.notify_reconcile_all("reconnect");
+            }
             return Ok(());
         }
 
@@ -643,6 +658,9 @@ impl SessionWatcher {
                         );
                     }
                     self.send_update(current).await?;
+                    if let Some(ref obs) = self.coding_agent_observer {
+                        obs.notify_session_changed(name);
+                    }
                 }
                 Some(prev) => {
                     if prev.instance_id != current.instance_id {
@@ -664,11 +682,17 @@ impl SessionWatcher {
                                 now_ms,
                             );
                         }
+                        if let Some(ref obs) = self.coding_agent_observer {
+                            obs.notify_session_changed(name);
+                        }
                     }
                     // Check if anything changed.
                     if session_changed(prev, current) {
                         debug!("Session changed: {}", name);
                         self.send_update(current).await?;
+                        if let Some(ref obs) = self.coding_agent_observer {
+                            obs.notify_session_changed(name);
+                        }
                     }
                 }
             }
@@ -696,6 +720,9 @@ impl SessionWatcher {
                     None,
                     crate::connection::SessionUpdateIdentity::default(),
                 )?;
+                if let Some(ref obs) = self.coding_agent_observer {
+                    obs.notify_reconcile_all("session_removed");
+                }
             }
         }
 

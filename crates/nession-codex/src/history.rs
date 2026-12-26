@@ -394,6 +394,129 @@ pub(crate) fn messages(
     })
 }
 
+/// Verified metadata extracted from a single open Codex rollout JSONL file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedRolloutObservation {
+    pub conversation_id: String,
+    pub activity: nession_coding_agent::RuntimeActivity,
+    pub active_turn_ref: Option<String>,
+}
+
+/// Strictly verify one candidate rollout file path held open by a live Codex
+/// process against `root/sessions/` containment and its `session_meta.id`
+/// header, then read at most the final 32 KiB for native turn markers.
+pub fn verify_rollout_and_tail(
+    root: &Path,
+    candidate: &Path,
+) -> Option<VerifiedRolloutObservation> {
+    use std::io::Seek;
+    use std::io::SeekFrom;
+
+    const TAIL_BYTES: u64 = 32 * 1024;
+
+    if !root.is_absolute() || !candidate.is_absolute() {
+        return None;
+    }
+    let sessions_root = root.join("sessions");
+    let canonical_base = root.canonicalize().ok()?;
+    let canonical_root = sessions_root.canonicalize().ok()?;
+    let canonical_candidate = candidate.canonicalize().ok()?;
+    if !canonical_candidate.starts_with(&canonical_root) {
+        return None;
+    }
+    let file_name = canonical_candidate.file_name()?.to_str()?;
+    let stem = file_name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    // Rollout filenames end in the hyphenated 36-char UUID (`...-<uuid>`).
+    if stem.len() < 36 {
+        return None;
+    }
+    let id_candidate = &stem[stem.len() - 36..];
+    if !Uuid::parse_str(id_candidate)
+        .is_ok_and(|parsed| parsed.hyphenated().to_string() == id_candidate)
+    {
+        return None;
+    }
+
+    let relative = canonical_candidate.strip_prefix(&canonical_base).ok()?;
+    let mut dir = open_root(&canonical_base).ok()?;
+    let mut components = relative.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        if components.peek().is_some() {
+            dir = openat(dir, name, DIRECTORY, Mode::empty()).ok()?;
+        } else {
+            let c_name = std::ffi::CString::new(name.to_str()?).ok()?;
+            let mut rollout = rollout(
+                &dir,
+                &c_name,
+                &HistoryScope {
+                    agent_id: String::new(),
+                    provider_id: "codex".into(),
+                    storage_scope_id: String::new(),
+                },
+                id_candidate,
+            )
+            .ok()?;
+
+            // Read bounded tail only (never scan full transcript).
+            let mut activity = nession_coding_agent::RuntimeActivity::Unknown;
+            let mut active_turn_ref = None;
+            let file = rollout.records.get_mut();
+            if let Ok(meta) = file.metadata() {
+                let len = meta.len();
+                let header_len = u64::try_from(rollout.header_bytes).unwrap_or(0);
+                if len > header_len {
+                    let start = len.saturating_sub(TAIL_BYTES).max(header_len);
+                    let skip_partial = start > header_len;
+                    if file.seek(SeekFrom::Start(start)).is_ok() {
+                        let mut buf = Vec::new();
+                        let _ = file.by_ref().take(TAIL_BYTES).read_to_end(&mut buf);
+                        let text = String::from_utf8_lossy(&buf);
+                        let slice = if skip_partial {
+                            text.find('\n').map_or("", |pos| &text[pos + 1..])
+                        } else {
+                            text.as_ref()
+                        };
+                        for line in slice.lines() {
+                            if line.trim().is_empty() {
+                                continue;
+                            }
+                            let Ok(row) = serde_json::from_str::<Value>(line) else {
+                                continue;
+                            };
+                            if field(&row, "type") != Some("event_msg") {
+                                continue;
+                            }
+                            let Some(payload) = row.get("payload") else {
+                                continue;
+                            };
+                            match field(payload, "type") {
+                                Some("task_started") => {
+                                    activity = nession_coding_agent::RuntimeActivity::Busy;
+                                    active_turn_ref = field(payload, "turn_id").map(str::to_owned);
+                                }
+                                Some("task_complete") | Some("turn_aborted") => {
+                                    activity = nession_coding_agent::RuntimeActivity::Idle;
+                                    active_turn_ref = None;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            return Some(VerifiedRolloutObservation {
+                conversation_id: id_candidate.to_string(),
+                activity,
+                active_turn_ref,
+            });
+        }
+    }
+    None
+}
+
 pub(crate) fn empty_live_messages(
     conversation: &ConversationRef,
     cwd: Option<String>,

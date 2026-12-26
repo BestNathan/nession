@@ -72,10 +72,16 @@ persistent history run through the shared `nession-coding-agent` Tools with
   (it never selects a native TUI launch branch).
 - **Manual `agy` TUI (observation-only)**: manually launched `agy` CLI/TUI
   processes remain observable via `status` (`unknown` / `unbound` unless
-  corroborated by Hook evidence) and persistent history (`conversations`,
+  corroborated by isolated Hook evidence) and persistent history (`conversations`,
   `messages`), and refuse native `submit`, `cancel`, and `exit` with
   `unsupported` (never PTY `send-keys` fallback and never terminating unowned
-  TUI processes).
+  TUI processes). When a live shared `agy server` (`daemon/cli-server.json`) is
+  running and the pane `agy` process lacks a standalone `daemon/cli_*.json`
+  file (either on the process or its descendants), binding stays fail-closed
+  with `binding_reason = "shared_server_hook_crosstalk_fenced"` because shared
+  server hooks do not provide verified per-client attribution. Use
+  `agy --no-server` for isolated manual hook binding or managed
+  `nession_coding_agent_enter` (ACP) for full native control.
 
 For separately authorized manual terminal interaction on a manual TUI, follow
 **Capture → Input → Capture** in the core Nession Skill

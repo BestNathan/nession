@@ -36,7 +36,7 @@ export type SessionEventDetail = { "kind": "lifecycle", status: SessionLifecycle
  * True when a transient condition (rate limit, CI wait, retry) is
  * auto-recovering and must not generate human attention (#5658 SC-05).
  */
-recoverable: boolean, } | { "kind": "attention_required", attention_ref: string, reason: SessionAttentionReason, severity: SessionAttentionSeverity, title: string, summary: string, reference?: string | null, } | { "kind": "attention_resolved", attention_ref: string, status: SessionAttentionStatus, reason?: string | null, } | { "kind": "binding", provider_id: string, conversation_id?: string | null, reason?: string | null, } | { "kind": "unknown", };
+recoverable: boolean, } | { "kind": "attention_required", attention_ref: string, reason: SessionAttentionReason, severity: SessionAttentionSeverity, title: string, summary: string, reference?: string | null, } | { "kind": "attention_resolved", attention_ref: string, status: SessionAttentionStatus, reason?: string | null, } | { "kind": "binding", provider_id: string, conversation_id?: string | null, reason?: string | null, storage_scope_id?: string | null, runtime_instance_id?: string | null, binding_state?: string | null, control_mode?: string | null, activity?: string | null, waiting_reason?: string | null, freshness?: string | null, } | { "kind": "unknown", };
 export type SessionEventErrorCode = "unauthorized" | "invalid_payload" | "invalid_cursor" | "offset_expired" | "store_epoch_mismatch" | "conflicting_duplicate" | "stale_instance" | "stale_revision" | "not_found" | "agent_offline" | "source_confirmation_required" | "storage_unavailable" | "stale_lease" | "invalid_ack" | "filter_revision_mismatch" | "quota_exceeded" | "slow_consumer" | "subscription_not_found";
 export type SessionEventRecord = { 
 /**
@@ -48,7 +48,64 @@ export type SessionExecutionProjection = { agent_id: string, session_id: string,
 /**
  * Last meaningful execution/lifecycle transition (excludes raw terminal bytes).
  */
-last_meaningful_at_ms: number, };
+last_meaningful_at_ms: number, 
+/**
+ * Optional authoritative Coding Agent binding & activity projection (#5707).
+ */
+coding_agent_binding?: SessionCodingAgentBindingProjection | null, };
+export type SessionCodingAgentBindingProjection = { 
+/**
+ * Canonical Coding Agent provider id (e.g. `agy`, `claude-code`, `codex`).
+ */
+provider_id: string, 
+/**
+ * Current binding state (`verified`, `unbound`, `stale`, `ambiguous`, or `unsupported`).
+ */
+binding_state: string, 
+/**
+ * Currently verified native conversation id; absent when not live-verified.
+ */
+conversation_id?: string | null, 
+/**
+ * Opaque authorized history storage scope id for `conversation_id`.
+ */
+storage_scope_id?: string | null, 
+/**
+ * Last verified native conversation id retained within the same Session incarnation.
+ */
+last_verified_conversation_id?: string | null, 
+/**
+ * Opaque authorized history storage scope id for `last_verified_conversation_id`.
+ */
+last_verified_storage_scope_id?: string | null, 
+/**
+ * Runtime instance id of the observed Coding Agent process.
+ */
+runtime_instance_id?: string | null, 
+/**
+ * Independent observed activity state (`busy`, `idle`, `waiting`, or `unknown`).
+ */
+activity: string, 
+/**
+ * Specific wait reason when `activity` is `waiting` (e.g. `permission_required`).
+ */
+waiting_reason?: string | null, 
+/**
+ * Diagnostic reason explaining unbound, stale, ambiguous, or unsupported bindings.
+ */
+binding_reason?: string | null, 
+/**
+ * Runtime control mode (`native_managed` or `observation_only`).
+ */
+control_mode?: string | null, 
+/**
+ * Projection freshness (`current`, `stale`, or `unknown`); degraded to `stale` when offline.
+ */
+freshness: string, 
+/**
+ * Unix epoch milliseconds when this binding projection was last updated.
+ */
+updated_at_ms: number, };
 export type ProjectAttentionCount = { 
 /**
  * `None` represents unassigned Sessions (`project_id == None`).
