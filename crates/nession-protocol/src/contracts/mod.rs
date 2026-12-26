@@ -35,6 +35,7 @@
 pub mod agent;
 
 pub mod client;
+pub mod coding_agent;
 pub mod commands;
 pub mod directory;
 pub mod env;

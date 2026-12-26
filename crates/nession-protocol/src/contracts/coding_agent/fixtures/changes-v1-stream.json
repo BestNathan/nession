@@ -1,0 +1,24 @@
+{
+  "contract_version": 1,
+  "epoch": "epoch-claude-1",
+  "watermark_seq": 10,
+  "events": [
+    {
+      "epoch": "epoch-claude-1",
+      "seq": 10,
+      "occurred_at_ms": 1766677747000,
+      "correlation_session_event_id": "evt-5581-101",
+      "payload": {
+        "event_kind": "content_delta",
+        "message_id": "msg-002",
+        "block_id": "blk-txt-1",
+        "base_revision": 1,
+        "new_revision": 2,
+        "byte_offset": 5,
+        "text_delta": " world"
+      }
+    }
+  ],
+  "has_more": false,
+  "requires_fresh_snapshot": false
+}
