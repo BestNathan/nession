@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "workflow_dispatch",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 51969319164,
+    "run_attempt": 1,
+    "target_sha": "f50588752de7878930aa4544dca5bda1d5283be0",
+    "completed_at": "2026-12-26T16:11:02Z",
+    "acceptance_record_path": "runs/f50588752de7878930aa4544dca5bda1d5283be0/full-regression/51969319164-1.json"
+  },
+  "artifact": {
+    "id": 17921367775,
+    "digest": "sha256:cde6f5954243ac899f1b3874a149525b4d2fbd5c51558c0f86b122425caef970"
+  },
+  "fingerprint": "e2e1:2fc27237407ca9bfa659146579b738805fd94fa38131d4f968d3d1149c8a82b0",
+  "classification": "candidate_test_failure",
+  "observed_at": "2026-12-26T16:11:02Z",
+  "result_ids": [
+    "project-session-create"
+  ],
+  "acceptance_record_path": "runs/f50588752de7878930aa4544dca5bda1d5283be0/full-regression/51969319164-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "project-session-create",
+      "kind": "assertion_failed",
+      "actionable": true,
+      "signature": {
+        "assertion_code": "playwright_unexpected",
+        "stable_frame": "project-session-create.spec.ts:335:58",
+        "affected_invariant": "project-session-create",
+        "environment_specific": false
+      }
+    }
+  ]
+}
