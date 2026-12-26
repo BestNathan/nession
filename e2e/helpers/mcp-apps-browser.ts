@@ -63,6 +63,26 @@ export async function verifyMcpAppsWorkspace(page: Page) {
       if (name === 'nession_chrome_screenshot') return { structuredContent: { ...scope, handle,
         document_epoch: 1, mime_type: 'image/png', width_px: 1, height_px: 1, byte_length: atob(png).length },
         content: [{ type: 'image', mimeType: 'image/png', data: png }] }
+      if (name === 'nession_chrome_auth_status') return { content: [], structuredContent: {
+        outcome: 'ok', agent_id: agent.agent_id, chrome_id: 'fixture', instance_id: 'generation',
+        remote_control: {
+          supported: true, opt_in_enabled: true, chrome_permissions_ready: true, default_profile: true,
+          readiness: 'ready', policy_revision: 1, active_policy_count: 1, pending_request_count: 1, owned_tab_count: 0,
+        },
+        policies: [{
+          policy_id: 'pol-1', principal_id: 'authenticated_owner', chrome_id: 'fixture',
+          origin: 'https://docs.example', scope: 'read_only', decision: 'always_allow',
+          policy_revision: 1, created_at_ms: 1000, updated_at_ms: 1000,
+        }],
+        requests: [{
+          auth_request_id: 'req-5712', nonce: 'nonce-5712', principal_id: 'authenticated_owner',
+          agent_id: agent.agent_id, chrome_id: 'fixture', instance_id: 'generation',
+          origin: 'https://fixture.example', purpose: 'Read PR checks', scope: 'read_and_navigate',
+          task_id: 'task-5712', status: 'pending', policy_revision: 1, created_at_ms: 1000, expires_at_ms: 9999999999999,
+          handoff_url_path: '/workspace?tool=chrome&chrome_id=fixture&auth_request_id=req-5712',
+        }],
+        audit: [],
+      } }
       if (name.endsWith('list_agents')) return { content: [], structuredContent: { agents: state.variant === 'empty' ? [] : [agent] } }
       if (name.endsWith('list_sessions')) return { content: [], structuredContent: state.variant === 'empty' ? { sessions: [], stale_agents: [] }
           : state.variant === 'unreachable' ? { sessions: [], stale_agents: ['agent-1'] } : sessions }
@@ -83,8 +103,8 @@ export async function verifyMcpAppsWorkspace(page: Page) {
         hostCapabilities: { serverTools: {} }, hostContext: { theme: 'light', displayMode: 'inline', availableDisplayModes: ['inline', 'fullscreen'] },
       })
       if (request.method === 'ui/notifications/initialized') {
-        const name = state.entry === 'chrome-list' ? 'nession_chrome_list' : state.entry === 'agent-list' ? 'nession_server_list_agents' : state.entry === 'session-list' ? 'nession_agent_list_sessions' : 'nession_agent_session_capture'
-        const business = state.entry === 'agent-list' ? {} : state.entry === 'session-list' || state.entry === 'chrome-list' ? { agent_id: args.agent_id } : args
+        const name = state.entry === 'chrome-auth' ? 'nession_chrome_auth_status' : state.entry === 'chrome-list' ? 'nession_chrome_list' : state.entry === 'agent-list' ? 'nession_server_list_agents' : state.entry === 'session-list' ? 'nession_agent_list_sessions' : 'nession_agent_session_capture'
+        const business = state.entry === 'agent-list' ? {} : state.entry === 'chrome-auth' ? { agent_id: args.agent_id, chrome_id: 'fixture', expected_instance_id: 'generation' } : state.entry === 'session-list' || state.entry === 'chrome-list' ? { agent_id: args.agent_id } : args
         notify('ui/notifications/tool-input', { arguments: { ...business, ...state.outerInput } })
         notify('ui/notifications/tool-result', response(name))
       }
@@ -240,6 +260,14 @@ export async function verifyMcpAppsWorkspace(page: Page) {
   await variant('revoked')
   await expect(frame).toHaveCount(0)
   await expect(host.getByRole('alert')).toContainText('Tab access or document changed')
+  await load('chrome-auth', { account_id: 'fixture-host-only' })
+  await expect(host.getByRole('heading', { name: 'Browser authorization', exact: true })).toBeVisible()
+  await expect(host.getByText('Readiness: ready')).toBeVisible()
+  await expect(host.getByText('/workspace?tool=chrome&chrome_id=fixture&auth_request_id=req-5712')).toBeVisible()
+  await expect(host.getByText('https://docs.example · read_only')).toBeVisible()
+  for (const label of ['Allow once', 'Always allow', 'Deny', 'Revoke']) {
+    await expect(host.getByRole('button', { name: label })).toHaveCount(0)
+  }
   expect(errors).toEqual([])
   expect(external).toEqual([])
 }

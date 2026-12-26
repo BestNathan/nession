@@ -5763,7 +5763,7 @@ async fn mcp_apps_packaged_standalone_binary_serves_manifest_bytes() {
             &std::fs::read(Path::new(path).join("manifest.json")).expect("manifest"),
         )
         .expect("parsed manifest");
-        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 6);
+        assert_eq!(manifest["entries"].as_array().expect("entries").len(), 7);
         for entry in manifest["entries"].as_array().expect("entries") {
             let uri = format!(
                 "{}?sha256={}",
@@ -6254,7 +6254,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .filter(|t| t.descriptor.name.starts_with("nession_chrome_"))
         .map(|t| serde_json::to_value(&t.descriptor).expect("chrome descriptor JSON"))
         .collect();
-    assert_eq!(chrome_tools.len(), 23);
+    assert_eq!(chrome_tools.len(), 25);
     let (chrome_agent, _) = register_extension_agent(
         server_addr,
         CLUSTER_AGENT,
@@ -6275,17 +6275,17 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         updated_rev > first_rev,
         "catalog revision must advance ({updated_rev} <= {first_rev})"
     );
-    assert_eq!(updated.tools.len(), 60);
+    assert_eq!(updated.tools.len(), 62);
     assert_eq!(
         updated
             .tools
             .iter()
             .filter(|t| t.name.starts_with("nession_chrome_"))
             .count(),
-        23
+        25
     );
 
-    // 4. Fresh modern stateless client also observes all 59 tools and updated revision.
+    // 4. Fresh modern stateless client also observes all 62 tools and updated revision.
     let modern = ()
         .serve_with_lifecycle(
             StreamableHttpClientTransport::from_config(
@@ -6299,7 +6299,7 @@ async fn standalone_dynamic_37_to_60_chrome_discovery_notifies_list_changed_and_
         .expect("modern client on standalone");
     let modern_tools = modern.list_tools(None).await.expect("modern tools/list");
     assert_eq!(catalog_revision(&modern_tools), updated_rev);
-    assert_eq!(modern_tools.tools.len(), 60);
+    assert_eq!(modern_tools.tools.len(), 62);
 
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");
