@@ -165,7 +165,9 @@ pub enum RegistryError {
         source: DescriptorError,
     },
 
-    #[error("`{owner}` declares no contracts — an extension that serves nothing is a composition mistake")]
+    #[error(
+        "`{owner}` declares no contracts — an extension that serves nothing is a composition mistake"
+    )]
     DeclaresNothing { owner: &'static str },
 
     #[error("wire message type `{wire}` is claimed by both `{first}` and `{second}`")]
@@ -191,6 +193,9 @@ pub enum RegistryError {
 
     #[error("`{owner}` declares an execution policy for `{wire}`, which it does not serve")]
     PolicyForUnknownWire { owner: &'static str, wire: String },
+
+    #[error("`{owner}` declares multiple execution policies for `{wire}`")]
+    DuplicatePolicy { owner: &'static str, wire: String },
 
     #[error("`{owner}` declares an invalid or reserved ENV config namespace `{namespace}`")]
     InvalidEnvNamespace {
@@ -354,7 +359,12 @@ impl ExtensionRegistry {
                         wire: wire.to_string(),
                     });
                 }
-                policies.insert(wire.to_string(), policy);
+                if policies.insert(wire.to_string(), policy).is_some() {
+                    return Err(RegistryError::DuplicatePolicy {
+                        owner,
+                        wire: wire.to_string(),
+                    });
+                }
             }
         }
 
@@ -1250,6 +1260,21 @@ mod tests {
             !manifest.contains("SessionMutation") && !manifest.contains("session_mutation"),
             "scheduling must not leak into the consumer-visible contract: {manifest}"
         );
+    }
+
+    #[test]
+    fn repeated_policies_fail_even_when_identical() {
+        use ExtensionUnitPolicy::{Query, SessionMutation};
+        for second in [Query, SessionMutation] {
+            let err = compose(vec![Box::new(PolicyProvider::new(vec![
+                ("demo.run", SessionMutation),
+                ("demo.run", second),
+            ]))])
+            .unwrap_err();
+            assert!(
+                matches!(err, RegistryError::DuplicatePolicy { wire, .. } if wire == "demo.run")
+            );
+        }
     }
 
     #[test]
