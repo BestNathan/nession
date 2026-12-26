@@ -99,6 +99,7 @@ for (const width of [1180, 1024]) {
       await page.getByTestId('chrome-auth-revoke-https://fixture.example').click();
       await expect(page.getByTestId('chrome-auth-policy-https://fixture.example')).toHaveCount(0);
 
+      await page.goto('about:blank');
       await openWebChrome(page, 'auth-setup');
       await expect(page.getByTestId('chrome-auth-readiness')).toHaveText('Local setup required');
     });
@@ -122,6 +123,7 @@ for (const width of [390, 375]) {
       await page.getByTestId('chrome-auth-revoke-https://fixture.example').click();
       await expect(page.getByTestId('chrome-auth-policy-https://fixture.example')).toHaveCount(0);
 
+      await page.goto('about:blank');
       await openAppChrome(page, 'auth-setup');
       await page.getByTestId('chrome-app-instance-chr-ext-1').click();
       await expect(page.getByTestId('chrome-auth-readiness')).toHaveText('Local setup required');
