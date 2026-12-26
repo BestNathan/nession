@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "74ddc41b28708c696cea25b70c3d7b003c6f41b4",
+  "run_id": 51971126200,
+  "run_attempt": 1,
+  "plan_digest": "ff5d4ea66140cfaceafca6177f524ce141c09e89f1d347c19dc098805acd9fff",
+  "artifact_digest": "sha256:69b9190b5434517bcb2436ec73301cbfa8fbdc2ef325a8fee7e6626198d839cb",
+  "results": [
+    {
+      "id": "chrome-workspace",
+      "result": "Pass",
+      "discovered": 11,
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 69
+    },
+    {
+      "id": "mcp-apps-readonly-workspace",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 93
+    }
+  ]
+}
