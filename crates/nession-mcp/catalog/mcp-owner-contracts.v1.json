@@ -1555,7 +1555,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Observe Coding Agent runtime candidates in a named Session.",
+          "description": "Observe Coding Agent runtime candidates in a named Session. Accepts either <session_name> or <agent_id>:<session_name> matching agent_id. When bound, returns the exact ConversationRef usable directly with nession_coding_agent_get_conversation; otherwise returns binding_reason diagnostics and any last_verified_conversation_ref.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {
@@ -1852,6 +1852,12 @@
                   "binding": {
                     "$ref": "#/$defs/Binding"
                   },
+                  "binding_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "control_mode": {
                     "anyOf": [
                       {
@@ -1884,6 +1890,16 @@
                   },
                   "freshness": {
                     "$ref": "#/$defs/Freshness"
+                  },
+                  "last_verified_conversation_ref": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/ConversationRef"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "native_turn_ref": {
                     "type": [
@@ -1989,7 +2005,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Enter a new or explicitly named Coding Agent conversation in a Session. See skill://nession-coding-agent/SKILL.md.",
+          "description": "Enter a new or explicitly named Coding Agent conversation in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). See skill://nession-coding-agent/SKILL.md.",
           "input_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2227,7 +2243,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Preferred prompt submission to a verified Coding Agent runtime. Read the addressed conversation to confirm a new matching user message or correlated progress; reconcile the same operation_request_id before retrying.",
+          "description": "Preferred prompt submission to a verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id). Read the addressed conversation to confirm a new matching user message or correlated progress; reconcile the same operation_request_id before retrying.",
           "input_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2448,7 +2464,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Request cancellation of the addressed Coding Agent turn.",
+          "description": "Request cancellation of the addressed Coding Agent turn in a Session (<session_name> or <agent_id>:<session_name> matching agent_id).",
           "input_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2560,7 +2576,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Exit the verified Coding Agent runtime while preserving the Session shell.",
+          "description": "Exit the verified Coding Agent runtime in a Session (<session_name> or <agent_id>:<session_name> matching agent_id) while preserving the Session shell.",
           "input_schema": {
             "$defs": {
               "ConversationRef": {
@@ -2666,7 +2682,7 @@
           "provider": "nession-coding-agent"
         },
         {
-          "description": "Page through recent conversations in authorized storage, optionally selected by Session or scope ID.",
+          "description": "Page through recent conversations in authorized storage. The optional session argument (<session_name> or <agent_id>:<session_name>) resolves that Session's authorized HistoryScope storage — it does NOT filter strictly to conversations currently bound to that Session runtime.",
           "input_schema": {
             "additionalProperties": false,
             "properties": {

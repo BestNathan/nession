@@ -2,9 +2,9 @@
 //! Route identity, version and execution policy are owned by routes.rs.
 
 use super::{
-    info, session_list_reply, session_to_info, session_to_json, warn, ConnectionHandler,
-    HandlerAction, ProtocolMessage, ServerSessionListPayload, ServerSessionListReply,
-    SessionRefusal, WebSessionInfo, WebSessionsListResponse,
+    info, session_list_reply, session_to_info_with_binding, warn, ConnectionHandler, HandlerAction,
+    ProtocolMessage, ServerSessionListPayload, ServerSessionListReply, SessionRefusal,
+    WebSessionInfo, WebSessionsListResponse,
 };
 
 impl ConnectionHandler {
@@ -80,9 +80,20 @@ impl ConnectionHandler {
                 .session_registry
                 .project_memberships_for(&sessions)
                 .await;
+            let bindings = self.batch_coding_agent_bindings(&sessions).await;
             let sessions = sessions
                 .iter()
-                .map(|session| session_to_info(session, memberships.get(&session.session_id)))
+                .map(|session| {
+                    let binding = session
+                        .instance_id
+                        .as_deref()
+                        .and_then(|id| bindings.get(id));
+                    session_to_info_with_binding(
+                        session,
+                        memberships.get(&session.session_id),
+                        binding,
+                    )
+                })
                 .collect();
             return Ok(session_list_reply(
                 &msg.id,
@@ -114,19 +125,26 @@ impl ConnectionHandler {
             .session_registry
             .project_memberships_for(&sessions)
             .await;
-        let sessions_json: Vec<serde_json::Value> = sessions
-            .iter()
-            .map(|session| session_to_json(session, project_memberships.get(&session.session_id)))
-            .collect();
+        let bindings = self.batch_coding_agent_bindings(&sessions).await;
         let sessions: Vec<WebSessionInfo> = sessions
             .iter()
-            .map(|session| session_to_info(session, project_memberships.get(&session.session_id)))
+            .map(|session| {
+                let binding = session
+                    .instance_id
+                    .as_deref()
+                    .and_then(|id| bindings.get(id));
+                session_to_info_with_binding(
+                    session,
+                    project_memberships.get(&session.session_id),
+                    binding,
+                )
+            })
             .collect();
 
         info!(
             "Client requested sessions list (force: {}), returning {} sessions, {} stale agent(s)",
             force,
-            sessions_json.len(),
+            sessions.len(),
             stale_agents.len()
         );
 

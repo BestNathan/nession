@@ -90,10 +90,25 @@ pub fn integration(
     agy_extension: Arc<AgyAgentExtension>,
     event_producer: Option<Arc<SessionEventProducer>>,
 ) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
+    integration_with_plugin_state(
+        tmux,
+        agy_extension,
+        event_producer,
+        Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    )
+}
+
+pub fn integration_with_plugin_state(
+    tmux: Arc<SessionManager>,
+    agy_extension: Arc<AgyAgentExtension>,
+    event_producer: Option<Arc<SessionEventProducer>>,
+    plugin_installed: Arc<std::sync::atomic::AtomicBool>,
+) -> (Arc<dyn Provider>, Arc<dyn HistoryScopeResolver>) {
     let key = nession_common::paths::agent_dir()
         .ok()
         .and_then(|dir| load_or_create_scope_key(&dir.join("agy-scope-key")).ok());
-    let mut host = AgySessionHost::new(tmux, agy_extension, key);
+    let mut host =
+        AgySessionHost::new(tmux, agy_extension, key).with_plugin_installed(plugin_installed);
     if let Some(producer) = event_producer {
         host = host.with_event_producer(producer);
     }
@@ -107,6 +122,8 @@ pub struct AgySessionHost {
     scope_key: Option<Aes256SivAead>,
     runtimes_dir: Option<PathBuf>,
     event_producer: Option<Arc<SessionEventProducer>>,
+    /// Whether the Nession AGY observation plugin bundle is installed/ready.
+    plugin_installed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn uid() -> u32 {
@@ -249,7 +266,13 @@ impl AgySessionHost {
             scope_key,
             runtimes_dir: nession_common::paths::agent_agy_runtimes_dir().ok(),
             event_producer: None,
+            plugin_installed: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
+    }
+
+    pub fn with_plugin_installed(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.plugin_installed = flag;
+        self
     }
 
     pub fn with_event_producer(mut self, producer: Arc<SessionEventProducer>) -> Self {
@@ -571,16 +594,17 @@ impl AgyHost for AgySessionHost {
             Err(_) => (None, None),
         };
 
-        let (inventory_complete, processes) = tokio::task::spawn_blocking({
+        let (inventory_complete, processes, process_descendants) = tokio::task::spawn_blocking({
             let session = session.clone();
             let instance = instance.clone();
             let os_user = os_user.clone();
             move || {
                 let Some(table) = ProcessTable::observe() else {
-                    return (false, Vec::new());
+                    return (false, Vec::new(), std::collections::BTreeMap::new());
                 };
                 let mut complete = true;
                 let mut found = Vec::new();
+                let mut descendants_map = std::collections::BTreeMap::new();
                 for pane in panes {
                     let Some(window) = window_of(&pane) else {
                         complete = false;
@@ -608,6 +632,10 @@ impl AgyHost for AgySessionHost {
                         let Some(name) = proc_exec.path.file_name().and_then(OsStr::to_str) else {
                             continue;
                         };
+                        let desc = table.descendant_pids(proc_exec.pid);
+                        if !desc.is_empty() {
+                            descendants_map.insert(proc_exec.pid, desc);
+                        }
                         let runtime_ref = agy_runtime_reference(
                             &session,
                             &instance,
@@ -639,7 +667,7 @@ impl AgyHost for AgySessionHost {
                         });
                     }
                 }
-                (complete, found)
+                (complete, found, descendants_map)
             }
         })
         .await
@@ -651,6 +679,7 @@ impl AgyHost for AgySessionHost {
             return Err(Refusal::Conflict);
         }
 
+        let hook_env_present = hook_log_path.is_some();
         let hook_events = hook_log_path
             .as_deref()
             .map(|p| read_hook_events(p, &instance))
@@ -668,6 +697,11 @@ impl AgyHost for AgySessionHost {
             authorized_app_data_root,
             scope,
             shared_server_pid,
+            hook_env_present,
+            plugin_installed: self
+                .plugin_installed
+                .load(std::sync::atomic::Ordering::Acquire),
+            process_descendants,
         })
     }
 

@@ -1877,6 +1877,11 @@ pub struct WebSessionInfo {
     /// must render as an unavailable reference, not as the child's parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionRef>,
+    /// Optional authoritative Coding Agent binding & activity projection (#5707),
+    /// populated in batch from `session_execution_projections` with zero N+1
+    /// provider scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding_agent_binding: Option<SessionCodingAgentBindingProjection>,
     pub last_activity: String,
 }
 

@@ -506,6 +506,7 @@ async fn manual_tui_is_observation_only_and_refuses_mutations_with_unsupported()
         waiting_reason: None,
         conversation_id: Some(Uuid::new_v4().to_string()),
         provider_verified: true,
+        binding_reason: None,
     }]);
 
     let Discovery::Present { observation } = provider.status(&session).await.unwrap() else {
@@ -929,6 +930,7 @@ async fn claude_provider_dual_drivers_preserve_zero_silent_fallback_and_emit_uni
         waiting_reason: None,
         conversation_id: Some(conv_id.clone()),
         provider_verified: true,
+        binding_reason: None,
     }]);
 
     // 1. Even WITH ClaudePtyDriver attached, Provider::submit/cancel/exit MUST

@@ -16,14 +16,14 @@ use aes_siv::{
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use nession_codex::{
-    runtime_reference, runtime_state, CodexLifecycleEvent, CodexProvider, CodexRuntimeRecord, Host,
-    LaunchContext, Window,
+    runtime_reference, runtime_state, CodexLifecycleEvent, CodexObservedProcess, CodexProvider,
+    CodexRuntimeRecord, Host, LaunchContext, Window,
 };
 #[cfg(test)]
 use nession_coding_agent::Provider;
 use nession_coding_agent::{
-    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector, Refusal,
-    RuntimeRef, SessionRef,
+    ConversationRef, EnterTarget, HistoryScope, HistoryScopeResolver, HistorySelector,
+    ObservationSource, Refusal, RuntimeActivity, RuntimeRef, SessionRef,
 };
 use nession_protocol::contracts::{
     sandbox::v1::SandboxContextStatus,
@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     session::{
         events::{NativeWorkloadObservation, SessionEventProducer},
-        process_discovery::{process_start, ProcessTable},
+        process_discovery::{open_file_paths, process_start, ProcessTable},
     },
     tmux::manager::SessionManager,
 };
@@ -534,6 +534,119 @@ impl Host for CodexSessionHost {
         })
         .await
         .map_err(|_| Refusal::Unavailable)??;
+        let (current_native, current_instance, _) = self.native_session(session).await?;
+        if current_native != native || current_instance != instance {
+            return Err(Refusal::Conflict);
+        }
+        Ok(result)
+    }
+
+    async fn discover_observed(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<CodexObservedProcess>, Refusal> {
+        let (native, instance, panes) = self.native_session(session).await?;
+        let marker = self
+            .tmux
+            .tmux_dep()
+            .ops()
+            .show_option(&native, RUNTIME_OPTION)
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        let authorized_root = self.session_home(&native).await.ok();
+        let authorized_scope = authorized_root
+            .as_deref()
+            .and_then(|root| self.scope_for(&session.agent_id, root).ok());
+
+        let result = tokio::task::spawn_blocking({
+            let session = session.clone();
+            let instance = instance.clone();
+            move || {
+                let processes = ProcessTable::observe().ok_or(Refusal::Unavailable)?;
+                let mut found = Vec::new();
+                for pane in panes {
+                    let window = window_of(&pane).ok_or(Refusal::Unavailable)?;
+                    if marker
+                        .as_deref()
+                        .is_some_and(|value| owns_marker(value, &window))
+                    {
+                        continue;
+                    }
+                    let foreground = processes
+                        .pane_executables(window.pid)
+                        .ok_or(Refusal::Unavailable)?;
+                    if process_start(window.pid) != Some(window.start) {
+                        return Err(Refusal::Conflict);
+                    }
+                    let matched = foreground
+                        .into_iter()
+                        .filter(|process| is_codex_executable(&process.path))
+                        .collect();
+                    for process in processes.collapse_pane_descendants(matched) {
+                        let runtime_ref = runtime_reference(
+                            &session,
+                            &instance,
+                            &window.pane,
+                            process.pid,
+                            process.start,
+                        );
+                        // Read-only open rollout FD correlation: strictly contained
+                        // under authorized CODEX_HOME/sessions/ with verified header.
+                        let mut obs = CodexObservedProcess {
+                            runtime_ref,
+                            binding: nession_coding_agent::Binding::Unbound,
+                            binding_reason: Some("unsupported_manual_correlation".to_string()),
+                            activity: RuntimeActivity::Unknown,
+                            waiting_reason: None,
+                            native_turn_ref: None,
+                            source: ObservationSource::ProcessProbe,
+                        };
+                        if let (Some(root), Some(scope)) =
+                            (authorized_root.as_deref(), authorized_scope.as_ref())
+                        {
+                            let mut verified = Vec::new();
+                            let mut seen_ids = std::collections::BTreeSet::new();
+                            for path in open_file_paths(process.pid) {
+                                if let Some(rollout) =
+                                    nession_codex::verify_rollout_and_tail(root, &path)
+                                {
+                                    if seen_ids.insert(rollout.conversation_id.clone()) {
+                                        verified.push(rollout);
+                                    }
+                                }
+                            }
+                            match verified.len() {
+                                1 => {
+                                    let rollout = verified.remove(0);
+                                    obs.binding = nession_coding_agent::Binding::Verified {
+                                        conversation_ref: ConversationRef {
+                                            scope: scope.clone(),
+                                            provider_conversation_id: rollout.conversation_id,
+                                        },
+                                    };
+                                    obs.binding_reason = None;
+                                    obs.activity = rollout.activity;
+                                    obs.native_turn_ref = rollout.active_turn_ref;
+                                    obs.source = ObservationSource::Provider;
+                                }
+                                n if n > 1 => {
+                                    obs.binding = nession_coding_agent::Binding::Ambiguous;
+                                    obs.binding_reason = Some("multiple_candidates".to_string());
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            obs.binding_reason = Some("storage_scope_unavailable".to_string());
+                        }
+                        found.push(obs);
+                    }
+                }
+                Ok(found)
+            }
+        })
+        .await
+        .map_err(|_| Refusal::Unavailable)??;
+
         let (current_native, current_instance, _) = self.native_session(session).await?;
         if current_native != native || current_instance != instance {
             return Err(Refusal::Conflict);

@@ -26,6 +26,7 @@ mod m017_timers;
 mod m018_timer_runs;
 mod m019_timer_run_session_fields;
 mod m020_agent_lifecycle_tombstones;
+mod m021_session_binding_projection;
 
 pub struct Migrator;
 
@@ -53,6 +54,7 @@ impl MigratorTrait for Migrator {
             Box::new(m018_timer_runs::Migration),
             Box::new(m019_timer_run_session_fields::Migration),
             Box::new(m020_agent_lifecycle_tombstones::Migration),
+            Box::new(m021_session_binding_projection::Migration),
         ]
     }
 }

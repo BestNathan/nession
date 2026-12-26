@@ -130,7 +130,13 @@ activity?: SessionActivityView | null,
  * relationship: a same-name replacement is a different incarnation and
  * must render as an unavailable reference, not as the child's parent.
  */
-parent?: SessionRef | null, last_activity: string, };
+parent?: SessionRef | null, 
+/**
+ * Optional authoritative Coding Agent binding & activity projection (#5707),
+ * populated in batch from `session_execution_projections` with zero N+1
+ * provider scans.
+ */
+coding_agent_binding?: SessionCodingAgentBindingProjection | null, last_activity: string, };
 export type SessionRef = { 
 /**
  * The canonical Session address.
@@ -186,6 +192,59 @@ capability_id?: string | null,
  * When the Agent observed this level (Unix milliseconds).
  */
 observed_at_ms: number, };
+export type SessionCodingAgentBindingProjection = { 
+/**
+ * Canonical Coding Agent provider id (e.g. `agy`, `claude-code`, `codex`).
+ */
+provider_id: string, 
+/**
+ * Current binding state (`verified`, `unbound`, `stale`, `ambiguous`, or `unsupported`).
+ */
+binding_state: string, 
+/**
+ * Currently verified native conversation id; absent when not live-verified.
+ */
+conversation_id?: string | null, 
+/**
+ * Opaque authorized history storage scope id for `conversation_id`.
+ */
+storage_scope_id?: string | null, 
+/**
+ * Last verified native conversation id retained within the same Session incarnation.
+ */
+last_verified_conversation_id?: string | null, 
+/**
+ * Opaque authorized history storage scope id for `last_verified_conversation_id`.
+ */
+last_verified_storage_scope_id?: string | null, 
+/**
+ * Runtime instance id of the observed Coding Agent process.
+ */
+runtime_instance_id?: string | null, 
+/**
+ * Independent observed activity state (`busy`, `idle`, `waiting`, or `unknown`).
+ */
+activity: string, 
+/**
+ * Specific wait reason when `activity` is `waiting` (e.g. `permission_required`).
+ */
+waiting_reason?: string | null, 
+/**
+ * Diagnostic reason explaining unbound, stale, ambiguous, or unsupported bindings.
+ */
+binding_reason?: string | null, 
+/**
+ * Runtime control mode (`native_managed` or `observation_only`).
+ */
+control_mode?: string | null, 
+/**
+ * Projection freshness (`current`, `stale`, or `unknown`); degraded to `stale` when offline.
+ */
+freshness: string, 
+/**
+ * Unix epoch milliseconds when this binding projection was last updated.
+ */
+updated_at_ms: number, };
 export type SessionRefusal = { 
 /**
  * Always `"error"` today. A string rather than an enum because nothing

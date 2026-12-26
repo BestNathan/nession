@@ -151,6 +151,19 @@ pub(crate) fn process_start(pid: u32) -> Option<(u64, u64)> {
     }
 }
 
+/// Read-only list of file paths currently held open by `pid`.
+pub(crate) fn open_file_paths(pid: u32) -> Vec<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    return linux::open_file_paths(pid);
+    #[cfg(target_os = "macos")]
+    return macos::open_file_paths(pid);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
+}
+
 /// Executable evidence for one authorized Pane. No argv or
 /// environment is needed, even for processes that are not Codex.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +179,12 @@ pub(crate) struct ProcessTable(HashMap<u32, ProcessFacts>);
 impl ProcessTable {
     pub(crate) fn observe() -> Option<Self> {
         platform_table().map(Self)
+    }
+
+    /// Return bounded descendant PIDs of `root` (excluding `root` itself).
+    pub(crate) fn descendant_pids(&self, root: u32) -> Vec<u32> {
+        let (members, _) = descendants(root, &self.0, MAX_PROCESSES, MAX_DEPTH);
+        members.into_iter().filter(|&pid| pid != root).collect()
     }
 
     pub(crate) fn pane_executables(&self, root: u32) -> Option<Vec<PaneExecutable>> {

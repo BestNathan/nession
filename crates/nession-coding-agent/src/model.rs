@@ -179,6 +179,35 @@ pub struct RuntimeObservation {
     pub control_transport: Option<RuntimeControlTransport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_guarantee: Option<DeliveryGuarantee>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified_conversation_ref: Option<ConversationRef>,
+}
+
+/// Normalize a caller-supplied Session target for Coding Agent operations.
+///
+/// Accepts either a short primary Session name (`<session_name>`) or a
+/// canonical composite reference (`<agent_id>:<session_name>`) matching the
+/// owning `agent_id`. A composite prefix belonging to another Agent fails
+/// closed with [`Refusal::Forbidden`]; malformed or multi-colon targets fail
+/// with [`Refusal::InvalidArgument`].
+pub fn normalize_session_target(agent_id: &str, raw_session: &str) -> Result<String, Refusal> {
+    if agent_id.is_empty() || raw_session.is_empty() {
+        return Err(Refusal::InvalidArgument);
+    }
+    match raw_session.split_once(':') {
+        Some((prefix, rest)) => {
+            if prefix != agent_id {
+                return Err(Refusal::Forbidden);
+            }
+            if rest.is_empty() || rest.contains(':') {
+                return Err(Refusal::InvalidArgument);
+            }
+            Ok(rest.to_string())
+        }
+        None => Ok(raw_session.to_string()),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,5 +460,96 @@ impl Refusal {
             Self::StaleCursor => "stale_cursor",
             Self::BackendError => "backend_error",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_session_target_accepts_short_and_matching_composite_and_rejects_cross_agent() {
+        assert_eq!(
+            normalize_session_target("agent-a", "work"),
+            Ok("work".to_string())
+        );
+        assert_eq!(
+            normalize_session_target("agent-a", "agent-a:work"),
+            Ok("work".to_string())
+        );
+        assert_eq!(
+            normalize_session_target("agent-a", "agent-b:work"),
+            Err(Refusal::Forbidden)
+        );
+        assert_eq!(
+            normalize_session_target("agent-a", ""),
+            Err(Refusal::InvalidArgument)
+        );
+        assert_eq!(
+            normalize_session_target("agent-a", "agent-a:"),
+            Err(Refusal::InvalidArgument)
+        );
+        assert_eq!(
+            normalize_session_target("agent-a", "agent-a:a:b"),
+            Err(Refusal::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn runtime_observation_serde_supports_optional_binding_diagnostics() {
+        let conv = ConversationRef {
+            scope: HistoryScope {
+                agent_id: "agent-a".into(),
+                provider_id: "claude-code".into(),
+                storage_scope_id: "scope-1".into(),
+            },
+            provider_conversation_id: "conv-123".into(),
+        };
+        let obs = RuntimeObservation {
+            runtime_ref: RuntimeRef {
+                target: SessionRef {
+                    agent_id: "agent-a".into(),
+                    session: "work".into(),
+                },
+                session_instance_id: "inst-1".into(),
+                runtime_instance_id: "rt-1".into(),
+                provider_id: "claude-code".into(),
+            },
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Idle,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::Provider,
+            freshness: Freshness::Current,
+            control_mode: Some(RuntimeControlMode::ObservationOnly),
+            recovery_hint: None,
+            control_transport: None,
+            delivery_guarantee: None,
+            binding_reason: Some("pending_handshake".into()),
+            last_verified_conversation_ref: Some(conv.clone()),
+        };
+
+        let json = serde_json::to_value(&obs).expect("serialize");
+        assert_eq!(json["binding_reason"], "pending_handshake");
+        let roundtrip: RuntimeObservation =
+            serde_json::from_value(json.clone()).expect("roundtrip");
+        assert_eq!(
+            roundtrip.binding_reason.as_deref(),
+            Some("pending_handshake")
+        );
+        assert_eq!(roundtrip.last_verified_conversation_ref, Some(conv));
+
+        let mut legacy = json;
+        legacy.as_object_mut().unwrap().remove("binding_reason");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("last_verified_conversation_ref");
+        let parsed: RuntimeObservation =
+            serde_json::from_value(legacy).expect("backward-compat deserialize");
+        assert_eq!(parsed.binding_reason, None);
+        assert_eq!(parsed.last_verified_conversation_ref, None);
     }
 }

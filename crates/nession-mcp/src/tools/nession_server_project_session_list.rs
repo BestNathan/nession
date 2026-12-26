@@ -58,6 +58,11 @@ pub struct ProjectSessionSummary {
     /// create declared one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionRef>,
+    /// Optional authoritative Coding Agent binding & activity projection (#5707),
+    /// sourced in batch from `session_execution_projections` with zero N+1 scans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coding_agent_binding:
+        Option<nession_protocol::contracts::session::v1::SessionCodingAgentBindingProjection>,
 }
 
 impl ProjectSessionSummary {
@@ -72,6 +77,7 @@ impl ProjectSessionSummary {
             working_dir: session.working_dir.clone(),
             instance_id: session.instance_id.clone(),
             parent: session.parent.clone(),
+            coding_agent_binding: session.coding_agent_binding.clone(),
         }
     }
 }
