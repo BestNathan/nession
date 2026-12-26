@@ -1,0 +1,132 @@
+{
+  "contract_version": 3,
+  "snapshot": {
+    "conversation": {
+      "conversation_ref": {
+        "scope": {
+          "agent_id": "agent-mac-1",
+          "provider_id": "codex",
+          "storage_scope_id": "codex-default"
+        },
+        "provider_conversation_id": "thread-c18"
+      },
+      "title": "Harden receipt replay",
+      "cwd": "/workspace/nession",
+      "created_at_ms": 1766677000000,
+      "last_activity_at_ms": 1766677740000,
+      "last_message_preview": "Running cargo test...",
+      "coverage": {
+        "source_completeness": "partial",
+        "limits": {
+          "max_items": 200,
+          "max_bytes": 262144,
+          "filtered_count": 1,
+          "truncated_blocks": 1,
+          "unreadable_records": 0,
+          "omitted_hidden_reasoning": true
+        }
+      },
+      "observed_binding": {
+        "session_ref": {
+          "agent_id": "agent-mac-1",
+          "session": "codex-work",
+          "session_instance_id": "sess-inst-002"
+        },
+        "confidence": "corroborated",
+        "source": "provider_native_api",
+        "observed_at_ms": 1766677740000
+      },
+      "source_generation": "gen-rollout-2"
+    },
+    "epoch": "epoch-codex-1",
+    "source_generation": "gen-rollout-2",
+    "watermark_seq": 7,
+    "revision": 3,
+    "coverage": {
+      "source_completeness": "partial",
+      "limits": {
+        "max_items": 200,
+        "max_bytes": 262144,
+        "filtered_count": 1,
+        "truncated_blocks": 1,
+        "unreadable_records": 0,
+        "omitted_hidden_reasoning": true
+      }
+    },
+    "records": [
+      {
+        "message_id": "msg-001",
+        "id_provenance": "native_stable_uid",
+        "revision": 1,
+        "source_order": 1,
+        "created_at_ms": 1766677100000,
+        "role": "assistant",
+        "actor": "agent",
+        "turn_ref": {
+          "turn_id": "turn-1",
+          "provenance": "native"
+        },
+        "blocks": [
+          {
+            "kind": "tool_call",
+            "block_id": "blk-tc-1",
+            "call_ref": "call-abc",
+            "name": "shell",
+            "parameters": [
+              {
+                "key": "cmd",
+                "value_preview": "cargo test -p nession-protocol",
+                "value_kind": "command",
+                "truncated": false,
+                "redacted": false
+              }
+            ],
+            "bounds": {
+              "original_bytes": 30,
+              "retained_bytes": 30,
+              "truncated": false,
+              "redacted": false,
+              "availability": "full"
+            },
+            "native_paired": false
+          },
+          {
+            "kind": "tool_result",
+            "block_id": "blk-tr-1",
+            "call_ref": "call-abc",
+            "outcome": "unknown",
+            "bounds": {
+              "retained_bytes": 0,
+              "truncated": false,
+              "redacted": false,
+              "availability": "missing"
+            },
+            "correlation_known": true
+          },
+          {
+            "kind": "unknown",
+            "block_id": "blk-unk-1",
+            "native_kind": "codex_internal_event",
+            "safe_summary": "unrecognized provider frame preserved for ordering",
+            "source_ref": "rollout:line:42",
+            "bounds": {
+              "retained_bytes": 50,
+              "truncated": false,
+              "redacted": true,
+              "availability": "filtered"
+            }
+          }
+        ],
+        "retracted": false
+      }
+    ],
+    "older_cursor": "cursor-older-1",
+    "retained_boundary": {
+      "earliest_source_order": 1,
+      "latest_source_order": 1,
+      "has_older": true,
+      "has_newer": false,
+      "retention_capped": false
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "contract_version": 1,
+  "found": true,
+  "receipt": {
+    "request_id": "req-submit-001",
+    "idempotency_key": "operator-1:sess-inst-003:req-submit-001",
+    "payload_fingerprint": "sha256:abcdef0123456789",
+    "operation": "submit_text",
+    "session_ref": {
+      "agent_id": "agent-mac-1",
+      "session": "agy-task",
+      "session_instance_id": "sess-inst-003"
+    },
+    "session_instance_id": "sess-inst-003",
+    "runtime_generation": 2,
+    "conversation_ref": {
+      "scope": {
+        "agent_id": "agent-mac-1",
+        "provider_id": "agy",
+        "storage_scope_id": "agy-default"
+      },
+      "provider_conversation_id": "agy-a32"
+    },
+    "transport_ack": "admitted",
+    "native_submit": "unknown",
+    "execution_outcome": "unknown",
+    "replayed": false,
+    "reconciled": false,
+    "recorded_at_ms": 1766677746000,
+    "error": {
+      "code": "indeterminate",
+      "message": "transport ACK lost before native confirmation",
+      "retryable": false,
+      "receipt_id": "req-submit-001"
+    }
+  },
+  "fingerprint_matched": true
+}

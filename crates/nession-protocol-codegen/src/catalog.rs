@@ -251,6 +251,92 @@ fn session_event_core_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     ]
 }
 
+fn unified_coding_agent_common_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::coding_agent as ca;
+    vec![
+        decl_of::<ca::CodingAgentSessionRef>(cfg),
+        decl_of::<ca::CodingAgentHistoryScope>(cfg),
+        decl_of::<ca::CodingAgentConversationRef>(cfg),
+        decl_of::<ca::CodingAgentRuntimeRef>(cfg),
+        decl_of::<ca::TurnRefProvenance>(cfg),
+        decl_of::<ca::CodingAgentTurnRef>(cfg),
+        decl_of::<ca::RuntimeLifecycleState>(cfg),
+        decl_of::<ca::BindingConfidence>(cfg),
+        decl_of::<ca::BindingSource>(cfg),
+        decl_of::<ca::BindingState>(cfg),
+        decl_of::<ca::ObservationFreshness>(cfg),
+        decl_of::<ca::ControlMode>(cfg),
+        decl_of::<ca::ControlTransport>(cfg),
+        decl_of::<ca::WaitingReason>(cfg),
+        decl_of::<ca::CodingAgentErrorCode>(cfg),
+        decl_of::<ca::CodingAgentError>(cfg),
+        decl_of::<ca::SafeValueKind>(cfg),
+        decl_of::<ca::SafeParameterEntry>(cfg),
+        decl_of::<ca::CodingAgentOperation>(cfg),
+        decl_of::<ca::CapabilityAvailability>(cfg),
+        decl_of::<ca::RuntimeReadiness>(cfg),
+        decl_of::<ca::AuthorizationState>(cfg),
+        decl_of::<ca::ProviderAffordance>(cfg),
+        decl_of::<ca::CapabilityReasonCode>(cfg),
+        decl_of::<ca::OperationCapability>(cfg),
+    ]
+}
+
+fn unified_coding_agent_read_model_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::coding_agent as ca;
+    let mut decls = unified_coding_agent_common_decls(cfg);
+    decls.extend([
+        decl_of::<ca::SourceCompleteness>(cfg),
+        decl_of::<ca::ProjectionLimits>(cfg),
+        decl_of::<ca::ConversationCoverage>(cfg),
+        decl_of::<ca::ObservedBinding>(cfg),
+        decl_of::<ca::ConversationSummaryV3>(cfg),
+        decl_of::<ca::MessageRole>(cfg),
+        decl_of::<ca::MessageActor>(cfg),
+        decl_of::<ca::IdProvenance>(cfg),
+        decl_of::<ca::PayloadAvailability>(cfg),
+        decl_of::<ca::PayloadBounds>(cfg),
+        decl_of::<ca::TextFormat>(cfg),
+        decl_of::<ca::ToolCallOutcome>(cfg),
+        decl_of::<ca::AttachmentKind>(cfg),
+        decl_of::<ca::MessageBlockV3>(cfg),
+        decl_of::<ca::MessageRecordV3>(cfg),
+        decl_of::<ca::RetainedBoundary>(cfg),
+        decl_of::<ca::ResetReason>(cfg),
+        decl_of::<ca::ConversationSnapshotV3>(cfg),
+    ]);
+    decls
+}
+
+fn unified_coding_agent_event_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::coding_agent as ca;
+    let mut decls = unified_coding_agent_read_model_decls(cfg);
+    decls.extend([
+        decl_of::<ca::PermissionOutcome>(cfg),
+        decl_of::<ca::PermissionDecisionKind>(cfg),
+        decl_of::<ca::PermissionChoice>(cfg),
+        decl_of::<ca::PermissionRequest>(cfg),
+        decl_of::<ca::CodingAgentEventPayload>(cfg),
+        decl_of::<ca::CodingAgentEvent>(cfg),
+        decl_of::<ca::EventSubscriptionScope>(cfg),
+        decl_of::<ca::EventSubscriptionAction>(cfg),
+    ]);
+    decls
+}
+
+fn unified_coding_agent_command_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::coding_agent as ca;
+    let mut decls = unified_coding_agent_event_decls(cfg);
+    decls.extend([
+        decl_of::<ca::CommandEnvelope>(cfg),
+        decl_of::<ca::TransportAckStatus>(cfg),
+        decl_of::<ca::NativeSubmitStatus>(cfg),
+        decl_of::<ca::ExecutionOutcome>(cfg),
+        decl_of::<ca::CommandReceipt>(cfg),
+    ]);
+    decls
+}
+
 fn coding_agent_unit<Request, Reply>(
     cfg: &ts_rs::Config,
     version: u32,
@@ -652,6 +738,127 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 decl_of::<nession_coding_agent::MessageKind>(cfg),
                 decl_of::<nession_coding_agent::MessageBlock>(cfg),
             ],
+        ),
+        // ── Unified Coding Agent Protocol P0 contracts (#5710) ───────────
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::ProvidersRequestV3, nession_protocol::contracts::coding_agent::ProvidersResponseV3>(
+            cfg,
+            3,
+            &[nession_protocol::contracts::coding_agent::WIRE_PROVIDERS],
+            "ProvidersRequest",
+            "ProvidersResponse",
+            vec![decl_of::<nession_protocol::contracts::coding_agent::ProviderInfoV3>(cfg)],
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::StatusRequestV2, nession_protocol::contracts::coding_agent::StatusResponseV2>(
+            cfg,
+            2,
+            &[nession_protocol::contracts::coding_agent::WIRE_STATUS],
+            "StatusRequest",
+            "StatusResponse",
+            {
+                let mut d = unified_coding_agent_common_decls(cfg);
+                d.push(decl_of::<nession_protocol::contracts::coding_agent::RuntimeStatusEntryV2>(cfg));
+                d
+            },
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::ConversationsRequestV3, nession_protocol::contracts::coding_agent::ConversationsResponseV3>(
+            cfg,
+            3,
+            &[nession_protocol::contracts::coding_agent::WIRE_CONVERSATIONS],
+            "ConversationsRequest",
+            "ConversationsResponse",
+            unified_coding_agent_read_model_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::MessagesRequestV3, nession_protocol::contracts::coding_agent::MessagesResponseV3>(
+            cfg,
+            3,
+            &[nession_protocol::contracts::coding_agent::WIRE_MESSAGES],
+            "MessagesRequest",
+            "MessagesResponse",
+            {
+                let mut d = unified_coding_agent_read_model_decls(cfg);
+                d.push(decl_of::<nession_protocol::contracts::coding_agent::PageDirection>(cfg));
+                d
+            },
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::ChangesRequestV1, nession_protocol::contracts::coding_agent::ChangesResponseV1>(
+            cfg,
+            1,
+            &[nession_protocol::contracts::coding_agent::WIRE_CHANGES],
+            "ChangesRequest",
+            "ChangesResponse",
+            unified_coding_agent_event_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::PermissionsRequestV1, nession_protocol::contracts::coding_agent::PermissionsResponseV1>(
+            cfg,
+            1,
+            &[nession_protocol::contracts::coding_agent::WIRE_PERMISSIONS],
+            "PermissionsRequest",
+            "PermissionsResponse",
+            unified_coding_agent_event_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::EnterRequestV2, nession_protocol::contracts::coding_agent::EnterResponseV2>(
+            cfg,
+            2,
+            &[nession_protocol::contracts::coding_agent::WIRE_ENTER],
+            "EnterRequest",
+            "EnterResponse",
+            {
+                let mut d = unified_coding_agent_command_decls(cfg);
+                d.push(decl_of::<nession_protocol::contracts::coding_agent::EnterModeV2>(cfg));
+                d
+            },
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::SubmitRequestV2, nession_protocol::contracts::coding_agent::SubmitResponseV2>(
+            cfg,
+            2,
+            &[nession_protocol::contracts::coding_agent::WIRE_SUBMIT],
+            "SubmitRequest",
+            "SubmitResponse",
+            {
+                let mut d = unified_coding_agent_command_decls(cfg);
+                d.push(decl_of::<nession_protocol::contracts::coding_agent::SubmitContentBlock>(cfg));
+                d
+            },
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::CancelRequestV2, nession_protocol::contracts::coding_agent::CancelResponseV2>(
+            cfg,
+            2,
+            &[nession_protocol::contracts::coding_agent::WIRE_CANCEL],
+            "CancelRequest",
+            "CancelResponse",
+            unified_coding_agent_command_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::ExitRequestV2, nession_protocol::contracts::coding_agent::ExitResponseV2>(
+            cfg,
+            2,
+            &[nession_protocol::contracts::coding_agent::WIRE_EXIT],
+            "ExitRequest",
+            "ExitResponse",
+            unified_coding_agent_command_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::PermissionRespondRequestV1, nession_protocol::contracts::coding_agent::PermissionRespondResponseV1>(
+            cfg,
+            1,
+            &[nession_protocol::contracts::coding_agent::WIRE_PERMISSION_RESPOND],
+            "PermissionRespondRequest",
+            "PermissionRespondResponse",
+            unified_coding_agent_command_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::ReceiptLookupRequestV1, nession_protocol::contracts::coding_agent::ReceiptLookupResponseV1>(
+            cfg,
+            1,
+            &[nession_protocol::contracts::coding_agent::WIRE_RECEIPT],
+            "ReceiptLookupRequest",
+            "ReceiptLookupResponse",
+            unified_coding_agent_command_decls(cfg),
+        ),
+        coding_agent_unit::<nession_protocol::contracts::coding_agent::EventsSubscribeRequestV1, nession_protocol::contracts::coding_agent::EventsSubscribeResponseV1>(
+            cfg,
+            1,
+            &[nession_protocol::contracts::coding_agent::WIRE_EVENTS_SUBSCRIBE],
+            "EventsSubscribeRequest",
+            "EventsSubscribeResponse",
+            unified_coding_agent_event_decls(cfg),
         ),
 
         Unit {

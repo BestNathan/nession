@@ -1,0 +1,31 @@
+{
+  "contract_version": 2,
+  "agent_id": "agent-mac-1",
+  "envelope": {
+    "request_id": "req-submit-001",
+    "operation": "submit_text",
+    "session_ref": {
+      "agent_id": "agent-mac-1",
+      "session": "agy-task",
+      "session_instance_id": "sess-inst-003"
+    },
+    "expected_session_instance_id": "sess-inst-003",
+    "provider_id": "agy",
+    "expected_runtime_generation": 2,
+    "expected_conversation_ref": {
+      "scope": {
+        "agent_id": "agent-mac-1",
+        "provider_id": "agy",
+        "storage_scope_id": "agy-default"
+      },
+      "provider_conversation_id": "agy-a32"
+    },
+    "expected_revision": 5
+  },
+  "blocks": [
+    {
+      "block_kind": "text",
+      "text": "Summarize the failing contract test."
+    }
+  ]
+}

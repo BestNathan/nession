@@ -1787,3 +1787,421 @@ async fn timer_run_units_roundtrip_wire_and_payloads() {
 
     server.unwrap();
 }
+
+#[tokio::test]
+async fn coding_agent_v5710_units_roundtrip_wire_and_payloads() {
+    use nession_protocol::contracts::coding_agent::{
+        CancelRequestV2, ChangesRequestV1, CodingAgentConversationRef, CodingAgentHistoryScope,
+        CodingAgentOperation, CodingAgentSessionRef, CommandEnvelope, CommandReceipt,
+        ConversationCoverage, ConversationSnapshotV3, ConversationSummaryV3,
+        ConversationsRequestV3, EnterModeV2, EnterRequestV2, EventSubscriptionAction,
+        EventSubscriptionScope, EventsSubscribeRequestV1, ExecutionOutcome, ExitRequestV2,
+        MessagesRequestV3, NativeSubmitStatus, PermissionRespondRequestV1, PermissionsRequestV1,
+        ProjectionLimits, ProvidersRequestV3, ReceiptLookupRequestV1, RetainedBoundary,
+        SourceCompleteness, StatusRequestV2, SubmitContentBlock, SubmitRequestV2,
+        TransportAckStatus,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let sref = CodingAgentSessionRef {
+        agent_id: "agent-a".into(),
+        session: "work".into(),
+        session_instance_id: Some("inst-1".into()),
+    };
+    let conv_ref = CodingAgentConversationRef {
+        scope: CodingAgentHistoryScope {
+            agent_id: "agent-a".into(),
+            provider_id: "claude".into(),
+            storage_scope_id: "default".into(),
+        },
+        provider_conversation_id: "conv-1".into(),
+    };
+    let coverage = ConversationCoverage {
+        source_completeness: SourceCompleteness::Complete,
+        limits: ProjectionLimits {
+            max_items: 200,
+            max_bytes: 262_144,
+            filtered_count: 0,
+            truncated_blocks: 0,
+            unreadable_records: 0,
+            omitted_hidden_reasoning: false,
+        },
+    };
+    let summary = ConversationSummaryV3 {
+        conversation_ref: conv_ref.clone(),
+        title: Some("Sample".into()),
+        cwd: None,
+        created_at_ms: Some(1000),
+        last_activity_at_ms: Some(1000),
+        last_message_preview: None,
+        coverage: coverage.clone(),
+        observed_binding: None,
+        source_generation: "gen-1".into(),
+    };
+    let snapshot = ConversationSnapshotV3 {
+        conversation: summary.clone(),
+        epoch: "ep-1".into(),
+        source_generation: "gen-1".into(),
+        watermark_seq: 1,
+        revision: 1,
+        coverage: coverage.clone(),
+        records: vec![],
+        older_cursor: None,
+        newer_cursor: None,
+        retained_boundary: RetainedBoundary {
+            earliest_source_order: None,
+            latest_source_order: None,
+            has_older: false,
+            has_newer: false,
+            retention_capped: false,
+        },
+        reset_reason: None,
+    };
+    let make_env = |op: CodingAgentOperation| CommandEnvelope {
+        request_id: "req-1".into(),
+        operation: op,
+        session_ref: sref.clone(),
+        expected_session_instance_id: "inst-1".into(),
+        provider_id: "claude".into(),
+        expected_runtime_generation: Some(1),
+        expected_conversation_ref: Some(conv_ref.clone()),
+        expected_turn_ref: None,
+        expected_permission_ref: None,
+        expected_revision: Some(1),
+    };
+    let make_receipt = |op: CodingAgentOperation| CommandReceipt {
+        request_id: "req-1".into(),
+        idempotency_key: "u:inst-1:req-1".into(),
+        payload_fingerprint: "sha256:abc".into(),
+        operation: op,
+        session_ref: sref.clone(),
+        session_instance_id: "inst-1".into(),
+        runtime_generation: Some(1),
+        conversation_ref: Some(conv_ref.clone()),
+        transport_ack: TransportAckStatus::Admitted,
+        native_submit: NativeSubmitStatus::Accepted,
+        execution_outcome: ExecutionOutcome::Succeeded,
+        replayed: false,
+        reconciled: true,
+        recorded_at_ms: 1000,
+        error: None,
+    };
+
+    let expected_replies = vec![
+        (
+            "agent.coding-agent.providers",
+            json!({ "contract_version": 3, "providers": [] }),
+        ),
+        (
+            "agent.coding-agent.status",
+            json!({
+                "contract_version": 2,
+                "session_ref": sref,
+                "entries": [],
+                "observed_at_ms": 1000
+            }),
+        ),
+        (
+            "agent.coding-agent.conversations",
+            json!({
+                "contract_version": 3,
+                "items": [summary],
+                "coverage": coverage,
+                "source_generation": "gen-1"
+            }),
+        ),
+        (
+            "agent.coding-agent.messages",
+            json!({ "contract_version": 3, "snapshot": snapshot }),
+        ),
+        (
+            "agent.coding-agent.changes",
+            json!({
+                "contract_version": 1,
+                "epoch": "ep-1",
+                "watermark_seq": 1,
+                "events": [],
+                "has_more": false,
+                "requires_fresh_snapshot": false
+            }),
+        ),
+        (
+            "agent.coding-agent.permissions",
+            json!({
+                "contract_version": 1,
+                "items": [],
+                "revision": 1,
+                "observed_at_ms": 1000
+            }),
+        ),
+        (
+            "agent.coding-agent.enter",
+            json!({
+                "contract_version": 2,
+                "receipt": make_receipt(CodingAgentOperation::EnterNew)
+            }),
+        ),
+        (
+            "agent.coding-agent.submit",
+            json!({
+                "contract_version": 2,
+                "receipt": make_receipt(CodingAgentOperation::SubmitText)
+            }),
+        ),
+        (
+            "agent.coding-agent.cancel",
+            json!({
+                "contract_version": 2,
+                "receipt": make_receipt(CodingAgentOperation::Cancel)
+            }),
+        ),
+        (
+            "agent.coding-agent.exit",
+            json!({
+                "contract_version": 2,
+                "receipt": make_receipt(CodingAgentOperation::Exit),
+                "session_preserved": true
+            }),
+        ),
+        (
+            "agent.coding-agent.permission.respond",
+            json!({
+                "contract_version": 1,
+                "receipt": make_receipt(CodingAgentOperation::PermissionRespond),
+                "already_resolved": false
+            }),
+        ),
+        (
+            "agent.coding-agent.receipt",
+            json!({
+                "contract_version": 1,
+                "found": true,
+                "receipt": make_receipt(CodingAgentOperation::SubmitText),
+                "fingerprint_matched": true
+            }),
+        ),
+        (
+            "agent.coding-agent.events.subscribe",
+            json!({
+                "contract_version": 1,
+                "subscription_id": "sub-1",
+                "epoch": "ep-1",
+                "watermark_seq": 1,
+                "reset_required": false,
+                "buffered_events": [],
+                "max_buffer_events": 64
+            }),
+        ),
+    ];
+
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        let _auth = handshake(&mut ws).await?;
+        for (wire_name, reply) in expected_replies {
+            let req = next_request(&mut ws).await?;
+            assert_eq!(req["msg_type"].as_str(), Some(wire_name));
+            answer(&mut ws, &req, reply).await?;
+        }
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+
+    let (server, ()) = tokio::join!(server, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url, "t"))
+            .await
+            .unwrap();
+        assert_eq!(
+            client
+                .coding_agent_providers_v3(ProvidersRequestV3 {
+                    contract_version: 3,
+                    agent_id: "agent-a".into(),
+                })
+                .await
+                .unwrap()
+                .contract_version,
+            3
+        );
+        assert_eq!(
+            client
+                .coding_agent_status_v2(StatusRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-a".into(),
+                    session_ref: sref.clone(),
+                    provider_id: Some("claude".into()),
+                })
+                .await
+                .unwrap()
+                .contract_version,
+            2
+        );
+        assert_eq!(
+            client
+                .coding_agent_conversations_v3(ConversationsRequestV3 {
+                    contract_version: 3,
+                    agent_id: "agent-a".into(),
+                    provider_id: "claude".into(),
+                    session_ref: Some(sref.clone()),
+                    storage_scope_id: None,
+                    cwd: None,
+                    cursor: None,
+                    limit: Some(50),
+                })
+                .await
+                .unwrap()
+                .items
+                .len(),
+            1
+        );
+        assert_eq!(
+            client
+                .coding_agent_messages_v3(MessagesRequestV3 {
+                    contract_version: 3,
+                    agent_id: "agent-a".into(),
+                    conversation_ref: conv_ref.clone(),
+                    cursor: None,
+                    limit: Some(50),
+                    direction: None,
+                })
+                .await
+                .unwrap()
+                .snapshot
+                .epoch,
+            "ep-1"
+        );
+        assert_eq!(
+            client
+                .coding_agent_changes_v1(ChangesRequestV1 {
+                    contract_version: 1,
+                    agent_id: "agent-a".into(),
+                    scope: EventSubscriptionScope::Conversation {
+                        conversation_ref: conv_ref.clone(),
+                    },
+                    after_epoch: "ep-1".into(),
+                    after_seq: 0,
+                    cursor: None,
+                    limit: Some(50),
+                })
+                .await
+                .unwrap()
+                .watermark_seq,
+            1
+        );
+        assert!(client
+            .coding_agent_permissions_v1(PermissionsRequestV1 {
+                contract_version: 1,
+                agent_id: "agent-a".into(),
+                session_ref: sref.clone(),
+                provider_id: Some("claude".into()),
+                runtime_generation: Some(1),
+                conversation_ref: Some(conv_ref.clone()),
+                include_resolved: false,
+            })
+            .await
+            .unwrap()
+            .items
+            .is_empty());
+        assert_eq!(
+            client
+                .coding_agent_enter_v2(EnterRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-a".into(),
+                    envelope: make_env(CodingAgentOperation::EnterNew),
+                    mode: EnterModeV2::New,
+                })
+                .await
+                .unwrap()
+                .receipt
+                .request_id,
+            "req-1"
+        );
+        assert_eq!(
+            client
+                .coding_agent_submit_v2(SubmitRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-a".into(),
+                    envelope: make_env(CodingAgentOperation::SubmitText),
+                    blocks: vec![SubmitContentBlock::Text {
+                        text: "hello".into(),
+                    }],
+                })
+                .await
+                .unwrap()
+                .receipt
+                .execution_outcome,
+            ExecutionOutcome::Succeeded
+        );
+        assert_eq!(
+            client
+                .coding_agent_cancel_v2(CancelRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-a".into(),
+                    envelope: make_env(CodingAgentOperation::Cancel),
+                })
+                .await
+                .unwrap()
+                .contract_version,
+            2
+        );
+        assert!(
+            client
+                .coding_agent_exit_v2(ExitRequestV2 {
+                    contract_version: 2,
+                    agent_id: "agent-a".into(),
+                    envelope: make_env(CodingAgentOperation::Exit),
+                    preserve_session: true,
+                })
+                .await
+                .unwrap()
+                .session_preserved
+        );
+        assert!(
+            !client
+                .coding_agent_permission_respond_v1(PermissionRespondRequestV1 {
+                    contract_version: 1,
+                    agent_id: "agent-a".into(),
+                    envelope: make_env(CodingAgentOperation::PermissionRespond),
+                    permission_ref: "perm-1".into(),
+                    choice_id: "allow_once".into(),
+                })
+                .await
+                .unwrap()
+                .already_resolved
+        );
+        assert!(
+            client
+                .coding_agent_receipt_lookup_v1(ReceiptLookupRequestV1 {
+                    contract_version: 1,
+                    agent_id: "agent-a".into(),
+                    session_ref: sref.clone(),
+                    request_id: "req-1".into(),
+                    operation: Some(CodingAgentOperation::SubmitText),
+                    payload_fingerprint: Some("sha256:abc".into()),
+                })
+                .await
+                .unwrap()
+                .found
+        );
+        assert_eq!(
+            client
+                .coding_agent_events_subscribe_v1(EventsSubscribeRequestV1 {
+                    contract_version: 1,
+                    agent_id: "agent-a".into(),
+                    action: EventSubscriptionAction::Subscribe,
+                    scope: EventSubscriptionScope::Session {
+                        session_ref: sref.clone(),
+                        provider_id: Some("claude".into()),
+                    },
+                    after_epoch: Some("ep-1".into()),
+                    after_seq: Some(0),
+                    max_buffer_events: Some(64),
+                    subscription_id: None,
+                })
+                .await
+                .unwrap()
+                .subscription_id,
+            "sub-1"
+        );
+    });
+
+    server.unwrap();
+}

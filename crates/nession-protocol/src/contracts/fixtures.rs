@@ -178,6 +178,60 @@ pub(crate) const FIXTURES: &[Fixture] = &[
         pins: "that `protocol_manifest` decodes as the server actually sends it — \
                a map of unit id to `{versions, wire}`, not an array",
     },
+    Fixture {
+        family: "coding_agent",
+        file: "status-v2-response.json",
+        wire: "agent.coding-agent.status",
+        direction: "provider -> consumer",
+        origin: Origin::Reconstructed("Issue #5710 P0 unified coding-agent contract"),
+        pins: "that status v2 carries verified binding confidence/source, dynamic \
+               current-action-availability capabilities and zero version gates",
+    },
+    Fixture {
+        family: "coding_agent",
+        file: "messages-v3-snapshot.json",
+        wire: "agent.coding-agent.messages",
+        direction: "provider -> consumer",
+        origin: Origin::Reconstructed("Issue #5710/#5709 P0 canonical conversation snapshot"),
+        pins: "that snapshot v3 separates source completeness from limits, preserves \
+               unknown blocks, and keeps unknown tool outcomes explicit",
+    },
+    Fixture {
+        family: "coding_agent",
+        file: "submit-v2-command.json",
+        wire: "agent.coding-agent.submit",
+        direction: "consumer -> provider",
+        origin: Origin::Reconstructed("Issue #5710 P0 submit v2 fenced command"),
+        pins: "that submit v2 carries exact Session/runtime/conversation/revision \
+               fences and typed content blocks",
+    },
+    Fixture {
+        family: "coding_agent",
+        file: "receipt-v1-lookup.json",
+        wire: "agent.coding-agent.receipt",
+        direction: "provider -> consumer",
+        origin: Origin::Reconstructed("Issue #5710 P0 receipt lookup readback"),
+        pins: "that receipt v1 separates transport ACK, native submit status, and \
+               execution outcome including indeterminate lost-ACK readback",
+    },
+    Fixture {
+        family: "coding_agent",
+        file: "permission-respond-v1.json",
+        wire: "agent.coding-agent.permission.respond",
+        direction: "consumer -> provider",
+        origin: Origin::Reconstructed("Issue #5710 P0 atomic permission response"),
+        pins: "that permission.respond v1 carries exact choice_id, permission_ref, \
+               and fenced command envelope",
+    },
+    Fixture {
+        family: "coding_agent",
+        file: "changes-v1-stream.json",
+        wire: "agent.coding-agent.changes",
+        direction: "provider -> consumer",
+        origin: Origin::Reconstructed("Issue #5710 P0 incremental changes readback"),
+        pins: "that changes v1 carries epoch, seq, correlation_session_event_id, \
+               and strict-offset content_delta events",
+    },
 ];
 
 /// Read a fixture by file name, or say which names exist.
