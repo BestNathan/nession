@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_full_failure_observation_index",
+  "source_sha": "f50588752de7878930aa4544dca5bda1d5283be0",
+  "run_id": 51969319164,
+  "run_attempt": 1,
+  "record_path": "runs/f50588752de7878930aa4544dca5bda1d5283be0/full-regression/51969319164-1.json",
+  "record_sha256": "4945793036c949436e97e8f4bd7ecf7c13f4808a43b58b644225e4c90dec52bd"
+}
