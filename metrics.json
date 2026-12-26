@@ -15,7 +15,7 @@
         "reason": "inputs_changed"
       },
       "age": {
-        "hours": 19.4,
+        "hours": 23.4,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -67,7 +67,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 14.8,
+        "hours": 18.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -119,7 +119,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 14.8,
+        "hours": 18.8,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -246,9 +246,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.5,
+        "hours": 24.5,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -298,9 +298,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.5,
+        "hours": 24.5,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -350,9 +350,9 @@
         "reason": "inputs_unchanged"
       },
       "age": {
-        "hours": 20.5,
+        "hours": 24.5,
         "expected_cadence_hours": 24,
-        "overdue": false
+        "overdue": true
       },
       "sample": {
         "schema_version": 1,
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 254.8,
+        "hours": 258.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -444,7 +444,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "28503be1581519f0c45a6b281f9931ce48362b83",
-  "generated_at": "2026-12-26T08:18:44.650Z",
+  "generated_at": "2026-12-26T12:18:52.578Z",
   "repository": {
     "source": {
       "loc": 1211392,
@@ -824,13 +824,13 @@
       "provenance": "reconstructed",
       "source_sha": "32e956f81033405b06b63a76392ddafc7c9ff07e",
       "source_digest": "c65fa03f745a557c8abd0fa8f64575fa24186cb58c9322efad542e90ecdc3f23",
-      "published_at": "2026-12-26T08:18:44.650Z",
+      "published_at": "2026-12-26T12:18:52.578Z",
       "freshness": {
         "state": "fresh",
         "expected_latest_date": "2026-12-25",
         "lag_days": 0,
         "stale_after_hours": 36,
-        "age_hours": 16.3
+        "age_hours": 20.3
       },
       "quality": {
         "status": "partial",
@@ -1288,43 +1288,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-19T08:18:44.650Z",
-    "window_30d_start": "2026-11-26T08:18:44.650Z",
+    "window_start": "2026-12-19T12:18:52.578Z",
+    "window_30d_start": "2026-11-26T12:18:52.578Z",
     "source_churn": {
-      "additions": 123111,
-      "deletions": 7946,
-      "baseline": "3c354869a2eab9c3ffb0df6802cbf7acd91d7d36"
+      "additions": 123059,
+      "deletions": 7927,
+      "baseline": "46b86a67770e2204e9e540775fd14fef0e8eb3a9"
     },
     "source_churn_30d": {
-      "additions": 441049,
-      "deletions": 22682,
-      "baseline": "cb21641a23017bd1b2581785fff2624d2153a427"
+      "additions": 435356,
+      "deletions": 22533,
+      "baseline": "30fafee0cbd85ef1bf12992b8eb45ae8e9407efe"
     },
     "commits": {
       "total": 15000,
-      "last_7d": 115,
-      "last_30d": 2065
+      "last_7d": 114,
+      "last_30d": 2054
     },
     "issues": {
       "total": 1391,
       "open": 24,
       "created_7d": 65,
-      "closed_7d": 72,
-      "created_30d": 257,
-      "closed_30d": 300
+      "closed_7d": 71,
+      "created_30d": 252,
+      "closed_30d": 298
     },
     "pull_requests": {
       "total": 4326,
       "open": 3,
       "created_7d": 120,
-      "merged_7d": 116,
-      "created_30d": 870,
-      "merged_30d": 820
+      "merged_7d": 115,
+      "created_30d": 865,
+      "merged_30d": 816
     },
     "workflow_runs": {
-      "total": 271340,
-      "last_7d": 20018,
-      "last_30d": 94738
+      "total": 271563,
+      "last_7d": 19899,
+      "last_30d": 94564
     }
   }
 }
