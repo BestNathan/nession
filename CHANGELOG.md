@@ -1983,3 +1983,24 @@
 - Categories: architecture, protocol, agent, session, ownership, integration
 - Reason: Record #5709 (PR #5714, 28503be1581519f0c45a6b281f9931ce48362b83): Nession-owned canonical Coding Agent conversation read model, append-vs-rewrite opaque cursor pagination, retention boundaries, incremental delta reconciliation, single canonical provider history readers (Claude Code/Codex/AGY), optional #5707 ObservedBinding boundary, and v1/v2 compatibility pending #5710
 - Source: https://github.com/BestNathan/nession/issues/5709
+
+## 2026-12-26T17:18:19Z | update | Nession Agent-owned Chrome runtime and attachment generations
+- Path: topics/engineering/nession-agent-owned-chrome-runtime-and-attachment-generations.md
+- Topic: engineering
+- Categories: architecture, browser, agent, lifecycle, ownership
+- Reason: Record minimal 4-permission MV3 remote browser authorization, durable origin policies, inactive owned background tabs, CDP origin-drift fencing, and server-stamped principal checks (#5712, PR #5716)
+- Source: https://github.com/BestNathan/nession/issues/5712
+
+## 2026-12-26T17:18:19Z | update | Chrome Workspace application and shared remote page control
+- Path: topics/web/chrome-workspace-application-and-shared-remote-page-control.md
+- Topic: web
+- Categories: web, app, browser, workspace, ownership, protocol
+- Reason: Document External ChromeAuthPanel on Web/App, read-only chrome-auth MCP App handoff without self-approval buttons, and chrome-remote-auth-5712 prototype boundary (#5712, PR #5716)
+- Source: https://github.com/BestNathan/nession/issues/5712
+
+## 2026-12-26T17:18:19Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record 25 Chrome MCP tools (adding read/request-only nession_chrome_auth_status and nession_chrome_auth_request, excluding decide/revoke), 7 packaged MCP Apps including ui://nession/chrome-auth.html, and handoff-only approval boundary (#5712, PR #5716)
+- Source: https://github.com/BestNathan/nession/issues/5712
