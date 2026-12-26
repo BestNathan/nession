@@ -106,6 +106,22 @@ import {
   PROTOCOL as EventsProtocol, VERSION as EventsVersion, WIRE as EventsWire,
   type ChromeRequest as ChromeEventsRequestV1, type ChromeResponse as ChromeEventsResponseV1,
 } from '@/generated/protocol/chrome/events/v1';
+import {
+  PROTOCOL as AuthStatusProtocol, VERSION as AuthStatusVersion, WIRE as AuthStatusWire,
+  type ChromeRequest as ChromeAuthStatusRequestV1, type ChromeResponse as ChromeAuthStatusResponseV1,
+} from '@/generated/protocol/chrome/auth-status/v1';
+import {
+  PROTOCOL as AuthRequestProtocol, VERSION as AuthRequestVersion, WIRE as AuthRequestWire,
+  type ChromeRequest as ChromeAuthRequestRequestV1, type ChromeResponse as ChromeAuthRequestResponseV1,
+} from '@/generated/protocol/chrome/auth-request/v1';
+import {
+  PROTOCOL as AuthDecideProtocol, VERSION as AuthDecideVersion, WIRE as AuthDecideWire,
+  type ChromeRequest as ChromeAuthDecideRequestV1, type ChromeResponse as ChromeAuthDecideResponseV1,
+} from '@/generated/protocol/chrome/auth-decide/v1';
+import {
+  PROTOCOL as AuthRevokeProtocol, VERSION as AuthRevokeVersion, WIRE as AuthRevokeWire,
+  type ChromeRequest as ChromeAuthRevokeRequestV1, type ChromeResponse as ChromeAuthRevokeResponseV1,
+} from '@/generated/protocol/chrome/auth-revoke/v1';
 import { addressedPayload, resolveContract } from '@/platform/protocol';
 import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
@@ -144,6 +160,10 @@ export interface ChromeClient {
   viewUnsubscribe(payload: Targeted<ChromeViewUnsubscribeRequestV1>): Promise<ChromeViewUnsubscribeResponseV1>;
   viewFrame(payload: Targeted<ChromeViewFrameRequestV1>): Promise<ChromeViewFrameResponseV1>;
   events(payload: Targeted<ChromeEventsRequestV1>): Promise<ChromeEventsResponseV1>;
+  authStatus(payload: Targeted<ChromeAuthStatusRequestV1>): Promise<ChromeAuthStatusResponseV1>;
+  authRequest(payload: Targeted<ChromeAuthRequestRequestV1>): Promise<ChromeAuthRequestResponseV1>;
+  authDecide(payload: Targeted<ChromeAuthDecideRequestV1>): Promise<ChromeAuthDecideResponseV1>;
+  authRevoke(payload: Targeted<ChromeAuthRevokeRequestV1>): Promise<ChromeAuthRevokeResponseV1>;
 }
 
 export class ChromePlugin implements TransportPlugin, ChromeClient {
@@ -275,6 +295,22 @@ export class ChromePlugin implements TransportPlugin, ChromeClient {
 
   events(payload: Targeted<ChromeEventsRequestV1>): Promise<ChromeEventsResponseV1> {
     return this.requireConnection().request<ChromeEventsResponseV1>(EventsWire, this.addressed(EventsProtocol, EventsVersion, payload));
+  }
+
+  authStatus(payload: Targeted<ChromeAuthStatusRequestV1>): Promise<ChromeAuthStatusResponseV1> {
+    return this.requireConnection().request<ChromeAuthStatusResponseV1>(AuthStatusWire, this.addressed(AuthStatusProtocol, AuthStatusVersion, payload));
+  }
+
+  authRequest(payload: Targeted<ChromeAuthRequestRequestV1>): Promise<ChromeAuthRequestResponseV1> {
+    return this.requireConnection().request<ChromeAuthRequestResponseV1>(AuthRequestWire, this.addressed(AuthRequestProtocol, AuthRequestVersion, payload));
+  }
+
+  authDecide(payload: Targeted<ChromeAuthDecideRequestV1>): Promise<ChromeAuthDecideResponseV1> {
+    return this.requireConnection().request<ChromeAuthDecideResponseV1>(AuthDecideWire, this.addressed(AuthDecideProtocol, AuthDecideVersion, payload));
+  }
+
+  authRevoke(payload: Targeted<ChromeAuthRevokeRequestV1>): Promise<ChromeAuthRevokeResponseV1> {
+    return this.requireConnection().request<ChromeAuthRevokeResponseV1>(AuthRevokeWire, this.addressed(AuthRevokeProtocol, AuthRevokeVersion, payload));
   }
 
   private addressed(unit: string, version: number, payload: Targeted<Record<string, unknown>>): Record<string, unknown> {

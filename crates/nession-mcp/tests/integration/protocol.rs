@@ -2287,7 +2287,7 @@ async fn mcp_apps_packaged_descriptors_and_resources_preserve_original_tools() {
         .await;
         assert_eq!(anonymous.status, 401);
     }
-    assert_eq!(resources.len(), if packaged { 6 } else { 0 });
+    assert_eq!(resources.len(), if packaged { 7 } else { 0 });
 }
 
 fn assert_only_standard_jsonrpc_keys(response: &Value, context: &str) {

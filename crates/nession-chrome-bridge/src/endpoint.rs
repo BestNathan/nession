@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use nession_chrome::adapter::{ExternalCommandBridge, ExternalTabCommand, ExternalTabReply};
+use nession_chrome::auth::ExternalRemoteControlCapabilities;
 use nession_chrome::manager::{Attachment, AuthorizedTab, ChromeManager, Fault};
-use nession_chrome::model::{ChromeOutcomeCode, ChromeTabAccess};
+use nession_chrome::model::{ChromeOutcomeCode, ChromeTabAccess, ChromeTabOwnership};
 use nix::unistd::Uid;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -20,7 +21,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::local::{self, Access, Reply, Request};
+use crate::local::{self, Access, Reply, Request, TabOwnership};
 use crate::pairing::Pairings;
 
 const MAX_CONNECTIONS: usize = 48;
@@ -388,6 +389,10 @@ impl Service {
                 profile_id,
                 expected_agent_id,
                 credential,
+                remote_control_supported,
+                remote_control_enabled,
+                chrome_permissions_ready,
+                default_profile,
             } if active.is_none() => {
                 let mut auth = self.auth.lock().await;
                 if !auth
@@ -409,6 +414,18 @@ impl Service {
                 else {
                     return Reply::Denied {};
                 };
+                let _ = self
+                    .manager
+                    .update_external_capabilities(
+                        &attachment,
+                        ExternalRemoteControlCapabilities {
+                            supported: remote_control_supported,
+                            opt_in_enabled: remote_control_enabled,
+                            chrome_permissions_ready,
+                            default_profile,
+                        },
+                    )
+                    .await;
                 let generation = attachment.instance_id;
                 auth.active.insert(profile_id, attachment.clone());
                 *active = Some(Active {
@@ -420,7 +437,13 @@ impl Service {
                 });
                 Reply::Attached { generation }
             }
-            Request::Inventory { generation, tabs } => {
+            Request::Inventory {
+                generation,
+                tabs,
+                remote_control_enabled,
+                chrome_permissions_ready,
+                default_profile,
+            } => {
                 let Some(lease) = same_generation(active.as_ref(), generation) else {
                     return Reply::Denied {};
                 };
@@ -439,6 +462,20 @@ impl Service {
                     *active = None;
                     return Reply::Denied {};
                 }
+                if remote_control_enabled.is_some()
+                    || chrome_permissions_ready.is_some()
+                    || default_profile.is_some()
+                {
+                    let _ = self
+                        .manager
+                        .patch_external_capabilities(
+                            &lease.attachment,
+                            remote_control_enabled,
+                            chrome_permissions_ready,
+                            default_profile,
+                        )
+                        .await;
+                }
                 let authorized = tabs
                     .into_iter()
                     .map(|tab| AuthorizedTab {
@@ -447,6 +484,10 @@ impl Service {
                         access: match tab.access {
                             Access::ReadOnly => ChromeTabAccess::ReadOnly,
                             Access::Interactive => ChromeTabAccess::Interactive,
+                        },
+                        ownership: match tab.ownership {
+                            TabOwnership::Manual => ChromeTabOwnership::Manual,
+                            TabOwnership::Owned => ChromeTabOwnership::Owned,
                         },
                     })
                     .collect();
@@ -538,7 +579,10 @@ mod tests {
                 &mut first,
                 Request::Inventory {
                     generation,
-                    tabs: Vec::new()
+                    tabs: Vec::new(),
+                    remote_control_enabled: None,
+                    chrome_permissions_ready: None,
+                    default_profile: None,
                 }
             )
             .await,
@@ -563,6 +607,10 @@ mod tests {
             profile_id,
             expected_agent_id: expected_agent_id.into(),
             credential: credential.clone(),
+            remote_control_supported: false,
+            remote_control_enabled: false,
+            chrome_permissions_ready: false,
+            default_profile: false,
         };
         assert!(matches!(
             request(&mut second, attach(Uuid::new_v4(), "fixture-agent")).await,
@@ -583,7 +631,11 @@ mod tests {
                 local_id: Uuid::new_v4(),
                 origin: "https://fixture.invalid".into(),
                 access: Access::Interactive,
+                ownership: TabOwnership::Manual,
             }],
+            remote_control_enabled: None,
+            chrome_permissions_ready: None,
+            default_profile: None,
         };
         assert!(matches!(
             request(&mut first, inventory).await,
@@ -618,6 +670,10 @@ mod tests {
                 profile_id: other_profile,
                 expected_agent_id: "fixture-agent".into(),
                 credential: other_credential,
+                remote_control_supported: false,
+                remote_control_enabled: false,
+                chrome_permissions_ready: false,
+                default_profile: false,
             },
         )
         .await
@@ -634,7 +690,11 @@ mod tests {
                         local_id: Uuid::new_v4(),
                         origin: "https://other.fixture.invalid".into(),
                         access: Access::ReadOnly,
+                        ownership: TabOwnership::Manual,
                     }],
+                    remote_control_enabled: None,
+                    chrome_permissions_ready: None,
+                    default_profile: None,
                 },
             )
             .await,
@@ -731,6 +791,10 @@ mod tests {
                 profile_id: profile,
                 expected_agent_id: "fixture-agent".into(),
                 credential,
+                remote_control_supported: false,
+                remote_control_enabled: false,
+                chrome_permissions_ready: false,
+                default_profile: false,
             },
         )
         .await
@@ -747,7 +811,11 @@ mod tests {
                         local_id: local_tab,
                         origin: "https://bridge.example".into(),
                         access: Access::Interactive,
+                        ownership: TabOwnership::Manual,
                     }],
+                    remote_control_enabled: None,
+                    chrome_permissions_ready: None,
+                    default_profile: None,
                 },
             )
             .await,

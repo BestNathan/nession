@@ -2119,3 +2119,103 @@ fn the_session_resolver_refuses_a_scoped_id_rather_than_splitting_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn chrome_auth_relay_stamps_server_principal_and_blocks_unauthenticated_5712() {
+    let mut h = test_handler("tok").await;
+    let manifest = ProtocolManifest::from_descriptors(
+        "agent-a",
+        &[
+            nession_protocol::ProtocolDescriptor::new(
+                "chrome.auth-decide",
+                "nession-chrome",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["chrome.auth-decide"],
+                )],
+            )
+            .unwrap(),
+            nession_protocol::ProtocolDescriptor::new(
+                "chrome.auth-revoke",
+                "nession-chrome",
+                vec![nession_protocol::ContractDescriptor::new(
+                    nession_protocol::ContractVersion::V1,
+                    &["chrome.auth-revoke"],
+                )],
+            )
+            .unwrap(),
+        ],
+    );
+    register_agent(&h, Some(manifest)).await;
+
+    // Unauthenticated call is rejected before reaching the agent.
+    let unauth = relay_unauthenticated(&mut h, "chrome.auth-decide").await;
+    assert_eq!(unauth["error"], "not_authenticated");
+
+    // Claim agent connection and capture the exact relayed frames.
+    let (sender, mut rx) = crate::server::outbound::WsMessageSender::new();
+    let gen = h.command_broker.new_connection_generation();
+    let broker = Arc::clone(&h.command_broker);
+    broker.claim_agent("agent-a", gen, sender).await;
+
+    h.authenticated_client = true;
+    h.browser_client_id = Some("browser-owner-5712".to_string());
+
+    let decide_reply = {
+        let mut decide_task = std::pin::pin!(h.handle_message(proto_msg(
+            "chrome.auth-decide",
+            json!({
+                "agent_id": "agent-a",
+                "authenticated_principal": "spoofed-attacker"
+            }),
+        )));
+        let decide_queued = tokio::select! {
+            _ = &mut decide_task => panic!("handler returned before agent reply for chrome.auth-decide"),
+            msg = rx.recv() => msg.expect("relayed frame"),
+        };
+        let WsFrame::Text(decide_raw) = decide_queued.message else {
+            panic!("expected text frame");
+        };
+        let decide_parsed: serde_json::Value = serde_json::from_str(&decide_raw).unwrap();
+        assert_eq!(
+            decide_parsed["payload"]["authenticated_principal"], "browser-owner-5712",
+            "chrome.auth-decide must overwrite spoofed authenticated_principal server-side"
+        );
+        let decide_req_id = decide_parsed["payload"]["request_id"].as_str().unwrap();
+        assert!(
+            broker
+                .resolve_command("agent-a", decide_req_id, json!({ "outcome": "ok" }))
+                .await
+        );
+        parse_reply(decide_task.await.unwrap())
+    };
+    assert_eq!(decide_reply["payload"]["outcome"], "ok");
+
+    let mut revoke_task = std::pin::pin!(h.handle_message(proto_msg(
+        "chrome.auth-revoke",
+        json!({
+            "agent_id": "agent-a",
+            "authenticated_principal": "spoofed-attacker"
+        }),
+    )));
+    let revoke_queued = tokio::select! {
+        _ = &mut revoke_task => panic!("handler returned before agent reply for chrome.auth-revoke"),
+        msg = rx.recv() => msg.expect("relayed frame"),
+    };
+    let WsFrame::Text(revoke_raw) = revoke_queued.message else {
+        panic!("expected text frame");
+    };
+    let revoke_parsed: serde_json::Value = serde_json::from_str(&revoke_raw).unwrap();
+    assert_eq!(
+        revoke_parsed["payload"]["authenticated_principal"], "browser-owner-5712",
+        "chrome.auth-revoke must overwrite spoofed authenticated_principal server-side"
+    );
+    let revoke_req_id = revoke_parsed["payload"]["request_id"].as_str().unwrap();
+    assert!(
+        broker
+            .resolve_command("agent-a", revoke_req_id, json!({ "outcome": "ok" }))
+            .await
+    );
+    let revoke_reply = parse_reply(revoke_task.await.unwrap());
+    assert_eq!(revoke_reply["payload"]["outcome"], "ok");
+}

@@ -2,12 +2,12 @@
 
 Chrome is an Agent-local capability. The Agent composes one Chrome manager and
 one extension in the existing Protocol Kernel manifest. Availability changes
-with the local browser and connection state. The 27 `chrome.*` v1 contracts
-(7 lifecycle + 20 automation/lease/view-stream/event contracts) and 23
-Agent-routed `nession_chrome_*` MCP tools remain registered for the lifetime of
-the manager so neither the protocol manifest nor the MCP catalog churns when
-Chrome goes online or offline. Chrome creates no Session, Agent registration, or
-public endpoint.
+with the local browser and connection state. The 31 `chrome.*` v1 contracts
+(7 lifecycle + 20 automation/lease/view-stream/event + 4 remote authorization
+contracts) and 25 Agent-routed `nession_chrome_*` MCP tools remain registered
+for the lifetime of the manager so neither the protocol manifest nor the MCP
+catalog churns when Chrome goes online or offline. Chrome creates no Session,
+Agent registration, or public endpoint.
 
 ## Unified automation, shared control and MCP (#5309)
 
@@ -33,13 +33,41 @@ handles:
   depth-1 latest-frame streams (`screencast` on Managed CDP; explicitly labeled
   `screenshot_refresh` on Paired Extension) with `dropped_frames` accounting so
   slow consumers never block control commands.
-- **MCP integration**: `ChromeTools` contributes 23 `nession_chrome_*` tools
+- **MCP integration**: `ChromeTools` contributes 25 `nession_chrome_*` tools
   with conservative read-only/destructive/open-world annotations in
   `crates/nession-mcp/src/annotations.rs` and canonical schemas in
   `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`.
   `nession_chrome_screenshot` emits a native MCP image content block with no
   `image_b64` in `structuredContent`; `nession_chrome_snapshot` redacts
-  password inputs.
+  password inputs. Approval and revocation (`chrome.auth-decide`,
+  `chrome.auth-revoke`) are never exposed as MCP tools.
+
+## Browser-level remote authorization & background owned tabs (#5712)
+
+Paired External profiles keep the minimal MV3 permission set (`activeTab`,
+`debugger`, `nativeMessaging`, `storage`) with no `tabs` permission and no
+`host_permissions`. Remote background tabs require explicit one-time local
+opt-in (`Allow AI to use this browser remotely`, default OFF) plus a valid
+pairing and active Chrome permissions (`local_setup_required` otherwise).
+
+- **Owned vs Manual tabs**: `owned` background tabs are opened inactive
+  (`active: false`), capped at 8 concurrent tabs per profile, bounded by a
+  server-enforced expiry reaper, and governed by CDP `Page.getFrameTree` /
+  `Page.frameNavigated` origin-drift detection (cross-origin 302 redirects and
+  forbidden schemes detach immediately). `tab_activate` is refused on owned
+  tabs so AI never steals foreground focus. Existing unshared user tabs remain
+  private and are never auto-closed. Manual tabs keep page-scoped `activeTab`
+  grants and `tabs.onUpdated` revocation.
+- **Authorization protocol & human-only decisions**: `chrome.auth-status`,
+  `chrome.auth-request`, `chrome.auth-decide`, and `chrome.auth-revoke` persist
+  origin-scoped policies (`allow_once`, `always_allow`, `deny`), monotonic
+  `policy_revision`, and redacted audit entries in `remote-auth.json` (`0600`,
+  atomic write). The Server overwrites `authenticated_principal` on relayed
+  auth calls from the authenticated client session.
+- **MCP split**: MCP exposes only `nession_chrome_auth_status` and
+  `nession_chrome_auth_request`. Pending requests return a workspace
+  `handoff_url_path`; the `chrome-auth` MCP App displays readiness, policies,
+  and handoff links with zero self-approval buttons.
 
 ## Identity and attachment
 

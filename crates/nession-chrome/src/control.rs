@@ -31,6 +31,7 @@ enum RequestRecord {
     InFlight,
     Completed(ChromeActionReceipt),
     Failed,
+    Indeterminate,
 }
 
 #[derive(Debug, Clone)]
@@ -399,6 +400,12 @@ impl TabState {
                     "chrome_request_id_previously_failed_no_replay",
                 ));
             }
+            Some(RequestRecord::Indeterminate) => {
+                return Err(Fault::new(
+                    Code::Conflict,
+                    "chrome_request_outcome_indeterminate_no_replay",
+                ));
+            }
             None => {}
         }
         while self.dedupe_order.len() >= MAX_DEDUPE_ENTRIES_PER_TAB {
@@ -426,6 +433,13 @@ impl TabState {
     pub(crate) fn finish_request_failed(&mut self, request_id: Option<&str>) {
         if let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
             self.dedupe.insert(id.to_owned(), RequestRecord::Failed);
+        }
+    }
+
+    pub(crate) fn finish_request_indeterminate(&mut self, request_id: Option<&str>) {
+        if let Some(id) = request_id.map(str::trim).filter(|s| !s.is_empty()) {
+            self.dedupe
+                .insert(id.to_owned(), RequestRecord::Indeterminate);
         }
     }
 

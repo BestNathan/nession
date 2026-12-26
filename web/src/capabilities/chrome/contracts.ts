@@ -251,6 +251,46 @@ export {
   type ChromeEventsResponseV1,
 } from '@/generated/protocol/chrome/events/v1';
 
+export {
+  PROTOCOL as AuthStatusProtocol,
+  VERSION as AuthStatusVersion,
+  WIRE as AuthStatusWire,
+  type ChromeAuthAuditEntry,
+  type ChromeAuthDecision,
+  type ChromeAuthRequestStatus,
+  type ChromeAuthRequestView,
+  type ChromeAuthScope,
+  type ChromeAuthStatusRequestV1,
+  type ChromeAuthStatusResponseV1,
+  type ChromeOriginPolicyView,
+  type ChromeRemoteControlView,
+  type ChromeRemoteReadiness,
+} from '@/generated/protocol/chrome/auth-status/v1';
+
+export {
+  PROTOCOL as AuthRequestProtocol,
+  VERSION as AuthRequestVersion,
+  WIRE as AuthRequestWire,
+  type ChromeAuthRequestRequestV1,
+  type ChromeAuthRequestResponseV1,
+} from '@/generated/protocol/chrome/auth-request/v1';
+
+export {
+  PROTOCOL as AuthDecideProtocol,
+  VERSION as AuthDecideVersion,
+  WIRE as AuthDecideWire,
+  type ChromeAuthDecideRequestV1,
+  type ChromeAuthDecideResponseV1,
+} from '@/generated/protocol/chrome/auth-decide/v1';
+
+export {
+  PROTOCOL as AuthRevokeProtocol,
+  VERSION as AuthRevokeVersion,
+  WIRE as AuthRevokeWire,
+  type ChromeAuthRevokeRequestV1,
+  type ChromeAuthRevokeResponseV1,
+} from '@/generated/protocol/chrome/auth-revoke/v1';
+
 export const CHROME_AUTOMATION_VERSION = 1;
 
 export const CHROME_AUTOMATION_UNITS = Object.freeze({
@@ -274,4 +314,8 @@ export const CHROME_AUTOMATION_UNITS = Object.freeze({
   viewUnsubscribe: 'chrome.view-unsubscribe',
   viewFrame: 'chrome.view-frame',
   events: 'chrome.events',
+  authStatus: 'chrome.auth-status',
+  authRequest: 'chrome.auth-request',
+  authDecide: 'chrome.auth-decide',
+  authRevoke: 'chrome.auth-revoke',
 } as const);

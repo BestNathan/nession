@@ -21,12 +21,13 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ChromeTabOpenRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, url: string, activate: boolean, request_id?: string | null, };
+export type ChromeTabOpenRequestV1 = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, url: string, activate: boolean, auth_request_id?: string | null, task_id?: string | null, authenticated_principal?: string | null, request_id?: string | null, };
 export type ChromeTabOpenResponseV1 = { outcome: ChromeOutcomeCode, agent_id: string, tab?: ChromeTabView | null, error?: string | null, };
 export type ChromeOutcomeCode = "ok" | "unsupported" | "offline" | "conflict" | "stale" | "unavailable" | "not_found" | "invalid_request" | "quota_exceeded" | "confirmation_required" | "permission_denied";
-export type ChromeTabView = { handle: ChromeTabHandle, url: string, origin: string, title: string, active: boolean, access: ChromeTabAccess, document_epoch: number, lease?: ChromeLeaseView | null, viewport?: ChromeViewportMetrics | null, };
+export type ChromeTabView = { handle: ChromeTabHandle, url: string, origin: string, title: string, active: boolean, access: ChromeTabAccess, tab_ownership: ChromeTabOwnership, document_epoch: number, lease?: ChromeLeaseView | null, viewport?: ChromeViewportMetrics | null, };
 export type ChromeTabHandle = { chrome_id: string, instance_id: string, tab_id: string, };
 export type ChromeTabAccess = "read_only" | "interactive";
+export type ChromeTabOwnership = "manual" | "owned";
 export type ChromeLeaseView = { lease_id: string, lease_generation: number, holder_id: string, holder_kind: ChromeLeaseHolderKind, acquired_at_ms: number, expires_at_ms: number, };
 export type ChromeLeaseHolderKind = "human" | "agent" | "cli";
 export type ChromeViewportMetrics = { width: number, height: number, scroll_x: number, scroll_y: number, device_scale_factor: number, };
@@ -34,7 +35,7 @@ export type ChromeViewportMetrics = { width: number, height: number, scroll_x: n
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, url: string, activate: boolean, request_id?: string | null, };
+export type ChromeRequest = { agent_id?: string | null, chrome_id: string, expected_instance_id: string, url: string, activate: boolean, auth_request_id?: string | null, task_id?: string | null, authenticated_principal?: string | null, request_id?: string | null, };
 
 /** The payload the provider answers with. */
 export type ChromeResponse = { outcome: ChromeOutcomeCode, agent_id: string, tab?: ChromeTabView | null, error?: string | null, };

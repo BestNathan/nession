@@ -28,6 +28,18 @@
       <option value="read_only">Read only</option>
       <option value="interactive">Interactive</option>
     </select>
+    <div id="remote-access" class="remote-access">
+      <h2>Remote access</h2>
+      <label class="checkbox-row" for="remote-opt-in">
+        <input id="remote-opt-in" type="checkbox">
+        <span>Allow AI to use this browser remotely</span>
+      </label>
+      <label class="checkbox-row" for="default-profile">
+        <input id="default-profile" type="checkbox">
+        <span>Default profile for browser tasks</span>
+      </label>
+      <p id="remote-status" class="muted" role="status"></p>
+    </div>
     <div class="actions">
       <button id="revoke" type="button">Revoke all</button>
       <button id="unpair" type="button">Unpair profile</button>

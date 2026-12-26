@@ -8,13 +8,17 @@ type Pairing = { agent_id: string; alias: string; credential: string };
 
 const POPUP = chrome.runtime.getURL("popup.html");
 const TAB_LIMIT = 32;
+const OWNED_TAB_LIMIT = 8;
 const grants = new Map<number, LocalTab>();
 const attached = new Set<number>();
 const changingDebugger = new Set<number>();
+const mainFrames = new Map<number, string>();
 let channel: NativeConnection | undefined;
 let agent: Agent | undefined;
 let generation: string | undefined;
 let pairing: Pairing | undefined;
+let remoteControlEnabled = false;
+let defaultProfile = false;
 let connection: Connection = "offline";
 let retryDelay = 500;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -24,14 +28,109 @@ let tabRevision = 0;
 
 const profile = initialize();
 
+function isOwned(id: number): boolean {
+  return grants.get(id)?.ownership === "owned";
+}
+
+function ownedCount(): number {
+  let count = 0;
+  for (const g of grants.values()) {
+    if (g.ownership === "owned") count++;
+  }
+  return count;
+}
+
+async function chromePermissionsReady(): Promise<boolean> {
+  try {
+    return await chrome.permissions.contains({
+      permissions: ["debugger", "nativeMessaging", "storage"],
+    });
+  } catch {
+    return false;
+  }
+}
+
+function sendCdp<T = Record<string, unknown>>(
+  tabId: number,
+  method: string,
+  params?: Record<string, unknown>,
+): Promise<T> {
+  return chrome.debugger.sendCommand({ tabId }, method, params) as Promise<T>;
+}
+
+function httpOrigin(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) {
+      return undefined;
+    }
+    const origin = parsed.origin;
+    return origin !== "null" && origin.length <= 256 ? origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function waitForMainFrame(
+  tabId: number,
+  deadlineMs: number,
+): Promise<{ id: string; url: string; origin?: string } | undefined> {
+  const end = Date.now() + deadlineMs;
+  while (Date.now() < end) {
+    try {
+      const tree = await sendCdp<{
+        frameTree?: { frame?: { id?: string; url?: string; securityOrigin?: string } };
+      }>(tabId, "Page.getFrameTree");
+      const frame = tree.frameTree?.frame;
+      const url = frame?.url ?? "";
+      if (frame?.id && url && url !== "about:blank") {
+        return { id: frame.id, url, origin: httpOrigin(url) };
+      }
+    } catch {
+      return undefined;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return undefined;
+}
+
+async function readOwnedTitle(tabId: number, frameId: string): Promise<string> {
+  try {
+    const world = await sendCdp<{ executionContextId: number }>(
+      tabId,
+      "Page.createIsolatedWorld",
+      { frameId, worldName: "nession-meta" },
+    );
+    const res = await sendCdp<{ result?: { value?: unknown } }>(
+      tabId,
+      "Runtime.callFunctionOn",
+      {
+        executionContextId: world.executionContextId,
+        functionDeclaration: "function() { return String(document.title || '').slice(0, 200); }",
+        returnByValue: true,
+      },
+    );
+    return typeof res.result?.value === "string" ? res.result.value : "";
+  } catch {
+    return "";
+  }
+}
+
 async function initialize() {
   await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  const { installation_id, paired_agent } = await chrome.storage.local.get(["installation_id", "paired_agent"]);
-  const saved = paired_agent as Partial<Pairing> | undefined;
+  const stored = await chrome.storage.local.get([
+    "installation_id",
+    "paired_agent",
+    "remote_control_enabled",
+    "default_profile",
+  ]);
+  const saved = stored.paired_agent as Partial<Pairing> | undefined;
   if (saved && label(saved.agent_id, 128) && label(saved.alias, 64) && isSecret(saved.credential)) {
     pairing = { agent_id: saved.agent_id, alias: saved.alias, credential: saved.credential };
   }
-  if (isUuid(installation_id)) return installation_id;
+  remoteControlEnabled = stored.remote_control_enabled === true;
+  defaultProfile = remoteControlEnabled && stored.default_profile === true;
+  if (isUuid(stored.installation_id)) return stored.installation_id;
   const id = crypto.randomUUID();
   await chrome.storage.local.set({ installation_id: id });
   return id;
@@ -97,6 +196,10 @@ async function attach(port: NativeConnection) {
     profile_id: await profile,
     expected_agent_id: pairing.agent_id,
     credential: pairing.credential,
+    remote_control_supported: true,
+    remote_control_enabled: remoteControlEnabled,
+    chrome_permissions_ready: await chromePermissionsReady(),
+    default_profile: defaultProfile,
   });
   if (channel !== port) return;
   if (reply.type === "denied") {
@@ -124,7 +227,14 @@ async function reconcile(port: NativeConnection, epoch: string) {
   dirty = false;
   busy = true;
   try {
-    const reply = await port.request({ type: "inventory", generation: epoch, tabs: [...grants.values()] });
+    const reply = await port.request({
+      type: "inventory",
+      generation: epoch,
+      tabs: [...grants.values()],
+      remote_control_enabled: remoteControlEnabled,
+      chrome_permissions_ready: await chromePermissionsReady(),
+      default_profile: defaultProfile,
+    });
     if (channel !== port) return;
     if (reply.type === "denied") {
       generation = undefined;
@@ -161,6 +271,7 @@ async function selectedTab(id?: number) {
 
 function revoke(id: number) {
   tabRevision++;
+  mainFrames.delete(id);
   if (grants.delete(id)) {
     dirty = true;
     publish();
@@ -168,9 +279,16 @@ function revoke(id: number) {
   if (attached.delete(id)) void detach(id);
 }
 
+function revokeOwnedTabs() {
+  for (const [id, entry] of [...grants.entries()]) {
+    if (entry.ownership === "owned") revoke(id);
+  }
+}
+
 function withdrawAll() {
   tabRevision++;
   grants.clear();
+  mainFrames.clear();
   for (const id of attached) {
     attached.delete(id);
     void detach(id);
@@ -215,7 +333,7 @@ async function grant(command: Extract<PopupCommand, { type: "grant" }>) {
     }
   }
   if (grants.get(id)?.access === command.access) return true;
-  grants.set(id, { local_id: crypto.randomUUID(), origin: tab.origin, access: command.access });
+  grants.set(id, { local_id: crypto.randomUUID(), origin: tab.origin, access: command.access, ownership: "manual" });
   dirty = true;
   publish();
   return true;
@@ -228,6 +346,10 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
         tab: await selectedTab(command.tab_id),
         connection, agent, alias: pairing?.agent_id === agent?.agent_id ? pairing?.alias : undefined,
         shared_count: grants.size,
+        owned_count: ownedCount(),
+        remote_control_enabled: remoteControlEnabled,
+        chrome_permissions_ready: await chromePermissionsReady(),
+        default_profile: defaultProfile,
       };
     case "retry":
       if (!busy) {
@@ -245,6 +367,29 @@ async function popup(command: PopupCommand): Promise<PopupState | boolean> {
       return true;
     case "grant":
       return grant(command);
+    case "set_remote_control": {
+      const enabled = command.enabled === true;
+      remoteControlEnabled = enabled;
+      if (!enabled) {
+        defaultProfile = false;
+        revokeOwnedTabs();
+      }
+      await chrome.storage.local.set({
+        remote_control_enabled: remoteControlEnabled,
+        default_profile: defaultProfile,
+      });
+      dirty = true;
+      publish();
+      return true;
+    }
+    case "set_default_profile": {
+      if (command.enabled === true && !remoteControlEnabled) return false;
+      defaultProfile = command.enabled === true;
+      await chrome.storage.local.set({ default_profile: defaultProfile });
+      dirty = true;
+      publish();
+      return true;
+    }
     case "pair":
     case "unpair":
       return changePairing(command);
@@ -302,6 +447,88 @@ async function changePairing(command: Extract<PopupCommand, { type: "pair" | "un
   }
 }
 
+async function openOwnedTab(
+  cmdGen: string,
+  port: NativeConnection,
+  command: Extract<ExternalTabCommand, { op: "open_owned_tab" }>,
+): Promise<ExternalTabReply> {
+  if (!isUuid(command.local_id)) {
+    return { kind: "denied", code: "invalid_request", message: "chrome_invalid_tab_id" };
+  }
+  if (!remoteControlEnabled) {
+    return { kind: "denied", code: "permission_denied", message: "chrome_remote_control_disabled" };
+  }
+  if (!await chromePermissionsReady()) {
+    return { kind: "denied", code: "permission_denied", message: "local_setup_required" };
+  }
+  if (command.access !== "read_only" && command.access !== "interactive") {
+    return { kind: "denied", code: "invalid_request", message: "chrome_invalid_access" };
+  }
+  const initialOrigin = httpOrigin(command.url);
+  if (!initialOrigin || initialOrigin !== command.allowed_origin) {
+    return { kind: "denied", code: "permission_denied", message: "chrome_cross_origin_approval_required" };
+  }
+  if (ownedCount() >= OWNED_TAB_LIMIT || grants.size + changingDebugger.size >= TAB_LIMIT) {
+    return { kind: "denied", code: "quota_exceeded", message: "chrome_tab_limit_reached" };
+  }
+  let tabId: number | undefined;
+  try {
+    const created = await chrome.tabs.create({ url: command.url, active: false });
+    if (created.id === undefined || created.incognito) {
+      if (created.id !== undefined) await chrome.tabs.remove(created.id).catch(() => {});
+      return { kind: "denied", code: "permission_denied", message: "chrome_tab_not_allowed" };
+    }
+    tabId = created.id;
+    changingDebugger.add(tabId);
+    await chrome.debugger.attach({ tabId }, "1.3");
+    if (channel !== port || generation !== cmdGen || !remoteControlEnabled) {
+      await detach(tabId);
+      await chrome.tabs.remove(tabId).catch(() => {});
+      return { kind: "denied", code: "stale", message: "chrome_generation_changed" };
+    }
+    await sendCdp(tabId, "Page.enable");
+    const frame = await waitForMainFrame(tabId, 2_500);
+    if (!frame || !frame.origin || frame.origin !== command.allowed_origin) {
+      await detach(tabId);
+      await chrome.tabs.remove(tabId).catch(() => {});
+      return { kind: "denied", code: "permission_denied", message: "chrome_cross_origin_approval_required" };
+    }
+    if (channel !== port || generation !== cmdGen || !remoteControlEnabled) {
+      await detach(tabId);
+      await chrome.tabs.remove(tabId).catch(() => {});
+      return { kind: "denied", code: "stale", message: "chrome_generation_changed" };
+    }
+    attached.add(tabId);
+    mainFrames.set(tabId, frame.id);
+    grants.set(tabId, {
+      local_id: command.local_id,
+      origin: frame.origin,
+      access: command.access,
+      ownership: "owned",
+    });
+    dirty = true;
+    publish();
+    const title = await readOwnedTitle(tabId, frame.id);
+    return {
+      kind: "owned_tab_opened",
+      url: frame.url,
+      origin: frame.origin,
+      title,
+    };
+  } catch {
+    if (tabId !== undefined) {
+      attached.delete(tabId);
+      mainFrames.delete(tabId);
+      grants.delete(tabId);
+      await detach(tabId);
+      await chrome.tabs.remove(tabId).catch(() => {});
+    }
+    return { kind: "denied", code: "unavailable", message: "chrome_extension_command_failed" };
+  } finally {
+    if (tabId !== undefined) changingDebugger.delete(tabId);
+  }
+}
+
 async function handleRemoteCommand(port: NativeConnection, message: Record<string, unknown>) {
   const callId = message.call_id;
   const cmdGen = message.generation;
@@ -321,6 +548,21 @@ async function handleRemoteCommand(port: NativeConnection, message: Record<strin
   if (channel !== port || generation !== cmdGen) {
     return;
   }
+  if (command.op === "open_owned_tab") {
+    send(await openOwnedTab(cmdGen, port, command));
+    return;
+  }
+  if (command.op === "revoke_origin_tabs") {
+    let detachedCount = 0;
+    for (const [tabId, entry] of [...grants.entries()]) {
+      if (entry.ownership === "owned" && entry.origin === command.origin) {
+        revoke(tabId);
+        detachedCount++;
+      }
+    }
+    send({ kind: "origin_tabs_revoked", detached_count: detachedCount });
+    return;
+  }
   const localId = (command as { local_id?: unknown }).local_id;
   if (!isUuid(localId)) {
     send({ kind: "denied", code: "invalid_request", message: "chrome_invalid_tab_id" });
@@ -334,6 +576,20 @@ async function handleRemoteCommand(port: NativeConnection, message: Record<strin
       targetGrant = grant;
       break;
     }
+  }
+  if (command.op === "close_owned_tab") {
+    if (targetTabId === undefined || !targetGrant) {
+      send({ kind: "owned_tab_closed", closed: false });
+      return;
+    }
+    if (targetGrant.ownership !== "owned") {
+      send({ kind: "denied", code: "permission_denied", message: "chrome_manual_tab_close_forbidden" });
+      return;
+    }
+    revoke(targetTabId);
+    await chrome.tabs.remove(targetTabId).catch(() => {});
+    send({ kind: "owned_tab_closed", closed: true });
+    return;
   }
   if (targetTabId === undefined || !targetGrant || !attached.has(targetTabId)) {
     send({ kind: "denied", code: "not_found", message: "chrome_tab_not_authorized" });
@@ -360,11 +616,29 @@ chrome.debugger.onDetach.addListener(({ tabId }) => {
   attached.delete(tabId);
   revoke(tabId);
 });
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  if (method !== "Page.frameNavigated" || source.tabId === undefined) return;
+  const entry = grants.get(source.tabId);
+  if (!entry || entry.ownership !== "owned") return;
+  const frame = (params as { frame?: { id?: string; parentId?: string; url?: string; securityOrigin?: string } } | undefined)?.frame;
+  if (!frame || frame.parentId) return;
+  const expectedFrame = mainFrames.get(source.tabId);
+  if (expectedFrame && frame.id && frame.id !== expectedFrame) {
+    revoke(source.tabId);
+    return;
+  }
+  const origin = frame.url ? httpOrigin(frame.url) : frame.securityOrigin;
+  if (!origin || origin !== entry.origin) {
+    revoke(source.tabId);
+  }
+});
 chrome.tabs.onRemoved.addListener(revoke);
 chrome.tabs.onReplaced.addListener((_replacement, removed) => revoke(removed));
 chrome.tabs.onUpdated.addListener((id, change) => {
-  // Also revoke on same-origin document navigation. Chrome's activeTab access
-  // can outlive a document, but the user's grant here is to the current page.
+  // Manual tabs are revoked on same-origin document navigation because the
+  // user's grant is to the current page. Owned background tabs stay governed
+  // by CDP Page.frameNavigated origin-drift detection above.
+  if (isOwned(id)) return;
   if (change.status === "loading" || change.url !== undefined) revoke(id);
 });
 

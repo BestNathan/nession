@@ -36,10 +36,24 @@ pub(crate) enum Request {
         profile_id: Uuid,
         expected_agent_id: String,
         credential: String,
+        #[serde(default)]
+        remote_control_supported: bool,
+        #[serde(default)]
+        remote_control_enabled: bool,
+        #[serde(default)]
+        chrome_permissions_ready: bool,
+        #[serde(default)]
+        default_profile: bool,
     },
     Inventory {
         generation: Uuid,
         tabs: Vec<SharedTab>,
+        #[serde(default)]
+        remote_control_enabled: Option<bool>,
+        #[serde(default)]
+        chrome_permissions_ready: Option<bool>,
+        #[serde(default)]
+        default_profile: Option<bool>,
     },
     Unpair {
         generation: Uuid,
@@ -57,6 +71,16 @@ pub(crate) struct SharedTab {
     pub local_id: Uuid,
     pub origin: String,
     pub access: Access,
+    #[serde(default)]
+    pub ownership: TabOwnership,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TabOwnership {
+    #[default]
+    Manual,
+    Owned,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -137,8 +161,11 @@ impl Request {
                 profile_id,
                 expected_agent_id,
                 credential,
+                ..
             } => !profile_id.is_nil() && label(expected_agent_id, 128) && secret(credential),
-            Self::Inventory { generation, tabs } => {
+            Self::Inventory {
+                generation, tabs, ..
+            } => {
                 let mut seen = HashSet::new();
                 !generation.is_nil()
                     && tabs.len() <= TAB_LIMIT

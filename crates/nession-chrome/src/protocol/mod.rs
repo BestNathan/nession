@@ -1,5 +1,9 @@
 //! Provider-owned versioned Protocol Units for `nession-chrome` (#5307, #5309).
 
+pub mod auth_decide;
+pub mod auth_request;
+pub mod auth_revoke;
+pub mod auth_status;
 pub mod back;
 pub mod click;
 pub mod create;
@@ -72,6 +76,10 @@ pub fn descriptors() -> Result<Vec<ProtocolDescriptor>, IdentityError> {
         view_unsubscribe::descriptor()?,
         view_frame::descriptor()?,
         events::descriptor()?,
+        auth_status::descriptor()?,
+        auth_request::descriptor()?,
+        auth_decide::descriptor()?,
+        auth_revoke::descriptor()?,
     ])
 }
 
@@ -85,7 +93,7 @@ mod tests {
             Ok(d) => d,
             Err(e) => panic!("nession-chrome descriptors should be valid: {e}"),
         };
-        assert_eq!(descs.len(), 27);
+        assert_eq!(descs.len(), 31);
         for d in descs {
             assert_eq!(d.owner, OWNER);
             assert_eq!(d.contracts.len(), 1);

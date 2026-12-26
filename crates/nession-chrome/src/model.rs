@@ -166,12 +166,172 @@ pub enum ChromeTabAccess {
     Interactive,
 }
 
+/// Ownership mode of an external Chrome tab (#5712).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeTabOwnership {
+    /// Legacy user-shared tab (explicit local Share Tab compatibility mode) or managed tab.
+    #[default]
+    Manual,
+    /// Agent-owned inactive background tab created under browser-level opt-in + origin policy.
+    Owned,
+}
+
+/// Requested or granted operation scope for remote browser origin authorization (#5712).
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeAuthScope {
+    ReadOnly,
+    ReadAndNavigate,
+    Interactive,
+}
+
+impl ChromeAuthScope {
+    /// Returns true if `self` grants at least all operations implied by `required`.
+    pub const fn covers(self, required: Self) -> bool {
+        (self as u8) >= (required as u8)
+    }
+
+    /// Map a remote origin authorization scope to the tab access level enforced by the extension.
+    pub const fn tab_access(self) -> ChromeTabAccess {
+        match self {
+            Self::ReadOnly => ChromeTabAccess::ReadOnly,
+            Self::ReadAndNavigate | Self::Interactive => ChromeTabAccess::Interactive,
+        }
+    }
+}
+
+/// Human decision submitted for a remote origin authorization request (#5712).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeAuthDecision {
+    AllowOnce,
+    AlwaysAllow,
+    Deny,
+}
+
+/// State of a remote origin authorization request (#5712).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeAuthRequestStatus {
+    Pending,
+    AllowedOnce,
+    AllowedPersistent,
+    Denied,
+    Expired,
+    Cancelled,
+}
+
+/// Effective remote browser-level authorization readiness for an external Chrome profile (#5712).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChromeRemoteReadiness {
+    Ready,
+    LocalSetupRequired,
+    ManualOnly,
+    Offline,
+    Unpaired,
+    Unsupported,
+}
+
+/// Projected remote-control capability and policy summary for one external Chrome profile (#5712).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeRemoteControlView {
+    pub supported: bool,
+    pub opt_in_enabled: bool,
+    pub chrome_permissions_ready: bool,
+    pub default_profile: bool,
+    pub readiness: ChromeRemoteReadiness,
+    pub policy_revision: u64,
+    pub active_policy_count: u32,
+    pub pending_request_count: u32,
+    pub owned_tab_count: u32,
+}
+
+/// Persistent exact-origin policy entry (#5712). Never stores cookies, credentials, or URL paths.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeOriginPolicyView {
+    pub policy_id: String,
+    pub principal_id: String,
+    pub chrome_id: String,
+    pub origin: String,
+    pub scope: ChromeAuthScope,
+    pub decision: ChromeAuthDecision,
+    pub policy_revision: u64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
+}
+
+/// Projected authorization request returned to Nession Workspace and MCP App hosts (#5712).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeAuthRequestView {
+    pub auth_request_id: String,
+    pub nonce: String,
+    pub principal_id: String,
+    pub agent_id: String,
+    pub chrome_id: String,
+    pub instance_id: String,
+    pub origin: String,
+    pub purpose: String,
+    pub scope: ChromeAuthScope,
+    pub task_id: String,
+    pub status: ChromeAuthRequestStatus,
+    pub policy_revision: u64,
+    pub created_at_ms: i64,
+    pub expires_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    pub handoff_url_path: String,
+}
+
+/// Sanitized metadata-only audit entry for remote browser authorization events (#5712).
+///
+/// Strictly omits URL paths/queries, cookies, passwords, tokens, DOM, and form values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "codegen", derive(TS))]
+pub struct ChromeAuthAuditEntry {
+    pub seq: u64,
+    pub timestamp_ms: i64,
+    pub actor: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_request_id: Option<String>,
+    pub chrome_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ChromeAuthScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub policy_revision: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "codegen", derive(TS))]
 pub struct ChromeSharedTab {
     pub handle: ChromeTabHandle,
     pub origin: String,
     pub access: ChromeTabAccess,
+    #[serde(default)]
+    pub tab_ownership: ChromeTabOwnership,
 }
 
 /// CSS viewport, scroll and device-scale geometry for coordinate mapping (#5309).
@@ -227,6 +387,8 @@ pub struct ChromeTabView {
     pub title: String,
     pub active: bool,
     pub access: ChromeTabAccess,
+    #[serde(default)]
+    pub tab_ownership: ChromeTabOwnership,
     pub document_epoch: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<ChromeLeaseView>,
@@ -434,6 +596,8 @@ pub struct ChromeInstanceView {
     pub supported_operations: Vec<ChromeOperation>,
     pub shared_tabs: Vec<ChromeSharedTab>,
     pub diagnostics: ChromeDiagnostics,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<ChromeRemoteControlView>,
 }
 
 /// Compute the supported operations for an instance from its ownership and state.

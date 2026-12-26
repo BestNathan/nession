@@ -39,6 +39,7 @@ function sampleTab(overrides: Partial<ChromeTabView> = {}): ChromeTabView {
     title: 'Example App',
     active: true,
     access: 'interactive',
+    tab_ownership: 'manual',
     document_epoch: 3,
     lease: null,
     viewport: { width: 1280, height: 720, scroll_x: 0, scroll_y: 0, device_scale_factor: 2 },

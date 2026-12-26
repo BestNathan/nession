@@ -58,10 +58,20 @@ host names. These are unpacked bundles.
 Chrome's [activeTab permission](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
 supplies the tab's URL after the toolbar action. The extension accepts only
 explicitly selected HTTP(S) pages, excludes incognito and browser-internal
-pages, and sends only approved origins, local grant identifiers and access
-modes. It can attach and detach its debugger for those tabs. The bridge
-carries pairing, authenticated inventory and unpairing messages. Page actions
-and streams belong to their separate contracts.
+pages, and sends only approved origins, local grant identifiers and access modes. It can attach and detach its debugger for those tabs. The
+manifest keeps only `activeTab`, `debugger`, `nativeMessaging`, and `storage`
+(no `tabs` permission and no `host_permissions`).
+
+Under **Remote access** in the paired popup, users can explicitly opt in to
+**Allow AI to use this browser remotely** (default off) and optionally mark
+the profile as **Default profile for browser tasks**. When enabled and Chrome
+permissions are ready, the Agent may open bounded inactive background tabs
+(`active: false`, max 8) only after human-authenticated origin approval; CDP
+`Page.frameNavigated` detects cross-origin drift and detaches immediately.
+Turning remote access off immediately detaches owned background tabs without
+affecting manual tab sharing. The bridge carries pairing, authenticated
+inventory, capability state, and unpairing messages. Page actions and streams
+belong to their separate contracts.
 
 The bridge verifies the launch origin, checks the private Unix endpoint and
 kernel peer UID, and exchanges at most one reply per request. The Agent
