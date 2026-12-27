@@ -112,6 +112,8 @@ function selfTest() {
   assert.equal(attestFullReceipt(receipt, run, job).status, 'Pass');
   for (const [r, a, c] of [
     [{...report,stats:{...report.stats,skipped:1}},assertions,catalog],
+    [{...report,stats:{...report.stats,flaky:1}},assertions,catalog],
+    [{...report,stats:{...report.stats,unexpected:1}},assertions,catalog],
     [{...report,stats:{...report.stats,expected:3}},assertions,catalog],
     [report,{...assertions,tests:assertions.tests.slice(1)},catalog],
     [report,{...assertions,tests:[...assertions.tests,{...assertions.tests[0]}]},catalog],
@@ -125,7 +127,7 @@ function selfTest() {
     [receipt,run,{...job,steps:[]}],
     [{...receipt,results:receipt.results.map(x=>({...x,assertions:0}))},run,job],
   ]) assert.throws(() => attestFullReceipt(rec,ru,j));
-  console.log('Full E2E per-ID receipt: 11 fail-closed tests passed');
+  console.log('Full E2E per-ID receipt: 13 fail-closed tests passed');
 }
 
 // Imported by trusted Acceptance collector: never interpret its argv or

@@ -241,6 +241,31 @@ assert.deepEqual((await collectJob(workflowRun, {...workflowJob, steps: workflow
   assert.equal(await read({text:log+'\n'+log}),undefined);
   assert.equal(await read({text:log+'x'.repeat(512*1024)}),undefined);
   assert.equal(await read({jobs:[spec,{...cold,jobId:spec.jobId}]}),undefined);
+
+  // workflow_run is accepted on protected main with identical trust checks.
+  const readEvent = async ({event='workflow_run', runOverrides={}}={}) =>
+    (await executeBindings('ci.actions', workflowQuery, {
+      get: async url => {
+        assert.ok(url.startsWith(root));
+        const endpoint = url.slice(root.length);
+        if (endpoint === 'actions/runs/11/attempts/2') {
+          return {...workflowRun, id: 11, run_attempt: 2, head_sha: headSha,
+            event, conclusion: 'success', repository: {full_name: repository},
+            head_repository: {full_name: repository}, ...runOverrides};
+        }
+        assert.ok(responses.has(endpoint), endpoint);
+        return responses.get(endpoint);
+      },
+      getText: async (url, max) => {
+        assert.equal(url, root+'actions/jobs/22/logs');
+        assert.equal(max, 512*1024);
+        return log;
+      },
+    }, [{...binding, observation: {...binding.observation, event, jobs: [spec]}}]))
+      .fields.verified_historical_workflow_jobs;
+  assert.equal((await readEvent()).jobs[0].status, 'verified');
+  assert.equal(await readEvent({runOverrides:{head_branch:'other'}}), undefined);
+  assert.equal(await readEvent({event:'pull_request'}), undefined);
 }
 
 // Historical closure readback (#5269/#5273): a workflow_run ingest run is
