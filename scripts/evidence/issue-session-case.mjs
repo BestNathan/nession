@@ -8,10 +8,12 @@ import { verifyDeployedProof } from '../deployment-binding-lookup.mjs';
 
 export const ISSUE_SESSION_PROFILE = 'remote-issue-staging';
 export const ISSUE_SESSION_ENVIRONMENT = 'staging-01';
-// Keep historical terminal evidence bound to its original lane. The second
-// slot admits one fixed operation and never accepts arbitrary terminal tools.
-export function sessionEnvironment(issue, criterion) {
-  return issue === 974 && criterion === 'SC-04' ? 'staging-02' : ISSUE_SESSION_ENVIRONMENT;
+// Select the fixed verifier from the deployed lane. The source binding
+// independently checks the Issue plan and exact remote assertion operation.
+export const GIT_ORDER_ENVIRONMENT = 'staging-02';
+export function sessionEnvironment(environment) {
+  assert.ok([ISSUE_SESSION_ENVIRONMENT, GIT_ORDER_ENVIRONMENT].includes(environment));
+  return environment;
 }
 
 export function verifyGitOrder(proof, instance) {
@@ -42,14 +44,9 @@ export function verifySessionObservation(item, entry) {
 function verifySessionEvidence(item, recordPath, receipt) {
   assert.equal(item.runtime_profile, ISSUE_SESSION_PROFILE);
   assert.equal(item.result, 'Pass');
-  const lane = sessionEnvironment(item.issue, item.criterion);
-  assert.equal(item.deployment?.environment_id, lane);
+  const lane = sessionEnvironment(item.deployment?.environment_id);
   assert.ok(recordPath.endsWith('/deployment/' + lane + '.json'));
   const evidence = item.issue_session_evidence;
-  if (lane === 'staging-02') {
-    assert.equal(receipt.environment_id, lane);
-    assert.equal(receipt.source_sha, item.target_sha);
-  }
   assert.equal(evidence.deployment_record, recordPath);
   assert.equal(receipt.issue_deployment.issue_number, item.issue);
   assert.equal(evidence.allocation_id, receipt.issue_deployment.allocation_id);
@@ -57,7 +54,9 @@ function verifySessionEvidence(item, recordPath, receipt) {
   assert.deepEqual(evidence.workloads, receipt.issue_deployment.workloads);
   assert.match(evidence.project_id, /^project-[a-f0-9-]{36}$/);
   assert.match(evidence.instance_id, uuid);
-  if (lane === 'staging-02') {
+  if (lane === GIT_ORDER_ENVIRONMENT) {
+    assert.equal(receipt.environment_id, lane);
+    assert.equal(receipt.source_sha, item.target_sha);
     assert.equal(evidence.cleanup_readback, true);
     assert.equal(evidence.project_readback, true);
     verifyGitOrder(evidence.git_order, evidence.instance_id);
@@ -116,11 +115,11 @@ export async function verifyIssueSessionRun(item, source, get, {requirePending =
   const jobs = await get(attempt + '/jobs?per_page=100');
   verifySessionRunMetadata(item, source, run, jobs);
   const binding = await readStagingMcpCaseBinding({locator: `${item.issue}/${item.criterion}`,
-    target: item.target_sha, runId: item.run_id, get, requirePending, environment: sessionEnvironment(item.issue, item.criterion)});
+    target: item.target_sha, runId: item.run_id, get, requirePending, environment: sessionEnvironment(item.deployment?.environment_id)});
   assert.equal(binding.case_tree_sha, item.case_tree_sha);
   assert.equal(binding.contract_sha256, item.contract_sha256);
   assert.equal(binding.criterion_text, item.criterion_text);
-  const receipt = await readIssueSessionDeployment(item.issue_session_evidence.deployment_record, get, sessionEnvironment(item.issue, item.criterion));
+  const receipt = await readIssueSessionDeployment(item.issue_session_evidence.deployment_record, get, sessionEnvironment(item.deployment?.environment_id));
   const observation_digest = verifySessionObservation(item, receipt);
   const listing = await get(repo + 'actions/runs/' + item.run_id + '/artifacts?per_page=100');
   assert.ok(listing.artifacts.length === listing.total_count && listing.total_count < 100);
@@ -146,7 +145,7 @@ function verifySessionRunMetadata(item, source, run, jobs) {
   assert.ok(jobs.jobs.length === jobs.total_count && jobs.total_count < 100);
   const job = only(jobs.jobs.filter(job => job.name === 'execute-issue-session'), 'Issue Session Case job');
   successfulJob(job, run);
-  const marker = completedStep(job, `Bind Issue Session ${item.issue} ${item.criterion} ${item.target_sha} ${sessionEnvironment(item.issue, item.criterion)}`);
+  const marker = completedStep(job, `Bind Issue Session ${item.issue} ${item.criterion} ${item.target_sha} ${sessionEnvironment(item.deployment?.environment_id)}`);
   const execution = completedStep(job, 'Execute isolated terminal Session assertion');
   const upload = completedStep(job, 'Upload isolated Session Case result');
   assert.ok(marker.number < execution.number && execution.number < upload.number);
@@ -154,8 +153,9 @@ function verifySessionRunMetadata(item, source, run, jobs) {
 
 export function selfTestIssueSessionCase() {
   const uid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-  assert.equal(sessionEnvironment(974, 'SC-04'), 'staging-02');
-  assert.equal(sessionEnvironment(974, 'SC-05'), 'staging-01');
+  assert.equal(sessionEnvironment('staging-02'), GIT_ORDER_ENVIRONMENT);
+  assert.throws(() => sessionEnvironment('staging'));
+  assert.throws(() => sessionEnvironment('staging-03'));
   const proof = {
     operation:'git-session-mutation-order', session_instance:uid(1),
     refused:['missing','null','number','empty','blank'],

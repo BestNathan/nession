@@ -1232,9 +1232,8 @@ async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, r
   const report = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
   const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
   const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), report.rows);
-  const stagingCases = [...(plan ?? [])].filter(([criterion, entry]) =>
-    entry.when === 'deployed' && entry.method === 'case' && (['staging', 'staging-01'].includes(entry.environment) ||
-      (issue.number === 974 && criterion === 'SC-04' && entry.environment === 'staging-02')));
+  const stagingCases = [...(plan ?? [])].filter(([, entry]) =>
+    entry.when === 'deployed' && entry.method === 'case' && ['staging', 'staging-01', 'staging-02'].includes(entry.environment));
   if (!stagingCases.some(([criterion, entry]) =>
     baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker(entry.environment))) return baseline;
   const verifiedDeployedCriteria = new Set();
@@ -1243,7 +1242,7 @@ async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, r
       const {verifyStagingMcpCaseForClosure, verifyIssueSessionCaseForClosure} = await import('./acceptance-case-ingest.mjs');
       const verify = entry.environment === 'staging' ? verifyStagingMcpCaseForClosure : verifyIssueSessionCaseForClosure;
       const target = await verify(issue.number, criterion,
-        report.rows.get(criterion), {repository, token, request});
+        report.rows.get(criterion), {repository, token, request}, entry.environment);
       let related = false;
       for (const pr of prs) {
         const merge = pr.merge_commit_sha;

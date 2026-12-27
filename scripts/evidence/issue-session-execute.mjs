@@ -24,7 +24,7 @@ async function checkedPoll(probe) {
   throw new Error('terminal observation did not converge');
 }
 
-const lane = sessionEnvironment(Number(CASE_ISSUE), CASE_CRITERION);
+const lane = sessionEnvironment(process.env.CASE_ENVIRONMENT);
 
 async function currentAllocation(receipt) {
   const revision = (await githubGet(repo + 'git/ref/heads/gitops')).object.sha;

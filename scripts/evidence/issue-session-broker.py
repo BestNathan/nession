@@ -221,8 +221,9 @@ def verify_overlay_unchanged(expected_entries, current_entries):
 
 class Lease:
     def __init__(self, receipt, issue, criterion, target):
-        self.git_order = (issue, criterion) == (974, "SC-04")
-        self.environment = "staging-02" if self.git_order else ENVIRONMENT
+        self.environment = receipt["environment_id"]
+        assert self.environment in (ENVIRONMENT, "staging-02")
+        self.git_order = self.environment == "staging-02"
         self.receipt = receipt
         self.issue = issue
         self.criterion = criterion
@@ -230,7 +231,7 @@ class Lease:
         self.allocation = receipt["issue_deployment"]["allocation_id"]
         self.revision = receipt["gitops_revision"]
         self.workloads = receipt["issue_deployment"]["workloads"]
-        assert receipt["environment_id"] == self.environment and receipt["namespace"] == NAMESPACE
+        assert receipt["namespace"] == NAMESPACE
         assert receipt["source_sha"] == target and receipt["issue_deployment"]["issue_number"] == issue
         self.nonce = secrets.token_hex(8)
         self.attempt_id = str(uuid.uuid4())
@@ -604,12 +605,11 @@ def self_test():
     assert lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":launch}]}})["delivery"] == "applied"
     assert lease.operation == 1
     refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":lease.prompt}]}}))
-    # The Git operation cannot be selected by a terminal lease or by another
-    # Issue. A valid attestation for the old slot is still the wrong owner.
+    # Terminal and Git leases cannot substitute one another or use unknown slots.
     refused(lambda:lease.check_git_order({}))
-    wrong = {**receipt, "issue_deployment":{**receipt["issue_deployment"], "issue_number":974}}
-    refused(lambda:Lease(wrong,974,"SC-04","a"*40))
-    isolated = Lease({**wrong,"environment_id":"staging-02"},974,"SC-04","a"*40)
+    wrong = {**receipt, "environment_id":"staging-03"}
+    refused(lambda:Lease(wrong,123,"SC-04","a"*40))
+    isolated = Lease({**receipt,"environment_id":"staging-02"},123,"SC-04","a"*40)
     assert isolated.git_order and isolated.environment == "staging-02"
     refused(lambda:isolated.check_git_order({}))
     sys.dont_write_bytecode = True
@@ -628,13 +628,14 @@ def main():
     args = parser.parse_args()
     assert args.issue > 0 and re.fullmatch(r"SC-[0-9]{2,}",args.criterion)
     assert re.fullmatch(r"[a-f0-9]{40}",args.target)
-    lane = "staging-02" if (args.issue,args.criterion) == (974,"SC-04") else ENVIRONMENT
+    lane = args.receipt.split("/")[-1].removesuffix(".json")
     assert lane == "staging-02" or args.archive is not None
-    assert args.receipt.endswith("/deployment/"+lane+".json")
+    assert lane in (ENVIRONMENT,"staging-02")
     assert re.fullmatch(r"runs/\d{4}-\d{2}-\d{2}/\d+-\d+/deployment/staging-0[12]\.json",args.receipt)
     blob = gh("contents/"+args.receipt+"?ref=acceptance-results")
     receipt = json.loads(base64.b64decode(blob["content"]))
     assert blob["path"] == args.receipt and receipt["provenance"]["record_path"] == args.receipt
+    assert receipt["environment_id"] == lane
     lease = Lease(receipt,args.issue,args.criterion,args.target)
     installed = False
     try:

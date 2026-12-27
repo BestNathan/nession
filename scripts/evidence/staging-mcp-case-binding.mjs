@@ -56,8 +56,7 @@ async function readCaseFile(get, files, name) {
 export async function readStagingMcpCaseBinding({locator, target, runId,
   get = githubGet, requirePending = true, environment = 'staging', expectedOperation = null}) {
   const gitOrder = environment === 'staging-02';
-  if (gitOrder) assert.equal(locator, '974/SC-04');
-  else assert.ok(['staging', 'staging-01'].includes(environment));
+  assert.ok(['staging', 'staging-01', 'staging-02'].includes(environment));
   const match = LOCATOR.exec(locator ?? '');
   assert.ok(match && Number.isSafeInteger(Number(match[1])), 'expected exact Issue/SC locator');
   assert.match(target ?? '', SHA);

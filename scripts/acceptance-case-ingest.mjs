@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ISSUE_SESSION_PROFILE, sessionEnvironment, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
+import { ISSUE_SESSION_PROFILE, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
 import { CHROME_STAGING_PROFILE, verifyChromeStagingRun, selfTestChromeStagingCase } from './evidence/chrome-staging-case.mjs';
 
 import {
@@ -1003,9 +1003,10 @@ async function authenticateStoredIssueSession(item, options, alreadyRead = false
   assert.deepEqual(item.provenance?.verified_source, verified);
 }
 
-export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options) {
+export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options, environment = 'staging-01') {
   assert.equal(row?.result, 'Pass');
-  const locator = stagingMcpClosureLocator(row.evidence, sessionEnvironment(issue, criterion));
+  assert.ok(['staging-01', 'staging-02'].includes(environment));
+  const locator = stagingMcpClosureLocator(row.evidence, environment);
   assert.ok(locator);
   const item = await readStoredStagingMcpCase(locator.path, options);
   assert.equal(recordPath(item), locator.path);
@@ -1013,6 +1014,7 @@ export async function verifyIssueSessionCaseForClosure(issue, criterion, row, op
   assert.equal(item.criterion, criterion);
   assert.equal(item.run_id, locator.run);
   assert.equal(item.target_sha, locator.target);
+  assert.equal(item.deployment.environment_id, environment);
   await authenticateStoredIssueSession(item, options, true);
   return item.target_sha;
 }

@@ -76,7 +76,7 @@ def peer_endpoint(lease):
 
 
 def observe(lease):
-    if not __debug__ or (lease.issue, lease.criterion, lease.environment) != (974, "SC-04", "staging-02"):
+    if not __debug__ or not lease.git_order or lease.environment != "staging-02":
         raise ValueError("unregistered observation")
     lease.live()
 
