@@ -163,7 +163,11 @@ jobs:
         if: steps.select.outputs.needs_browser == 'true'
         run: |
           cd e2e
-          pnpm exec playwright install chromium
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npx playwright install chromium
+          else
+            pnpm exec playwright install chromium
+          fi
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies
           # fail closed instead of silently passing a cache hit. Do not run
