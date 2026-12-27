@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "kind": "agent_execution_trace",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_run_id": 52154854676,
+    "github_run_attempt": 1,
+    "unique_run_name": "52154854676-1-issue-5711-pr",
+    "repository": "BestNathan/nession"
+  },
+  "task": {
+    "id": "issue-5711-pr",
+    "type": "acceptance",
+    "issue": 5711,
+    "target_sha": "09a4acba8e64185b43a3076db27193de4ef49796"
+  },
+  "agent": {
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "provider": "claude-code",
+    "harness_sha256": null
+  },
+  "timing": {
+    "started_at": "2026-12-27T18:48:58.492Z",
+    "finished_at": "2026-12-27T18:49:51.496Z"
+  },
+  "coverage": {
+    "model": "unobserved",
+    "tools": "unobserved",
+    "skills": "unobserved",
+    "mcp": "unobserved"
+  },
+  "events": []
+}
