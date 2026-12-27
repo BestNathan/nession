@@ -627,26 +627,24 @@ async function expectFilesSurface(page, expect, experience) {
 
 /** Return from Files to the still-mounted Terminal. */
 async function returnToTerminal(page, expect, experience) {
+  const appBack = page.getByTestId('app-page-back');
+  const openTerminal = page.getByTestId('surface-action-open-terminal');
   const popoverClose = page.getByTestId('terminal-reference-close');
   const peekDismiss = page.getByTestId('capsule-capability-dismiss');
-  const terminalVisible = await page.getByTestId('terminal-surface').isVisible().catch(() => false);
-  if (terminalVisible && await popoverClose.isVisible().catch(() => false)) {
-    await popoverClose.click();
-  } else if (terminalVisible && await peekDismiss.isVisible().catch(() => false)) {
-    await peekDismiss.click();
-  } else if (experience === 'app') {
+
+  if (experience === 'app' && await appBack.isVisible().catch(() => false)) {
     for (let attempt = 0; attempt < 4; attempt += 1) {
-      const back = page.getByTestId('app-page-back');
-      if (!(await back.isVisible().catch(() => false))) break;
-      await back.click();
+      if (!(await appBack.isVisible().catch(() => false))) break;
+      await appBack.click();
       await page.waitForTimeout(300);
     }
     await expect(page.getByTestId('app-page-header')).toHaveCount(0);
-  } else {
-    const openTerminal = page.getByTestId('surface-action-open-terminal');
-    if (await openTerminal.isVisible().catch(() => false)) {
-      await openTerminal.click();
-    }
+  } else if (experience !== 'app' && await openTerminal.isVisible().catch(() => false)) {
+    await openTerminal.click();
+  } else if (await popoverClose.isVisible().catch(() => false)) {
+    await popoverClose.click();
+  } else if (await peekDismiss.isVisible().catch(() => false)) {
+    await peekDismiss.click();
   }
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
 }
