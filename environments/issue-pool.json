@@ -46,7 +46,22 @@
           "id": "github:comment:8111303998",
           "created_at": "2026-12-27T03:56:12Z"
         }
-      }
+      },
+      "desired": {
+        "source_sha": "7de6e2b877706d1f72ae178c35a20528270d50af",
+        "manifest_artifact_id": 17925139037,
+        "manifest_artifact_digest": "sha256:36b5701d46651d18e7872e8f06be10f6abdc5ff16b60508a9080b503b5468460",
+        "build_config_digest": "sha256:8832c3dd1fd880b9208f948a42b922d8ac68262a29e2554fd789f54496e2f879",
+        "image_digests": {
+          "agent": "sha256:e067f381b62194480d4369f4284b6842306233bce5ba85f1e269bcd27496d9bf",
+          "server": "sha256:44f0af58b30eeacbee13adb8ad17c3506dc1af9233a9b450d85e8f234be44993",
+          "ui": "sha256:36dd93859a48d9678f3c3f04981d9b7a596956bdc1ba25989af6cb551c940f49"
+        }
+      },
+      "desired_request_id": "github:comment:8111303998",
+      "applied_sources": [
+        "7de6e2b877706d1f72ae178c35a20528270d50af"
+      ]
     }
   ],
   "last_requests": {
