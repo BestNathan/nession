@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Agent / SC Acceptance",
+    "github_run_id": 52143389999,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "52143389999-1-issue-4084-post-merge"
+  },
+  "task": {
+    "id": "issue-4084-post-merge",
+    "type": "acceptance",
+    "issue": 4084,
+    "stage": "post-merge",
+    "target_ref": "ca04d0f3e3fc251133091d6de1f7b1d72d43b62a",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "e15cc54a-776b-495f-81e4-efcef607c1a6",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 5,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 42,
+    "output": 6969,
+    "cache_read": 306371,
+    "cache_write": 54719,
+    "reasoning": null,
+    "total": 368101
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-27T17:19:24.363Z",
+    "finished_at": "2026-12-27T17:20:00.418Z",
+    "agent_duration_ms": 35693,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "agent-error",
+    "pass": 0,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "Acceptance Sources: SC-02 supplied an undeclared source citation",
+      "started_at": "2026-12-27T17:18:25.401Z",
+      "finished_at": "2026-12-27T17:19:24.363Z",
+      "turns": 6,
+      "tokens": {
+        "input": 24,
+        "output": 4026,
+        "cache_read": 161222,
+        "cache_write": 47353,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "invalid-result",
+      "error": "Acceptance Sources: SC-02 supplied an undeclared source citation",
+      "started_at": "2026-12-27T17:19:24.363Z",
+      "finished_at": "2026-12-27T17:20:16.202Z",
+      "turns": 5,
+      "tokens": {
+        "input": 18,
+        "output": 2943,
+        "cache_read": 145149,
+        "cache_write": 7366,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
