@@ -105,14 +105,25 @@ jobs:
       - name: Install and verify cached Chromium runtime
         run: |
           cd e2e
-          pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
-          pnpm exec playwright install chromium
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm ci
+            npx playwright install chromium
+          else
+            pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+            pnpm exec playwright install chromium
+          fi
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies
           # fail closed instead of silently passing a cache hit. Do not run
           # Playwright's --with-deps apt installer on every warm job (#2525).
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
-      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
+      - run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci && npm run build
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
+             fi
       - run: cargo build -p nession-server -p nession-agent
       - name: Run scenario contract self-test
         run: |

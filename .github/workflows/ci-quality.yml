@@ -356,11 +356,21 @@ jobs:
       - name: Install Web dependencies
         if: contains(matrix.requires, 'web-deps')
         working-directory: web
-        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
       - name: Install E2E dependencies
         if: contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
         working-directory: e2e
-        run: pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+             fi
       - name: Install Chromium
         if: contains(matrix.requires, 'browser')
         working-directory: e2e
@@ -1111,7 +1121,13 @@ jobs:
           path: ${{ runner.temp }}/pnpm-store
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml') }}
       - name: Build verified main Web dist
-        run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
+        run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci && npm run build
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
+             fi
       - name: Pack exact-SHA Web dist
         run: node scripts/ci/web-build-artifact.mjs pack --root . --dest "$RUNNER_TEMP/nession-web-dist"
       - name: Publish exact-SHA Web dist transport

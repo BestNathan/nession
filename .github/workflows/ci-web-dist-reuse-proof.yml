@@ -88,7 +88,13 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('target/package.json', 'target/pnpm-lock.yaml', 'target/pnpm-workspace.yaml', 'target/.pnpmfile.cjs', 'target/web/pnpm-lock.yaml') }}
       - name: Install Web preview dependencies
         if: steps.producer.outputs.applicable == 'true'
-        run: cd target/web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+        run: |
+             cd target/web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
 
       - name: Download exact producer artifact
         if: steps.producer.outputs.applicable == 'true'

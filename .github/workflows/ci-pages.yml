@@ -57,7 +57,12 @@ jobs:
         run: ./gates/run pages-native-offline
       - name: Install locked Pages dependencies
         working-directory: pages
-        run: pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci --ignore-scripts
+             else
+               pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+             fi
       - name: Verify standalone projection, types and import boundary
         working-directory: pages
         run: pnpm run check
@@ -116,10 +121,20 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'e2e/pnpm-lock.yaml', 'pages/pnpm-lock.yaml') }}
       - name: Install isolated browser test dependencies
         working-directory: e2e
-        run: pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+             fi
       - name: Install locked Pages build dependencies
         working-directory: pages
-        run: pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci --ignore-scripts
+             else
+               pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+             fi
       - name: Install headless Chromium
         working-directory: e2e
         run: pnpm exec playwright install --with-deps chromium

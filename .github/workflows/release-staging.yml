@@ -105,7 +105,13 @@ jobs:
         with:
           tool: just@1.58.0
           fallback: none
-      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+      - run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
       - name: Verify Web lint, types and tests
         run: ./gates/run web-eslint web-typecheck web-test-unit web-test-integration
 
@@ -174,7 +180,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/pnpm-store
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml') }}
-      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build && pnpm run build:mcp
+      - run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci && npm run build && npm run build:mcp
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build && pnpm run build:mcp
+             fi
         env:
           VITE_NESSION_TERMINAL_COLS: ${{ needs.versions.outputs.terminal_cols }}
           VITE_NESSION_TERMINAL_WEB_FONT_SIZE: ${{ needs.versions.outputs.terminal_web_font_size }}

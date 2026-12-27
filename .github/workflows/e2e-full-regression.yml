@@ -228,13 +228,13 @@ jobs:
           key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
       - name: Build Web and prepare E2E pnpm runtime
         run: |
-          (cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build)
+          (cd web && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm ci; else pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile; fi && pnpm run build)
           # #4581: pages browser specs serve the Vite-compiled pages/dist via
           # e2e/helpers/pagesStandalone.ts. Mirror e2e/pagesGlobalSetup.mjs's
           # credential-free offline build; the fixture injects deterministic
           # public data (source SHA a×40) at request time.
-          (cd pages && pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile && PAGES_OFFLINE=1 SOURCE_MAIN_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pnpm run build)
-          (cd e2e && pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile)
+          (cd pages && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm ci; else pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile; fi && PAGES_OFFLINE=1 SOURCE_MAIN_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pnpm run build)
+          (cd e2e && if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then npm ci; else pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile; fi)
       # One browser environment for every visual comparison. `E2E / Tests`
       # produces the committed baselines and runs the selected suites on this
       # pinned runner image without Playwright's `--with-deps` package set

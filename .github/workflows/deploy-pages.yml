@@ -58,15 +58,30 @@ jobs:
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'pages/pnpm-lock.yaml') }}
       - name: Install locked Pages UI dependencies
         working-directory: pages
-        run: pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci --ignore-scripts
+             else
+               pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+             fi
       - name: Validate independent public projection
         working-directory: pages
-        run: pnpm run check
+        run: |
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm run check
+          else
+            pnpm run check
+          fi
       - name: Compile credential-free Vite Pages UI
         working-directory: pages
         env:
           PAGES_UI_OUT_DIR: ${{ github.workspace }}/pages-ui
-        run: pnpm run build:ui
+        run: |
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm run build:ui
+          else
+            pnpm run build:ui
+          fi
       - name: Upload compiled UI for trusted assembly
         uses: actions/upload-artifact@v4
         with:

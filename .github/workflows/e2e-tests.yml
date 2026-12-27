@@ -259,8 +259,13 @@ jobs:
         if: steps.impact.outputs.browsers != 'false'
         run: |
           cd e2e
-          pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
-          pnpm exec playwright install chromium
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npm ci
+            npx playwright install chromium
+          else
+            pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+            pnpm exec playwright install chromium
+          fi
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies
           # fail closed instead of silently passing a cache hit. Do not run
@@ -272,7 +277,13 @@ jobs:
       # from local node_modules. Reusing dist does not replace those packages.
       - name: Install Web preview dependencies
         if: steps.impact.outputs.browsers != 'false'
-        run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+        run: |
+             cd web
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npm ci
+             else
+               pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+             fi
 
       # Never expose a GH_TOKEN to PR-head scripts. Only trusted main-push
       # code may consult an already-successful same-SHA Quality producer; no
