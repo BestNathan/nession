@@ -1,0 +1,61 @@
+name: E2E / Full Reconcile
+
+# Full Regression V2 read-only shadow router (#4580).
+# Zero native schedule triggers on main (#5378): periodic triggers belong on the
+# separate `scheduler` orphan branch after shadow-mode parity is confirmed.
+# This workflow holds read-only permissions only and never dispatches a second
+# Full executor, writes a Run Store, or deploys production.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode (shadow-only until SC-07 activation)'
+        required: false
+        default: shadow
+        type: choice
+        options:
+          - shadow
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: e2e-full-reconcile-shadow
+  cancel-in-progress: false
+
+jobs:
+  shadow:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify Full Regression V2 controller invariants
+        run: node scripts/e2e-full-v2-controller.mjs self-test
+      - name: Generate read-only shadow plan and operational projection
+        run: |
+          set -euo pipefail
+          node scripts/e2e-full-v2-controller.mjs shadow-plan > "$RUNNER_TEMP/full-v2-shadow-projection.json"
+          {
+            echo "## Full Regression V2 Shadow Projection"
+            echo
+            echo "- Mode: \`shadow\` (read-only; no dispatch, no Store write, no production publish)"
+            echo "- Source SHA: \`${GITHUB_SHA}\`"
+            echo
+            echo '```json'
+            jq '.projection.summary' "$RUNNER_TEMP/full-v2-shadow-projection.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload shadow projection artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-regression-v2-shadow-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-v2-shadow-projection.json
+          retention-days: 14

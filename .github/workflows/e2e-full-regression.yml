@@ -225,6 +225,7 @@ jobs:
           # credential-free offline build; the fixture injects deterministic
           # public data (source SHA a×40) at request time.
           (cd pages && npm ci && PAGES_OFFLINE=1 SOURCE_MAIN_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa npm run build)
+          test -s pages/dist/index.html
           (cd e2e && npm ci)
       # One browser environment for every visual comparison. `E2E / Tests`
       # produces the committed baselines and runs the selected suites on this
