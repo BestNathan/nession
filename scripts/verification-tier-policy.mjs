@@ -63,6 +63,14 @@ export function assessChangedPaths(paths) {
       components.add('product-plugin');
       floor = VERIFICATION_TIERS[1];
       reasons.push('product-plugin-release-input:' + p);
+    } else if (/^extensions\/chrome\//.test(p)) {
+      // First-party Chrome MV3 extension runtime under extensions/chrome/ is a
+      // known native runtime input owned by Gate chrome-native-linux
+      // (`gates/checks/chrome-native-linux.sh`), not an unaudited unknown path
+      // (#5719).
+      components.add('chrome-extension');
+      floor = VERIFICATION_TIERS[1];
+      reasons.push('chrome-extension-runtime:' + p);
     } else if (/^skills\//.test(p)) {
       // Product Skill bundles are not documentation: `include_bytes!` compiles
       // every published file into the Rust/native binaries (the canonical
@@ -227,6 +235,32 @@ function selfTest() {
   // Only the `skills/` bundle tree is a known input; a look-alike path
   // outside it must still require an audit.
   assert.equal(assessChangedPaths(['skills-other/SKILL.md']).needsAudit, true);
+  // First-party Chrome MV3 extension runtime under extensions/chrome/ is a
+  // known native runtime input owned by Gate chrome-native-linux (#5719).
+  const extSingle = assessChangedPaths(['extensions/chrome/src/background.ts']);
+  assert.equal(extSingle.needsAudit, false);
+  assert.equal(extSingle.floor, VERIFICATION_TIERS[1]);
+  assert.deepEqual(extSingle.components, ['chrome-extension']);
+  assert.match(extSingle.reasons.join(','), /chrome-extension-runtime:/);
+  const extMulti = assessChangedPaths([
+    'extensions/chrome/README.md',
+    'extensions/chrome/popup.html',
+    'extensions/chrome/test/browser.test.mjs',
+  ]);
+  assert.equal(extMulti.needsAudit, false);
+  assert.equal(extMulti.floor, VERIFICATION_TIERS[1]);
+  assert.deepEqual(extMulti.components, ['chrome-extension']);
+  const extCross = assessChangedPaths([
+    'extensions/chrome/src/background.ts',
+    'crates/nession-chrome/src/auth.rs',
+    'web/src/capabilities/chrome/ChromePlugin.ts',
+  ]);
+  assert.equal(extCross.needsAudit, false);
+  assert.equal(extCross.floor, VERIFICATION_TIERS[1]);
+  assert.deepEqual(extCross.components, ['chrome-extension', 'rust', 'web']);
+  // Look-alike paths outside extensions/chrome/ must still fail closed.
+  assert.equal(assessChangedPaths(['extensions/other/manifest.json']).needsAudit, true);
+  assert.equal(assessChangedPaths(['extensions-other/chrome/manifest.json']).needsAudit, true);
   // Only the root file is instruction metadata; the rule must not turn every
   // same-named file in an unmapped directory into a known-safe path.
   assert.equal(assessChangedPaths(['unmapped/AGENTS.md']).needsAudit, true);

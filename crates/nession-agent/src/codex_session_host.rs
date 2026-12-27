@@ -89,6 +89,30 @@ pub(crate) fn integration(
     (Arc::new(CodexProvider::new(host.clone())), host)
 }
 
+/// Construct a hermetic Codex provider + history resolver pointing at caller-owned
+/// isolated paths (used by native integration tests without touching `~/.nession`
+/// or `~/.codex`).
+pub fn integration_with_paths(
+    tmux: Arc<SessionManager>,
+    scope_key_path: &Path,
+    runtimes_dir: PathBuf,
+    version: Option<String>,
+    event_producer: Option<Arc<SessionEventProducer>>,
+) -> (Arc<CodexProvider>, Arc<dyn HistoryScopeResolver>) {
+    let key = load_or_create_scope_key(scope_key_path).ok();
+    let version = version
+        .map(|raw| raw.trim().to_string())
+        .filter(|trimmed| !trimmed.is_empty());
+    let host = Arc::new(CodexSessionHost {
+        tmux,
+        scope_key: key,
+        version,
+        runtimes_dir: Some(runtimes_dir),
+        event_producer,
+    });
+    (Arc::new(CodexProvider::new(host.clone())), host)
+}
+
 pub(crate) fn is_codex_executable(path: &Path) -> bool {
     matches!(
         path.file_name().and_then(OsStr::to_str),

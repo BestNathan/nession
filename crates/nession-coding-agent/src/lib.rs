@@ -2,6 +2,7 @@
 
 pub mod client;
 mod endpoint;
+pub mod event_stream;
 mod history;
 mod model;
 pub mod protocol;
@@ -11,10 +12,13 @@ pub mod read_model;
 pub mod read_pagination;
 pub mod replay;
 mod service;
+mod service_unified;
 pub mod skill_assets;
 pub mod tools;
+pub mod unified;
 
 pub use endpoint::{dispatch_websocket, Endpoint};
+pub use event_stream::{conversation_scope, session_scope, CodingAgentEventStream};
 pub use history::{HistoryScopeResolver, HistorySelector};
 pub use model::*;
 pub use provider::{HistorySnapshot, MessageSnapshot, Provider, RuntimeControlOperation};
@@ -23,9 +27,13 @@ pub use pty::{
     PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState, PtyTransport,
 };
 pub use replay::{
-    is_transient_infrastructure_refusal, ReceiptClassification, ReceiptOperation, ReceiptOutcome,
-    ReceiptRecord, ReceiptStore, ReceiptStoreConfig,
+    is_transient_infrastructure_refusal, PermissionDecisionOutcome, ReceiptClassification,
+    ReceiptOperation, ReceiptOutcome, ReceiptRecord, ReceiptStore, ReceiptStoreConfig,
 };
 pub use service::{CodingAgentService, MutationAuthority};
+pub use service_unified::observed_binding_from_runtime;
 mod terminal;
 pub use terminal::{TerminalAdapter, TerminalControl, TerminalInput};
+
+#[cfg(test)]
+mod unified_tests;

@@ -5692,7 +5692,7 @@ async fn coding_agent_routes_share_one_admission_and_receipt() {
     older.shutdown().await.expect("disconnect older fixture");
 
     let mut unsupported_version = wire.clone();
-    unsupported_version["contract_version"] = json!(2);
+    unsupported_version["contract_version"] = json!(3);
     assert_eq!(
         server_call(server_addr, SUBMIT_WIRE, unsupported_version).await["error"],
         "contract_not_supported"
