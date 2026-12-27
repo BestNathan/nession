@@ -123,6 +123,34 @@ Ingest and closure authenticate the exact workflow attempt, Case declaration,
 immutable deployment receipt, artifact and Run Store record. Other remote
 assertions and environments remain subject to their existing gates.
 
+### Isolated Git ordering (#974 SC-04)
+
+The protected Issue Session job also supports one fixed Git assertion on
+`staging-02`. The management operator must use the reviewed main checkout
+(Node 24, Python 3.11+, Git) and the immutable receipt for the Issue-owned
+allocation. The broker refuses a different issue, allocation, overlay, source
+or workload generation. No model archive is needed for this operation.
+
+```sh
+python3 -B scripts/evidence/issue-session-broker.py --issue 974 --criterion SC-04 \
+  --target "$DEPLOYED_MAIN_SHA" --receipt "$DEPLOYMENT_RECORD_PATH"
+```
+
+Use the printed loopback port for the existing owner-dispatched
+`Acceptance / Cases` deployed job with profile `remote-issue-staging`, the
+same target SHA, Issue and criterion, and environment `staging-02`.
+Keep the one-use capability in the existing protected environment. Run one
+lease at a time. Never start a second broker over a live lease.
+
+The operator-side observer uses only the allocated pod pair and a fresh
+Session. It checks malformed Git writes against the index, holds a valid
+write at a bounded Git clean filter, then sends a guarded metadata change
+and a query over the peer socket. Early completion, missing acknowledgments,
+foreign instance IDs, failed cleanup or workload drift invalidate the proof.
+The Git index and metadata revision are read back after release. The
+application observation, deployment and cleanup must authenticate through
+Case Ingest before closure. A deployment wake alone cannot settle this Case.
+
 ## Verifier choice
 
 Use the narrowest evidence surface that proves the SC:
