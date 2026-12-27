@@ -1949,6 +1949,62 @@ export const SOURCE_BINDINGS = Object.freeze([
       blob_sha: '40a3cf7c02ab71fd0e66b93ea6af437e830dc574',
     },
   }),
+  binding({
+    id: 'erofs-ghcr-smoke-4084',
+    family: 'ci.actions',
+    provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs',
+    stages: POST,
+    issues: [4084],
+    codec: 'workflow-job-log',
+    field: 'verified_historical_workflow_jobs',
+    anchor_sha: 'ca04d0f3e3fc251133091d6de1f7b1d72d43b62a',
+    observation: {
+      workflowPath: '.github/workflows/deploy-erofs-ghcr-smoke.yml',
+      event: 'push',
+      jobs: [
+        {
+          label: 'publish_ghcr',
+          runId: 44577510875,
+          attempt: 1,
+          jobId: 135748903825,
+          headSha: 'ca04d0f3e3fc251133091d6de1f7b1d72d43b62a',
+          jobName: 'publish-ghcr',
+          markers: {
+            erofs_bytes: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'EROFS bytes: 4096',
+              value: '4096',
+            },
+            oci_manifest: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'OCI Manifest: sha256:ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+              value: 'ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+            },
+            oci_config: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'OCI Config: sha256:b5c8c5844250c3b719318f789b537876bfb5cbb36b633abf9a4591b3ca663ad2',
+              value: 'b5c8c5844250c3b719318f789b537876bfb5cbb36b633abf9a4591b3ca663ad2',
+            },
+            erofs_layer: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'EROFS Layer: sha256:26552ba950b84b4e575dc73c91d617eb97abb34a642fecff721688d746782134',
+              value: '26552ba950b84b4e575dc73c91d617eb97abb34a642fecff721688d746782134',
+            },
+            ghcr_readback: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'GHCR readback PASS: ghcr.io/bestnathan/nession-erofs-smoke:ci-44577510875-1@sha256:ba14629e67aa5e59db3d89b9a7fc615f9ff8f3e6e655df8e9ed6796cb52aea56',
+              value: 'ci-44577510875-1',
+            },
+            push_objects: {
+              step: 'Build OCI/EROFS, push via native Registry client, and verify GHCR readback',
+              text: 'push objects: uploaded=2 reused=0 manifests=1',
+            },
+          },
+        },
+      ],
+    },
+  }),
 ]);
 
 export function bindingsFor(family, query) {
