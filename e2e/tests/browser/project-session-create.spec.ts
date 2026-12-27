@@ -332,6 +332,8 @@ test.describe('Project Existing-location Session creation', () => {
       await page.setViewportSize({ width, height: 844 });
       await page.goto('/#/fixture/app?projects=canonical');
       await page.getByTestId('app-header-sessions').first().click();
+      await page.getByTestId('app-projects-disclosure').click();
+      await expect(page.getByTestId('project-item-row').first()).toBeVisible();
       await page.getByTestId('project-item-row').first().click();
       const detail = page.getByTestId('app-project-detail');
       await expect(detail).toBeVisible();
