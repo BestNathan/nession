@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2307,
-    "references": 1483,
+    "entries": 2309,
+    "references": 1485,
     "unresolved": 0
   },
   "crates": [
@@ -73,19 +73,19 @@
       "file": "crates/nession-agent/src/codex_session_host.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1157
+      "line": 1181
     },
     {
       "file": "crates/nession-agent/src/coding_agent_observer.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1128
+      "line": 1190
     },
     {
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 597
+      "line": 1030
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -569,6 +569,12 @@
     },
     {
       "file": "crates/nession-agent/tests/coding_agent_matrix_native.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_unified_protocol_native.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -1724,6 +1730,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
+    },
+    {
+      "file": "crates/nession-coding-agent/src/lib.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 38
     },
     {
       "file": "crates/nession-coding-agent/src/model.rs",
@@ -13662,6 +13674,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let validate = tokio::process::Command::new(&agy_bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_unified_protocol_native.rs",
+      "line": 73,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let out = std::process::Command::new(bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_unified_protocol_native.rs",
+      "line": 134,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let Ok(out) = std::process::Command::new(\"pgrep\")",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

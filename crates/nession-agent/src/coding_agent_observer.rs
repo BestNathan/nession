@@ -284,6 +284,60 @@ impl CodingAgentObserver {
         }
     }
 
+    /// Return currently verified live `#5707` bindings keyed by
+    /// `provider_conversation_id` for enriching v3 read-model summaries.
+    pub fn verified_bindings_for_provider(
+        &self,
+        provider_id: &str,
+    ) -> HashMap<String, nession_protocol::contracts::coding_agent::ObservedBinding> {
+        let mut out = HashMap::new();
+        let Ok(guard) = self.inner.lock() else {
+            return out;
+        };
+        for ((session_name, pid), entry) in &guard.entries {
+            if pid != provider_id {
+                continue;
+            }
+            let Some(emitted) = &entry.last_emitted else {
+                continue;
+            };
+            if emitted.binding_state != "verified" {
+                continue;
+            }
+            let Some(lv) = &entry.last_verified else {
+                continue;
+            };
+            if entry.session_instance_id != emitted.session_instance_id {
+                continue;
+            }
+            let session_ref = SessionRef {
+                agent_id: self.agent_id.clone(),
+                session: session_name.clone(),
+            };
+            let rt_ref = nession_coding_agent::RuntimeRef {
+                target: session_ref.clone(),
+                session_instance_id: entry.session_instance_id.clone(),
+                runtime_instance_id: lv.runtime_instance_id.clone(),
+                provider_id: provider_id.to_string(),
+            };
+            let rt_gen = self
+                .service
+                .runtime_generation(&self.agent_id, session_name, provider_id)
+                .unwrap_or(1);
+            out.insert(
+                lv.conversation_ref.provider_conversation_id.clone(),
+                nession_coding_agent::observed_binding_from_runtime(
+                    &session_ref,
+                    &entry.session_instance_id,
+                    Some(&rt_ref),
+                    rt_gen,
+                    lv.observed_at.timestamp_millis(),
+                ),
+            );
+        }
+        out
+    }
+
     /// Apply one observed `(session_name, live_instance_id, provider_id, discovery)`
     /// into the single projection cache and emit idempotent `#5581` events ONLY
     /// on genuine state transitions.
@@ -696,7 +750,7 @@ impl CodingAgentObserver {
                     freshness,
                     provenance,
                 } => {
-                    let _ = self.event_producer.observe_binding_transition(
+                    let emitted_id = self.event_producer.observe_binding_transition(
                         event_type,
                         session_name,
                         &instance_id,
@@ -713,6 +767,14 @@ impl CodingAgentObserver {
                         provenance,
                         now_ms,
                     );
+                    if let Discovery::Present { observation } = discovery {
+                        self.service.record_observed_transition(
+                            &observation.runtime_ref.target,
+                            provider_id,
+                            observation,
+                            emitted_id,
+                        );
+                    }
                 }
                 PendingBindingEmit::AttentionRequired {
                     instance_id,
