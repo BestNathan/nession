@@ -30,10 +30,25 @@ pub struct DestinationRoutePreview {
     pub kind: String,
     pub sanitized_endpoint: Option<String>,
     pub effective_interval: Duration,
+    #[serde(default)]
+    pub effective_delivery: DeliveryMode,
     pub signals: SignalSet,
     pub scopes: Vec<String>,
     pub classes: Vec<String>,
     pub reason: String,
+}
+
+/// Effective binding source preview for one built-in class on a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClassBindingPreview {
+    pub class_id: String,
+    pub policy_id: String,
+    pub policy_name: String,
+    pub source: String,
+    pub enabled: bool,
+    pub delivery: DeliveryMode,
+    pub interval_ms: u64,
+    pub destinations: Vec<String>,
 }
 
 /// Sanitized route preview for one registered scope.
@@ -55,6 +70,10 @@ pub struct RoutePlanPreview {
     pub scopes: Vec<ScopeRoutePreview>,
     pub destinations: Vec<DestinationRoutePreview>,
     pub local_snapshot_scopes: Vec<String>,
+    #[serde(default)]
+    pub bindings: Vec<ClassBindingPreview>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
 }
 
 /// Compiled destination target after class union, deduplication, and shortest
@@ -67,6 +86,11 @@ pub enum CompiledDestinationKind {
     OtlpHttp {
         config: Box<OtlpHttpConfig>,
         endpoint: CanonicalEndpoint,
+        #[allow(dead_code)]
+        durable_spool: bool,
+    },
+    Sqlite {
+        config: crate::model::SqliteDestinationConfig,
     },
 }
 
@@ -76,6 +100,7 @@ pub struct CompiledDestination {
     pub id: DestinationId,
     pub kind: CompiledDestinationKind,
     pub effective_interval: Duration,
+    pub effective_delivery: DeliveryMode,
     pub signals: SignalSet,
     pub allowed_scopes: BTreeSet<String>,
     pub contributing_classes: BTreeSet<TelemetryClass>,
@@ -193,6 +218,8 @@ impl CompiledPlan {
                 scopes: scope_previews,
                 destinations: Vec::new(),
                 local_snapshot_scopes: Vec::new(),
+                bindings: Vec::new(),
+                conflicts: Vec::new(),
             };
             return Ok(Self {
                 generation,
@@ -264,6 +291,7 @@ impl CompiledPlan {
                                         max_entries: *max_entries,
                                     },
                                     effective_interval: policy.interval,
+                                    effective_delivery: DeliveryMode::BestEffort,
                                     signals: SignalSet::EMPTY,
                                     allowed_scopes: BTreeSet::new(),
                                     contributing_classes: BTreeSet::new(),
@@ -296,8 +324,10 @@ impl CompiledPlan {
                                     kind: CompiledDestinationKind::OtlpHttp {
                                         config: otlp.clone(),
                                         endpoint: endpoint.clone(),
+                                        durable_spool: false,
                                     },
                                     effective_interval: policy.interval,
+                                    effective_delivery: DeliveryMode::BestEffort,
                                     signals: SignalSet::EMPTY,
                                     allowed_scopes: BTreeSet::new(),
                                     contributing_classes: BTreeSet::new(),
@@ -365,6 +395,7 @@ impl CompiledPlan {
                     CompiledDestinationKind::OtlpHttp { endpoint, .. } => {
                         ("otlp_http", Some(endpoint.sanitized_display.clone()))
                     }
+                    CompiledDestinationKind::Sqlite { .. } => ("sqlite", None),
                 };
                 let classes: Vec<String> = cd
                     .contributing_classes
@@ -372,15 +403,17 @@ impl CompiledPlan {
                     .map(|c| c.as_str().to_owned())
                     .collect();
                 let reason = format!(
-                    "deduped across classes [{}] with shortest compatible interval {}ms",
+                    "deduped across classes [{}] with shortest compatible interval {}ms ({})",
                     classes.join(","),
-                    cd.effective_interval.as_millis()
+                    cd.effective_interval.as_millis(),
+                    cd.effective_delivery.as_str()
                 );
                 DestinationRoutePreview {
                     destination_id: cd.id.clone(),
                     kind: kind.to_owned(),
                     sanitized_endpoint,
                     effective_interval: cd.effective_interval,
+                    effective_delivery: cd.effective_delivery,
                     signals: cd.signals,
                     scopes: cd.allowed_scopes.iter().cloned().collect(),
                     classes,
@@ -395,6 +428,8 @@ impl CompiledPlan {
             scopes: scope_previews,
             destinations: destination_previews,
             local_snapshot_scopes: local_snapshot_scopes.iter().cloned().collect(),
+            bindings: Vec::new(),
+            conflicts: Vec::new(),
         };
 
         Ok(Self {
@@ -413,6 +448,404 @@ impl CompiledPlan {
         self.destinations
             .values()
             .any(|d| matches!(d.kind, CompiledDestinationKind::OtlpHttp { .. }))
+    }
+
+    /// Compile a dynamic routing plan for one node from a versioned
+    /// [`crate::model::TelemetryConfigDocument`], enforcing single effective
+    /// Policy per built-in Class, multi-Class union + dedup, shortest compatible
+    /// period, durable capability merging, scope-filter conflict rejection,
+    /// SSRF/loop security, and explicit binding provenance.
+    pub fn compile_for_node(
+        doc: &crate::model::TelemetryConfigDocument,
+        node_id: &str,
+        scopes: &[ScopeSpec],
+        self_endpoints: &[String],
+    ) -> Result<Self, TelemetryError> {
+        crate::model::validate_document(doc, self_endpoints)?;
+
+        if scopes.len() > doc.limits.max_scopes {
+            return Err(TelemetryError::LimitExceeded {
+                limit: "max_scopes",
+                actual: scopes.len(),
+                max: doc.limits.max_scopes,
+            });
+        }
+
+        let mut validated_scopes: BTreeMap<String, ScopeSpec> = BTreeMap::new();
+        let mut total_streams = 0usize;
+        for spec in scopes {
+            spec.validate()?;
+            for c in spec.classes.iter() {
+                if !crate::model::is_builtin_class(c) {
+                    return Err(TelemetryError::UnknownClass {
+                        scope: spec.name.clone(),
+                        class: c.to_string(),
+                    });
+                }
+            }
+            total_streams = total_streams.saturating_add(spec.instruments.len());
+            if let Some(existing) = validated_scopes.get(&spec.name) {
+                check_instrument_conflicts(&spec.name, &existing.instruments, &spec.instruments)?;
+                return Err(TelemetryError::ConflictingScopeIdentity {
+                    name: spec.name.clone(),
+                    reason: "duplicate scope registration is not allowed".to_owned(),
+                });
+            }
+            validated_scopes.insert(spec.name.clone(), spec.clone());
+        }
+        if total_streams > doc.limits.max_streams {
+            return Err(TelemetryError::LimitExceeded {
+                limit: "max_streams",
+                actual: total_streams,
+                max: doc.limits.max_streams,
+            });
+        }
+
+        let generation = NEXT_PLAN_GENERATION.fetch_add(1, Ordering::Relaxed);
+        let node_ov = doc.node_overrides.get(node_id);
+
+        // Resolve effective per-class binding provenance.
+        let mut effective_policies: BTreeMap<
+            TelemetryClass,
+            (&crate::model::NamedPolicy, &'static str),
+        > = BTreeMap::new();
+        let mut binding_previews = Vec::new();
+        for class in [TelemetryClass::runtime(), TelemetryClass::business()] {
+            let (pid, source) = crate::model::resolve_effective_policy_id(doc, node_id, &class)
+                .ok_or_else(|| TelemetryError::InvalidPolicy {
+                    class: class.to_string(),
+                    reason: "missing effective policy binding".to_owned(),
+                })?;
+            let policy = doc
+                .policies
+                .get(&pid)
+                .ok_or_else(|| TelemetryError::UnknownPolicy(pid.to_string()))?;
+            let resolved_dests: Vec<String> = policy
+                .destinations
+                .iter()
+                .map(|d| {
+                    node_ov
+                        .and_then(|ov| ov.destination_overrides.get(d))
+                        .unwrap_or(d)
+                        .to_string()
+                })
+                .collect();
+            binding_previews.push(ClassBindingPreview {
+                class_id: class.to_string(),
+                policy_id: policy.id.to_string(),
+                policy_name: policy.name.clone(),
+                source: source.to_owned(),
+                enabled: doc.enabled && policy.enabled,
+                delivery: policy.delivery,
+                interval_ms: u64::try_from(policy.interval.as_millis()).unwrap_or(u64::MAX),
+                destinations: resolved_dests,
+            });
+            effective_policies.insert(class, (policy, source));
+        }
+
+        if !doc.enabled {
+            let mut compiled_scopes = BTreeMap::new();
+            let mut scope_previews = Vec::new();
+            for (name, spec) in validated_scopes {
+                scope_previews.push(ScopeRoutePreview {
+                    scope: name.clone(),
+                    version: spec.version.clone(),
+                    classes: spec.classes.iter().map(|c| c.as_str().to_owned()).collect(),
+                    local_snapshot: false,
+                    destinations: Vec::new(),
+                    active: false,
+                });
+                compiled_scopes.insert(
+                    name,
+                    CompiledScope {
+                        spec,
+                        active: false,
+                        local_snapshot: false,
+                        destinations: BTreeSet::new(),
+                    },
+                );
+            }
+            return Ok(Self {
+                generation,
+                enabled: false,
+                limits: doc.limits.clone(),
+                scopes: compiled_scopes,
+                destinations: BTreeMap::new(),
+                local_snapshot_scopes: BTreeSet::new(),
+                preview: RoutePlanPreview {
+                    generation,
+                    enabled: false,
+                    scopes: scope_previews,
+                    destinations: Vec::new(),
+                    local_snapshot_scopes: Vec::new(),
+                    bindings: binding_previews,
+                    conflicts: Vec::new(),
+                },
+            });
+        }
+
+        let mut compiled_scopes: BTreeMap<String, CompiledScope> = BTreeMap::new();
+        let mut compiled_destinations: BTreeMap<DestinationId, CompiledDestination> =
+            BTreeMap::new();
+        let mut dest_filters: BTreeMap<DestinationId, Option<BTreeSet<String>>> = BTreeMap::new();
+        let mut local_snapshot_scopes: BTreeSet<String> = BTreeSet::new();
+        let mut total_route_edges = 0usize;
+
+        let self_canonical: BTreeSet<String> = self_endpoints
+            .iter()
+            .filter_map(|raw| {
+                let u = url::Url::parse(raw).ok()?;
+                let host = u.host_str()?.trim_start_matches('[').trim_end_matches(']');
+                let port = u
+                    .port_or_known_default()
+                    .unwrap_or(if u.scheme() == "https" { 443 } else { 80 });
+                let norm_host = if host.eq_ignore_ascii_case("localhost") {
+                    "127.0.0.1".to_owned()
+                } else {
+                    host.to_ascii_lowercase()
+                };
+                let path = u.path().trim_end_matches('/');
+                Some(if path.is_empty() || path == "/" {
+                    format!("{}://{norm_host}:{port}", u.scheme())
+                } else {
+                    format!("{}://{norm_host}:{port}{path}", u.scheme())
+                })
+            })
+            .collect();
+
+        for (scope_name, spec) in validated_scopes {
+            let mut scope_destinations = BTreeSet::new();
+            let mut scope_local_snapshot = false;
+            let mut any_enabled_class = false;
+
+            for class in spec.classes.iter() {
+                let (policy, _) =
+                    effective_policies
+                        .get(class)
+                        .ok_or_else(|| TelemetryError::UnknownClass {
+                            scope: scope_name.clone(),
+                            class: class.to_string(),
+                        })?;
+                if !policy.enabled {
+                    continue;
+                }
+                if let Some(filter) = policy.normalized_scope_filter() {
+                    if !filter.contains(&scope_name) {
+                        continue;
+                    }
+                }
+                any_enabled_class = true;
+                if policy.local_snapshot {
+                    scope_local_snapshot = true;
+                }
+
+                let unique_dests: BTreeSet<DestinationId> = policy
+                    .destinations
+                    .iter()
+                    .map(|d| {
+                        node_ov
+                            .and_then(|ov| ov.destination_overrides.get(d))
+                            .unwrap_or(d)
+                            .clone()
+                    })
+                    .collect();
+
+                for dest_id in unique_dests {
+                    let dest_spec = doc.destinations.get(&dest_id).ok_or_else(|| {
+                        TelemetryError::UnknownDestination {
+                            class: class.to_string(),
+                            destination: dest_id.to_string(),
+                        }
+                    })?;
+
+                    // Reject conflicting scope_filter declarations targeting the same destination.
+                    let policy_filter = policy.normalized_scope_filter();
+                    if let Some(prev_filter) = dest_filters.get(&dest_id) {
+                        if prev_filter != &policy_filter {
+                            return Err(TelemetryError::IncompatibleRouteMerge {
+                                destination: dest_id.to_string(),
+                                reason: format!(
+                                    "conflicting scope_filter declarations targeting destination '{dest_id}'"
+                                ),
+                            });
+                        }
+                    } else {
+                        dest_filters.insert(dest_id.clone(), policy_filter);
+                    }
+
+                    let requested_signals = spec.signals.intersection(policy.signals);
+                    if requested_signals.is_empty() {
+                        continue;
+                    }
+
+                    if policy.delivery == DeliveryMode::Durable && !dest_spec.supports_durable() {
+                        return Err(TelemetryError::IncompatibleRouteMerge {
+                            destination: dest_id.to_string(),
+                            reason: format!(
+                                "policy '{}' requests durable delivery, unsupported by destination '{dest_id}'",
+                                policy.id
+                            ),
+                        });
+                    }
+
+                    for sig in requested_signals.signals() {
+                        if !dest_spec.supports_signal(sig) {
+                            return Err(TelemetryError::UnsupportedSignal {
+                                scope: scope_name.clone(),
+                                destination: dest_id.to_string(),
+                                signal: sig.as_str().to_owned(),
+                            });
+                        }
+                    }
+
+                    let compiled_kind = match &dest_spec.kind {
+                        crate::model::DestinationSpecKind::Memory { max_entries } => {
+                            scope_local_snapshot = true;
+                            CompiledDestinationKind::Memory {
+                                max_entries: *max_entries,
+                            }
+                        }
+                        crate::model::DestinationSpecKind::Sqlite(sql) => {
+                            CompiledDestinationKind::Sqlite {
+                                config: sql.clone(),
+                            }
+                        }
+                        crate::model::DestinationSpecKind::OtlpHttp(otlp) => {
+                            let canonical = crate::model::validate_destination_security(
+                                &dest_id,
+                                otlp,
+                                &self_canonical,
+                            )?;
+                            CompiledDestinationKind::OtlpHttp {
+                                config: Box::new(otlp.to_otlp_http_config(None)),
+                                endpoint: canonical,
+                                durable_spool: otlp.durable_spool,
+                            }
+                        }
+                    };
+
+                    scope_destinations.insert(dest_id.clone());
+                    let entry = compiled_destinations
+                        .entry(dest_id.clone())
+                        .or_insert_with(|| CompiledDestination {
+                            id: dest_id.clone(),
+                            kind: compiled_kind,
+                            effective_interval: policy.interval,
+                            effective_delivery: policy.delivery,
+                            signals: SignalSet::EMPTY,
+                            allowed_scopes: BTreeSet::new(),
+                            contributing_classes: BTreeSet::new(),
+                        });
+
+                    if policy.interval < entry.effective_interval {
+                        entry.effective_interval = policy.interval;
+                    }
+                    if policy.delivery == DeliveryMode::Durable {
+                        entry.effective_delivery = DeliveryMode::Durable;
+                    }
+                    entry.signals = entry.signals.union(requested_signals);
+                    entry.allowed_scopes.insert(scope_name.clone());
+                    entry.contributing_classes.insert(class.clone());
+                }
+            }
+
+            if scope_local_snapshot {
+                local_snapshot_scopes.insert(scope_name.clone());
+            }
+            let active =
+                any_enabled_class && (scope_local_snapshot || !scope_destinations.is_empty());
+            total_route_edges = total_route_edges.saturating_add(scope_destinations.len());
+            if total_route_edges > doc.limits.max_routes {
+                return Err(TelemetryError::LimitExceeded {
+                    limit: "max_routes",
+                    actual: total_route_edges,
+                    max: doc.limits.max_routes,
+                });
+            }
+
+            compiled_scopes.insert(
+                scope_name,
+                CompiledScope {
+                    spec,
+                    active,
+                    local_snapshot: scope_local_snapshot,
+                    destinations: scope_destinations,
+                },
+            );
+        }
+
+        let scope_previews = compiled_scopes
+            .values()
+            .map(|cs| ScopeRoutePreview {
+                scope: cs.spec.name.clone(),
+                version: cs.spec.version.clone(),
+                classes: cs
+                    .spec
+                    .classes
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect(),
+                local_snapshot: cs.local_snapshot,
+                destinations: cs.destinations.iter().cloned().collect(),
+                active: cs.active,
+            })
+            .collect();
+
+        let destination_previews = compiled_destinations
+            .values()
+            .map(|cd| {
+                let (kind, sanitized_endpoint) = match &cd.kind {
+                    CompiledDestinationKind::Memory { .. } => ("memory", None),
+                    CompiledDestinationKind::Sqlite { .. } => ("sqlite", None),
+                    CompiledDestinationKind::OtlpHttp { endpoint, .. } => {
+                        ("otlp_http", Some(endpoint.sanitized_display.clone()))
+                    }
+                };
+                let classes: Vec<String> = cd
+                    .contributing_classes
+                    .iter()
+                    .map(|c| c.as_str().to_owned())
+                    .collect();
+                let reason = format!(
+                    "deduped across classes [{}] with shortest compatible interval {}ms ({})",
+                    classes.join(","),
+                    cd.effective_interval.as_millis(),
+                    cd.effective_delivery.as_str()
+                );
+                DestinationRoutePreview {
+                    destination_id: cd.id.clone(),
+                    kind: kind.to_owned(),
+                    sanitized_endpoint,
+                    effective_interval: cd.effective_interval,
+                    effective_delivery: cd.effective_delivery,
+                    signals: cd.signals,
+                    scopes: cd.allowed_scopes.iter().cloned().collect(),
+                    classes,
+                    reason,
+                }
+            })
+            .collect();
+
+        let local_snapshot_scope_list: Vec<String> =
+            local_snapshot_scopes.iter().cloned().collect();
+
+        Ok(Self {
+            generation,
+            enabled: true,
+            limits: doc.limits.clone(),
+            scopes: compiled_scopes,
+            destinations: compiled_destinations,
+            local_snapshot_scopes,
+            preview: RoutePlanPreview {
+                generation,
+                enabled: true,
+                scopes: scope_previews,
+                destinations: destination_previews,
+                local_snapshot_scopes: local_snapshot_scope_list,
+                bindings: binding_previews,
+                conflicts: Vec::new(),
+            },
+        })
     }
 }
 

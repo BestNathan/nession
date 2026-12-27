@@ -1,4 +1,5 @@
 import { AppPageHeader } from '@/app/patterns/AppPageHeader';
+import { TelemetryConsole } from '@/capabilities/telemetry';
 import {
   AgentLifecycleDetail,
   type AgentLifecycleDetailProps,
@@ -24,7 +25,25 @@ export function AppAgentDetail(props: AgentLifecycleDetailProps & { onBack: () =
         titleTestId="agent-detail-title"
       />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <AgentLifecycleDetail {...rest} />
+        <AgentLifecycleDetail
+          {...rest}
+          telemetrySlot={
+            rest.agent ? (
+              <details
+                data-testid="agent-telemetry-disclosure"
+                className="border-t border-border pt-[var(--nession-shell-space-3)]"
+              >
+                <summary className="cursor-pointer text-foreground">Telemetry</summary>
+                <div className="pt-[var(--nession-shell-space-3)]">
+                  <TelemetryConsole
+                    targetNodeId={rest.agent.agent_id}
+                    title={`Telemetry · ${title}`}
+                  />
+                </div>
+              </details>
+            ) : undefined
+          }
+        />
       </div>
     </div>
   );

@@ -293,4 +293,12 @@ server_routes!(handler, msg, payload;
     "server.agent.image.unmount" => "server.agent.image.unmount" => 1 => Inline => handler.handle_client_agent_image_unmount(msg).await,
     "server.agent.image.mounts" => "server.agent.image.mounts" => 1 => Query => handler.handle_client_agent_image_mounts(msg).await,
     "server.agent.image.operation" => "server.agent.image.operation" => 1 => Query => handler.handle_client_agent_image_operation(msg).await,
+    // Unified OpenTelemetry Telemetry Capability (#4851).
+    "server.telemetry.status" => "server.telemetry.status" => 1 => Query => handler.handle_client_telemetry_status(msg).await,
+    "server.telemetry.config.get" => "server.telemetry.config.get" => 1 => Query => handler.handle_client_telemetry_config_get(msg).await,
+    "server.telemetry.config.update" => "server.telemetry.config.update" => 1 => Inline => handler.handle_client_telemetry_config_update(msg).await,
+    "server.telemetry.preview" => "server.telemetry.preview" => 1 => Query => handler.handle_client_telemetry_preview(msg).await,
+    "server.telemetry.test-destination" => "server.telemetry.test-destination" => 1 => Inline => handler.handle_client_telemetry_test_destination(msg).await,
+    "server.telemetry.snapshot" => "server.telemetry.snapshot" => 1 => Query => handler.handle_client_telemetry_snapshot(msg).await,
+    "server.telemetry.history" => "server.telemetry.history" => 1 => Query => handler.handle_client_telemetry_history(msg).await,
 );

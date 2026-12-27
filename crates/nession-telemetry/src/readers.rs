@@ -141,20 +141,28 @@ struct CachedSnapshot {
     snapshot: TelemetrySnapshot,
 }
 
-/// Bounded, rate-limited local cumulative snapshot reader.
+/// Bounded, rate-limited local cumulative snapshot reader with dynamically
+/// swappable active scope filter (never resets the underlying `ManualReader`).
 #[derive(Debug)]
 pub(crate) struct LocalSnapshotReader {
     reader: SharedManualReader,
+    state: Mutex<LocalSnapshotState>,
+    min_interval: Duration,
+    cache: Mutex<Option<CachedSnapshot>>,
+}
+
+#[derive(Debug, Clone)]
+struct LocalSnapshotState {
+    enabled: bool,
     allowed_scopes: BTreeSet<String>,
     max_streams: usize,
-    min_interval: Duration,
     generation: u64,
-    cache: Mutex<Option<CachedSnapshot>>,
 }
 
 impl LocalSnapshotReader {
     pub(crate) fn new(
         reader: SharedManualReader,
+        enabled: bool,
         allowed_scopes: BTreeSet<String>,
         max_streams: usize,
         min_interval: Duration,
@@ -162,16 +170,58 @@ impl LocalSnapshotReader {
     ) -> Self {
         Self {
             reader,
-            allowed_scopes,
-            max_streams,
+            state: Mutex::new(LocalSnapshotState {
+                enabled,
+                allowed_scopes,
+                max_streams,
+                generation,
+            }),
             min_interval,
-            generation,
             cache: Mutex::new(None),
+        }
+    }
+
+    /// Update active snapshot visibility and generation atomically WITHOUT
+    /// resetting cumulative counters/histograms in the underlying reader.
+    pub(crate) fn reconfigure(
+        &self,
+        enabled: bool,
+        allowed_scopes: BTreeSet<String>,
+        max_streams: usize,
+        generation: u64,
+    ) {
+        if let Ok(mut state) = self.state.lock() {
+            state.enabled = enabled;
+            state.allowed_scopes = allowed_scopes;
+            state.max_streams = max_streams;
+            state.generation = generation;
+        }
+        // Invalidate short coalescing cache so the caller observes the updated
+        // visibility immediately while underlying cumulative state persists.
+        if let Ok(mut cache) = self.cache.lock() {
+            *cache = None;
         }
     }
 
     /// Collect or return a rate-limited cached cumulative snapshot.
     pub(crate) fn snapshot(&self) -> TelemetrySnapshot {
+        let state = match self.state.lock() {
+            Ok(g) => g.clone(),
+            Err(_) => {
+                return TelemetrySnapshot {
+                    generation: 0,
+                    collected_at: None,
+                    age: Duration::ZERO,
+                    quality: SnapshotQuality::Stale,
+                    metrics: Vec::new(),
+                    truncated: false,
+                };
+            }
+        };
+        if !state.enabled || state.allowed_scopes.is_empty() {
+            return TelemetrySnapshot::disabled(state.generation);
+        }
+
         let now = Instant::now();
         if let Ok(guard) = self.cache.lock() {
             if let Some(cached) = guard.as_ref() {
@@ -198,7 +248,7 @@ impl LocalSnapshotReader {
                     }
                 }
                 return TelemetrySnapshot {
-                    generation: self.generation,
+                    generation: state.generation,
                     collected_at: None,
                     age: Duration::ZERO,
                     quality: SnapshotQuality::Stale,
@@ -213,12 +263,12 @@ impl LocalSnapshotReader {
 
         for sm in rm.scope_metrics() {
             let scope_name = sm.scope().name();
-            if !self.allowed_scopes.contains(scope_name) {
+            if !state.allowed_scopes.contains(scope_name) {
                 continue;
             }
             let scope_version = sm.scope().version().map(str::to_owned);
             for metric in sm.metrics() {
-                if metrics.len() >= self.max_streams {
+                if metrics.len() >= state.max_streams {
                     truncated = true;
                     break;
                 }
@@ -244,7 +294,7 @@ impl LocalSnapshotReader {
         };
 
         let snapshot = TelemetrySnapshot {
-            generation: self.generation,
+            generation: state.generation,
             collected_at: Some(collected_at),
             age: Duration::ZERO,
             quality,
@@ -264,6 +314,20 @@ impl LocalSnapshotReader {
 
     /// Return current snapshot diagnostics without forcing a new collection.
     pub(crate) fn status(&self) -> LocalSnapshotStatus {
+        let enabled = self
+            .state
+            .lock()
+            .map(|s| s.enabled && !s.allowed_scopes.is_empty())
+            .unwrap_or(false);
+        if !enabled {
+            return LocalSnapshotStatus {
+                enabled: false,
+                quality: SnapshotQuality::Disabled,
+                age: None,
+                last_collected_at: None,
+                stream_count: 0,
+            };
+        }
         if let Ok(guard) = self.cache.lock() {
             if let Some(cached) = guard.as_ref() {
                 return LocalSnapshotStatus {

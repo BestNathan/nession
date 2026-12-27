@@ -29,6 +29,8 @@ export interface AgentLifecycleDetailProps {
   onPreviewRemove: (agentId: string) => Promise<AgentRemovePreviewResponse>;
   onConfirmRemove: (req: AgentRemoveRequest) => Promise<AgentRemoveResponse>;
   onCancelRemove: () => void;
+  /** Optional contextual Telemetry section injected by app composition (#4851). */
+  telemetrySlot?: ReactNode;
 }
 
 function connectivityLabel(agent: Agent, isStale: boolean): string {
@@ -629,6 +631,8 @@ export function AgentLifecycleDetail(props: AgentLifecycleDetailProps) {
         activeCount={activeCount}
         unconfirmedCount={agentSessions.length - activeCount}
       />
+
+      {props.telemetrySlot}
     </div>
   );
 }
