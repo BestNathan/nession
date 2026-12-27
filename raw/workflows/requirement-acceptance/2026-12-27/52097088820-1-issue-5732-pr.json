@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 52097088820,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "pull_request_target",
+    "unique_run_name": "52097088820-1-issue-5732-pr"
+  },
+  "task": {
+    "id": "issue-5732-pr",
+    "type": "acceptance",
+    "issue": 5732,
+    "stage": "pr",
+    "target_ref": "5c12b048840ff697915b1b05a7b5267083968279",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "868611ce-b5eb-4d6e-b35b-e8d5f6af7ec7",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 12,
+    "output": 1019,
+    "cache_read": 210843,
+    "cache_write": 11477,
+    "reasoning": null,
+    "total": 223351
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-27T10:49:40.775Z",
+    "finished_at": "2026-12-27T10:52:09.121Z",
+    "agent_duration_ms": 12495,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 2,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "acceptance result is missing criteria: SC-01, SC-02",
+      "started_at": "2026-12-27T10:48:22.409Z",
+      "finished_at": "2026-12-27T10:49:40.775Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 77,
+        "cache_read": 106660,
+        "cache_write": 5444,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-27T10:49:40.775Z",
+      "finished_at": "2026-12-27T10:52:09.122Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 942,
+        "cache_read": 104183,
+        "cache_write": 6033,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
