@@ -15,6 +15,18 @@
         "path": "./packages/standard/nession",
         "source": "local"
       }
+    },
+    {
+      "category": "Productivity",
+      "name": "nession-skills",
+      "policy": {
+        "authentication": "ON_USE",
+        "installation": "AVAILABLE"
+      },
+      "source": {
+        "path": "./packages/skills/nession-skills",
+        "source": "local"
+      }
     }
   ]
 }

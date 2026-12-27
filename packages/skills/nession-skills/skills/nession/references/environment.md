@@ -1,0 +1,86 @@
+---
+name: nession
+description: SOP for Nession Environments — Server/Agent ENV files, Session Environment Bindings with optimistic concurrency, immutable EROFS images, and durable storage layout.
+---
+
+# Environments
+
+An Environment in Nession is composed of three distinct, separately owned
+primitives:
+
+1. **ENV files**: named `KEY=VALUE` files stored on the Server or an Agent
+   (may contain secrets).
+2. **Session Environment Bindings**: an ordered list of ENV profiles bound to a
+   live Session, versioned by an integer revision.
+3. **EROFS images**: immutable, content-addressed read-only filesystem images
+   managed by the Server and cached/mounted on Agents.
+
+## ENV files SOP
+
+Inspect `tools/list` for authoritative schemas:
+
+- `nession_server_env_list`: list ENV file metadata across Server and online
+  Agents (never returns values).
+- `nession_server_env_get`: read raw contents of one named ENV file. Treat the
+  response as sensitive secret material.
+- `nession_server_env_write`: create or update an ENV file. Existing files
+  require `overwrite: true`; files bound to running Sessions require
+  `force: true`.
+- `nession_server_env_delete`: delete an ENV file; refuses if bound to running
+  Sessions unless `force: true`.
+
+Rules:
+
+- Prefer `nession_server_env_list` over `nession_server_env_get` whenever
+  metadata suffices.
+- Never echo secret values into replies, logs, commits, or other Tool
+  arguments.
+- `overwrite` and `force` protect different invariants (`overwrite` = existing
+  file; `force` = in-use by live Sessions). Obtain explicit operator approval
+  before setting `force: true`.
+
+## Session Environment Bindings SOP
+
+- `nession_server_session_env_binding_get`: read ordered desired profiles,
+  current `revision`, drift indicators, and the Agent-observed applied revision
+  and status (never returns ENV values).
+- `nession_server_session_env_binding_set`: replace the **entire** ordered
+  profile list (`profiles: []` clears the binding) guarded by
+  `expected_revision`.
+- `nession_server_session_env_binding_reapply`: re-resolve and materialize the
+  currently bound profiles after an underlying ENV file changed, guarded by
+  `expected_revision`.
+
+Workflow:
+
+1. Always call `nession_server_session_env_binding_get` first to read the
+   current `revision`, desired profiles, and applied status.
+2. To add or remove one profile, construct the complete desired ordered list
+   and pass it to `nession_server_session_env_binding_set` with the observed
+   `expected_revision`.
+3. On `revision_conflict`, nothing changed — re-read with `get` and reconcile
+   before retrying.
+4. Distinguish desired revision (Server) from applied revision (Agent) when
+   reporting status.
+
+## EROFS images
+
+- Use `nession_server_image_list` and `nession_server_image_pull` (per their
+  advertised schemas) to inspect and pull authorized immutable images.
+- Images are global, digest-addressed, and **read-only**. Updating an
+  environment means building or pulling a new digest and updating references.
+- A Project references an `image_digest`; deleting a Project never deletes
+  shared image bytes.
+- Unreferenced blobs are eligible for scheduled garbage collection, so do not
+  assume an unreferenced digest persists indefinitely.
+
+## Durable vs ephemeral storage
+
+- `NESSION_HOME` (default `~/.nession`): durable root for the Server database,
+  image blobs (`images/blobs`), build workspaces (`images/build`), Agent
+  identity, Session metadata, and ENV files. Mount persistent storage here in
+  containers; fail closed rather than writing to ephemeral container layers.
+- `NESSION_RUNTIME_DIR`: separate ephemeral directory for PID files and
+  readiness markers.
+- Agent EROFS cache is configured separately via `[erofs] storage_dir` or
+  `NESSION_EROFS_STORAGE_DIR` (must be absolute with no `..`).

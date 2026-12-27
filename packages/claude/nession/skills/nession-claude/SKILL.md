@@ -90,3 +90,8 @@ No raw transcript MCP Tool is exposed.
 - `not_found` after a distributed search is authoritative only when
   `coverage.complete` is `true`; otherwise treat incomplete reachability as
   `unavailable`, never a false absence.
+- Managed `stream-json` `enter` reports `binding: unbound` with
+  `binding_reason: "pending_handshake"` until initialization finishes; manual
+  Claude TUIs ignore prior-process `SessionEnd` bindings
+  (`stale_process_evidence`) and distinguish `missing_hook_env`,
+  `missing_hook_plugin`, `pre_first_turn`, and `multiple_candidates`.

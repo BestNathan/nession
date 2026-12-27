@@ -60,15 +60,27 @@ Do not rely on static Tool counts or memorized lists. Discover baseline Tools
 Extension-contributed Tools (such as Coding Agent, Claude, AGY, or Chrome
 Tools) directly from `tools/list`.
 
-## Catalog revisions
+## Catalog revisions, fingerprints, and deprecation hints
 
 Tools and Skills belong to one immutable catalog generation:
 
 - `tools/list`, `skills/list`, and `skills/get` return
   `_meta["nession/catalogRevision"]`.
+- `tools/list` also returns a content-addressed
+  `_meta["nession/catalogFingerprint"]` (`sha256:...`) derived from normalized
+  tool names, schemas, deprecation metadata, and behavior annotations. It stays
+  identical across restarts for unchanged catalogs and changes deterministically
+  when any advertised definition changes.
 - Only host reconfiguration (Extension install/enable/disable or canonical name
   set changes) advances the revision; Session creation or Agent reconnects do
   not.
+- Deprecated compatibility aliases (such as
+  `nession_server_project_session_create`) remain listed for their compatibility
+  window with `_meta["nession/deprecation"]` and a `[DEPRECATED ...]`
+  description prefix, route through the exact canonical resolver without
+  bypassing authorization or scope, and return `_meta["nession/hints"]` plus a
+  readable `[DEPRECATION NOTICE]` text block while keeping `structuredContent`
+  pure business data.
 - Re-read `tools/list` across long sessions rather than caching indefinitely.
 
 ## Published product Skills
@@ -107,7 +119,9 @@ Stable error kinds: `invalid_argument`, `not_found`, `unavailable`,
 
 - `unsupported` includes a machine-readable `reason` (`tool_not_advertised`,
   `tool_contract_incompatible`, `manifest_unvalidated`, `tool_retired`, or
-  `tool_not_approved`). Do not retry an `unsupported` call against the same
+  `tool_not_approved`). Retired tools also return structured migration guidance
+  in `_meta["nession/hints"]` (`replacement`, `since`, `removal_version`) and
+  omit `structuredContent`. Do not retry an `unsupported` call against the same
   target.
 - `conflict` indicates a stale `expected_instance_id` or `expected_revision`;
   re-read state before retrying.

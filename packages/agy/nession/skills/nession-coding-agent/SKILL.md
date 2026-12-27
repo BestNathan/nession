@@ -34,8 +34,13 @@ Read provider-specific Skills only when operating genuine provider differences:
 1. **Discover providers**: call `nession_coding_agent_list_providers` for the
    owning `agent_id` to obtain registered provider IDs and display names.
 2. **Observe runtime status**: call `nession_coding_agent_status` with the
-   owning `agent_id` and canonical `session_id` (`agent_id:session_name`) to
-   verify the live runtime instance, activity, and bound conversation.
+   owning `agent_id` and `session` (`<session_name>` or matching
+   `<agent_id>:<session_name>`; foreign agent prefixes are refused) to verify
+   the live runtime instance, activity, `binding_reason` diagnostic, any
+   `last_verified_conversation_ref`, and bound `conversation_ref`. A verified
+   `conversation_ref` can be passed directly to
+   `nession_coding_agent_get_conversation`. Nession's Agent maintains
+   observation automatically via `CodingAgentObserver` without client polling.
 3. **Enter or resume**: call `nession_coding_agent_enter` to start a new
    interactive runtime or resume an explicit `conversation_ref`. Assign a
    unique `operation_request_id` and retain it for reconciliation if a call
@@ -54,9 +59,11 @@ Read provider-specific Skills only when operating genuine provider differences:
    - After `nession_coding_agent_exit` or any process replacement, observe a
      fresh runtime reference before further mutations.
 6. **Browse persistent history**: use `nession_coding_agent_list_conversations`
-   with the authorized default storage scope (or supply a Session context or an
-   opaque `storage_scope_id`) to locate inactive conversations, then read a
-   page using the exact `conversation_ref` returned by the list.
+   with the authorized default storage scope (or supply a `session` context or
+   opaque `storage_scope_id`) to locate conversations, then read a page using
+   the exact `conversation_ref` returned by the list. Note: `session` resolves
+   that Session's authorized **storage scope** (`HistoryScope`), NOT strict
+   filtering to conversations currently bound to that Session runtime.
 
 ## Recovery and timeout handling
 
@@ -80,6 +87,25 @@ Read provider-specific Skills only when operating genuine provider differences:
   - If the exact prompt remains unsubmitted in a verified ready composer,
     follow the core Skill's one-submit-key recovery and capture again.
   - When busy, waiting, or ambiguous, observe and stop without replay.
+
+## Automatic binding & diagnostic reasons
+
+- Nession's Agent observes manual and managed Coding Agents automatically via
+  provider-native hooks/APIs and bounded read-only reconciliation without
+  requiring external status polling.
+- Pre-first-turn runtimes or pending handshakes report `binding: unbound` with
+  explicit `binding_reason` (`pre_first_turn`, `pending_handshake`,
+  `missing_hook_env`, `missing_hook_plugin`,
+  `shared_server_hook_crosstalk_fenced`, `unsupported_manual_correlation`,
+  `stale_process_evidence`, `multiple_candidates`, `orphaned_on_restart`,
+  `storage_scope_unavailable`, `reattach_available`).
+- `last_verified_conversation_ref` preserves the last verified historical
+  conversation reference separately from live `binding` within the same
+  Session incarnation; never treat it as live mutation authority.
+- For manual AGY TUIs running under a shared `agy server`, hooks lack verified
+  per-client attribution and stay fenced (`shared_server_hook_crosstalk_fenced`).
+  Use `agy --no-server` for isolated manual hook binding or managed
+  `nession_coding_agent_enter` (ACP) for full native control.
 
 ## Codex provider notes
 
