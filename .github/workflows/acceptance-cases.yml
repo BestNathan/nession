@@ -1436,7 +1436,8 @@ jobs:
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
       github.triggering_actor == 'BestNathan' && inputs.runtime_profile == 'remote-issue-staging' &&
-      inputs.stage == 'deployed' && inputs.environment == 'staging-01' && inputs.source_comment_id == ''
+      inputs.stage == 'deployed' && inputs.source_comment_id == '' &&
+      (inputs.environment == 'staging-01' || inputs.environment == 'staging-02')
     runs-on: [self-hosted, macOS, ARM64, hs-mac]
     environment: nession-issue-session-case
     timeout-minutes: 12
@@ -1449,9 +1450,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Bind Issue Session ${{ inputs.issue_number }} ${{ inputs.criterion }} ${{ inputs.target_sha }} staging-01
+      - name: Bind Issue Session ${{ inputs.issue_number }} ${{ inputs.criterion }} ${{ inputs.target_sha }} ${{ inputs.environment }}
         shell: bash
         env:
+          CASE_ENVIRONMENT: ${{ inputs.environment }}
           CASE_ISSUE: ${{ inputs.issue_number }}
           CASE_CRITERION: ${{ inputs.criterion }}
           CASE_TARGET: ${{ inputs.target_sha }}
@@ -1466,6 +1468,7 @@ jobs:
       - name: Execute isolated terminal Session assertion
         env:
           GH_TOKEN: ${{ github.token }}
+          CASE_ENVIRONMENT: ${{ inputs.environment }}
           CASE_ISSUE: ${{ inputs.issue_number }}
           CASE_CRITERION: ${{ inputs.criterion }}
           CASE_TARGET: ${{ inputs.target_sha }}
