@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "09a4acba8e64185b43a3076db27193de4ef49796",
+  "run_id": 52154857850,
+  "run_attempt": 1,
+  "plan_digest": "4a85aa0238ad2225c195690b8999455baeb6158282e5941168b436409a1d9542",
+  "artifact_digest": "sha256:7dbacc06d7418399a07e06aa9c3d2d29bdb1d9cc4cd7a3ed9359d76b02222f0f",
+  "results": [
+    {
+      "id": "conversation-live-scroll",
+      "result": "Pass",
+      "discovered": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 40
+    },
+    {
+      "id": "conversation-scroll",
+      "result": "Pass",
+      "discovered": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 9
+    },
+    {
+      "id": "fixture-app",
+      "result": "Pass",
+      "discovered": 25,
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 297
+    },
+    {
+      "id": "fixture-workspace",
+      "result": "Pass",
+      "discovered": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 110
+    },
+    {
+      "id": "native-coding-agent-workspace",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 84
+    }
+  ]
+}
