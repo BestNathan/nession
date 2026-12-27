@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "70d6b6ffb0efb66cb8e600f33c4a5dc06db30ce78ed8e3bb100107ab0363e2ab",
+  "run_id": 52055404228,
+  "run_attempt": 1,
+  "issue": 5719,
+  "criterion": "SC-01",
+  "criterion_text": "First-party Chrome MV3 extension paths under `extensions/chrome/` are classified by `scripts/verification-tier-policy.mjs` as a known native runtime build input: a single-file or multi-file `extensions/chrome/` diff needs no audit, raises floor `verification:integration`, reports component `chrome-extension` with reason `chrome-extension-runtime:<path>`, a cross-component diff matching PR #5716 stays audit-free, and look-alike paths (`extensions/other/manifest.json`, `extensions-other/chrome/manifest.json`) plus genuinely unclassified paths (`terraform/main.tf`) still fail closed (`needsAudit: true`). The policy self-test, merge-selection self-test, and source-aligned Case prove it.",
+  "stage": "pr",
+  "target_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+  "contract_sha256": "82c7758ee9669af9a4894000c3af6014a8af259fb8ea22daa6626f7b6b87d2cb",
+  "case_revision": "aea46e271d255bd18965ed1492dd45112973780a",
+  "case_tree_sha": "2a1e32b94b472c6d15524a0bc9bd2d54f03c6f8c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-27T04:19:51.736Z",
+  "finished_at": "2026-12-27T04:19:58.294Z",
+  "duration_ms": 6558,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "extensions/chrome runtime paths are classified as a known native runtime input; look-alike and unclassified paths still fail closed",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA aea46e271d255bd18965ed1492dd45112973780a: verification-tier and merge-selection self-tests pass; extensions/chrome single-file and multi-file diffs classify as chrome-extension at floor verification:integration with chrome-extension-runtime reason and needs_audit=false"
+        },
+        {
+          "type": "runtime",
+          "value": "a PR #5716-shaped diff (extensions/chrome + crates + web + e2e) stays audit-free at floor verification:integration, while extensions/other/manifest.json, extensions-other/chrome/manifest.json, and terraform/main.tf still fail closed (needs_audit=true)"
+        }
+      ],
+      "duration_ms": 377,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52055404228,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+      "head_branch": "fix/5719-chrome-ext-e2e-path",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 5721,
+        "issue": 5719,
+        "head_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+        "case_job_id": 160955942452,
+        "artifact_id": 17954850049,
+        "quality_run_id": 52055404241,
+        "e2e_run_id": 52055404235
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52055404228",
+    "record_path": "runs/2026-12-27/52055404228-1/5719/SC-01.json",
+    "source_result_sha256": "5f8baa11e2155034755aa46a3954c74e31d4a0933914a86b68a7812d0b6fbd67"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52055404228-1",
+    "sha256": "5f8baa11e2155034755aa46a3954c74e31d4a0933914a86b68a7812d0b6fbd67",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52055404228",
+    "durability": "time-limited; object archival not configured"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 52055404228,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "head_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+    "head_branch": "fix/5719-chrome-ext-e2e-path",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 5721,
+      "issue": 5719,
+      "head_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+      "case_job_id": 160955942452,
+      "artifact_id": 17954850049,
+      "quality_run_id": 52055404241,
+      "e2e_run_id": 52055404235
+    }
+  },
+  "record": "runs/2026-12-27/52055404228-1/5719/SC-01.json",
+  "execution_id": "70d6b6ffb0efb66cb8e600f33c4a5dc06db30ce78ed8e3bb100107ab0363e2ab",
+  "target_sha": "aea46e271d255bd18965ed1492dd45112973780a",
+  "issue": 5719,
+  "criterion": "SC-01",
+  "stage": "pr",
+  "case_tree_sha": "2a1e32b94b472c6d15524a0bc9bd2d54f03c6f8c",
+  "contract_sha256": "82c7758ee9669af9a4894000c3af6014a8af259fb8ea22daa6626f7b6b87d2cb"
+}
