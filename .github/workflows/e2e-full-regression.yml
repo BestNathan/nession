@@ -247,7 +247,11 @@ jobs:
         run: |
           set -euo pipefail
           cd e2e
-          pnpm exec playwright install chromium
+          if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+            npx playwright install chromium
+          else
+            pnpm exec playwright install chromium
+          fi
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
       - name: Build Rust binaries
         run: cargo build -p nession-server -p nession-agent

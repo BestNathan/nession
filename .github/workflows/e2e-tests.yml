@@ -264,7 +264,11 @@ jobs:
             npx playwright install chromium
           else
             pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
-            pnpm exec playwright install chromium
+            if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+              npx playwright install chromium
+            else
+              pnpm exec playwright install chromium
+            fi
           fi
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies

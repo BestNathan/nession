@@ -137,12 +137,22 @@ jobs:
              fi
       - name: Install headless Chromium
         working-directory: e2e
-        run: pnpm exec playwright install --with-deps chromium
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npx playwright install --with-deps chromium
+             else
+               pnpm exec playwright install --with-deps chromium
+             fi
       # pagesGlobalSetup.ts runs the credential-free Pages build once, so every
       # browser scenario reads the actual Vite-compiled artifact from pages/dist.
       - name: Run standalone Pages browser scenarios (no product runtime)
         working-directory: e2e
-        run: pnpm exec playwright test --config playwright.pages.config.ts
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npx playwright test --config playwright.pages.config.ts
+             else
+               pnpm exec playwright test --config playwright.pages.config.ts
+             fi
       - name: Preserve frozen-baseline parity evidence
         if: always()
         uses: actions/upload-artifact@v4

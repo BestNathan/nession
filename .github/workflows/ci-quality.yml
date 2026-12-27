@@ -374,7 +374,12 @@ jobs:
       - name: Install Chromium
         if: contains(matrix.requires, 'browser')
         working-directory: e2e
-        run: pnpm exec playwright install chromium
+        run: |
+             if [[ -f package-lock.json && ! -e ../pnpm-workspace.yaml ]]; then
+               npx playwright install chromium
+             else
+               pnpm exec playwright install chromium
+             fi
       - name: Install pinned actionlint
         if: contains(matrix.requires, 'actionlint')
         run: |
