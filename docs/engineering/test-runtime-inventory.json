@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2314,
+    "entries": 2315,
     "references": 1485,
     "unresolved": 0
   },
@@ -10443,6 +10443,11 @@
     },
     {
       "file": "web/src/app/fixture/__tests__/unit/fixtureChrome.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/app/fixture/__tests__/unit/fixtureCodingAgent.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

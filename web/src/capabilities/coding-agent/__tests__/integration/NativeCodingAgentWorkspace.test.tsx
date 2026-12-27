@@ -113,6 +113,11 @@ function makeFakeBackend() {
   let epoch = 'ep-1';
   let requireReset = false;
   let failNextSubmit = false;
+  let hasOlder = false;
+  const historicRef = {
+    scope: CONV_REF.scope,
+    provider_conversation_id: 'claude-old-1',
+  };
   let statusEntry: RuntimeStatusEntryV2 = {
     provider_id: 'claude-code',
     runtime_ref: {
@@ -172,8 +177,10 @@ function makeFakeBackend() {
   const callCounts = {
     enter: 0,
     submit: 0,
+    cancel: 0,
     permissionRespond: 0,
     receipt: 0,
+    older: 0,
   };
 
   const snapshot = (): ConversationSnapshotV3 => ({
@@ -209,7 +216,8 @@ function makeFakeBackend() {
       },
     },
     records,
-    retained_boundary: { has_older: false, has_newer: false, retention_capped: false },
+    retained_boundary: { has_older: hasOlder, has_newer: false, retention_capped: false },
+    older_cursor: hasOlder ? 'older-cursor-1' : null,
     reset_reason: requireReset ? 'cursor_expired' : null,
   });
 
@@ -218,7 +226,7 @@ function makeFakeBackend() {
       return connectionState;
     },
     protocols,
-    request: async <T,>(wire: string) => {
+    request: async <T,>(wire: string, payload?: Record<string, unknown>) => {
       if (wire === providersV3.WIRE) {
         return {
           contract_version: 3,
@@ -239,8 +247,20 @@ function makeFakeBackend() {
       }
       if (wire === messagesV3.WIRE) {
         const snap = snapshot();
+        const requestedRef = payload?.conversation_ref as typeof CONV_REF | undefined;
         requireReset = false;
-        return { contract_version: 3, snapshot: snap } as T;
+        return {
+          contract_version: 3,
+          snapshot: requestedRef
+            ? {
+                ...snap,
+                conversation: {
+                  ...snap.conversation,
+                  conversation_ref: requestedRef,
+                },
+              }
+            : snap,
+        } as T;
       }
       if (wire === permissionsV1.WIRE) {
         return { contract_version: 1, items: permissions, revision: 1, observed_at_ms: 1000 } as T;
@@ -248,7 +268,15 @@ function makeFakeBackend() {
       if (wire === conversationsV3.WIRE) {
         return {
           contract_version: 3,
-          items: [snapshot().conversation],
+          items: [
+            snapshot().conversation,
+            {
+              conversation_ref: historicRef,
+              title: 'Older refactor thread',
+              coverage: snapshot().coverage,
+              source_generation: 'sg-1',
+            },
+          ],
           coverage: snapshot().coverage,
           source_generation: 'sg-1',
         } as T;
@@ -283,6 +311,26 @@ function makeFakeBackend() {
           events,
           has_more: false,
           requires_fresh_snapshot: false,
+        } as T;
+      }
+      if (wire === cancelV2.WIRE) {
+        callCounts.cancel += 1;
+        return {
+          contract_version: 2,
+          receipt: {
+            request_id: 'cancel-1',
+            idempotency_key: 'cancel-idem-1',
+            payload_fingerprint: 'fp',
+            operation: 'cancel',
+            session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+            session_instance_id: 'inst-1',
+            transport_ack: 'admitted',
+            native_submit: 'accepted',
+            execution_outcome: 'succeeded',
+            replayed: false,
+            reconciled: false,
+            recorded_at_ms: 1000,
+          },
         } as T;
       }
       if (wire === enterV2.WIRE) {
@@ -403,6 +451,12 @@ function makeFakeBackend() {
         control_mode: 'manual_observe_only',
         capabilities: makeCaps({ submit_text: 'blocked', permission_respond: 'blocked', cancel: 'blocked' }),
       };
+    },
+    setWorking() {
+      statusEntry = { ...statusEntry, state: 'working' };
+    },
+    enableOlderPage() {
+      hasOlder = true;
     },
     failNextSubmitWithDisconnect() {
       failNextSubmit = true;
@@ -612,5 +666,79 @@ describe('NativeCodingAgentWorkspace integration', () => {
     ctx.session = null;
     render(<NativeCodingAgentWorkspace ctx={ctx} />);
     expect(screen.getByText(/Select a Session/i)).toBeInTheDocument();
+  });
+
+  it('submits text prompts and allows cancelling an active turn', async () => {
+    const backend = makeFakeBackend();
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      const input = await screen.findByTestId('coding-agent-composer-input');
+      fireEvent.change(input, { target: { value: 'Run verification' } });
+      fireEvent.click(screen.getByTestId('coding-agent-send-button'));
+      await waitFor(() => {
+        expect(backend.callCounts.submit).toBe(1);
+      });
+
+      const stopBtn = await screen.findByTestId('coding-agent-stop-button');
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(backend.callCounts.cancel).toBe(1);
+      });
+      expect(await screen.findByText(/Cancel requested/i)).toBeInTheDocument();
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('allows inspecting a historic conversation and resuming it explicitly', async () => {
+    const backend = makeFakeBackend();
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('coding-agent-history-open')).toBeInTheDocument();
+      });
+      fireEvent.click(screen.getByTestId('coding-agent-history-open'));
+      const historic = await screen.findByText('Older refactor thread');
+      fireEvent.click(historic);
+
+      // Re-open history to access Resume selected for the historic thread.
+      const reopen = await screen.findByTestId('coding-agent-history-open');
+      fireEvent.click(reopen);
+      const resumeBtn = await screen.findByTestId('coding-agent-resume-button');
+      fireEvent.click(resumeBtn);
+      await waitFor(() => {
+        expect(backend.callCounts.enter).toBe(1);
+      });
+    } finally {
+      backend.uninstall();
+    }
+  });
+
+  it('handles disconnect during submit with manual receipt check and zero auto re-submit', async () => {
+    const backend = makeFakeBackend();
+    backend.failNextSubmitWithDisconnect();
+    try {
+      render(<NativeCodingAgentWorkspace ctx={makeCtx('web')} />);
+      const input = await screen.findByTestId('coding-agent-composer-input');
+      fireEvent.change(input, { target: { value: 'Check receipt path' } });
+      fireEvent.click(screen.getByTestId('coding-agent-send-button'));
+
+      await waitFor(() => {
+        expect(backend.callCounts.submit).toBe(1);
+        expect(screen.getByTestId('coding-agent-workspace')).toHaveAttribute('data-online', 'false');
+        expect(screen.getByTestId('coding-agent-indeterminate-banner')).toBeInTheDocument();
+      });
+
+      act(() => {
+        backend.setConnectionState('connected');
+      });
+
+      await waitFor(() => {
+        expect(backend.callCounts.receipt).toBeGreaterThanOrEqual(1);
+      });
+      expect(backend.callCounts.submit).toBe(1);
+    } finally {
+      backend.uninstall();
+    }
   });
 });
