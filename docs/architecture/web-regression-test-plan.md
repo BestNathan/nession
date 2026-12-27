@@ -179,10 +179,10 @@ E2E 测试在 `e2e/` 目录,需要完整的 server/agent/web 栈:
 # 启动本地栈
 HOME=/tmp/nession-demo cargo run -p nession-server
 HOME=/tmp/nession-demo cargo run -p nession-agent -- agent-config.toml
-cd web && npm run dev
+cd web && pnpm run dev
 
 # 运行 E2E 测试
-npx playwright test
+pnpm exec playwright test
 ```
 
 E2E 测试覆盖:

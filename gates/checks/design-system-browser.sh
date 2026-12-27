@@ -13,7 +13,7 @@ GATE_REPAIR='follow the design gate owner/repair diagnostics; fix the canonical 
 GATE_OWNER='design/scripts/design-gate.mjs + design/scripts/browser-design-catalog.mjs + canonical design sources'
 GATE_MATCH_MODE='loose'
 GATE_INPUTS=('e2e/**' 'web/**' 'design/**' 'crates/**' 'skills/**')
-GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'git' 'node' 'npm' 'tmux' 'web-deps')
+GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'git' 'node' 'pnpm' 'tmux' 'web-deps')
 
 # #1876 Phase A: on Full/Selected E2E the canonical browser specs already ran
 # inside the single canonical Playwright process. This Gate then derives its
@@ -44,9 +44,9 @@ gate_check() {
     return $?
   fi
 
-  gate_require_path "./web/node_modules" "Run `cd web && npm install` before this gate." || return $?
-  gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?
-  gate_require_path "./e2e/node_modules" "Run `cd e2e && npm install` before this gate." || return $?
+  gate_require_path "./web/node_modules" "Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate." || return $?
+  gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
+  gate_require_path "./e2e/node_modules" "Run `pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile` before this gate." || return $?
   gate_run_invariant node design/scripts/design-gate.mjs --profile browser
 }
 

@@ -102,10 +102,10 @@ run(({ evidence }) => {
     throw new Error('the library prompt fallback must stay disabled');
   }
   const pkg = JSON.parse(readSource('web/package.json'));
-  const lock = JSON.parse(readSource('web/package-lock.json'));
-  const locked = lock.packages['node_modules/copy-to-clipboard'];
+  const lock = readSource('web/pnpm-lock.yaml');
+  const locked = JSON.parse(readSource('web/node_modules/copy-to-clipboard/package.json'));
   if (pkg.dependencies['copy-to-clipboard'] !== '^4.0.2' ||
-      !locked || locked.version !== '4.0.2' || locked.license !== 'MIT') {
+      !/^  copy-to-clipboard@4\.0\.2:$/m.test(lock) || locked.version !== '4.0.2' || locked.license !== 'MIT') {
     throw new Error('copy-to-clipboard dependency metadata is missing version/license');
   }
 

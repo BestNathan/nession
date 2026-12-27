@@ -40,7 +40,7 @@ if (process.env.PAGES_UI_DIR) {
 } else {
   // Vite owns only this isolated directory; it can never empty data/prototypes.
   await rm(uiDir, {recursive: true, force: true});
-  run('npm', ['run', 'build:ui'], {PAGES_UI_OUT_DIR: uiDir});
+  run('pnpm', ['run', 'build:ui'], {PAGES_UI_OUT_DIR: uiDir});
 }
 
 await rm(dataDir, {recursive: true, force: true});

@@ -40,10 +40,10 @@ function spawn(command, args, cwd, timeout) {
  * behaviour so a Case cannot pass on unrelated green tests.
  */
 function webTests(files, { filter, timeout = 600000 } = {}) {
-  const args = ['exec', '--', 'vitest', 'run'];
+  const args = ['exec', 'vitest', 'run'];
   if (filter) { args.push('-t', filter); }
   args.push(...files);
-  const output = spawn('npm', args, webDir, timeout);
+  const output = spawn('pnpm', args, webDir, timeout);
   const match = /Tests\s+(\d+) passed/.exec(plain(output));
   if (!match) {
     throw new Error('vitest reported no passing tests for ' + files.join(', ') + ': ' +
@@ -69,7 +69,7 @@ function nodeTests(relPath, timeout = 180000) {
 
 /** Run the repository lint over a set of paths at the target checkout. */
 function webLint(paths, timeout = 300000) {
-  return spawn('npx', ['eslint', ...paths], webDir, timeout);
+  return spawn('pnpm', ['exec', 'eslint', ...paths], webDir, timeout);
 }
 
 function read(rel) {

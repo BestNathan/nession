@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run typecheck && npm test",
+    "check": "pnpm run typecheck && pnpm test",
     "test": "node --import tsx --test tests/*.test.mjs",
     "build:ui": "vite build",
     "build:data": "node scripts/build-data.mjs",

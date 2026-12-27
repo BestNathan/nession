@@ -69,7 +69,7 @@ and trusted per-ID result publication are separate follow-up requirements (#1701
 
 **Do not run the full E2E suite on a development machine.** It starts real
 Rust processes and tmux servers, with possible orphan cleanup risks.
-Do not run `npx playwright test`, `npm test`, headed tests, local snapshot
+Do not run `pnpm exec playwright test`, `pnpm test`, headed tests, local snapshot
 regeneration or `CI=true` to bypass the rule. Some specs have CI-specific
 skip guards, but not every test does; the policy applies to the entire suite.
 
@@ -77,8 +77,8 @@ Local, non-executing discovery is allowed:
 
 ```bash
 cd e2e
-npm ci
-npx playwright test --list
+pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+pnpm exec playwright test --list
 ```
 
 For interaction work use a controlled dev UI and browser tooling, then submit
@@ -167,7 +167,7 @@ is available:
 
 ```bash
 gh run download <run-id> --name playwright-report
-npx playwright show-report playwright-report
+pnpm exec playwright show-report playwright-report
 ```
 
 Canonical visual snapshots are defined by the focused `fixture-visual*.spec.ts`

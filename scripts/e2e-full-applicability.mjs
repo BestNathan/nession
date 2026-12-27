@@ -43,6 +43,8 @@ function isE2ERunner(file) {
   // Cases and provisions the suite. Leaving it in `unknown` fails the whole
   // convergence batch closed for a runner file that cannot affect product
   // runtime by itself (measured on the main->staging integration batch).
+  if (['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs',
+       'e2e/package.json', 'e2e/pnpm-lock.yaml'].includes(file)) return true;
   if (file === 'e2e/run') return true;
   if (file.startsWith('e2e/runner/')) return true;
   if (file.startsWith('e2e/tests/')) return true;
@@ -107,7 +109,7 @@ function isRuntime(file) {
   if (/^pages\/[^/]+\.(js|css|html|svg)$/.test(file)) return true;
   if (file.startsWith('pages/public/') || file.startsWith('pages/src/') ||
       file.startsWith('pages/scripts/')) return true;
-  if (file === 'pages/package.json' || file === 'pages/package-lock.json' ||
+  if (file === 'pages/package.json' || file === 'pages/pnpm-lock.yaml' ||
       file === 'pages/vite.config.ts' || file === 'pages/tsconfig.json') return true;
   return file === '.gitignore' ||
     file.startsWith('crates/') ||
@@ -251,6 +253,12 @@ export function notRequiredLogReceipt({ runId, runAttempt, classification }) {
 }
 
 function selfTest() {
+  for (const input of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs',
+      'e2e/package.json', 'e2e/pnpm-lock.yaml']) {
+    assert.equal(isE2ERunner(input), true, input);
+  }
+  assert.equal(isE2ERunner('README.md'), false);
+
   const tooling = [
     'plugins/product/nession/metadata.json',
     'crates/nession-claude-code/examples/export_product_skills.rs',
@@ -331,7 +339,7 @@ function selfTest() {
     'pages/index.html', 'pages/workflows.html',
     'pages/src/app/App.tsx', 'pages/src/features/knowledge/KnowledgePage.tsx',
     'pages/public/styles.css', 'pages/public/favicon.svg', 'pages/favicon.svg',
-    'pages/package.json', 'pages/package-lock.json', 'pages/vite.config.ts',
+    'pages/package.json', 'pages/pnpm-lock.yaml', 'pages/vite.config.ts',
     'pages/tsconfig.json',
     // #4477: the trusted Pages build/assembly/publisher pipeline is a build input
     'pages/scripts/build.mjs', 'pages/scripts/build-data.mjs',

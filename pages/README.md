@@ -2,22 +2,24 @@
 
 Independent public site for project introduction, AI workflow Agents, repository engineering indicators, active GitHub Issues/PRs, and metadata-only orphan Run Store inventory. See [Issue #1782](https://github.com/BestNathan/nession/issues/1782).
 
-This is **not** the authenticated product Web UI. No product Web components, shared themes/tokens, auth, WebSocket or runtime endpoint is used. The Pages design is authored entirely under \`pages/\`. The UI is a React 19 + TypeScript Vite MPA with its own locked (\`pages/package-lock.json\`) and minimal runtime dependencies (\`react\`, \`react-dom\`); Node 24 is the base build requirement, and pinned Protocol generation additionally requires Rust/Cargo.
+This is **not** the authenticated product Web UI. No product Web components, shared themes/tokens, auth, WebSocket or runtime endpoint is used. The Pages design is authored entirely under \`pages/\`. The UI is a React 19 + TypeScript Vite MPA with its own locked (\`pages/pnpm-lock.yaml\`) and minimal runtime dependencies (\`react\`, \`react-dom\`); Node 24 is the base build requirement, and pinned Protocol generation additionally requires Rust/Cargo.
 
 ## Build locally (sanitized / offline-capable)
 
 \`\`\`bash
 cd pages
-npm ci
-npm run dev      # public-safe local fixtures; no token, Rust or server
-npm run check    # TypeScript + Node projection/security tests
-npm test
-npm run build    # UI + public data -> pages/dist/
+# Before installing dependencies, run native projection and security tests offline.
+../gates/run pages-native-offline
+pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile
+pnpm run dev      # public-safe local fixtures; no token, Rust or server
+pnpm run check    # TypeScript + Node projection/security tests
+pnpm test
+pnpm run build    # UI + public data -> pages/dist/
 
 # individual inputs
-npm run build:ui
-npm run build:data
-npm run preview
+pnpm run build:ui
+pnpm run build:data
+pnpm run preview
 \`\`\`
 
 Three independent inputs are assembled: a credential-free Vite UI build, the trusted Node/Rust public data projection, and the curated prototype publisher. Vite writes only to an isolated \`.build/ui\` directory and can never empty \`dist/data\` or \`dist/prototypes\`. The build also writes \`dist/artifact-manifest.json\`, the trusted closure of both HTML entrypoints and every compiled JS/CSS/static asset with exact SHA-256 digests; the publisher readback verifies anonymous HTTPS bytes against it, so a matching main SHA alone is not publication proof.
@@ -98,7 +100,7 @@ blocks a trusted public build. The current main source Cargo version is
 development metadata, never a statement of released availability.
 
 The base Pages build requires Node 24 and the locked UI dependencies
-installed with `npm ci`; the trusted data-projection scripts themselves remain
+installed with `pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile`; the trusted data-projection scripts themselves remain
 independent of frontend packages. Trusted Protocol projection additionally
 needs Rust/Cargo and Git (for historical tag reconstruction). Set `PAGES_PROTOCOL_CACHE_DIR` to a persistent,
 trusted build cache to reuse previously compiled tag snapshots. Deterministic

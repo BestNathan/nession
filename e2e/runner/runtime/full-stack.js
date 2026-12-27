@@ -553,8 +553,8 @@ async function startFullStackRuntime(options) {
     }
 
     const webProcess = spawnManaged(
-      'npm',
-      ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
+      'pnpm',
+      ['run', 'preview', '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'],
       {
         cwd: path.join(repoRoot, 'web'),
         env: sanitizedEnv(runRoot, tmuxSocket, {

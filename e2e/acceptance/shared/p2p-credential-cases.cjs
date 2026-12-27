@@ -18,12 +18,12 @@ const ROOT = path.resolve(__dirname, '../../..');
 function runWebTests(files, namePattern = null) {
   let total = 0;
   for (const file of files) {
-    const args = ['test', '--', file];
+    const args = ['test', file];
     if (namePattern) {
       args.push('-t', namePattern);
     }
     const output = stripAnsi(
-      checkedIn(path.join(ROOT, 'web'), 'npm', args, 600000),
+      checkedIn(path.join(ROOT, 'web'), 'pnpm', args, 600000),
     );
     const passed = passedTests(output);
     if (!passed) {

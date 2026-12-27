@@ -14,11 +14,9 @@ Cargo.lock.bak
 # node_modules at any depth
 node_modules/
 
-# Node project files — only under web/, ignore if accidentally created at root
-/package.json
+# Project lockfiles live in web/, e2e/ and pages/.
 /package-lock.json
 /yarn.lock
-/pnpm-lock.yaml
 /bun.lockb
 /tsconfig.json
 /tsconfig.*.json
@@ -26,8 +24,6 @@ node_modules/
 /eslint.config.*
 /.npmrc
 /.yarnrc
-!web/package.json
-!web/package-lock.json
 
 # Web build outputs & caches
 web/dist/

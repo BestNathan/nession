@@ -177,7 +177,7 @@ export function checkSources(files) {
 
   // Both architectures must embed the single source-bound Web MCP Apps build.
   for (const release of [STAGING, PRODUCTION]) {
-    includes(release, ['npm run build:mcp', 'name: mcp-apps', 'path: web/dist-mcp/']);
+    includes(release, ['pnpm run build:mcp', 'name: mcp-apps', 'path: web/dist-mcp/']);
     if (count(release, 'NESSION_MCP_APPS_DIR: /tmp/mcp-apps') !== 2 ||
         count(release, 'NESSION_MCP_APPS_SOURCE_SHA: ${{ github.sha }}') !== 2 ||
         count(release, 'name: mcp-apps, path: /tmp/mcp-apps') !== 2) {

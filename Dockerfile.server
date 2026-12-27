@@ -19,17 +19,16 @@ COPY --from=planner /build/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json
 
 # Stage 3: Build web UI
-FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS web-builder
-WORKDIR /build
-COPY web/package.json web/package-lock.json ./
-RUN npm ci
+FROM node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7 AS web-builder
+WORKDIR /workspace
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .pnpmfile.cjs ./
+COPY web/package.json web/pnpm-lock.yaml ./web/
+RUN corepack enable pnpm
+RUN --mount=type=cache,target=/pnpm/store pnpm --filter ./web --fail-if-no-match install --frozen-lockfile --store-dir=/pnpm/store
+WORKDIR /workspace/web
 COPY web/ .
-# The Web theme lives outside `web/`: `src/index.css` imports it as
-# `../../design/generated/web.css`, which from this stage's `/build/src/`
-# resolves to `/design/` — a sibling of the workdir, not a child of it. A plain
-# `COPY design/ design/` would land at `/build/design/` and the build would
-# still fail, which is why the destination is absolute.
-COPY design/ /design/
+# Keep the Web theme beside the project, matching the checkout layout.
+COPY design/ /workspace/design/
 # #2487 release-selected terminal configuration, embedded into the bundle.
 # The release workflow passes the same values to the Server image and the
 # prebuilt Web artifact; an invalid value fails this build in the Vite config.
@@ -37,7 +36,7 @@ ARG VITE_NESSION_TERMINAL_COLS=96
 ARG VITE_NESSION_TERMINAL_WEB_FONT_SIZE=14
 ENV VITE_NESSION_TERMINAL_COLS=${VITE_NESSION_TERMINAL_COLS}
 ENV VITE_NESSION_TERMINAL_WEB_FONT_SIZE=${VITE_NESSION_TERMINAL_WEB_FONT_SIZE}
-RUN npm run build
+RUN pnpm run build
 
 # Stage 4: Build server binary
 FROM rust:1.96-bullseye@sha256:7069898d5edfc11b0ba498ecefbcc5438f6390b3ce0be11a9750cf39cab7e02f AS rust-builder
@@ -111,7 +110,7 @@ ENV NESSION_TERMINAL_COLS=${NESSION_TERMINAL_COLS}
 ENV NESSION_TERMINAL_WEB_FONT_SIZE=${NESSION_TERMINAL_WEB_FONT_SIZE}
 
 COPY --from=rust-builder /build/target/release/nession-server /usr/local/bin/nession-server
-COPY --from=web-builder /build/dist /usr/share/nginx/html
+COPY --from=web-builder /workspace/web/dist /usr/share/nginx/html
 COPY deploy/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY deploy/entrypoint-server.sh /entrypoint.sh
 COPY deploy/render-server-config.sh /render-server-config.sh

@@ -31,7 +31,7 @@ if [ "$matched" -eq 0 ]; then
   exit 1
 fi
 
-npx eslint "$CAPSULE_DIR/**/*.{ts,tsx}" \
+pnpm exec eslint "$CAPSULE_DIR/**/*.{ts,tsx}" \
   --report-unused-disable-directives \
   --max-warnings 0
 

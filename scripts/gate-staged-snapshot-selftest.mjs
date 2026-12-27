@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // #2957 + #5648: real Git-index, real hook/router/runner and canonical Gate
-// adapters; only cargo and npx executables are mocked for deterministic
+// adapters; only cargo and pnpm executables are mocked for deterministic
 // format/lint and clean-worktree proof.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -84,10 +84,10 @@ function fixture() {
     'if [ -f crates/demo/src/lib.rs ] && grep -q BAD_FORMAT crates/demo/src/lib.rs; then exit 1; fi',
     'exit 0',
   ].join('\n') + '\n', true);
-  write(bin, 'npx', [
+  write(bin, 'pnpm', [
     '#!/usr/bin/env bash',
-    'printf "npx:%s\\n" "$*" >> "$GATE_TOOL_CAPTURE"',
-    '[ "$1" = eslint ] || exit 2',
+    'printf "pnpm:%s\\n" "$*" >> "$GATE_TOOL_CAPTURE"',
+    '[ "$1" = exec ] && [ "$2" = eslint ] || exit 2',
     'if [ -f src/Owner.tsx ] && grep -q BAD_LINT src/Owner.tsx; then exit 1; fi',
     'exit 0',
   ].join('\n') + '\n', true);
@@ -131,7 +131,7 @@ function withFixture(run) {
 // Staged-only valid content passes (including permitted ignored build outputs).
 for (const [name, relative, good, tool] of [
   ['Rust', 'crates/demo/src/lib.rs', 'fn staged_clean() {}\n', 'cargo:fmt'],
-  ['ESLint', 'web/src/Owner.tsx', 'export const stagedClean = true;\n', 'npx:eslint'],
+  ['ESLint', 'web/src/Owner.tsx', 'export const stagedClean = true;\n', 'pnpm:exec eslint'],
 ]) {
   withFixture((f) => {
     write(f.worktree, 'target/debug/build.o', 'reused-artifact\n');
@@ -148,7 +148,7 @@ for (const [name, relative, good, tool] of [
 // Staged-only invalid content fails with exit 1.
 for (const [name, relative, bad, tool] of [
   ['Rust', 'crates/demo/src/lib.rs', 'fn BAD_FORMAT(){}\n', 'cargo:fmt'],
-  ['ESLint', 'web/src/Owner.tsx', 'export const BAD_LINT = true;\n', 'npx:eslint'],
+  ['ESLint', 'web/src/Owner.tsx', 'export const BAD_LINT = true;\n', 'pnpm:exec eslint'],
 ]) {
   withFixture((f) => {
     write(f.worktree, relative, bad);
@@ -213,7 +213,7 @@ withFixture((f) => {
   unchanged(f, () => {
     const result = runHook(f);
     assertStatus(result, 0, 'Web rename');
-    assert.ok(result.called.includes('npx:eslint'), 'rename lost Web Gate');
+    assert.ok(result.called.includes('pnpm:exec eslint'), 'rename lost Web Gate');
   });
 });
 withFixture((f) => {

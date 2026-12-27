@@ -360,12 +360,17 @@ nession agent start --profile home
 ## Web dashboard
 
 ```bash
+# Node 24 reads the exact pnpm pin from the root package.json.
+corepack enable pnpm
+# Run each install only for the project you need.
+pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile
+pnpm --filter ./pages --fail-if-no-match install --frozen-lockfile --ignore-scripts
+pnpm --filter ./web --fail-if-no-match install --frozen-lockfile
 cd web
-npm ci
-npm run dev        # Vite dev server :13000, proxies /ws and /api → :19090
+pnpm run dev        # Vite dev server :13000, proxies /ws and /api → :19090
 ```
 
-Open http://localhost:13000, connect to the server, then browse agents and open terminals. For production, `npm run build` emits static assets to `web/dist/` (served by nginx in the Docker/K8s images).
+Open http://localhost:13000, connect to the server, then browse agents and open terminals. For production, `pnpm run build` emits static assets to `web/dist/` (served by nginx in the Docker/K8s images).
 
 The generated local Server profile (`nession config server init`) already lists
 the Vite dev (`:13000`) and preview (`:4173`) origins in `allowed_origins`.
@@ -431,11 +436,11 @@ cargo fmt --all -- --check
 cargo clippy -- -D warnings          # must pass with 0 warnings; #[allow(clippy::*)] is forbidden
 
 # Web (in web/)
-npm run dev        # dev server :13000
-npm run build      # production build → dist/
-npm run lint       # ESLint (--max-warnings 0; eslint-disable is forbidden)
-npm test           # Vitest
-npx tsc --noEmit   # type check
+pnpm run dev        # dev server :13000
+pnpm run build      # production build → dist/
+pnpm run lint       # ESLint (--max-warnings 0; eslint-disable is forbidden)
+pnpm test           # Vitest
+pnpm exec tsc --noEmit   # type check
 ```
 
 See [`AGENTS.md`](AGENTS.md) and the [development Skill](.claude/skills/nession-development/SKILL.md) for current contributor, worktree, Gate and PR rules.

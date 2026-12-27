@@ -18,8 +18,12 @@ GATE_INPUTS=(
   'web/src/**'
   'web/public/**'
   'web/package.json'
-  'web/package-lock.json'
+  'web/pnpm-lock.yaml'
   'web/.npmrc'
+  'package.json'
+  'pnpm-lock.yaml'
+  'pnpm-workspace.yaml'
+  '.pnpmfile.cjs'
   '.npmrc'
   'web/tsconfig*.json'
   'web/vite.config.*'
@@ -28,11 +32,11 @@ GATE_INPUTS=(
   'crates/nession-protocol/src/contracts/**'
   'scripts/filtered-web-test.sh'
 )
-GATE_REQUIRES=('node' 'npm' 'web-deps')
+GATE_REQUIRES=('node' 'pnpm' 'web-deps')
 
 gate_check() {
-  gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?
-  gate_require_path "./web/node_modules" "Run `cd web && npm install` before this gate." || return $?
+  gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
+  gate_require_path "./web/node_modules" "Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate." || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
   gate_run_invariant repository_health_run "$GATE_ID" ./scripts/filtered-web-test.sh --project integration
 }

@@ -35,7 +35,7 @@ function webVitestFiles(files, names, { project = 'integration', timeout = 12000
   const web = path.join(root, 'web');
   const bin = path.join(web, 'node_modules', '.bin', 'vitest');
   if (!fs.existsSync(bin)) {
-    throw new Error('vitest is not installed in the target checkout; run npm ci in web');
+    throw new Error('vitest is not installed in the target checkout; run pnpm --filter ./web --fail-if-no-match install --frozen-lockfile from the repository root');
   }
   const result = spawnSync(
     bin,

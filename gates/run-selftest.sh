@@ -139,11 +139,11 @@ for cmd in cargo tmux node; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$E2E_BIN/$cmd"
   chmod +x "$E2E_BIN/$cmd"
 done
-cat > "$E2E_BIN/npx" <<'EOF_E2E_NPX'
+cat > "$E2E_BIN/pnpm" <<'EOF_E2E_PNPM'
 #!/usr/bin/env bash
 printf 'fixture Playwright catalog\n'
-EOF_E2E_NPX
-chmod +x "$E2E_BIN/npx"
+EOF_E2E_PNPM
+chmod +x "$E2E_BIN/pnpm"
 cat > "$E2E_FIXTURE/e2e/run" <<'EOF_E2E_RUN'
 #!/usr/bin/env bash
 set -euo pipefail

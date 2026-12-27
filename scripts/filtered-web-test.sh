@@ -16,7 +16,7 @@ cd web || {
 if [ ! -d node_modules ]; then
     echo -e "${RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo -e "${RED}  ✗ node_modules/ not found in web/${NC}"
-    echo -e "${YELLOW}  Fix: cd web && npm install${NC}"
+    echo -e "${YELLOW}  Fix: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile${NC}"
     echo -e "${RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     exit 1
 fi
@@ -30,7 +30,7 @@ fi
 if [ -n "${NSESSION_WEB_COVERAGE_DIR:-}" ]; then
     report_args+=("--coverage.reportsDirectory=$NSESSION_WEB_COVERAGE_DIR")
 fi
-output=$(npx vitest run "$@" --reporter=default "${report_args[@]}" 2>&1)
+output=$(pnpm exec vitest run "$@" --reporter=default "${report_args[@]}" 2>&1)
 rc=$?
 
 echo "$output" | grep -v -E "$FILTER" || true
@@ -42,21 +42,21 @@ if [ $rc -ne 0 ]; then
 
     if echo "$output" | grep -q "ERR_MODULE_NOT_FOUND"; then
         echo -e "${RED}  ERR_MODULE_NOT_FOUND — missing npm dependencies${NC}"
-        echo -e "${YELLOW}  Fix: cd web && npm install${NC}"
+        echo -e "${YELLOW}  Fix: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile${NC}"
     elif echo "$output" | grep -q "Cannot find package"; then
         echo -e "${RED}  Package not found — missing npm dependency${NC}"
-        echo -e "${YELLOW}  Fix: cd web && npm install${NC}"
+        echo -e "${YELLOW}  Fix: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile${NC}"
     elif echo "$output" | grep -q "FAIL"; then
         failed_count=$(echo "$output" | grep -c "FAIL" 2>/dev/null || echo 0)
         echo -e "${RED}  ${failed_count} web test(s) FAILED${NC}"
         echo ""
         echo -e "${YELLOW}  Debug tips:${NC}"
-        echo -e "    1. Re-run a single test:   cd web && npx vitest run -t '<test-name>'"
-        echo -e "    2. Watch mode:              cd web && npx vitest"
+        echo -e "    1. Re-run a single test:   cd web && pnpm exec vitest run -t '<test-name>'"
+        echo -e "    2. Watch mode:              cd web && pnpm exec vitest"
         echo -e "    3. Coverage below threshold? Write more tests."
     else
         echo -e "${RED}  Web tests failed (exit code $rc)${NC}"
-        echo -e "${YELLOW}  Run: cd web && npx vitest run${NC}"
+        echo -e "${YELLOW}  Run: cd web && pnpm exec vitest run${NC}"
     fi
 
     echo -e "${RED}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"

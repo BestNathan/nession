@@ -41,7 +41,7 @@ Do not infer permanent product boundaries from today's component tree or transpo
 
 ### Lint and React pitfalls
 
-- **`eslint-disable` is forbidden.** Fix types, dependencies, or structure properly. `npm run lint` uses `--max-warnings 0`.
+- **`eslint-disable` is forbidden.** Fix types, dependencies, or structure properly. `pnpm run lint` uses `--max-warnings 0`.
 - **Event handlers:** never pass a function with optional parameters directly to `onClick` / `onChange`. Wrap it: `onClick={() => fn()}`.
 - **Effect / connection ordering:** child effects run before parent effects on first mount. Async connection hooks must initialize to an optimistic in-progress state (for example `connecting`), not `disconnected`, or children can reject before connection startup.
 - Under StrictMode mount → cleanup → mount, do not reject in-flight promise waiters during transient cleanup. Keep them on a ref and settle them from the surviving mount.
@@ -130,13 +130,15 @@ Do not lower coverage thresholds, weaken assertions, add broad excludes, or supp
 From `web/`:
 
 ```bash
-npm install
-npm run dev
-npm run build
-npm run lint
-npm test
-npm run coverage
-npx tsc --noEmit
+# Use the repo's Node 24 and packageManager pin.
+corepack enable pnpm
+pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+pnpm run dev
+pnpm run build
+pnpm run lint
+pnpm test
+pnpm run coverage
+pnpm exec tsc --noEmit
 ```
 
 From repository root, prefer `just` tasks when an equivalent task exists.
@@ -146,7 +148,7 @@ Local full stack:
 ```bash
 HOME=/tmp/nession-demo cargo run -p nession-server
 HOME=/tmp/nession-demo cargo run -p nession-agent -- agent-config.toml
-cd web && npm run dev
+cd web && pnpm run dev
 ```
 
 ---

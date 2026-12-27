@@ -12,7 +12,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-const VERSION = 1;
+const VERSION = 2;
 const SHA = /^[a-f0-9]{40}$/;
 const REPO = 'BestNathan/nession';
 const WORKFLOW = '.github/workflows/ci-quality.yml';
@@ -20,7 +20,12 @@ const argv = process.argv.slice(2);
 
 function hash(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function git(root, ...args) { return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim(); }
-function npmVersion() { return execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim(); }
+function pnpmVersion(root) {
+  const pin = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).packageManager;
+  const version = execFileSync('pnpm', ['--version'], { cwd: root, encoding: 'utf8' }).trim();
+  if (pin !== 'pnpm@' + version) throw Error('mismatched pnpm toolchain');
+  return version;
+}
 function arg(name, optional = false) {
   const i = argv.indexOf('--' + name);
   if (i < 0 || !argv[i + 1]) {
@@ -57,7 +62,10 @@ function context(root, env = process.env) {
     sha,
     web_tree: git(root, 'rev-parse', 'HEAD:web'),
     node: process.version,
-    npm: npmVersion(),
+    pnpm: pnpmVersion(root),
+    lock_sha256: hash(readFileSync(path.join(web, 'pnpm-lock.yaml'))),
+    workspace_sha256: hash(JSON.stringify(['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs']
+      .map(file => hash(readFileSync(path.join(root, file)))))),
     platform: process.platform,
     arch: process.arch,
     node_env: env.NODE_ENV ?? '',
@@ -146,6 +154,9 @@ function selfTest() {
     mkdirSync(path.join(root, 'web', 'dist', 'licenses'), { recursive: true });
     mkdirSync(path.join(root, 'web', 'dist', 'assets'), { recursive: true });
     execFileSync('git', ['init', '-q', root]);
+    for (const file of ['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml']) {
+      cpSync(path.resolve(file), path.join(root, file));
+    }
     writeFileSync(path.join(root, 'web', 'package.json'), JSON.stringify({ dependencies: { '@fontsource-variable/inter': '1' } }));
     writeFileSync(path.join(root, 'web', 'dist', 'index.html'), '<html></html>');
     writeFileSync(path.join(root, 'web', 'dist', 'assets', 'font.woff2'), 'woff2');
@@ -163,6 +174,15 @@ function selfTest() {
     assert.throws(() => restore({ root, source: out, sha: 'b'.repeat(40), runId: 17, runAttempt: 2, env }), /mismatched/);
     assert.throws(() => restore({ root, source: out, sha, runId: 99, runAttempt: 2, env }), /mismatched/);
     assert.throws(() => restore({ root, source: out, sha, runId: 17, runAttempt: 2, env: { ...env, NODE_ENV: 'development' } }), /mismatched/);
+    const manifest = path.join(out, 'manifest.json');
+    const original = readFileSync(manifest, 'utf8');
+    for (const field of ['node', 'pnpm', 'lock_sha256', 'workspace_sha256']) {
+      const stale = JSON.parse(original);
+      stale.input[field] = 'stale';
+      writeFileSync(manifest, JSON.stringify(stale));
+      assert.throws(() => restore({ root, source: out, sha, runId: 17, runAttempt: 2, env }), /mismatched/);
+    }
+    writeFileSync(manifest, original);
     writeFileSync(path.join(out, 'dist', 'index.html'), 'tamper');
     assert.throws(() => restore({ root, source: out, sha, runId: 17, runAttempt: 2, env }), /checksum/);
     assert.equal(readFileSync(path.join(root, 'web', 'dist', 'index.html'), 'utf8'), '<html></html>');

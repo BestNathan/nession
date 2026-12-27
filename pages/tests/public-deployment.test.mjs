@@ -141,15 +141,15 @@ test('Pages UI compilation is credential-isolated before the privileged projecti
  const build=yaml.slice(buildStart);
  assert.match(ui,/permissions:\n      contents: read/);
  assert.match(ui,/persist-credentials: false/);
- assert.match(ui,/npm ci --ignore-scripts/);
- assert.match(ui,/npm run check/);
- assert.match(ui,/npm run build:ui/);
+ assert.match(ui,/pnpm --dir \.\. --filter @nession\/pages --fail-if-no-match install --frozen-lockfile --ignore-scripts/);
+ assert.match(ui,/pnpm run check/);
+ assert.match(ui,/pnpm run build:ui/);
  assert.match(ui,/name: pages-ui-\$\{\{ github\.run_attempt \}\}/);
  assert.doesNotMatch(ui,/GITHUB_TOKEN|secrets\.|\bVITE_/);
  assert.match(build,/needs: \[ui\]/);
  assert.match(build,/name: pages-ui-\$\{\{ github\.run_attempt \}\}/);
  assert.match(build,/PAGES_UI_DIR: \$\{\{ github\.workspace \}\}\/pages-ui/);
- assert.doesNotMatch(build,/npm run check|npm run build:ui/,
+ assert.doesNotMatch(build,/(?:p?npm (?:run (?:check|build:ui)|ci|install)|pnpm exec vite)/,
    'the credentialed projection job must not install or compile UI dependencies');
 });
 

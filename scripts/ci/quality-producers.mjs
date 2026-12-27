@@ -16,7 +16,7 @@ const definitions = [
     'skills/**','plugins/product/nession/metadata.json','scripts/native-macos-runtime-check.sh','scripts/lib/native-macos-runtime-driver.mjs',
     '.github/workflows/release-production.yml']],
   ['web_build','web-tests',['web/**','design/**','docs/design/**','crates/nession-protocol/**',
-    'crates/nession-protocol-codegen/**','scripts/ci/web-build-artifact.mjs','.npmrc','justfile']],
+    'crates/nession-protocol-codegen/**','scripts/ci/web-build-artifact.mjs','.npmrc','package.json','pnpm-lock.yaml','pnpm-workspace.yaml','.pnpmfile.cjs','justfile']],
   ['analytics','tooling-check',['scripts/repository-analytics/**','.github/workflows/metrics-repository-analytics.yml']],
 ];
 const checks = definitions.map(([id,,inputs]) => ({

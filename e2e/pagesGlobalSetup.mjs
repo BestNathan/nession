@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 // public data is injected by pagesStandalone.ts at request time.
 export default function pagesGlobalSetup(){
   const pages=fileURLToPath(new URL('../pages',import.meta.url));
-  execFileSync('npm',['run','build'],{
+  execFileSync('pnpm',['run','build'],{
     cwd:pages,
     stdio:'inherit',
     env:{...process.env,PAGES_OFFLINE:'1',SOURCE_MAIN_SHA:'a'.repeat(40)},
