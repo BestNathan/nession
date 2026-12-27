@@ -2004,3 +2004,10 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record 25 Chrome MCP tools (adding read/request-only nession_chrome_auth_status and nession_chrome_auth_request, excluding decide/revoke), 7 packaged MCP Apps including ui://nession/chrome-auth.html, and handoff-only approval boundary (#5712, PR #5716)
 - Source: https://github.com/BestNathan/nession/issues/5712
+
+## 2026-12-27T16:49:07Z | update | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record #5707 (PR #5715, 0d83085de1a77179dc217fc4683eee3d4cf07cfe; PR #5729, 27cee86d78ca38cc7a5e2fccc9d00daac86bd75e; v1.7.0 4b9553d89257ff90c3678b95a97da08d5f88769f): continuous CodingAgentObserver automatic Session binding, exact incarnation/process/scope fencing, orthogonal activity/freshness axes, AGY shared-server cross-talk fence, async startup env backfill, and batch Session/Project projection
+- Source: https://github.com/BestNathan/nession/issues/5707

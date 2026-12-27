@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "session", "ownership", "integration"]
 status: verified
 created_at: 2026-12-04T02:39:34Z
-updated_at: 2026-12-25T17:22:02Z
-sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs"]
+updated_at: 2026-12-27T16:49:07Z
+sources: ["https://github.com/BestNathan/nession/issues/5093", "https://github.com/BestNathan/nession/issues/5094", "https://github.com/BestNathan/nession/issues/5416", "https://github.com/BestNathan/nession/issues/5689", "https://github.com/BestNathan/nession/issues/5692", "https://github.com/BestNathan/nession/issues/5695", "https://github.com/BestNathan/nession/issues/5707", "https://github.com/BestNathan/nession/issues/5709", "https://github.com/BestNathan/nession/pull/5697", "https://github.com/BestNathan/nession/pull/5698", "https://github.com/BestNathan/nession/pull/5699", "https://github.com/BestNathan/nession/pull/5708", "https://github.com/BestNathan/nession/pull/5714", "https://github.com/BestNathan/nession/pull/5715", "https://github.com/BestNathan/nession/pull/5729", "https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md", "https://github.com/BestNathan/nession/blob/28503be1581519f0c45a6b281f9931ce48362b83/crates/nession-coding-agent/src/read_model.rs", "https://github.com/BestNathan/nession/blob/0d83085de1a77179dc217fc4683eee3d4cf07cfe/crates/nession-agent/src/coding_agent_observer.rs"]
 ---
 
 # Coding Agent Runtime integration standard
@@ -207,6 +207,43 @@ native transcript replacement, or authoritative DB/search store:
   `canonical_messages`, while legacy v1/v2 `model.rs` and `protocol/` DTOs
   remain untouched and supported via default upcast adapters pending `#5710`.
 
+## Automatic Coding Agent Session binding (#5707)
+
+With [PR #5715](https://github.com/BestNathan/nession/pull/5715)
+(`0d83085de1a77179dc217fc4683eee3d4cf07cfe`) and the startup observation env
+backfill fix in [PR #5729](https://github.com/BestNathan/nession/pull/5729)
+(`27cee86d78ca38cc7a5e2fccc9d00daac86bd75e`), `CodingAgentObserver`
+(`crates/nession-agent/src/coding_agent_observer.rs`) continuously maintains
+automatic Coding Agent Session binding without requiring external MCP status
+polling:
+
+- **Event-driven + bounded periodic reconciliation:** discovers on Session
+  create/attach, pane/process change, native `enter` lifecycle, provider hook
+  events, Agent startup/reconnect, and bounded periodic reconcile, while keeping
+  queries read-only. Startup observation env backfill runs asynchronously after
+  Agent readiness (`PR #5729`) so large Session counts (for example 106-Session
+  macOS startup) do not block registration.
+- **Exact identity fencing:** correlates Agent, Session incarnation, pane,
+  process start identity, provider, authorized `HistoryScope`, and native
+  conversation ID; never selects by `cwd`, recency, PID alone, title, or
+  terminal text. Session recreation, process replacement, provider switch, and
+  conversation switch fence stale evidence and mutation authority while keeping
+  `last_verified_conversation_ref` independent from current binding state.
+- **Orthogonal axes and honest manual observation:** keeps process, binding,
+  activity (`busy`/`idle`/`waiting`/`unknown`), control transport/ownership, and
+  freshness independent. Managed `enter(new/resume)` binds the authoritative
+  native ID before reporting verified readiness; manual CLI observation never
+  silently restarts, wraps, takes over, or falls back to PTY dispatch. Pre-first-turn
+  sessions and unsupported manual correlation modes report explicit reasons
+  (`pre_first_turn`, `unsupported_manual_correlation`, `missing_hook_plugin`).
+- **AGY shared-server cross-talk boundary:** shared `agy server` hook
+  attribution remains fail-closed (`shared_server_hook_crosstalk_fenced`) to
+  prevent cross-Session misattribution; isolated `agy --no-server` and managed
+  ACP `enter` are the verified attribution paths.
+- **Batch projection and `#5581` events:** reuses `#5581` Session Events and
+  exposes a single batch Session/Project binding projection shared across MCP,
+  Web, and App consumers.
+
 ## Evidence and limits
 
 The provider contract and initial transport evidence are tracked in
@@ -231,6 +268,11 @@ tracked in [#5416](https://github.com/BestNathan/nession/issues/5416) and the
 [exact-source Coding Agent architecture](https://github.com/BestNathan/nession/blob/aa9fcbe71f2efa067714ad5892264a831b178627/docs/architecture/coding-agent.md).
 [#4949](https://github.com/BestNathan/nession/issues/4949) and
 [#4950](https://github.com/BestNathan/nession/issues/4950) retain the original
-delivery evidence. Live-binding integration with `#5707` and Protocol Kernel
-wire units/generated Web bindings in `#5710` will be verified in joint real
-acceptance once those land.
+delivery evidence. Automatic Coding Agent Session binding (`#5707`, PR #5715,
+`0d83085de1a77179dc217fc4683eee3d4cf07cfe`; PR #5729,
+`27cee86d78ca38cc7a5e2fccc9d00daac86bd75e`) shipped in `v1.7.0`
+(`4b9553d89257ff90c3678b95a97da08d5f88769f`) and was verified across isolated
+and live production macOS nodes (`claude`, `codex`, `agy` with honest
+`shared_server_hook_crosstalk_fenced` / `unsupported_manual_correlation`
+limits). Protocol Kernel wire units and generated Web bindings in `#5710`
+remain tracked independently.
