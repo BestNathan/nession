@@ -244,10 +244,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: |
-            workspace/web/package-lock.json
-            workspace/e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('workspace/package.json', 'workspace/pnpm-lock.yaml', 'workspace/pnpm-workspace.yaml', 'workspace/.pnpmfile.cjs', 'workspace/web/pnpm-lock.yaml', 'workspace/e2e/pnpm-lock.yaml') }}
 
       - name: Verify Acceptance Case selection contract
         run: node trusted/scripts/acceptance-case-selection-contract.mjs self-test
@@ -464,7 +473,7 @@ jobs:
 
       - name: Install Web preview dependencies
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
-        run: cd workspace/web && npm ci
+        run: cd workspace/web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
 
       # Only an exact main push may read a completed successful main Quality
       # producer. PR or manual/other stage Cases build locally without any
@@ -478,7 +487,7 @@ jobs:
 
       - name: Build Web on cold/mismatched artifact
         if: (steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0') && steps.web-dist.outputs.hit != 'true'
-        run: cd workspace/web && npm run build
+        run: cd workspace/web && pnpm run build
 
       - name: Verify runnable Web preview and proxy parity
         if: steps.select.outputs.count != '0' || steps.select-live.outputs.count != '0'
@@ -549,7 +558,7 @@ jobs:
         if: steps.select.outputs.needs_browser == 'true'
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace/e2e/package-lock.json') }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('workspace/e2e/pnpm-lock.yaml') }}
 
       # Runtime/Protocol verifiers may invoke a real Browser/Terminal Scenario
       # transitively. Each such Case must explicitly declare a Browser verifier;
@@ -559,8 +568,8 @@ jobs:
         run: |
           set -euo pipefail
           cd workspace/e2e
-          npm ci
-          npx playwright install chromium
+          pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+          pnpm exec playwright install chromium
           # The pinned ubuntu-24.04 image must actually launch Chromium.
           # Cache hits alone do not prove Linux runtime compatibility (#2525).
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
@@ -881,10 +890,16 @@ jobs:
 
       # Do not enable setup-node caching here: on a persistent self-hosted
       # runner its post step archives and uploads the shared host user's npm
-      # cache. The npm steps below use a job-scoped cache instead.
+      # cache. The pnpm steps below use a job-scoped cache instead.
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Enable pnpm with a job-scoped store
+        run: |
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
 
       - name: Verify Acceptance Case selection contract
         run: node trusted/scripts/acceptance-case-selection-contract.mjs self-test
@@ -953,15 +968,15 @@ jobs:
       - name: Install Web preview dependencies
         if: steps.select.outputs.count != '0'
         env:
-          npm_config_cache: ${{ runner.temp }}/npm-cache
-        run: cd workspace/web && npm ci
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
+        run: cd workspace/web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
 
       - name: Build Web
         if: steps.select.outputs.count != '0'
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-          npm_config_cache: ${{ runner.temp }}/npm-cache
-        run: cd workspace/web && npm run build
+          npm_config_store_dir: ${{ runner.temp }}/pnpm-store
+        run: cd workspace/web && pnpm run build
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'
@@ -1056,10 +1071,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      - name: Cleanup job-scoped npm cache
+      - name: Cleanup job-scoped pnpm store
         if: always()
         shell: bash
-        run: rm -rf "${RUNNER_TEMP}/npm-cache"
+        run: rm -rf "${RUNNER_TEMP}/pnpm-store"
 
   execute-macos:
     needs: execute
@@ -1246,10 +1261,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: |
-            workspace/web/package-lock.json
-            workspace/e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('workspace/package.json', 'workspace/pnpm-lock.yaml', 'workspace/pnpm-workspace.yaml', 'workspace/.pnpmfile.cjs', 'workspace/web/pnpm-lock.yaml', 'workspace/e2e/pnpm-lock.yaml') }}
 
       - name: Verify Acceptance Case selection contract
         run: node trusted/scripts/acceptance-case-selection-contract.mjs self-test
@@ -1320,7 +1344,7 @@ jobs:
 
       - name: Install Web preview dependencies
         if: steps.select.outputs.count != '0'
-        run: cd workspace/web && npm ci
+        run: cd workspace/web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
 
       - name: Build Web
         if: steps.select.outputs.count != '0'
@@ -1330,7 +1354,7 @@ jobs:
           # macOS runner. Raise only this build's old-space limit; the build
           # inputs, sourcemaps, Case selection and assertions are unchanged.
           NODE_OPTIONS: --max-old-space-size=8192
-        run: cd workspace/web && npm run build
+        run: cd workspace/web && pnpm run build
 
       - name: Build Rust runtime
         if: steps.select.outputs.count != '0'

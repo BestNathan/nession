@@ -6,16 +6,20 @@ on:
     # Scenario-specific PR changes only: unrelated staging PRs must not
     # build Rust/Web and replay terminal sessions twice (#2095).
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpmfile.cjs'
       - '.github/workflows/e2e-scenario-smoke.yml'
       - 'e2e/scenarios/**'
       - 'e2e/run'
       - 'e2e/runner/**'
       - 'e2e/package.json'
-      - 'e2e/package-lock.json'
+      - 'e2e/pnpm-lock.yaml'
       - 'web/src/**/terminal/**'
       - 'web/src/**/Terminal*'
       - 'web/package.json'
-      - 'web/package-lock.json'
+      - 'web/pnpm-lock.yaml'
       - 'web/vite.config.ts'
       - 'crates/nession-agent/**'
       - 'crates/nession-server/**'
@@ -30,16 +34,20 @@ on:
     # Keep main-push exact-SHA Scenario evidence on the same relevant inputs.
     # Legacy agent/src and server/src paths were not the current crate roots.
     paths:
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpmfile.cjs'
       - '.github/workflows/e2e-scenario-smoke.yml'
       - 'e2e/scenarios/**'
       - 'e2e/run'
       - 'e2e/runner/**'
       - 'e2e/package.json'
-      - 'e2e/package-lock.json'
+      - 'e2e/pnpm-lock.yaml'
       - 'web/src/**/terminal/**'
       - 'web/src/**/Terminal*'
       - 'web/package.json'
-      - 'web/package-lock.json'
+      - 'web/pnpm-lock.yaml'
       - 'web/vite.config.ts'
       - 'crates/nession-agent/**'
       - 'crates/nession-server/**'
@@ -76,24 +84,35 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml', 'e2e/pnpm-lock.yaml') }}
       - run: sudo apt-get update && sudo apt-get install -y tmux
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
       - name: Install and verify cached Chromium runtime
         run: |
           cd e2e
-          npm ci
-          npx playwright install chromium
+          pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+          pnpm exec playwright install chromium
           # The pinned Ubuntu runner already provides launch-time libraries.
           # Verify them by actually launching Chromium; missing dependencies
           # fail closed instead of silently passing a cache hit. Do not run
           # Playwright's --with-deps apt installer on every warm job (#2525).
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
-      - run: cd web && npm ci && npm run build
+      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
       - run: cargo build -p nession-server -p nession-agent
       - name: Run scenario contract self-test
         run: |

@@ -290,14 +290,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Set up Node
-        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser') || contains(matrix.requires, 'analytics-deps')
+        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'pnpm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser') || contains(matrix.requires, 'analytics-deps')
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: ${{ (contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')) && 'npm' || '' }}
-          cache-dependency-path: |
-            web/package-lock.json
-            e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        if: contains(matrix.requires, 'pnpm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        if: contains(matrix.requires, 'pnpm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', contains(matrix.requires, 'web-deps') && 'web/pnpm-lock.yaml' || '', (contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')) && 'e2e/pnpm-lock.yaml' || '') }}
       - name: Set up Rust
         if: contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov')
         uses: actions-rust-lang/setup-rust-toolchain@v1
@@ -345,15 +356,15 @@ jobs:
       - name: Install Web dependencies
         if: contains(matrix.requires, 'web-deps')
         working-directory: web
-        run: npm ci
+        run: pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
       - name: Install E2E dependencies
         if: contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
         working-directory: e2e
-        run: npm ci
+        run: pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
       - name: Install Chromium
         if: contains(matrix.requires, 'browser')
         working-directory: e2e
-        run: npx --no-install playwright install chromium
+        run: pnpm exec playwright install chromium
       - name: Install pinned actionlint
         if: contains(matrix.requires, 'actionlint')
         run: |
@@ -396,7 +407,7 @@ jobs:
           set -euo pipefail
           for cap in $REQUIRED; do
             case "$cap" in
-              actionlint|bash|cargo|curl|git|jq|node|npm|python3|rustfmt|tmux|cargo-llvm-cov) command -v "$cap" >/dev/null ;;
+              actionlint|bash|cargo|curl|git|jq|node|npm|pnpm|python3|rustfmt|tmux|cargo-llvm-cov) command -v "$cap" >/dev/null ;;
               clippy) cargo clippy --version ;;
               web-deps) test -d web/node_modules ;;
               e2e-deps) test -d e2e/node_modules ;;
@@ -1086,10 +1097,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml') }}
       - name: Build verified main Web dist
-        run: cd web && npm ci && npm run build
+        run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build
       - name: Pack exact-SHA Web dist
         run: node scripts/ci/web-build-artifact.mjs pack --root . --dest "$RUNNER_TEMP/nession-web-dist"
       - name: Publish exact-SHA Web dist transport

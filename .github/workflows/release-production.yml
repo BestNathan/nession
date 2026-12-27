@@ -309,13 +309,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml') }}
       - uses: taiki-e/install-action@v2
         with:
           tool: just@1.58.0
           fallback: none
-      - run: cd web && npm ci
+      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
       - name: Verify Web lint, types and tests
         run: ./gates/run web-eslint web-typecheck web-test-unit web-test-integration
 
@@ -331,8 +342,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml') }}
       - name: Build exact-source Chrome extension
         run: python3 -B scripts/agent-plugins/chrome_bundle.py "$GITHUB_SHA" "$RUNNER_TEMP/chrome-extension"
       - uses: actions/upload-artifact@v4
@@ -340,7 +362,7 @@ jobs:
           name: chrome-extension-${{ github.sha }}
           path: ${{ runner.temp }}/chrome-extension/
           if-no-files-found: error
-      - run: cd web && npm ci && npm run build && npm run build:mcp
+      - run: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build && pnpm run build:mcp
         env:
           VITE_NESSION_TERMINAL_COLS: ${{ needs.version-check.outputs.terminal_cols }}
           VITE_NESSION_TERMINAL_WEB_FONT_SIZE: ${{ needs.version-check.outputs.terminal_web_font_size }}

@@ -200,10 +200,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            e2e/package-lock.json
+      - name: Enable the project-pinned pnpm on Node 24
+        id: pnpm_runtime
+        run: |
+          echo "abi=$(node -p 'process.versions.modules')" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/pnpm-bin"
+          corepack enable pnpm --install-directory "$RUNNER_TEMP/pnpm-bin"
+          echo "$RUNNER_TEMP/pnpm-bin" >> "$GITHUB_PATH"
+          echo "npm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+      - name: Cache pnpm content store
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pnpm-store
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-node24-abi${{ steps.pnpm_runtime.outputs.abi }}-${{ hashFiles('package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.pnpmfile.cjs', 'web/pnpm-lock.yaml', 'e2e/pnpm-lock.yaml', 'pages/pnpm-lock.yaml') }}
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
           cache-workspaces: "."
@@ -216,16 +225,16 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
-      - name: Build Web and prepare E2E npm runtime
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
+      - name: Build Web and prepare E2E pnpm runtime
         run: |
-          (cd web && npm ci && npm run build)
+          (cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build)
           # #4581: pages browser specs serve the Vite-compiled pages/dist via
           # e2e/helpers/pagesStandalone.ts. Mirror e2e/pagesGlobalSetup.mjs's
           # credential-free offline build; the fixture injects deterministic
           # public data (source SHA a×40) at request time.
-          (cd pages && npm ci && PAGES_OFFLINE=1 SOURCE_MAIN_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa npm run build)
-          (cd e2e && npm ci)
+          (cd pages && pnpm --dir .. --filter @nession/pages --fail-if-no-match install --frozen-lockfile && PAGES_OFFLINE=1 SOURCE_MAIN_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa pnpm run build)
+          (cd e2e && pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile)
       # One browser environment for every visual comparison. `E2E / Tests`
       # produces the committed baselines and runs the selected suites on this
       # pinned runner image without Playwright's `--with-deps` package set
@@ -238,7 +247,7 @@ jobs:
         run: |
           set -euo pipefail
           cd e2e
-          npx playwright install chromium
+          pnpm exec playwright install chromium
           node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })'
       - name: Build Rust binaries
         run: cargo build -p nession-server -p nession-agent
