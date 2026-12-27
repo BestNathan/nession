@@ -5,6 +5,7 @@ export const CASE_SCHEMA_VERSION = 1;
 export const CASE_STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy manifest read
 export const REMOTE_STAGING_PROFILE = 'remote-staging';
 export const STAGING_MCP_CATALOG_ASSERTION = 'mcp-catalog';
+export const GIT_ORDER_ASSERTION = 'git-session-mutation-order';
 export const ISSUE_SESSION_ASSERTION = 'terminal-session-readback';
 export const CHROME_RELEASE_STAGING_ASSERTION = 'chrome-release-pairing';
 export const CHROME_INSTALL_STAGING_ASSERTION = 'chrome-release-install';
@@ -150,7 +151,7 @@ function readCaseHostMetadata(caseDir) {
 // Remote Case input is a declarative assertion. The protected executor owns
 // the route, credentials and protocol implementation.
 export function validateRemoteStagingAssertion(raw) {
-  if (!raw || Object.keys(raw).length !== 1 || ![STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, ...CHROME_STAGING_ASSERTIONS].includes(raw.operation)) {
+  if (!raw || Object.keys(raw).length !== 1 || ![STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, GIT_ORDER_ASSERTION, ...CHROME_STAGING_ASSERTIONS].includes(raw.operation)) {
     throw new Error('unsupported remote Staging assertion');
   }
   return raw.operation;

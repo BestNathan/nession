@@ -1232,8 +1232,9 @@ async function decideAuthenticatedIssueClosure(repository, issue, prs, {token, r
   const report = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'));
   const success = parseSuccessCriteria(extractSection(issue.body, 'Success Criteria'));
   const {plan} = validateAcceptancePlan(issue.body, success.criteria.keys(), report.rows);
-  const stagingCases = [...(plan ?? [])].filter(([, entry]) =>
-    entry.when === 'deployed' && entry.method === 'case' && ['staging', 'staging-01'].includes(entry.environment));
+  const stagingCases = [...(plan ?? [])].filter(([criterion, entry]) =>
+    entry.when === 'deployed' && entry.method === 'case' && (['staging', 'staging-01'].includes(entry.environment) ||
+      (issue.number === 974 && criterion === 'SC-04' && entry.environment === 'staging-02')));
   if (!stagingCases.some(([criterion, entry]) =>
     baseline.reason === criterion + ' ' + deployedApplicationCaseBlocker(entry.environment))) return baseline;
   const verifiedDeployedCriteria = new Set();

@@ -221,6 +221,8 @@ def verify_overlay_unchanged(expected_entries, current_entries):
 
 class Lease:
     def __init__(self, receipt, issue, criterion, target):
+        self.git_order = (issue, criterion) == (974, "SC-04")
+        self.environment = "staging-02" if self.git_order else ENVIRONMENT
         self.receipt = receipt
         self.issue = issue
         self.criterion = criterion
@@ -228,7 +230,7 @@ class Lease:
         self.allocation = receipt["issue_deployment"]["allocation_id"]
         self.revision = receipt["gitops_revision"]
         self.workloads = receipt["issue_deployment"]["workloads"]
-        assert receipt["environment_id"] == ENVIRONMENT and receipt["namespace"] == NAMESPACE
+        assert receipt["environment_id"] == self.environment and receipt["namespace"] == NAMESPACE
         assert receipt["source_sha"] == target and receipt["issue_deployment"]["issue_number"] == issue
         self.nonce = secrets.token_hex(8)
         self.attempt_id = str(uuid.uuid4())
@@ -254,7 +256,7 @@ class Lease:
         self.deadline = time.monotonic() + 900
 
     def verify_slot(self, pool):
-        slot = next(x for x in pool["slots"] if x["environment_id"] == ENVIRONMENT)
+        slot = next(x for x in pool["slots"] if x["environment_id"] == self.environment)
         assert slot["state"] == "allocated" and slot["owner_issue"] == self.issue
         assert slot["allocation_id"] == self.allocation and slot["desired"]["source_sha"] == self.target
         assert slot["desired_request_id"] == self.receipt["issue_deployment"]["request_id"]
@@ -263,8 +265,8 @@ class Lease:
         head = gh("git/ref/heads/gitops")["object"]["sha"]
         if head != self.revision:
             verify_overlay_unchanged(
-                gh(f"contents/environments/{ENVIRONMENT}?ref={self.revision}"),
-                gh(f"contents/environments/{ENVIRONMENT}?ref={head}"),
+                gh(f"contents/environments/{self.environment}?ref={self.revision}"),
+                gh(f"contents/environments/{self.environment}?ref={head}"),
             )
         content = gh("contents/environments/issue-pool.json?ref=" + head)
         pool = json.loads(base64.b64decode(content["content"]))
@@ -272,7 +274,7 @@ class Lease:
         pods = {}
         for workload in self.receipt["workloads"]:
             role = workload["role"]
-            name = "nession-" + role + "-staging-01-isolated"
+            name = "nession-" + role + "-" + self.environment + "-isolated"
             assert workload["name"] == name
             dep = kube("deployment", name)
             assert dep["metadata"]["uid"] == workload["uid"]
@@ -297,7 +299,21 @@ class Lease:
 
     def preparation(self, archive):
         self.pods = self.live()
-        assert hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() == ARCHIVE_SHA256
+        if self.git_order:
+            # A fresh, exclusive root. No model package or terminal fixture.
+            self.execute(["mkdir", "-m", "700", self.root])
+            self.exclusive_root = True
+            self.execute(["mkdir", self.workspace, self.home])
+            self.execute(["python3","-c",
+                "import pathlib,sys;pathlib.Path(sys.argv[1]).open('x').write(sys.argv[2])",
+                self.root+"/owner", self.attempt_id])
+        else:
+            self.prepare_terminal(archive)
+        self.connect_slot()
+
+    def prepare_terminal(self, archive):
+        with archive.open("rb") as package:
+            assert hashlib.file_digest(package, "sha256").hexdigest() == ARCHIVE_SHA256
         self.execute(["sh","-c",f"umask 077; mkdir -p {self.workspace} {self.home} {self.root}/pkg"])
         with archive.open("rb") as source:
             upload = subprocess.run(["kubectl","exec","-i","-n",NAMESPACE,self.pods["agent"][0],"--","sh","-c",
@@ -323,9 +339,11 @@ wire_api = "responses"
 trust_level = "trusted"
 '''
         self.execute(["sh","-c",f"cat > {self.home}/config.toml"],config.encode())
-        dep = kube("deployment","nession-server-staging-01-isolated")
+
+    def connect_slot(self):
+        dep = kube("deployment","nession-server-" + self.environment + "-isolated")
         ref = next(e["valueFrom"]["secretKeyRef"] for c in dep["spec"]["template"]["spec"]["containers"] for e in c.get("env",[]) if e["name"] == "SERVER_AUTH_TOKEN")
-        assert ref["name"] == "n-auth-" + self.allocation.replace("-", "") + "-staging-01-isolated" and ref["key"] == "auth-token"
+        assert ref["name"] == "n-auth-" + self.allocation.replace("-", "") + "-" + self.environment + "-isolated" and ref["key"] == "auth-token"
         secret = kube("secret",ref["name"])
         self.token = base64.b64decode(secret["data"][ref["key"]]).decode().strip()
         assert self.token
@@ -336,7 +354,7 @@ trust_level = "trusted"
         poll(lambda:port_ready(self.port))
         self.client = MCP(self.port,self.token)
         agents = self.client.call("nession_server_list_agents",{})["agents"]
-        assert len(agents) == 1 and agents[0]["agent_id"] == "k8s-agent-staging-01-isolated"
+        assert len(agents) == 1 and agents[0]["agent_id"] == "k8s-agent-" + self.environment + "-isolated"
         self.agent = agents[0]["agent_id"]
         result = self.client.call("nession_server_env_write",{"name":self.name+".env","source":"server","content":f"HOME={self.home}\nCODEX_HOME={self.home}\n"})
         assert result["success"]
@@ -372,6 +390,8 @@ trust_level = "trusted"
         if tool in ("nession_session_create", "nession_agent_session_input", "nession_agent_kill_session"):
             self.live()
         if tool == "nession_session_create":
+            if self.git_order:
+                assert not self.operation
             assert self.instance is None and args == {"scope":{"kind":"project","project_id":self.project},
               "attempt_id":self.attempt_id,"agent_id":self.agent,"name":self.name,
               "target":{"kind":"existing","working_dir":self.workspace},"environment":{"mode":"replace","env_files":[{"name":self.name+".env","source":"server"}]}}
@@ -381,6 +401,8 @@ trust_level = "trusted"
         assert self.instance is not None
         if tool == "nession_server_project_session_list":
             assert args == {"project_id":self.project,"agent_id":self.agent,"force":True}
+        elif self.git_order and tool != "nession_agent_kill_session":
+            raise ValueError("Git Case cannot send terminal input or read conversations")
         elif tool == "nession_agent_list_sessions":
             assert args == {"agent_id":self.agent}
         elif tool == "nession_agent_session_capture":
@@ -410,10 +432,26 @@ trust_level = "trusted"
             result["sessions"] = [s for s in result["sessions"] if s.get("instance_id") == self.instance and s["name"] == self.name]
         return result
 
+    def check_git_order(self, body):
+        assert self.git_order and self.started and not self.finished and self.operation == 0
+        assert self.instance and body["instance_id"] == self.instance
+        assert self.client is not None
+        self.fence(body)
+        assert self.run == (body["run_id"],body["run_attempt"])
+        # The request only selects this fixed operation. No socket, resource,
+        # script, path or repository is supplied by the caller.
+        assert set(body) == {"issue","criterion","target_sha","allocation_id",
+            "gitops_revision","run_id","run_attempt","workloads","instance_id"}
+        from git_order_probe import observe
+        proof = observe(self)
+        self.live()
+        self.operation = 1
+        return proof
+
     def finish(self, body):
         assert self.started and not self.finished and self.run == (body["run_id"],body["run_attempt"])
         self.fence(body)
-        assert self.operation == 4 and self.instance
+        assert self.operation == (1 if self.git_order else 4) and self.instance
         sessions = self.client.call("nession_agent_list_sessions",{"agent_id":self.agent})["sessions"]
         assert not any(s.get("instance_id") == self.instance or s["name"] == self.name for s in sessions)
         self.cleanup()
@@ -444,6 +482,8 @@ trust_level = "trusted"
 
     def cleanup_scratch(self):
         if self.pods and not self.scratch_cleaned:
+            if self.git_order and not getattr(self, "exclusive_root", False):
+                return
             self.live()
             self.execute(["python3","-c",CLEANUP_SCRIPT,self.root],timeout=30)
             self.scratch_cleaned = True
@@ -471,7 +511,7 @@ def serve(lease):
                 size = int(self.headers["Content-Length"])
                 assert 0 < size < 16384
                 body = json.loads(self.rfile.read(size))
-                routes = {"/begin":lease.begin,"/call":lease.call,"/finish":lease.finish}
+                routes = {"/begin":lease.begin,"/call":lease.call,"/finish":lease.finish,"/git-order":lease.check_git_order}
                 data = json.dumps(routes[self.path](body)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type","application/json")
@@ -564,6 +604,17 @@ def self_test():
     assert lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":launch}]}})["delivery"] == "applied"
     assert lease.operation == 1
     refused(lambda:lease.call({"name":"nession_agent_session_input","args":{**bound,"actions":[{"type":"text","text":lease.prompt}]}}))
+    # The Git operation cannot be selected by a terminal lease or by another
+    # Issue. A valid attestation for the old slot is still the wrong owner.
+    refused(lambda:lease.check_git_order({}))
+    wrong = {**receipt, "issue_deployment":{**receipt["issue_deployment"], "issue_number":974}}
+    refused(lambda:Lease(wrong,974,"SC-04","a"*40))
+    isolated = Lease({**wrong,"environment_id":"staging-02"},974,"SC-04","a"*40)
+    assert isolated.git_order and isolated.environment == "staging-02"
+    refused(lambda:isolated.check_git_order({}))
+    sys.dont_write_bytecode = True
+    from git_order_probe import test_barrier
+    test_barrier()
     print("Issue Session broker: owner, allocation, source, environment and bounded tools verified")
 
 
@@ -573,11 +624,14 @@ def main():
     parser.add_argument("--criterion",required=True)
     parser.add_argument("--target",required=True)
     parser.add_argument("--receipt",required=True,help="Immutable Store deployment record path")
-    parser.add_argument("--archive",type=pathlib.Path,required=True)
+    parser.add_argument("--archive",type=pathlib.Path)
     args = parser.parse_args()
     assert args.issue > 0 and re.fullmatch(r"SC-[0-9]{2,}",args.criterion)
     assert re.fullmatch(r"[a-f0-9]{40}",args.target)
-    assert re.fullmatch(r"runs/\d{4}-\d{2}-\d{2}/\d+-\d+/deployment/staging-01.json",args.receipt)
+    lane = "staging-02" if (args.issue,args.criterion) == (974,"SC-04") else ENVIRONMENT
+    assert lane == "staging-02" or args.archive is not None
+    assert args.receipt.endswith("/deployment/"+lane+".json")
+    assert re.fullmatch(r"runs/\d{4}-\d{2}-\d{2}/\d+-\d+/deployment/staging-0[12]\.json",args.receipt)
     blob = gh("contents/"+args.receipt+"?ref=acceptance-results")
     receipt = json.loads(base64.b64decode(blob["content"]))
     assert blob["path"] == args.receipt and receipt["provenance"]["record_path"] == args.receipt

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import {
-  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, CHROME_STAGING_ASSERTIONS, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
+  REMOTE_STAGING_PROFILE, STAGING_MCP_CATALOG_ASSERTION, ISSUE_SESSION_ASSERTION, GIT_ORDER_ASSERTION, CHROME_STAGING_ASSERTIONS, parseCaseYaml, validateCaseManifest, validateRemoteStagingAssertion,
 } from '../../e2e/acceptance/contract/cases.mjs';
 import { buildAcceptanceContext } from '../acceptance-executor.mjs';
 import { githubGet } from '../acceptance-ci-evidence.mjs';
@@ -55,7 +55,9 @@ async function readCaseFile(get, files, name) {
 
 export async function readStagingMcpCaseBinding({locator, target, runId,
   get = githubGet, requirePending = true, environment = 'staging', expectedOperation = null}) {
-  assert.ok(['staging', 'staging-01'].includes(environment));
+  const gitOrder = environment === 'staging-02';
+  if (gitOrder) assert.equal(locator, '974/SC-04');
+  else assert.ok(['staging', 'staging-01'].includes(environment));
   const match = LOCATOR.exec(locator ?? '');
   assert.ok(match && Number.isSafeInteger(Number(match[1])), 'expected exact Issue/SC locator');
   assert.match(target ?? '', SHA);
@@ -94,12 +96,13 @@ export async function readStagingMcpCaseBinding({locator, target, runId,
   assert.equal(manifest.issue, Number(issueNumber));
   assert.equal(manifest.criterion, criterion);
   const operation = validateRemoteStagingAssertion(JSON.parse(assertionText));
+
   const allowed = Array.isArray(expectedOperation)
     ? expectedOperation
-    : [expectedOperation ?? (environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : ISSUE_SESSION_ASSERTION)];
+    : [expectedOperation ?? (environment === 'staging' ? STAGING_MCP_CATALOG_ASSERTION : gitOrder ? GIT_ORDER_ASSERTION : ISSUE_SESSION_ASSERTION)];
   assert.ok(allowed.length > 0 && allowed.every(op => environment === 'staging'
     ? [STAGING_MCP_CATALOG_ASSERTION, ...CHROME_STAGING_ASSERTIONS].includes(op)
-    : op === ISSUE_SESSION_ASSERTION));
+    : op === (gitOrder ? GIT_ORDER_ASSERTION : ISSUE_SESSION_ASSERTION)));
   assert.ok(allowed.includes(operation), 'unexpected remote Staging assertion operation: ' + operation);
   return {issue: Number(issueNumber), criterion, criterion_text: selected.text, target_sha: target,
     case_tree_sha: treeSha, contract_sha256: context.contract_sha256, operation};

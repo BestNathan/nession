@@ -12,7 +12,7 @@ import { normalizedPath, parseContents, verifySource } from './acceptance-stagin
 
 const REPO = 'BestNathan/nession';
 const SHA = /^[a-f0-9]{40}$/;
-const PATH = /^runs\/\d{4}-\d{2}-\d{2}\/([1-9][0-9]*)-([1-9][0-9]*)\/deployment\/(staging(?:-01)?)\.json$/;
+const PATH = /^runs\/\d{4}-\d{2}-\d{2}\/([1-9][0-9]*)-([1-9][0-9]*)\/deployment\/(staging(?:-0[12])?)\.json$/;
 const PREFIX = 'STAGING_ACCEPTANCE_WAKE_V1 ';
 const MAX_LOG_BYTES = 1024 * 1024;
 const MAX_RECEIPTS = 2;
@@ -25,7 +25,7 @@ function shape(r) {
       !positive(r.ingest_run_id) || !positive(r.ingest_run_attempt) ||
       !positive(r.source_run_id) || !positive(r.source_run_attempt) ||
       !SHA.test(String(r.target_sha ?? '')) ||
-      !['staging','staging-01'].includes(r.environment_id) ||
+      !['staging','staging-01','staging-02'].includes(r.environment_id) ||
       !/^[a-f0-9]{64}$/.test(String(r.execution_id ?? '')) ||
       typeof r.record_path !== 'string') fail('invalid wake identity');
   const m = PATH.exec(r.record_path);
@@ -153,6 +153,11 @@ export async function selfTestWake() {
       execution_id:'b'.repeat(64),
     };
     assert.deepEqual(parseWakeLog('noise\n'+PREFIX+JSON.stringify(sample)+'\n'),[sample]);
+    const slot = {...sample, environment_id:'staging-02',
+      record_path:sample.record_path.replace('staging.json','staging-02.json')};
+    assert.deepEqual(parseWakeLog(PREFIX + JSON.stringify(slot)), [slot]);
+    assert.throws(() => parseWakeLog(PREFIX + JSON.stringify({...slot,environment_id:'staging-01'})), /record path/);
+    assert.throws(() => parseWakeLog(PREFIX + JSON.stringify({...slot,environment_id:'staging-03'})), /invalid wake/);
     assert.deepEqual(parseWakeLog('noise'),[]);
     assert.throws(() => parseWakeLog(PREFIX+JSON.stringify(sample)+'\n'+
       PREFIX+JSON.stringify(sample)),/duplicate/);

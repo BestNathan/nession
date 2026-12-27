@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ISSUE_SESSION_PROFILE, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
+import { ISSUE_SESSION_PROFILE, sessionEnvironment, verifyIssueSessionRun, selfTestIssueSessionCase } from './evidence/issue-session-case.mjs';
 import { CHROME_STAGING_PROFILE, verifyChromeStagingRun, selfTestChromeStagingCase } from './evidence/chrome-staging-case.mjs';
 
 import {
@@ -919,7 +919,7 @@ async function authenticateStoredStagingMcpCase(item, {repository, token, reques
 }
 
 function stagingMcpClosureLocator(evidence, environment = "staging") {
-  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment (staging(?:-01)?); /.exec(evidence);
+  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment (staging(?:-0[12])?); /.exec(evidence);
   const records = [...String(evidence ?? '').matchAll(/; record: (runs\/\d{4}-\d{2}-\d{2}\/[1-9]\d*-[1-9]\d*\/[1-9]\d*\/SC-\d{2,}\.json)(?=;)/g)];
   if (!source || source[3] !== environment || records.length !== 1) return null;
   return {run: Number(source[1]), target: source[2], path: records[0][1]};
@@ -1005,7 +1005,7 @@ async function authenticateStoredIssueSession(item, options, alreadyRead = false
 
 export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options) {
   assert.equal(row?.result, 'Pass');
-  const locator = stagingMcpClosureLocator(row.evidence, 'staging-01');
+  const locator = stagingMcpClosureLocator(row.evidence, sessionEnvironment(issue, criterion));
   assert.ok(locator);
   const item = await readStoredStagingMcpCase(locator.path, options);
   assert.equal(recordPath(item), locator.path);
