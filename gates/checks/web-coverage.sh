@@ -33,7 +33,7 @@ GATE_INPUTS=(
   'crates/nession-protocol/src/contracts/**'
   'scripts/filtered-web-test.sh'
 )
-GATE_REQUIRES=('node' 'pnpm' 'web-deps')
+GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 
 gate_check() {
   gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?

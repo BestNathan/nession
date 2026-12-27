@@ -1,4 +1,6 @@
 import {
+// Quality capability migrations are additive. Keep npm from the Node
+// distribution available while the frontend projects execute through pnpm.
   closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';

@@ -30,7 +30,7 @@ GATE_INPUTS=(
   'design/scripts/recipe-style-owners.mjs'
   'design/contracts/visual-token-debt.json'
 )
-GATE_REQUIRES=('node' 'pnpm' 'web-deps')
+GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 gate_check() {
   gate_require_command node "Install Node.js before running capsule design negative fixtures." || return $?
   gate_require_path "./web/node_modules" "Install Web dependencies before running this Gate." || return $?

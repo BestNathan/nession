@@ -2402,7 +2402,7 @@ dependencies = [
 
 [[package]]
 name = "nession-agent"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "aes-siv",
  "anyhow",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "nession-agy"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "nession-chrome"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2509,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "nession-chrome-bridge"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "async-trait",
  "nession-chrome",
@@ -2527,7 +2527,7 @@ dependencies = [
 
 [[package]]
 name = "nession-claude-code"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "nession-cli"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "nession-client"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "futures-util",
  "nession-agent",
@@ -2629,7 +2629,7 @@ dependencies = [
 
 [[package]]
 name = "nession-codex"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "nession-coding-agent"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -2669,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "nession-common"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2692,7 +2692,7 @@ dependencies = [
 
 [[package]]
 name = "nession-erofs"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "nession-git"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2741,7 +2741,7 @@ dependencies = [
 
 [[package]]
 name = "nession-github"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "nession-mcp"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "nession-persistence-probes"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "nession-agent",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "nession-protocol"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "base64 0.21.7",
  "schemars",
@@ -2841,7 +2841,7 @@ dependencies = [
 
 [[package]]
 name = "nession-protocol-codegen"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "nession-agent",
  "nession-agy",
@@ -2859,7 +2859,7 @@ dependencies = [
 
 [[package]]
 name = "nession-runtime"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -2878,7 +2878,7 @@ dependencies = [
 
 [[package]]
 name = "nession-sandbox"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "nession-server"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "nession-telemetry"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "axum",
  "libc",

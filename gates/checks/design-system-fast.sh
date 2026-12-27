@@ -21,7 +21,7 @@ GATE_INPUTS=(
   'justfile'
   'e2e/tests/browser/**'
 )
-GATE_REQUIRES=('node' 'pnpm' 'web-deps')
+GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

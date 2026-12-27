@@ -33,7 +33,7 @@ GATE_INPUTS=(
   'design/scripts/recipe-style-owners.mjs'
   'design/contracts/visual-token-debt.json'
 )
-GATE_REQUIRES=('node' 'pnpm' 'web-deps')
+GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 
 gate_check() {
   gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?

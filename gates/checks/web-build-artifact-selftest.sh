@@ -16,7 +16,7 @@ GATE_INPUTS=(
   'scripts/evidence/quality-attempt.mjs'
   'scripts/evidence/reader.mjs'
 )
-GATE_REQUIRES=('git' 'node' 'pnpm')
+GATE_REQUIRES=('git' 'node' 'npm' 'pnpm')
 gate_check() {
   gate_require_command node "Install Node.js to run the Web artifact Gate." || return $?
   gate_require_command pnpm "Install pnpm for version-bound artifact tests." || return $?

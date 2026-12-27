@@ -22,7 +22,7 @@ GATE_INPUTS=(
   'design/**'
   'skills/**'
 )
-GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'pnpm' 'tmux')
+GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'pnpm' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
