@@ -124,7 +124,7 @@ export async function readWorkflowJobLogs(context) {
   const {workflowPath, event, jobs} = observation ?? {};
   if (typeof getText !== 'function' || !FULL_SHA_PATTERN.test(sha) ||
       !/^\.github\/workflows\/[a-zA-Z0-9_-]+\.ya?ml$/.test(workflowPath ?? '') ||
-      !['push', 'workflow_dispatch'].includes(event) ||
+      !['push', 'workflow_dispatch', 'workflow_run'].includes(event) ||
       !Array.isArray(jobs) || jobs.length < 1 || jobs.length > MAX_JOBS ||
       !jobs.every(validSpec) || !jobs.some(spec => spec.headSha === sha) ||
       new Set(jobs.map(spec => spec.label)).size !== jobs.length ||
