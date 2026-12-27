@@ -995,13 +995,18 @@ impl SessionManager {
         desired.extend(claude_binding_env(session_name, instance_id));
         desired.extend(crate::agy_binding::env_for(session_name, instance_id));
 
+        let existing_env = match ops.environment(native_session_id).await {
+            Ok(entries) => entries,
+            Err(_) => return 0,
+        };
+        let populated: std::collections::HashSet<String> = existing_env
+            .into_iter()
+            .filter_map(|(k, v)| (!v.trim().is_empty()).then_some(k))
+            .collect();
+
         let mut updated = 0usize;
         for (key, value) in desired {
-            let existing = match ops.inherited_environment(native_session_id, &key).await {
-                Ok(val) => val,
-                Err(_) => continue,
-            };
-            if existing.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+            if populated.contains(&key) {
                 continue;
             }
             if ops
