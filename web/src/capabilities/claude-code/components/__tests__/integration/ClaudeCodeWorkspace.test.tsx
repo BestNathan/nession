@@ -813,4 +813,31 @@ describe('ClaudeCodeWorkspace', () => {
     );
     expect(screen.getByRole('heading', { name: 'New repository' })).toBeInTheDocument();
   });
+
+  it('lands directly on Configuration, exact file, and focused section from Terminal Reference focus (#4877 SC-05)', async () => {
+    mockLists();
+    vi.mocked(claudeCodeApi.claudeCodeRead).mockResolvedValueOnce({
+      ...readResponse,
+      content: '{"permissions":{"allow":["Read"]}}',
+      has_more: false,
+    });
+    const onFocusConsumed = vi.fn();
+    render(
+      <ClaudeCodeWorkspace
+        ctx={makeContext({
+          focus: {
+            capabilityId: 'claude-code',
+            resourceId: 'config:global:settings.json#permissions',
+          },
+          onFocusConsumed,
+        })}
+      />,
+    );
+
+    const sectionBanner = await screen.findByTestId('claude-config-focused-section');
+    expect(sectionBanner).toHaveAttribute('data-focused-section', 'permissions');
+    expect(await screen.findByTestId('claude-code-content')).toHaveTextContent('"permissions"');
+    expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('tab', { name: 'Configuration' })).toHaveAttribute('aria-selected', 'true');
+  });
 });

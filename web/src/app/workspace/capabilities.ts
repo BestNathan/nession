@@ -31,6 +31,12 @@ import {
   QUICK_COMMANDS_TITLE,
   resolveQuickCommandsState,
 } from '@/product/terminal/quickCommands/quickCommands';
+import {
+  TERMINAL_REFERENCES_ID,
+  TERMINAL_REFERENCES_SHORT_TITLE,
+  TERMINAL_REFERENCES_TITLE,
+  resolveTerminalReferencesState,
+} from '@/product/terminal/terminalReferences';
 import { PROJECT_CAPABILITY_ID, PROJECT_CAPABILITY_TITLE, resolveProjectCapabilityState } from '@/capabilities/project';
 import { CHROME_CAPABILITY_ID, CHROME_TITLE, resolveChromeState } from '@/capabilities/chrome';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
@@ -250,6 +256,18 @@ function chromeProvider(workspaceContext: WorkspaceContext): CapabilityDefinitio
   };
 }
 
+function terminalReferencesProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
+  return {
+    id: TERMINAL_REFERENCES_ID,
+    title: TERMINAL_REFERENCES_TITLE,
+    shortTitle: TERMINAL_REFERENCES_SHORT_TITLE,
+    resolve: (context) => ({
+      scope: resolveScope(context, workspaceContext),
+      state: resolveTerminalReferencesState(context.sessionId),
+    }),
+  };
+}
+
 /**
  * Shipping capability registry: every capability the app can show, registered
  * once, none of them through a compatibility path.
@@ -268,6 +286,7 @@ export function createWorkspaceCapabilityRegistry(
   registry.register(terminalKeysProvider(workspaceContext));
   registry.register(projectProvider(workspaceContext));
   registry.register(quickCommandsProvider(workspaceContext));
+  registry.register(terminalReferencesProvider(workspaceContext));
   registry.register(chromeProvider(workspaceContext));
 
   return registry;

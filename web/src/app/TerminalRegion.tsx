@@ -11,6 +11,7 @@ import type {
 } from '@/product/terminal/capsule/types';
 import { useTerminalOrchestration } from '@/product/terminal/useTerminalOrchestration';
 import type { ResolvedWorkContext } from '@/product/terminal/capsule/workAwareness';
+import type { TerminalReferenceRuntime } from '@/app/workspace/useTerminalReferenceRuntime';
 
 export interface TerminalRegionProps {
   hidden: boolean;
@@ -21,6 +22,8 @@ export interface TerminalRegionProps {
   capsuleCapabilities?: CapsuleCapabilityContribution;
   capsuleProjection?: CapsuleCapabilityProjection;
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
+  /** Session-scoped Terminal Reference runtime shared with Capsule Peek (#4877). */
+  referenceRuntime?: TerminalReferenceRuntime | null;
   /** The shell's surface-navigation action beside the capsule (#1204). */
   surfaceAction?: ReactNode;
   /** Contextual Session Project identity/action (#3082). */
@@ -40,6 +43,7 @@ export function TerminalRegion({
   capsuleCapabilities,
   capsuleProjection,
   onOpenWorkspaceFile,
+  referenceRuntime,
   surfaceAction,
   sessionContextAction,
   workContext,
@@ -71,7 +75,11 @@ export function TerminalRegion({
     event: ReactPointerEvent<HTMLDivElement> | ReactKeyboardEvent<HTMLDivElement>,
   ) => {
     const target = event.target;
-    if (target instanceof Element && target.closest('.xterm')) {
+    if (
+      target instanceof Element &&
+      !target.closest('[data-testid="terminal-reference-popover"]') &&
+      target.closest('.xterm')
+    ) {
       onTerminalGesture();
     }
   };
@@ -116,6 +124,13 @@ export function TerminalRegion({
             viewportReady={viewportReady}
             onRetry={onRetry}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
+            experience={experience}
+            referenceEngine={referenceRuntime?.engine}
+            referencePresentation={referenceRuntime?.presentation}
+            onBindReferenceController={referenceRuntime?.bindController}
+            onLocateReference={referenceRuntime?.locateOccurrence}
+            onOpenReferenceWorkspace={referenceRuntime?.openWorkspace}
+            onOpenExternalUrl={referenceRuntime?.openExternalUrl}
             inputDisabled={inputDisabled}
             touchEdgeReservation={appEdgeBandReservation}
           />

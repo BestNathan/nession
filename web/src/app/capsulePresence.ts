@@ -20,6 +20,7 @@ import {
 import { resolveWorkspaceCapabilities } from '@/app/workspace/capabilities';
 import type { Experience } from '@/app/workspace/workspaceContext';
 import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
+import type { TerminalReferenceRuntime } from '@/app/workspace/useTerminalReferenceRuntime';
 
 /** The capsule's partition of capability presence — one rule, capsule's own limit.
  *
@@ -63,6 +64,8 @@ export interface CapsuleCapabilityInput {
   activeCapabilityId?: CapabilityId;
   /** Project-owned content/actions for the Project Peek. */
   projectContext?: SessionProjectContext;
+  /** Session-scoped Terminal Reference runtime shared with Web hover (#4877). */
+  referenceRuntime?: TerminalReferenceRuntime | null;
 }
 
 /**

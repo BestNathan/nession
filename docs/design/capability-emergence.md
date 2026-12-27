@@ -198,6 +198,29 @@ The product contract is:
 - transitions preserve context instead of asking the user to reselect the same repo, worktree, file, task, or Session;
 - Web and App may render different densities while preserving the same meaning.
 
+## Terminal References discovery and disclosure (#4877)
+
+Terminal References replace direct click/tap-to-open links (#3187) with a
+discovery-first, capability-contributed model that keeps Terminal calm and
+preserves PTY mouse reporting:
+
+- **Resting surface:** zero persistent badges, chips, or ambient launchers.
+- **Web entry:** passive pointer hover on a discovered span opens the
+  Nession-owned Picker listing **all** eligible matching capabilities (including
+  a single match — never auto-skipping). Direct click, double-click, or drag on
+  terminal text never navigates.
+- **Unified Web & App entry:** existing Context Capsule `+ → References` Peek
+  reads the same Session-scoped `SessionReferenceStore`, listing `Visible` then
+  bounded `Recent` deduplicated references (`List → Picker → View`). App never
+  takes over Terminal tap or long-press gestures.
+- **Ownership boundary:** Nession owns anchor/popover/Peek chrome, capability
+  selector, Back, close, Escape, ErrorBoundary, lazy `resolve()`, and action
+  validation. Contributing capabilities own local view content and explicit
+  actions (Files exact source/line/column; URL allowlisted `http`/`https`;
+  Claude Code configuration scope & section, environment **key names only**).
+- **Deepening:** no automatic Workspace navigation; explicit actions carry the
+  selected resource/location context into Workspace (`CapabilityFocus`).
+
 ## Context-preserving deepening
 
 Moving from Peek to Workspace is not generic navigation to a feature homepage.

@@ -351,16 +351,24 @@ async function filesHandoffState(page, experience) {
   return page.evaluate((kind) => {
     const testId = kind === 'app' ? 'files-app-handoff-error' : 'files-web-handoff-error';
     const error = document.querySelector('[data-testid="' + testId + '"]');
+    const refError = document.querySelector('[data-testid="reference-files-error"]');
     const editors = Array.from(document.querySelectorAll('.cm-editor')).filter((element) => {
       const rect = element.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
     });
+    const handoffText = error ? (error.textContent || '') : null;
+    const refErrorVisible = Boolean(refError && (
+      typeof refError.checkVisibility === 'function'
+        ? refError.checkVisibility()
+        : refError.getBoundingClientRect().height > 0
+    ));
+    const refErrorText = refErrorVisible ? (refError.textContent || '') : null;
     return {
       // Visible editors are the positive result; the total is used only to
       // reject a recovery that would inherit an older selection.
       editors: editors.length,
       allEditors: document.querySelectorAll('.cm-editor').length,
-      error: error ? (error.textContent || '') : null,
+      error: handoffText || refErrorText || null,
     };
   }, experience);
 }
@@ -426,7 +434,7 @@ async function recoverTransientSourceLoss(page, expect, needle, options) {
   // A recovered transport may not replay unproven history, so the reference is
   // printed again instead of assumed to still be in the buffer.
   await printReference(page, expect, needle);
-  await activateReference(page, needle, { touch: options.touch === true });
+  await activateReference(page, needle, { touch: options.touch === true, experience, expect });
   try {
     await expect.poll(async () => {
       const state = await filesHandoffState(page, experience);
@@ -440,8 +448,48 @@ async function recoverTransientSourceLoss(page, expect, needle, options) {
   return true;
 }
 
+async function resolveExperience(page, explicit) {
+  if (explicit) return explicit;
+  const isApp = await page.evaluate(() => {
+    if (window.location.href.includes('experience=app')) return true;
+    return Boolean(document.querySelector('[data-experience="app"]'));
+  }).catch(() => false);
+  return isApp ? 'app' : 'web';
+}
+
+async function settleReferenceOpenOrLoss(page, expect, openBtn, options) {
+  if (options.recoverSourceLoss && typeof expect?.poll === 'function') {
+    let outcome = 'pending';
+    await expect.poll(async () => {
+      if (await openBtn.isEnabled().catch(() => false)) {
+        outcome = 'enabled';
+        return outcome;
+      }
+      const refError = page.getByTestId('reference-files-error');
+      if (await refError.isVisible().catch(() => false)) {
+        outcome = 'error';
+        return outcome;
+      }
+      if (await options.observedInjectedSourceLoss?.()) {
+        outcome = 'source-loss';
+        return outcome;
+      }
+      return 'pending';
+    }, { timeout: 10_000, intervals: [100] }).not.toBe('pending');
+    if (outcome === 'enabled') {
+      await openBtn.click();
+    }
+    return;
+  }
+  if (expect) {
+    await expect(openBtn).toBeEnabled({ timeout: 10_000 });
+  }
+  await openBtn.click();
+}
+
 async function activateReference(page, needle, options = {}) {
-  const experience = options.experience ?? 'web';
+  const experience = await resolveExperience(page, options.experience);
+  const expect = options.expect;
   // Recovery attributes its observation to *this* activation, so it requires a
   // clean Files state: no pending handoff failure and no editor left from an
   // earlier selection. The terminal-io cases that opt in start from a fresh
@@ -456,22 +504,46 @@ async function activateReference(page, needle, options = {}) {
     );
   }
   const point = await referencePoint(page, needle);
-  if (options.touch) {
+  if (options.touch || experience === 'app') {
+    // #4877 SC-06: App uses Capsule + -> References -> reference -> Picker -> Files -> Open in Files.
+    // Direct tap on Terminal text must never navigate.
     await page.touchscreen.tap(point.x, point.y);
+    await page.waitForTimeout(200);
+    await page.getByTestId('capsule-capability-more').click();
+    const row = page
+      .getByTestId('capsule-capability-picker-references')
+      .or(page.getByTestId('capsule-context-item-references'));
+    await row.first().waitFor({ state: 'visible', timeout: 10_000 });
+    await row.first().click();
+    const peek = page.getByTestId('terminal-references-peek');
+    await peek.waitFor({ state: 'visible', timeout: 10_000 });
+    await peek.getByRole('button').filter({ hasText: needle.split(':')[0] }).first().click();
+    await peek.getByTestId('terminal-reference-option-files').click();
+    const openBtn = peek.getByTestId('reference-files-open');
+    await openBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    if (options.expectBlocked) {
+      return point;
+    }
+    await settleReferenceOpenOrLoss(page, expect, openBtn, options);
   } else {
-    // Two moves, because xterm asks the link provider on hover and a synthetic
-    // click alone can arrive before the provider has answered.
+    // #4877 SC-04: Web direct click never navigates; hover opens Nession Picker -> Files -> Open in Files.
     await page.mouse.move(point.x, point.y);
-    await page.waitForTimeout(150);
-    await page.mouse.move(point.x, point.y);
-    await page.waitForTimeout(100);
-    await page.mouse.click(point.x, point.y);
+    await page.waitForTimeout(420);
+    const popover = page.getByTestId('terminal-reference-popover');
+    await popover.waitFor({ state: 'visible', timeout: 10_000 });
+    await popover.getByTestId('terminal-reference-option-files').click();
+    const openBtn = popover.getByTestId('reference-files-open');
+    await openBtn.waitFor({ state: 'visible', timeout: 10_000 });
+    if (options.expectBlocked) {
+      return point;
+    }
+    await settleReferenceOpenOrLoss(page, expect, openBtn, options);
   }
   if (options.recoverSourceLoss) {
-    if (typeof options.expect?.poll !== 'function') {
+    if (typeof expect?.poll !== 'function') {
       throw new Error('recoverSourceLoss requires the Playwright expect object');
     }
-    await recoverTransientSourceLoss(page, options.expect, needle, options);
+    await recoverTransientSourceLoss(page, expect, needle, { ...options, experience });
   }
   return point;
 }
@@ -530,7 +602,14 @@ async function expectFilesSurface(page, expect, experience) {
 
 /** Return from Files to the still-mounted Terminal. */
 async function returnToTerminal(page, expect, experience) {
-  if (experience === 'app') {
+  const popoverClose = page.getByTestId('terminal-reference-close');
+  const peekDismiss = page.getByTestId('capsule-capability-dismiss');
+  const terminalVisible = await page.getByTestId('terminal-surface').isVisible().catch(() => false);
+  if (terminalVisible && await popoverClose.isVisible().catch(() => false)) {
+    await popoverClose.click();
+  } else if (terminalVisible && await peekDismiss.isVisible().catch(() => false)) {
+    await peekDismiss.click();
+  } else if (experience === 'app') {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const back = page.getByTestId('app-page-back');
       if (!(await back.isVisible().catch(() => false))) break;
@@ -539,7 +618,10 @@ async function returnToTerminal(page, expect, experience) {
     }
     await expect(page.getByTestId('app-page-header')).toHaveCount(0);
   } else {
-    await page.getByTestId('surface-action-open-terminal').click();
+    const openTerminal = page.getByTestId('surface-action-open-terminal');
+    if (await openTerminal.isVisible().catch(() => false)) {
+      await openTerminal.click();
+    }
   }
   await expect(page.getByTestId('terminal-surface')).toBeVisible();
 }

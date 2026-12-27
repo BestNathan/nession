@@ -49,3 +49,15 @@ export type {
   FileSaveHandler,
   FileSaveOutcome,
 } from './hooks/useFileViewer';
+export {
+  joinTerminalFileReference,
+  normalizeTerminalSourcePath,
+  resolveTerminalFileReference,
+  sourceParentDirectory,
+  type TerminalFileResolution,
+  type TerminalFileTarget,
+} from './model/terminalFileReference';
+export {
+  filesReferenceContribution,
+  type FilesResolvedData,
+} from './referenceContribution';

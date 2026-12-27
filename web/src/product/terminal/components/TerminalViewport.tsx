@@ -1,7 +1,14 @@
-import { useRef, useLayoutEffect } from 'react';
+import { useEffect, useRef, useLayoutEffect } from 'react';
 import { cn } from '@/shared/lib/utils';
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
-import { workspaceFileLinkMatcher } from '@/product/terminal/workspaceFileLinks';
+import {
+  TerminalReferenceHoverPopover,
+  type ReferenceExperience,
+  type ReferenceOccurrence,
+  type ReferencePresentationController,
+  type ReferenceWorkspaceTarget,
+  type TerminalReferenceEngine,
+} from '@/product/terminal/reference';
 import { DirectionPadOverlay } from './DirectionPadOverlay';
 import { useTerminalDirectionPad } from '../hooks/useTerminalDirectionPad';
 
@@ -48,20 +55,31 @@ export const terminalViewportInsetClass =
  */
 export function TerminalViewport({
   controller,
-  onOpenWorkspaceFile,
+  experience = 'web',
+  referenceEngine,
+  referencePresentation,
+  onBindReferenceController,
+  onLocateReference,
+  onOpenReferenceWorkspace,
+  onOpenExternalUrl,
   inputDisabled = false,
   touchEdgeReservation,
 }: {
   controller: TerminalController | null;
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
+  experience?: ReferenceExperience;
+  referenceEngine?: TerminalReferenceEngine;
+  referencePresentation?: ReferencePresentationController;
+  onBindReferenceController?: (controller: TerminalController | null) => void;
+  onLocateReference?: (occurrence: ReferenceOccurrence) => boolean;
+  onOpenReferenceWorkspace?: (target: ReferenceWorkspaceTarget) => void;
+  onOpenExternalUrl?: (url: string) => void;
   /** False while this client may not send input (observer/reconnect/switch). */
   inputDisabled?: boolean;
   /** The App shell's reserved edge band, supplied by the App layer. */
   touchEdgeReservation?: (target: EventTarget | null, clientX: number) => boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const linkHandlerRef = useRef(onOpenWorkspaceFile);
-  linkHandlerRef.current = onOpenWorkspaceFile;
   const directionPad = useTerminalDirectionPad({
     containerRef,
     controller,
@@ -71,23 +89,61 @@ export function TerminalViewport({
 
   // Mount/unmount only. A transport swap is pushed to the controller by the
   // SessionRuntime itself (#1309) — no epoch prop, no React-driven rewire.
+  // Direct click/tap link activation is intentionally removed (#4877 SC-04/SC-07):
+  // references are disclosed passively via Web hover Picker or Capsule Peek.
   useLayoutEffect(() => {
     const container = containerRef.current;
     if (!container || !controller) { return; }
     controller.attach(container);
-    // The link matcher goes through the emulator port (#2581 SC-05): Product
-    // owns recognition and navigation, the engine owns buffer lines and cell
-    // coordinates, and the viewport never reaches into xterm.
-    const linkDisposable = linkHandlerRef.current
-      ? controller.registerLinkMatcher(workspaceFileLinkMatcher((path, line, column) => {
-          linkHandlerRef.current?.(path, line, column);
-        }))
-      : null;
+    onBindReferenceController?.(controller);
     return () => {
-      linkDisposable?.dispose();
+      onBindReferenceController?.(null);
       controller.detach();
     };
-  }, [controller]);
+  }, [controller, onBindReferenceController]);
+
+  useEffect(() => {
+    if (!controller || !referenceEngine) {
+      return;
+    }
+    return referenceEngine.attachObserver(controller.contentObserver);
+  }, [controller, referenceEngine]);
+
+  // Passive Web pointer hover observer (#4877 SC-04/SC-07): never intercepts
+  // clicks, drags, wheel, selection, or PTY mouse reporting.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (experience !== 'web' || !container || !referenceEngine || !referencePresentation) {
+      return;
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || event.buttons !== 0) {
+        referencePresentation.cancelHoverEnter();
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest('[data-testid="terminal-reference-popover"]')
+      ) {
+        return;
+      }
+      const hit = referenceEngine.hitTest(event.clientX, event.clientY);
+      if (hit) {
+        referencePresentation.scheduleHoverOpen(hit);
+      } else {
+        referencePresentation.scheduleHoverClose();
+      }
+    };
+    const onPointerLeave = () => {
+      referencePresentation.scheduleHoverClose();
+    };
+    container.addEventListener('pointermove', onPointerMove, { passive: true });
+    container.addEventListener('pointerleave', onPointerLeave, { passive: true });
+    return () => {
+      container.removeEventListener('pointermove', onPointerMove);
+      container.removeEventListener('pointerleave', onPointerLeave);
+    };
+  }, [experience, referenceEngine, referencePresentation]);
 
   return (
     <div
@@ -96,10 +152,20 @@ export function TerminalViewport({
       className={cn(terminalViewportBoxClass, terminalViewportInsetClass)}
       style={{ paddingBottom: 'var(--nession-local-terminal-content-bottom-inset, 0px)' }}
     >
-      {/* React owns this child; xterm mounts imperatively beside it. The
+      {/* React owns these children; xterm mounts imperatively beside them. The
           overlay is pointer-events-none and above the grid (z-20), so it can
           never become the touch target or steal a selection. */}
       <DirectionPadOverlay view={directionPad} />
+      {experience === 'web' && referenceEngine && referencePresentation ? (
+        <TerminalReferenceHoverPopover
+          engine={referenceEngine}
+          presentation={referencePresentation}
+          containerRef={containerRef}
+          onLocateOccurrence={(occ) => onLocateReference?.(occ) ?? false}
+          onOpenWorkspace={(target) => onOpenReferenceWorkspace?.(target)}
+          onOpenExternalUrl={(url) => onOpenExternalUrl?.(url)}
+        />
+      ) : null}
     </div>
   );
 }

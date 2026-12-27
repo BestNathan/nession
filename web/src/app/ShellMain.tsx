@@ -1,5 +1,9 @@
 import { useRef, type ReactNode } from 'react';
 import { useIncomingCapabilityFocus } from '@/app/useIncomingCapabilityFocus';
+import {
+  useTerminalReferenceRuntime,
+  type TerminalReferenceRuntime,
+} from '@/app/workspace/useTerminalReferenceRuntime';
 import { useShellMainFocusTooling } from '@/app/useShellMainFocusTooling';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
@@ -304,6 +308,7 @@ function ShellTerminal({
   surfaceAction,
   sessionContextAction,
   onOpenWorkspaceFile,
+  referenceRuntime,
   workContext,
   keyboardAvoidanceActive,
 }: {
@@ -316,6 +321,7 @@ function ShellTerminal({
   surfaceAction?: ReactNode;
   sessionContextAction?: ReactNode;
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
+  referenceRuntime?: TerminalReferenceRuntime | null;
   workContext?: ResolvedWorkContext;
   keyboardAvoidanceActive: boolean;
 }) {
@@ -339,6 +345,7 @@ function ShellTerminal({
           surfaceAction={surfaceAction}
           sessionContextAction={sessionContextAction}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
+          referenceRuntime={referenceRuntime}
           workContext={workContext}
         />
       )}
@@ -411,6 +418,7 @@ function useSessionCapsuleChrome({
   onSurfaceChange,
   openWorkspaceFromCapsule,
   sessionProject,
+  referenceRuntime,
 }: {
   selectedSession: Session | null;
   selectedAgent: Agent | undefined;
@@ -422,6 +430,7 @@ function useSessionCapsuleChrome({
   onSurfaceChange: (surface: Surface) => void;
   openWorkspaceFromCapsule: (id: CapabilityId, resourceId?: string) => void;
   sessionProject?: SessionProjectContext;
+  referenceRuntime?: TerminalReferenceRuntime | null;
 }) {
   const result = useCapsuleCapability({
     session: selectedSession,
@@ -435,6 +444,7 @@ function useSessionCapsuleChrome({
     onOpenWorkspace: openWorkspaceFromCapsule,
     focusedProject: sessionProject?.focusedProject,
     projectContext: sessionProject,
+    referenceRuntime,
   });
   const sessionContextAction =
     sessionProject && selectedSession ? (
@@ -522,9 +532,22 @@ export function ShellMain(props: ShellMainProps) {
   const hasSession = selectedSession !== null && domain !== null;
   const { focus, setFocus, consumeFocus } = useIncomingCapabilityFocus(incomingFocus, onIncomingFocusApplied);
   const { openTool, openWorkspaceFromCapsule } = useShellMainFocusTooling(setFocus, onToolChange, onSurfaceChange, onWorkspaceFocus);
+  const openReferenceWorkspaceFocus = (nextFocus: CapabilityFocus) => {
+    setFocus(nextFocus);
+    onWorkspaceFocus?.(nextFocus);
+    onToolChange(nextFocus.capabilityId);
+    onSurfaceChange('workspace');
+  };
+  const referenceRuntime = useTerminalReferenceRuntime({
+    session: selectedSession,
+    agent: selectedAgent,
+    fileOps,
+    experience,
+    onOpenWorkspaceFocus: openReferenceWorkspaceFocus,
+  });
   const { facts, capsuleCapabilities, projection, sessionContextAction } = useSessionCapsuleChrome({
     selectedSession, selectedAgent, agents, domain, fileOps, experience,
-    openTool, onSurfaceChange, openWorkspaceFromCapsule, sessionProject,
+    openTool, onSurfaceChange, openWorkspaceFromCapsule, sessionProject, referenceRuntime,
   });
   const workContext = useWorkSignals(facts);
   const surfaceAction = hasSession && experience === 'web' ? <WebOpenWorkspaceAction onSurfaceChange={onSurfaceChange} /> : undefined;
@@ -552,6 +575,7 @@ export function ShellMain(props: ShellMainProps) {
                 surface={surface} selectedSession={selectedSession} terminal={terminal} experience={experience}
                 capsuleCapabilities={capsuleCapabilities} capsuleProjection={projection} surfaceAction={surfaceAction}
                 sessionContextAction={sessionContextAction} onOpenWorkspaceFile={onOpenWorkspaceFile}
+                referenceRuntime={referenceRuntime}
                 workContext={workContext} keyboardAvoidanceActive={keyboardAvoidanceActive}
               />
             ) : null}

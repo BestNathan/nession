@@ -12,6 +12,11 @@ import { useTranscripts } from './useTranscripts';
 import { useTranscriptRecords } from './useTranscriptRecords';
 import { useMemory } from './useMemory';
 import { useMcp } from './useMcp';
+import { CLAUDE_CODE_ID } from '../identity';
+import {
+  parseClaudeConfigFocus,
+  type ClaudeConfigSection,
+} from '../model/configFocus';
 
 /**
  * The Claude resources a Workspace surface can show.
@@ -410,6 +415,8 @@ export function useClaudeCodeWorkspace(ctx: WorkspaceContext) {
   // `project` by default: the more specific scope is the more likely one to
   // want, and it is the order `#1120` writes the pair in.
   const [activeScope, setActiveScope] = useState<ClaudeCodeConfigScope>('project');
+  const [focusedSection, setFocusedSection] = useState<ClaudeConfigSection | null>(null);
+  const consumedFocusRef = useRef<string | null>(null);
   // The conversation comes from the shared framework (#1363). What is
   // Claude-specific is the adapter; the runtime, the paging, the refresh and
   // every state below it are Nession's, and the same ones the capsule Peek
@@ -474,6 +481,37 @@ export function useClaudeCodeWorkspace(ctx: WorkspaceContext) {
     scopeStates,
   });
 
+  // Consume Terminal Reference config deep-links (#4877 SC-05): land directly
+  // on Configuration, the matching scope, exact file, and requested section —
+  // never on the generic Conversations home.
+  const configFocusKey =
+    ctx.focus?.capabilityId === CLAUDE_CODE_ID ? ctx.focus.resourceId : undefined;
+  useEffect(() => {
+    const target = parseClaudeConfigFocus(configFocusKey);
+    if (!target || !requestKey) {
+      return;
+    }
+    const opKey = `${requestKey}:${configFocusKey}`;
+    if (consumedFocusRef.current === opKey) {
+      return;
+    }
+    setActiveView('configuration');
+    setActiveScope(target.scope);
+    setFocusedSection(target.section ?? null);
+    const scopeState = scopeStates[target.scope];
+    if (scopeState.loading) {
+      return;
+    }
+    const matchedFile = scopeState.categories
+      .flatMap((cat) => cat.files)
+      .find((file) => file.path === target.path || file.path.endsWith(`/${target.path}`));
+    consumedFocusRef.current = opKey;
+    if (matchedFile) {
+      void handleFileClick(target.scope, matchedFile);
+    }
+    ctx.onFocusConsumed?.();
+  }, [configFocusKey, ctx, handleFileClick, requestKey, scopeStates]);
+
   return {
     agentId,
     sessionId,
@@ -481,6 +519,8 @@ export function useClaudeCodeWorkspace(ctx: WorkspaceContext) {
     setActiveScope,
     activeView,
     setActiveView,
+    focusedSection,
+    setFocusedSection,
     scopeStates,
     handleRetry,
     handleFileClick,

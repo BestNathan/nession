@@ -42,9 +42,11 @@ import {
   expectEditorAt as expectFileEditorAt,
   expectFilesSurface as expectFilesAt,
   markEditor as markFileEditor,
+  openAppShell as openAppFileLinkShell,
   openShell as openFileLinkShell,
   printReference as printFileReference,
   readEditor as readFileEditor,
+  referencePoint as fileReferencePoint,
   returnToTerminal as returnFromFiles,
   runLine as runFileLinkCommand,
   seedTerminalFiles,
@@ -1754,14 +1756,26 @@ test.describe('Terminal file references', () => {
     // actual intercepted file read before allowing recovery.
     const unavailable = await page.evaluateHandle(() => {
       let shown = false;
-      const observer = new MutationObserver(() => {
+      const lossReasons = [
+        'Files source may be unavailable',
+        'Could not determine the Session',
+        'connection to the agent was interrupted',
+      ];
+      const check = () => {
         const view = document.querySelector('[data-testid="workspace-capability-unavailable"]');
         if (view?.querySelector('p')?.textContent === 'Files is not available here'
           && view.checkVisibility()) {
           shown = true;
         }
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
+        const refErr = document.querySelector('[data-testid="reference-files-error"]');
+        const refText = refErr?.textContent ?? '';
+        if (refErr && refErr.checkVisibility() && lossReasons.some((part) => refText.includes(part))) {
+          shown = true;
+        }
+      };
+      const observer = new MutationObserver(check);
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      check();
       return { wasShown: () => shown, disconnect: () => observer.disconnect() };
     });
     armed = true;
@@ -1828,15 +1842,215 @@ test.describe('Terminal file references', () => {
     // resolved this reference there; the correct join asks the filesystem
     // root's `/src/deep/target.py`, which does not exist.
     await printFileReference(page, expect, 'src/deep/target.py:3');
-    await activateFileReference(page, 'src/deep/target.py:3');
-    const error = page.getByTestId('files-web-handoff-error');
+    // #4877 SC-05/SC-10: Files Reference View resolves the root-CWD reference,
+    // reports the missing absolute path honestly, and blocks navigation (no
+    // fallback into the source root's lookalike file).
+    await activateFileReference(page, 'src/deep/target.py:3', { expect, expectBlocked: true });
+    const error = page.getByTestId('reference-files-error');
     await expect(error).toBeVisible();
     await expect(error).toContainText('/src/deep/target.py');
     await expect(error).toContainText('moved or deleted');
+    await expect(page.getByTestId('reference-files-open')).toBeDisabled();
     const editor = await readFileEditor(page);
     expect(editor.count).toBe(0);
     expect(String(editor.text ?? '')).not.toContain('target-line-');
-    await returnFromFiles(page, expect, 'web');
+    await page.getByTestId('terminal-reference-close').click();
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+  });
+
+  // #4877 SC-04/SC-05: Web direct click never navigates; Hover Picker shows
+  // both peer capabilities (Files and Claude Code) for ~/.claude/settings.json
+  // and keeps single-match references inside Picker.
+  test('Web: hover Picker lists peer capabilities and direct click never navigates (#4877)', async ({ page }) => {
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openFileLinkShell(page, expect, runtime, 'e2e-4877-hover');
+    await printFileReference(page, expect, '~/.claude/settings.json');
+    const point = await fileReferencePoint(page, '~/.claude/settings.json');
+
+    // Direct click must never navigate away from Terminal.
+    await page.mouse.click(point.x, point.y);
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+    await expect(page.getByTestId('file-workspace')).toHaveCount(0);
+
+    // Passive hover opens Picker showing both Files and Claude Code.
+    await page.mouse.move(point.x, point.y);
+    const popover = page.getByTestId('terminal-reference-popover');
+    await expect(popover).toBeVisible({ timeout: 10_000 });
+    await expect(popover.getByTestId('terminal-reference-picker')).toBeVisible();
+    await expect(popover.getByTestId('terminal-reference-option-files')).toBeVisible();
+    await expect(popover.getByTestId('terminal-reference-option-claude-code')).toBeVisible();
+
+    await popover.getByTestId('terminal-reference-option-claude-code').click();
+    await expect(popover.getByTestId('reference-view-claude-code')).toBeVisible();
+    await popover.getByTestId('terminal-reference-back').click();
+    await expect(popover.getByTestId('terminal-reference-picker')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+  });
+
+  // #4877 SC-06: App viewport accesses the same Session Reference Store via
+  // Capsule + -> References Peek without tap/long-press takeover on Terminal.
+  test('App: Capsule References Peek lists references, opens Picker/View, and stays on Terminal (#4877)', async ({ page }) => {
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openAppFileLinkShell(page, expect, runtime, 'e2e-4877-app');
+    await printFileReference(page, expect, 'src/deep/target.py:7:3');
+    const point = await fileReferencePoint(page, 'src/deep/target.py:7:3');
+
+    // Direct tap must never navigate away from Terminal on App.
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+    await expect(page.getByTestId('app-page-header')).toHaveCount(0);
+
+    await openCapsuleCapability(page, 'references');
+    const peek = page.getByTestId('terminal-references-peek');
+    await expect(peek).toBeVisible();
+    await peek.getByRole('button').filter({ hasText: 'src/deep/target.py' }).first().click();
+    await expect(peek.getByTestId('terminal-reference-picker')).toBeVisible();
+    await peek.getByTestId('terminal-reference-option-files').click();
+    await expect(peek.getByTestId('reference-view-files')).toBeVisible();
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+    await peek.getByTestId('terminal-reference-back').click();
+    await expect(peek.getByTestId('terminal-reference-picker')).toBeVisible();
+  });
+
+  // #4877 SC-07: Real PTY mouse reporting across none/x10/vt200/drag/any in
+  // normal and alternate buffers stays intact; popover interactions emit 0 PTY bytes.
+  test('Web: PTY mouse reporting stays intact and popover clicks emit zero mouse bytes (#4877)', async ({ page }) => {
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    test.setTimeout(180_000);
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openFileLinkShell(page, expect, runtime, 'e2e-4877-pty');
+    await submitTerminalCommand(page, ptyProbeInstaller());
+
+    const readTerminalModes = () => page.evaluate(() => {
+      const xterm = document.querySelector('.xterm');
+      const term = (xterm?.parentElement as
+        | { xtermInstance?: { buffer?: { active?: { type?: string } }; modes?: { mouseTrackingMode?: string } } }
+        | null)?.xtermInstance;
+      return {
+        bufferType: term?.buffer?.active?.type ?? null,
+        mouseMode: term?.modes?.mouseTrackingMode ?? null,
+      };
+    });
+
+    const resetMouseAndAlt = async () => {
+      await submitTerminalCommand(
+        page,
+        "printf '\\033[?9l\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1049l'",
+      );
+      await expect.poll(readTerminalModes, { timeout: 10_000 }).toEqual({
+        bufferType: 'normal',
+        mouseMode: 'none',
+      });
+    };
+
+    const matrix: ReadonlyArray<{
+      probe: string;
+      bufferType: 'normal' | 'alternate';
+      mouseMode: 'none' | 'x10' | 'vt200' | 'drag' | 'any';
+      action: 'none' | 'click' | 'drag' | 'move';
+      marker: '^[[<' | '^[[M' | null;
+    }> = [
+      { probe: 'normal', bufferType: 'normal', mouseMode: 'none', action: 'none', marker: null },
+      { probe: 'mouse-x10', bufferType: 'normal', mouseMode: 'x10', action: 'click', marker: '^[[M' },
+      { probe: 'mouse-vt200', bufferType: 'normal', mouseMode: 'vt200', action: 'click', marker: '^[[M' },
+      { probe: 'mouse-drag', bufferType: 'normal', mouseMode: 'drag', action: 'drag', marker: '^[[<' },
+      { probe: 'mouse-any', bufferType: 'normal', mouseMode: 'any', action: 'move', marker: '^[[<' },
+      { probe: 'alt-none', bufferType: 'alternate', mouseMode: 'none', action: 'none', marker: null },
+      { probe: 'alt-mouse-x10', bufferType: 'alternate', mouseMode: 'x10', action: 'click', marker: '^[[M' },
+      { probe: 'alt-mouse-vt200', bufferType: 'alternate', mouseMode: 'vt200', action: 'click', marker: '^[[<' },
+      { probe: 'alt-mouse-drag', bufferType: 'alternate', mouseMode: 'drag', action: 'drag', marker: '^[[<' },
+      { probe: 'alt-mouse-any', bufferType: 'alternate', mouseMode: 'any', action: 'move', marker: '^[[<' },
+    ];
+
+    for (const cell of matrix) {
+      await resetMouseAndAlt();
+      await startPtyProbe(page, cell.probe);
+      await expect.poll(readTerminalModes, { timeout: 10_000 }).toEqual({
+        bufferType: cell.bufferType,
+        mouseMode: cell.mouseMode,
+      });
+
+      const grid = await page.locator('.xterm-screen').boundingBox();
+      expect(grid).not.toBeNull();
+      const x = grid!.x + grid!.width * 0.5;
+      const y = grid!.y + grid!.height * 0.25;
+
+      const beforeSgr = await countInBuffer(page, '^[[<');
+      const beforeX10 = await countInBuffer(page, '^[[M');
+
+      if (cell.action === 'none') {
+        await page.mouse.click(x, y);
+        await page.mouse.wheel(0, 120);
+        await page.waitForTimeout(200);
+        expect(await countInBuffer(page, '^[[<')).toBe(beforeSgr);
+        expect(await countInBuffer(page, '^[[M')).toBe(beforeX10);
+      } else if (cell.action === 'click') {
+        await page.mouse.click(x, y);
+      } else if (cell.action === 'drag') {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + 24, y + 12);
+        await page.mouse.up();
+      } else {
+        await page.mouse.move(x, y);
+        await page.mouse.move(x + 24, y + 12);
+      }
+
+      if (cell.marker === '^[[<') {
+        await expect.poll(async () => countInBuffer(page, '^[[<'), { timeout: 10_000 })
+          .toBeGreaterThan(beforeSgr);
+      } else if (cell.marker === '^[[M') {
+        await expect.poll(async () => countInBuffer(page, '^[[M'), { timeout: 10_000 })
+          .toBeGreaterThan(beforeX10);
+      }
+
+      await stopPtyProbe(page);
+    }
+
+    await resetMouseAndAlt();
+    await printFileReference(page, expect, '~/.claude/settings.json');
+    const refPt = await fileReferencePoint(page, '~/.claude/settings.json');
+    await startPtyProbe(page, 'mouse-sgr');
+    const grid = await page.locator('.xterm-screen').boundingBox();
+    expect(grid).not.toBeNull();
+
+    // Baseline real wheel mouse report arrives on the PTY in mouse-sgr mode.
+    const beforeWheel = await countInBuffer(page, '^[[<');
+    await page.mouse.move(grid!.x + grid!.width / 2, grid!.y + grid!.height * 0.25);
+    await page.mouse.wheel(0, 120);
+    await expect.poll(async () => countInBuffer(page, '^[[<'), { timeout: 15_000 })
+      .toBeGreaterThan(beforeWheel);
+
+    // Open Hover Picker over the printed reference and click/wheel inside it:
+    // zero additional mouse bytes may leak to the PTY.
+    await page.mouse.move(refPt.x, refPt.y);
+    const popover = page.getByTestId('terminal-reference-popover');
+    await expect(popover).toBeVisible({ timeout: 10_000 });
+    const beforePopover = await countInBuffer(page, '^[[<');
+    const popBox = await popover.boundingBox();
+    expect(popBox).not.toBeNull();
+    await page.mouse.click(popBox!.x + popBox!.width / 2, popBox!.y + 12);
+    await page.mouse.wheel(0, 120);
+    await page.waitForTimeout(300);
+    expect(await countInBuffer(page, '^[[<')).toBe(beforePopover);
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+
+    // Focus and mouse reporting continue working after dismissing the popover.
+    await page.mouse.move(grid!.x + grid!.width / 2, grid!.y + grid!.height * 0.25);
+    await page.mouse.wheel(0, 120);
+    await expect.poll(async () => countInBuffer(page, '^[[<'), { timeout: 15_000 })
+      .toBeGreaterThan(beforePopover);
+
+    await stopPtyProbe(page);
+    await resetMouseAndAlt();
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
   });
 });

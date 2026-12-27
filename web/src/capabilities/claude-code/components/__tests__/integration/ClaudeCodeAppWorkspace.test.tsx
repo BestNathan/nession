@@ -584,4 +584,30 @@ describe('Claude App workspace (#3829)', () => {
     expect(screen.queryByText('Working')).toBeNull();
     expect(screen.queryByText('Running now')).toBeNull();
   });
+
+  it('pushes directly to Configuration file depth and focused section from Terminal Reference focus (#4877 SC-05)', async () => {
+    const onFocusConsumed = vi.fn();
+    vi.mocked(claudeCodeApi.claudeCodeRead).mockResolvedValueOnce({
+      content: '{"permissions":{"allow":["Read"]}}',
+      content_type: 'json',
+      total_size: 33,
+      offset: 0,
+      has_more: false,
+    });
+    renderApp(
+      makeContext({
+        focus: {
+          capabilityId: 'claude-code',
+          resourceId: 'config:global:settings.json#permissions',
+        },
+        onFocusConsumed,
+      }),
+    );
+
+    await waitFor(() => expect(screen.getByTestId('claude-app-layer-config-file')).toBeInTheDocument());
+    const sectionBanner = await screen.findByTestId('claude-config-focused-section');
+    expect(sectionBanner).toHaveAttribute('data-focused-section', 'permissions');
+    expect(await screen.findByTestId('claude-code-content')).toHaveTextContent('"permissions"');
+    expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+  });
 });
