@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { bottomGap } from '../../helpers/conversationAcceptance';
 
 interface FixtureCounts {
   enter: number;
@@ -125,10 +126,32 @@ test.describe('Native Coding Agent Workspace UI (#5711)', () => {
     const liveTool = page.locator('[data-testid="conversation-tool"]').filter({ hasText: 'cargo test' }).first();
     await expect(liveTool).not.toHaveAttribute('data-status', 'success');
 
-    // Scroll up via real wheel gesture to override tail-follow.
+    // Scroll up via real wheel gesture to override tail-follow, waiting for the
+    // compositor scroll to settle before recording the reader's anchor position.
     await transcript.hover();
     await page.mouse.wheel(0, -400);
-    const readerScrollTop = await transcript.evaluate((el) => el.scrollTop);
+    await expect.poll(() => bottomGap(transcript), { timeout: 5000 }).toBeGreaterThan(150);
+    const readerScrollTop = await transcript.evaluate(
+      (el) =>
+        new Promise<number>((resolve) => {
+          let last = el.scrollTop;
+          let stable = 0;
+          const step = () => {
+            if (el.scrollTop === last) {
+              stable += 1;
+              if (stable >= 3) {
+                resolve(el.scrollTop);
+                return;
+              }
+            } else {
+              last = el.scrollTop;
+              stable = 0;
+            }
+            requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
+        }),
+    );
 
     await page.evaluate(() => {
       const ctl = (window as FixtureWindow).fixtureCodingAgent;
@@ -138,6 +161,7 @@ test.describe('Native Coding Agent Workspace UI (#5711)', () => {
     await expect(streamEl).toContainText('chunk-two-after-scroll', { timeout: 5000 });
     const afterStreamTop = await transcript.evaluate((el) => el.scrollTop);
     expect(Math.abs(afterStreamTop - readerScrollTop)).toBeLessThan(8);
+    expect(await bottomGap(transcript)).toBeGreaterThan(150);
 
     // Load older history by scrolling to top and verify prepended rows appear.
     await transcript.evaluate((el) => {
