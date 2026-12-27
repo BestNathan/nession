@@ -547,7 +547,8 @@ export function ShellMain(props: ShellMainProps) {
   });
   const { facts, capsuleCapabilities, projection, sessionContextAction } = useSessionCapsuleChrome({
     selectedSession, selectedAgent, agents, domain, fileOps, experience,
-    openTool, onSurfaceChange, openWorkspaceFromCapsule, sessionProject, referenceRuntime,
+    openTool, onSurfaceChange, openWorkspaceFromCapsule, sessionProject,
+    referenceRuntime: terminal === undefined ? referenceRuntime : null,
   });
   const workContext = useWorkSignals(facts);
   const surfaceAction = hasSession && experience === 'web' ? <WebOpenWorkspaceAction onSurfaceChange={onSurfaceChange} /> : undefined;

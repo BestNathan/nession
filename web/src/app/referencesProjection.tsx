@@ -13,6 +13,7 @@ export const referencesProjection: CapsuleProjectionBinding = {
   id: TERMINAL_REFERENCES_ID,
   icon: Link2,
   requiresSession: true,
+  requiresReferenceRuntime: true,
   body: ({ referenceRuntime, onDismiss }) => {
     if (!referenceRuntime) {
       return null;

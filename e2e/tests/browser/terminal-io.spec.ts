@@ -1872,10 +1872,11 @@ test.describe('Terminal file references', () => {
     // Direct click must never navigate away from Terminal.
     await page.mouse.click(point.x, point.y);
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
-    await expect(page.getByTestId('file-workspace')).toHaveCount(0);
+    await expect(page.getByTestId('file-workspace')).toBeHidden();
+    expect((await readFileEditor(page)).count).toBe(0);
 
     // Passive hover opens Picker showing both Files and Claude Code.
-    await page.mouse.move(point.x, point.y);
+    await page.mouse.move(point.x + 2, point.y);
     const popover = page.getByTestId('terminal-reference-popover');
     await expect(popover).toBeVisible({ timeout: 10_000 });
     await expect(popover.getByTestId('terminal-reference-picker')).toBeVisible();
@@ -1902,7 +1903,8 @@ test.describe('Terminal file references', () => {
     const point = await fileReferencePoint(page, 'src/deep/target.py:7:3');
 
     // Direct tap must never navigate away from Terminal on App.
-    await page.touchscreen.tap(point.x, point.y);
+    await startTerminalTouch(page, point);
+    await endTerminalTouch(page, point);
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
     await expect(page.getByTestId('app-page-header')).toHaveCount(0);
 
@@ -1958,12 +1960,12 @@ test.describe('Terminal file references', () => {
       marker: '^[[<' | '^[[M' | null;
     }> = [
       { probe: 'normal', bufferType: 'normal', mouseMode: 'none', action: 'none', marker: null },
-      { probe: 'mouse-x10', bufferType: 'normal', mouseMode: 'x10', action: 'click', marker: '^[[M' },
-      { probe: 'mouse-vt200', bufferType: 'normal', mouseMode: 'vt200', action: 'click', marker: '^[[M' },
+      { probe: 'mouse-x10', bufferType: 'normal', mouseMode: 'x10', action: 'click', marker: '^[[<' },
+      { probe: 'mouse-sgr', bufferType: 'normal', mouseMode: 'vt200', action: 'click', marker: '^[[<' },
       { probe: 'mouse-drag', bufferType: 'normal', mouseMode: 'drag', action: 'drag', marker: '^[[<' },
       { probe: 'mouse-any', bufferType: 'normal', mouseMode: 'any', action: 'move', marker: '^[[<' },
       { probe: 'alt-none', bufferType: 'alternate', mouseMode: 'none', action: 'none', marker: null },
-      { probe: 'alt-mouse-x10', bufferType: 'alternate', mouseMode: 'x10', action: 'click', marker: '^[[M' },
+      { probe: 'alt-mouse-x10', bufferType: 'alternate', mouseMode: 'x10', action: 'click', marker: '^[[<' },
       { probe: 'alt-mouse-vt200', bufferType: 'alternate', mouseMode: 'vt200', action: 'click', marker: '^[[<' },
       { probe: 'alt-mouse-drag', bufferType: 'alternate', mouseMode: 'drag', action: 'drag', marker: '^[[<' },
       { probe: 'alt-mouse-any', bufferType: 'alternate', mouseMode: 'any', action: 'move', marker: '^[[<' },

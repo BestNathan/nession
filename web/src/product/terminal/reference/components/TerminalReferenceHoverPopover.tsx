@@ -101,7 +101,7 @@ export function TerminalReferenceHoverPopover(props: TerminalReferenceHoverPopov
       aria-label={snapshot.phase === 'picker' ? 'Open reference with' : 'Reference details'}
       data-testid="terminal-reference-popover"
       className={cn(
-        'absolute z-30 flex flex-col overflow-auto border border-border bg-popover p-[var(--nession-shell-space-3)] text-popover-foreground',
+        'pointer-events-auto absolute z-30 flex flex-col overflow-auto border border-border bg-popover p-[var(--nession-shell-space-3)] text-popover-foreground',
         'rounded-[var(--nession-radius-surface)] shadow-[var(--nession-elevation-floating)]',
       )}
       style={{ left: `${pos.left}px`, top: `${pos.top}px`, width: 'min(22rem, calc(100% - 1rem))', maxHeight: '22rem' }}

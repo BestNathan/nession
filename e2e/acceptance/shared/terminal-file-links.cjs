@@ -487,6 +487,30 @@ async function settleReferenceOpenOrLoss(page, expect, openBtn, options) {
   await openBtn.click();
 }
 
+async function tapPoint(page, point) {
+  await page.evaluate(({ x, y }) => {
+    const target = document.elementFromPoint(x, y);
+    if (!(target instanceof Element)) {
+      throw new Error('no element at ' + x + ',' + y);
+    }
+    const touch = new Touch({ identifier: 1, target, clientX: x, clientY: y });
+    target.dispatchEvent(new TouchEvent('touchstart', {
+      touches: [touch],
+      targetTouches: [touch],
+      changedTouches: [touch],
+      bubbles: true,
+      cancelable: true,
+    }));
+    target.dispatchEvent(new TouchEvent('touchend', {
+      touches: [],
+      targetTouches: [],
+      changedTouches: [touch],
+      bubbles: true,
+      cancelable: true,
+    }));
+  }, { x: point.x, y: point.y });
+}
+
 async function activateReference(page, needle, options = {}) {
   const experience = await resolveExperience(page, options.experience);
   const expect = options.expect;
@@ -507,7 +531,7 @@ async function activateReference(page, needle, options = {}) {
   if (options.touch || experience === 'app') {
     // #4877 SC-06: App uses Capsule + -> References -> reference -> Picker -> Files -> Open in Files.
     // Direct tap on Terminal text must never navigate.
-    await page.touchscreen.tap(point.x, point.y);
+    await tapPoint(page, point);
     await page.waitForTimeout(200);
     await page.getByTestId('capsule-capability-more').click();
     const row = page
@@ -527,6 +551,7 @@ async function activateReference(page, needle, options = {}) {
     await settleReferenceOpenOrLoss(page, expect, openBtn, options);
   } else {
     // #4877 SC-04: Web direct click never navigates; hover opens Nession Picker -> Files -> Open in Files.
+    await page.mouse.move(point.x - 1, point.y);
     await page.mouse.move(point.x, point.y);
     await page.waitForTimeout(420);
     const popover = page.getByTestId('terminal-reference-popover');

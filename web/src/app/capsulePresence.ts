@@ -127,9 +127,13 @@ export function resolveCapsuleCapabilities(
       return [];
     }
     const binding = projectionBindingFor(presence.capabilityId);
-    // A projection may require a focused Session (#4711). The declaration
-    // lives with the capability; the host only reads it generically.
-    if (!binding || (binding.requiresSession === true && input.session === null)) {
+    // A projection may require a focused Session (#4711) or a live reference runtime (#4877).
+    // The declaration lives with the capability; the host only reads it generically.
+    if (
+      !binding ||
+      (binding.requiresSession === true && input.session === null) ||
+      (binding.requiresReferenceRuntime === true && !input.referenceRuntime)
+    ) {
       return [];
     }
     const snapshot = snapshots.find((candidate) => candidate.id === presence.capabilityId);

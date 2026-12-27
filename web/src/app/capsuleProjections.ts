@@ -59,6 +59,12 @@ export interface CapsuleProjectionBinding {
    */
   requiresSession?: boolean;
   /**
+   * Whether the projection requires a live Terminal Reference runtime (#4877).
+   * Custom terminal overrides (such as static fixtures) do not bind a runtime,
+   * so they omit projections that depend on one.
+   */
+  requiresReferenceRuntime?: boolean;
+  /**
    * Whether this projection claims the soft keyboard while it is up (#1034).
    *
    * The keyboard is the contested resource, and it is contested asymmetrically.

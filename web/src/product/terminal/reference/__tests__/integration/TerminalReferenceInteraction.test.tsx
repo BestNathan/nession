@@ -154,6 +154,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     );
 
     // Picker lists BOTH Files and Claude Code; neither view has loaded business data yet!
+    expect(screen.getByTestId('terminal-reference-popover')).toHaveClass('pointer-events-auto');
     expect(screen.getByTestId('terminal-reference-picker')).toBeInTheDocument();
     expect(screen.getByTestId('terminal-reference-option-files')).toBeInTheDocument();
     expect(screen.getByTestId('terminal-reference-option-claude-code')).toBeInTheDocument();
