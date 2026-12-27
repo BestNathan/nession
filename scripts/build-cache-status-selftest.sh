@@ -64,7 +64,13 @@ cache_home="$tmp/cache-home"
 cache_sock="$tmp/cache-sock"
 run_status() {
   set +e
-  out=$(env PATH="$bin:/usr/bin:/bin" \
+  out=$(env \
+    -u CARGO_INCREMENTAL \
+    -u RUSTC_WRAPPER \
+    -u CI \
+    -u GITHUB_ACTIONS \
+    -u CARGO_TARGET_DIR \
+    PATH="$bin:/usr/bin:/bin" \
     NSESSION_BUILD_CACHE_COMMON_DIR= \
     NSESSION_TEST_STATUS_ROOT="$rootdir" \
     NSESSION_TEST_STATUS_MAIN="$maindir" \
