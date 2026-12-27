@@ -15,7 +15,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.6,
+        "hours": 5.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -67,7 +67,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.6,
+        "hours": 5.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -119,7 +119,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.5,
+        "hours": 5.5,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -246,7 +246,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.6,
+        "hours": 5.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -298,7 +298,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.6,
+        "hours": 5.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -350,7 +350,7 @@
         "reason": "exact_sha"
       },
       "age": {
-        "hours": 1.6,
+        "hours": 5.6,
         "expected_cadence_hours": 24,
         "overdue": false
       },
@@ -403,7 +403,7 @@
         "reason": "unknown_dependency_closure"
       },
       "age": {
-        "hours": 282.8,
+        "hours": 286.8,
         "expected_cadence_hours": 24,
         "overdue": true
       },
@@ -444,7 +444,7 @@
   "repository_name": "BestNathan/nession",
   "branch": "main",
   "commit_sha": "7fdf656d3af1f834099e5017a85f3089b58a2cd4",
-  "generated_at": "2026-12-27T12:18:31.225Z",
+  "generated_at": "2026-12-27T16:18:29.466Z",
   "repository": {
     "source": {
       "loc": 1233933,
@@ -820,13 +820,13 @@
       "provenance": "reconstructed",
       "source_sha": "f50588752de7878930aa4544dca5bda1d5283be0",
       "source_digest": "6791b49442ecea6acf66c27dafbec9f42189a9eaadcd8189c8169a2ce7580210",
-      "published_at": "2026-12-27T12:18:31.225Z",
+      "published_at": "2026-12-27T16:18:29.466Z",
       "freshness": {
         "state": "fresh",
-        "expected_latest_date": "2026-12-26",
-        "lag_days": 0,
+        "expected_latest_date": "2026-12-27",
+        "lag_days": 1,
         "stale_after_hours": 36,
-        "age_hours": 20.3
+        "age_hours": 24.3
       },
       "quality": {
         "status": "partial",
@@ -1284,43 +1284,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-12-20T12:18:31.225Z",
-    "window_30d_start": "2026-11-27T12:18:31.225Z",
+    "window_start": "2026-12-20T16:18:29.466Z",
+    "window_30d_start": "2026-11-27T16:18:29.466Z",
     "source_churn": {
-      "additions": 145473,
-      "deletions": 8188,
-      "baseline": "f624c6c7d9c8724c772162b9fcede339de524698"
+      "additions": 145363,
+      "deletions": 8183,
+      "baseline": "9d599697eb7a60fbe7a1a6deb3249a393835494f"
     },
     "source_churn_30d": {
-      "additions": 433659,
-      "deletions": 21419,
-      "baseline": "e5d69a26c29fb5b2bbbdfbbe03ecd64d1670eb70"
+      "additions": 433370,
+      "deletions": 21409,
+      "baseline": "389e3460bc82ebba26a4c9afcb0b9ed3aaa16b52"
     },
     "commits": {
       "total": 15013,
-      "last_7d": 125,
-      "last_30d": 1886
+      "last_7d": 120,
+      "last_30d": 1863
     },
     "issues": {
       "total": 1396,
-      "open": 23,
-      "created_7d": 68,
-      "closed_7d": 74,
-      "created_30d": 241,
-      "closed_30d": 290
+      "open": 22,
+      "created_7d": 67,
+      "closed_7d": 75,
+      "created_30d": 240,
+      "closed_30d": 289
     },
     "pull_requests": {
-      "total": 4337,
-      "open": 2,
-      "created_7d": 129,
-      "merged_7d": 125,
-      "created_30d": 810,
-      "merged_30d": 774
+      "total": 4338,
+      "open": 3,
+      "created_7d": 126,
+      "merged_7d": 121,
+      "created_30d": 801,
+      "merged_30d": 762
     },
     "workflow_runs": {
-      "total": 274109,
-      "last_7d": 20908,
-      "last_30d": 92491
+      "total": 274366,
+      "last_7d": 20755,
+      "last_30d": 92052
     }
   }
 }
