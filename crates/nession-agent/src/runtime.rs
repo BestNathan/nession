@@ -994,20 +994,27 @@ pub async fn run(
         agy_ok,
         &agy_detail,
     );
-    let upgraded_sessions = tmux_for_client
-        .ensure_observation_env_for_existing_sessions()
-        .await;
-    if upgraded_sessions > 0 {
-        info!(
-            upgraded_sessions,
-            "installed missing observation env vars on existing primary Sessions (non-disruptive)"
-        );
-    }
     let coding_agent_observer_handle = coding_agent_observer.start(
         crate::coding_agent_observer::DEFAULT_PERIODIC_RECONCILE_INTERVAL,
         crate::coding_agent_observer::DEFAULT_HOOK_STAT_INTERVAL,
     );
     coding_agent.attach_observer(coding_agent_observer_handle.clone());
+    // Run bulk existing-session observation env backfill in the background so
+    // readiness and central Server registration never block on 100+ Sessions.
+    let tmux_for_obs_upgrade = Arc::clone(&tmux_for_client);
+    let observer_for_obs_upgrade = coding_agent_observer_handle.clone();
+    tokio::spawn(async move {
+        let upgraded_sessions = tmux_for_obs_upgrade
+            .ensure_observation_env_for_existing_sessions()
+            .await;
+        if upgraded_sessions > 0 {
+            info!(
+                upgraded_sessions,
+                "installed missing observation env vars on existing primary Sessions (non-disruptive)"
+            );
+            observer_for_obs_upgrade.notify_reconcile_all("startup_observation_env_backfill");
+        }
+    });
 
     // Compose the Agent's extension registry once for BOTH standalone P2P and
     // Server-connected modes (#5238) and attach it to `SessionManager` so
