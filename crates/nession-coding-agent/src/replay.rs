@@ -35,6 +35,15 @@ pub enum ReceiptOperation {
     Submit,
     Cancel,
     Exit,
+    PermissionRespond,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionDecisionOutcome {
+    pub permission_ref: String,
+    pub choice_id: String,
+    pub already_resolved: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +61,7 @@ pub enum ReceiptOutcome {
     Submit(Result<SubmitOutcome, Refusal>),
     Cancel(Result<CancelOutcome, Refusal>),
     Exit(Result<ExitOutcome, Refusal>),
+    PermissionRespond(Result<PermissionDecisionOutcome, Refusal>),
 }
 
 impl ReceiptOutcome {
@@ -114,7 +124,8 @@ impl ReceiptOutcome {
             Self::Enter(Err(refusal))
             | Self::Submit(Err(refusal))
             | Self::Cancel(Err(refusal))
-            | Self::Exit(Err(refusal)) => Some(*refusal),
+            | Self::Exit(Err(refusal))
+            | Self::PermissionRespond(Err(refusal)) => Some(*refusal),
             _ => None,
         }
     }
@@ -419,6 +430,9 @@ impl ReceiptStore {
                             ReceiptOperation::Exit => {
                                 ReceiptOutcome::Exit(Ok(ExitOutcome::Indeterminate))
                             }
+                            ReceiptOperation::PermissionRespond => {
+                                ReceiptOutcome::PermissionRespond(Err(Refusal::Conflict))
+                            }
                         };
                         recovered_in_flight = true;
                     }
@@ -458,6 +472,65 @@ impl ReceiptStore {
     pub fn snapshot(&self) -> Result<Vec<ReceiptRecord>, Refusal> {
         let state = self.state.lock().map_err(|_| Refusal::BackendError)?;
         Ok(state.entries.values().cloned().collect())
+    }
+
+    /// Look up one durable mutation receipt by caller, Session, and
+    /// `operation_request_id` (optionally filtered by `operation`).
+    pub fn lookup(
+        &self,
+        caller: &str,
+        session: &SessionRef,
+        operation_request_id: &str,
+        operation: Option<ReceiptOperation>,
+    ) -> Result<Option<ReceiptRecord>, Refusal> {
+        let mut state = self.state.lock().map_err(|_| Refusal::BackendError)?;
+        self.prune_expired(&mut state.entries, now_ms());
+        let found = state.entries.values().find(|record| {
+            record.caller == caller
+                && record.session == *session
+                && record.operation_request_id == operation_request_id
+                && operation.is_none_or(|op| record.operation == op)
+        });
+        Ok(found.cloned())
+    }
+
+    /// Persist a completed permission-decision receipt directly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_permission_receipt(
+        &self,
+        caller: &str,
+        operation_request_id: &str,
+        payload_sha256: String,
+        session: &SessionRef,
+        session_instance_id: &str,
+        provider_id: &str,
+        outcome: Result<PermissionDecisionOutcome, Refusal>,
+    ) -> Result<ReceiptRecord, Refusal> {
+        let mut state = self.state.lock().map_err(|_| Refusal::BackendError)?;
+        let now = now_ms();
+        self.prune_expired(&mut state.entries, now);
+        let classification = if outcome.is_ok() {
+            ReceiptClassification::Committed
+        } else {
+            ReceiptClassification::TerminalRefusal
+        };
+        let record = ReceiptRecord {
+            caller: caller.to_string(),
+            operation: ReceiptOperation::PermissionRespond,
+            operation_request_id: operation_request_id.to_string(),
+            payload_sha256,
+            session: session.clone(),
+            session_instance_id: session_instance_id.to_string(),
+            provider_id: provider_id.to_string(),
+            classification,
+            outcome: ReceiptOutcome::PermissionRespond(outcome),
+            recorded_at_ms: now,
+            in_flight: false,
+            reconciled: true,
+        };
+        state.entries.insert(record_key(&record), record.clone());
+        let _ = self.persist_locked(&state.entries);
+        Ok(record)
     }
 
     fn persist_locked(&self, entries: &HashMap<ReceiptKey, ReceiptRecord>) -> Result<(), Refusal> {

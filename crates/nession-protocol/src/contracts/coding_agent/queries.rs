@@ -269,7 +269,9 @@ pub struct ReceiptLookupRequestV1 {
     pub contract_version: u32,
     pub agent_id: String,
     pub session_ref: CodingAgentSessionRef,
-    pub request_id: String,
+    /// Caller-supplied idempotency ID (distinct from the Server relay's
+    /// top-level envelope `request_id` correlation field).
+    pub operation_request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation: Option<CodingAgentOperation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

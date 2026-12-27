@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 use serde::Serialize;
 
 use crate::{
+    event_stream::CodingAgentEventStream,
     history,
     read_pagination::{
         self, CanonicalHistoryPage, CanonicalHistoryQuery, CanonicalMessageQuery,
@@ -12,6 +16,8 @@ use crate::{
         payload_sha256_hex, Admission, AttemptContext, ReceiptOperation, ReceiptOutcome,
         ReceiptStore,
     },
+    service_unified::PermissionState,
+    unified::RuntimeGenerationTracker,
     Binding, CancelOutcome, CancelTarget, Discovery, EnterMode, EnterOutcome, EnterTarget,
     ExitOutcome, Freshness, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope,
     HistoryScopeResolver, HistorySelector, MessagePage, MessageQuery, ProcessPresence, Provider,
@@ -28,10 +34,13 @@ pub struct MutationAuthority<'a> {
 }
 
 pub struct CodingAgentService {
-    agent_id: String,
-    providers: BTreeMap<String, (ProviderDescriptor, Arc<dyn Provider>)>,
+    pub(crate) agent_id: String,
+    pub(crate) providers: BTreeMap<String, (ProviderDescriptor, Arc<dyn Provider>)>,
     history_scopes: Arc<dyn HistoryScopeResolver>,
-    receipts: Arc<ReceiptStore>,
+    pub(crate) receipts: Arc<ReceiptStore>,
+    pub(crate) event_stream: Arc<CodingAgentEventStream>,
+    pub(crate) tracker: RuntimeGenerationTracker,
+    pub(crate) permissions: Mutex<PermissionState>,
 }
 
 impl CodingAgentService {
@@ -76,6 +85,9 @@ impl CodingAgentService {
             providers: registry,
             history_scopes,
             receipts,
+            event_stream: Arc::new(CodingAgentEventStream::new()),
+            tracker: RuntimeGenerationTracker::new(),
+            permissions: Mutex::new(PermissionState::default()),
         })
     }
 
@@ -83,14 +95,28 @@ impl CodingAgentService {
         &self.receipts
     }
 
-    fn authorize_owner(&self, agent_id: &str) -> Result<(), Refusal> {
+    pub fn event_stream(&self) -> &Arc<CodingAgentEventStream> {
+        &self.event_stream
+    }
+
+    pub fn runtime_generation(
+        &self,
+        agent_id: &str,
+        session: &str,
+        provider_id: &str,
+    ) -> Option<u64> {
+        self.tracker
+            .current_generation(agent_id, session, provider_id)
+    }
+
+    pub(crate) fn authorize_owner(&self, agent_id: &str) -> Result<(), Refusal> {
         if agent_id != self.agent_id {
             return Err(Refusal::Forbidden);
         }
         Ok(())
     }
 
-    fn authorize_session(&self, target: &SessionRef) -> Result<(), Refusal> {
+    pub(crate) fn authorize_session(&self, target: &SessionRef) -> Result<(), Refusal> {
         self.authorize_owner(&target.agent_id)?;
         if target.session.is_empty() {
             return Err(Refusal::InvalidArgument);
@@ -107,7 +133,7 @@ impl CodingAgentService {
             .collect())
     }
 
-    fn provider(&self, id: &str) -> Result<&dyn Provider, Refusal> {
+    pub(crate) fn provider(&self, id: &str) -> Result<&dyn Provider, Refusal> {
         self.providers
             .get(id)
             .map(|(_, provider)| provider.as_ref())

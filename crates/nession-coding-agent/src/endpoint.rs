@@ -1,4 +1,15 @@
 use async_trait::async_trait;
+use nession_protocol::contracts::coding_agent::{
+    CancelRequestV2, CancelResponseV2, ChangesRequestV1, ChangesResponseV1, ConversationsRequestV3,
+    ConversationsResponseV3, EnterRequestV2, EnterResponseV2, EventsSubscribeRequestV1,
+    EventsSubscribeResponseV1, ExitRequestV2, ExitResponseV2, MessagesRequestV3,
+    MessagesResponseV3, PermissionRespondRequestV1, PermissionRespondResponseV1,
+    PermissionsRequestV1, PermissionsResponseV1, ProvidersRequestV3, ProvidersResponseV3,
+    ReceiptLookupRequestV1, ReceiptLookupResponseV1, StatusRequestV2, StatusResponseV2,
+    SubmitRequestV2, SubmitResponseV2, WIRE_CANCEL, WIRE_CHANGES, WIRE_CONVERSATIONS, WIRE_ENTER,
+    WIRE_EVENTS_SUBSCRIBE, WIRE_EXIT, WIRE_MESSAGES, WIRE_PERMISSIONS, WIRE_PERMISSION_RESPOND,
+    WIRE_PROVIDERS, WIRE_RECEIPT, WIRE_STATUS, WIRE_SUBMIT,
+};
 use serde_json::Value;
 
 use crate::protocol::{
@@ -41,6 +52,39 @@ pub trait Endpoint: Send + Sync {
         &self,
         arguments: messages::MessagesArguments,
     ) -> Result<MessagePage, Refusal>;
+
+    // ── Unified Coding Agent Protocol v2/v3/v1 (#5720) ──────────────────
+    async fn providers_v3(
+        &self,
+        request: ProvidersRequestV3,
+    ) -> Result<ProvidersResponseV3, Refusal>;
+    async fn status_v2(&self, request: StatusRequestV2) -> Result<StatusResponseV2, Refusal>;
+    async fn conversations_v3(
+        &self,
+        request: ConversationsRequestV3,
+    ) -> Result<ConversationsResponseV3, Refusal>;
+    async fn messages_v3(&self, request: MessagesRequestV3) -> Result<MessagesResponseV3, Refusal>;
+    async fn changes_v1(&self, request: ChangesRequestV1) -> Result<ChangesResponseV1, Refusal>;
+    async fn permissions_v1(
+        &self,
+        request: PermissionsRequestV1,
+    ) -> Result<PermissionsResponseV1, Refusal>;
+    async fn enter_v2(&self, request: EnterRequestV2) -> Result<EnterResponseV2, Refusal>;
+    async fn submit_v2(&self, request: SubmitRequestV2) -> Result<SubmitResponseV2, Refusal>;
+    async fn cancel_v2(&self, request: CancelRequestV2) -> Result<CancelResponseV2, Refusal>;
+    async fn exit_v2(&self, request: ExitRequestV2) -> Result<ExitResponseV2, Refusal>;
+    async fn permission_respond_v1(
+        &self,
+        request: PermissionRespondRequestV1,
+    ) -> Result<PermissionRespondResponseV1, Refusal>;
+    async fn receipt_v1(
+        &self,
+        request: ReceiptLookupRequestV1,
+    ) -> Result<ReceiptLookupResponseV1, Refusal>;
+    async fn events_subscribe_v1(
+        &self,
+        request: EventsSubscribeRequestV1,
+    ) -> Result<EventsSubscribeResponseV1, Refusal>;
 }
 
 /// Dispatch one of the service's Units. The Agent authenticates before entry.
@@ -76,6 +120,21 @@ pub async fn dispatch_websocket(
                 std::convert::identity
             )
         };
+    }
+
+    macro_rules! dispatch_unified {
+        ($request:ty, $method:ident, $version:literal) => {{
+            async {
+                let request: $request =
+                    serde_json::from_value(payload).map_err(|_| Refusal::InvalidArgument)?;
+                if request.contract_version != $version {
+                    return Err(Refusal::Unsupported);
+                }
+                let result = endpoint.$method(request).await?;
+                serde_json::to_value(result).map_err(|_| Refusal::BackendError)
+            }
+            .await
+        }};
     }
 
     let version = payload.get("contract_version").and_then(Value::as_u64);
@@ -145,6 +204,28 @@ pub async fn dispatch_websocket(
         (submit::WIRE, Some(1)) => dispatch!(submit, SubmitRequestV1, SubmitResponseV1, 1),
         (cancel::WIRE, Some(1)) => dispatch!(cancel, CancelRequestV1, CancelResponseV1, 1),
         (exit::WIRE, Some(1)) => dispatch!(exit, ExitRequestV1, ExitResponseV1, 1),
+
+        // ── Unified Coding Agent Protocol v2/v3/v1 (#5720) ──────────────
+        (WIRE_PROVIDERS, Some(3)) => dispatch_unified!(ProvidersRequestV3, providers_v3, 3),
+        (WIRE_STATUS, Some(2)) => dispatch_unified!(StatusRequestV2, status_v2, 2),
+        (WIRE_CONVERSATIONS, Some(3)) => {
+            dispatch_unified!(ConversationsRequestV3, conversations_v3, 3)
+        }
+        (WIRE_MESSAGES, Some(3)) => dispatch_unified!(MessagesRequestV3, messages_v3, 3),
+        (WIRE_CHANGES, Some(1)) => dispatch_unified!(ChangesRequestV1, changes_v1, 1),
+        (WIRE_PERMISSIONS, Some(1)) => dispatch_unified!(PermissionsRequestV1, permissions_v1, 1),
+        (WIRE_ENTER, Some(2)) => dispatch_unified!(EnterRequestV2, enter_v2, 2),
+        (WIRE_SUBMIT, Some(2)) => dispatch_unified!(SubmitRequestV2, submit_v2, 2),
+        (WIRE_CANCEL, Some(2)) => dispatch_unified!(CancelRequestV2, cancel_v2, 2),
+        (WIRE_EXIT, Some(2)) => dispatch_unified!(ExitRequestV2, exit_v2, 2),
+        (WIRE_PERMISSION_RESPOND, Some(1)) => {
+            dispatch_unified!(PermissionRespondRequestV1, permission_respond_v1, 1)
+        }
+        (WIRE_RECEIPT, Some(1)) => dispatch_unified!(ReceiptLookupRequestV1, receipt_v1, 1),
+        (WIRE_EVENTS_SUBSCRIBE, Some(1)) => {
+            dispatch_unified!(EventsSubscribeRequestV1, events_subscribe_v1, 1)
+        }
+
         (wire, None) if crate::protocol::serves(wire) => Err(Refusal::InvalidArgument),
         (wire, _) if crate::protocol::serves(wire) => Err(Refusal::Unsupported),
         _ => return None,

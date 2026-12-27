@@ -2173,7 +2173,7 @@ async fn coding_agent_v5710_units_roundtrip_wire_and_payloads() {
                     contract_version: 1,
                     agent_id: "agent-a".into(),
                     session_ref: sref.clone(),
-                    request_id: "req-1".into(),
+                    operation_request_id: "req-1".into(),
                     operation: Some(CodingAgentOperation::SubmitText),
                     payload_fingerprint: Some("sha256:abc".into()),
                 })
