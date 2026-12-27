@@ -119,6 +119,7 @@ export function FilesReferenceView({
             actions.openWorkspace({
               capabilityId: 'files',
               resourceId: resolved.resolvedPath,
+              resolved: true,
               ...(line !== undefined ? { line } : {}),
               ...(column !== undefined ? { column } : {}),
             });

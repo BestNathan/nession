@@ -38,6 +38,8 @@ export interface CapabilityFocus {
   line?: number;
   /** 1-based column when the Terminal reference carried one (#3187). */
   column?: number;
+  /** True when `resourceId` is already source-canonical and must not be re-joined with CWD (#4877). */
+  resolved?: boolean;
 }
 
 /** Everything a Workspace view layout needs from the workspace framework. */

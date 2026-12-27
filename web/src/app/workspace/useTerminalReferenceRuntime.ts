@@ -162,6 +162,7 @@ export function useTerminalReferenceRuntime(
       ...(target.resourceId !== undefined ? { resourceId: target.resourceId } : {}),
       ...(target.line !== undefined ? { line: target.line } : {}),
       ...(target.column !== undefined ? { column: target.column } : {}),
+      ...(target.resolved === true ? { resolved: true } : {}),
     });
   }, [activeInstance, onOpenWorkspaceFocus]);
   const openExternalUrl = useCallback((url: string) => {

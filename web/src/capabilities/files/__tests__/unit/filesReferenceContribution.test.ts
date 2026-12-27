@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { filesReferenceContribution, type FileEntry, type FileOps } from '../../index';
+import {
+  filesReferenceContribution,
+  resolveTerminalFileReference,
+  type FileEntry,
+  type FileOps,
+} from '../../index';
 import type { ReferenceContext, ReferenceMatch } from '@/product/terminal/reference';
 
 function makeFileOps(overrides: Partial<FileOps> = {}): FileOps {
@@ -165,5 +170,24 @@ describe('filesReferenceContribution', () => {
       aborted.signal,
     );
     expect(abortedRes).toEqual({ status: 'unavailable', reason: 'Cancelled.' });
+  });
+
+  it('skips CWD join when resolveTerminalFileReference receives resolved: true', async () => {
+    const getCwd = vi.fn(async () => ({ path: 'src/deep' }));
+    const fileOps = makeFileOps({
+      getCwd,
+      listDir: vi.fn(async (dir) => (dir === 'src/deep' ? { entries: [entry('src/deep/target.py')] } : { entries: [] })),
+    });
+    const res = await resolveTerminalFileReference(fileOps, 'sess-1', {
+      path: 'src/deep/target.py',
+      line: 7,
+      column: 3,
+      resolved: true,
+    });
+    expect(getCwd).not.toHaveBeenCalled();
+    expect(res).toEqual({
+      ok: true,
+      target: { path: 'src/deep/target.py', name: 'target.py', size: 12, line: 7, column: 3 },
+    });
   });
 });

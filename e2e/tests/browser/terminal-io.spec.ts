@@ -1942,14 +1942,25 @@ test.describe('Terminal file references', () => {
     });
 
     const resetMouseAndAlt = async () => {
-      await submitTerminalCommand(
+      await runFileLinkCommand(
         page,
+        expect,
         "printf '\\033[?9l\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?1049l'",
       );
       await expect.poll(readTerminalModes, { timeout: 10_000 }).toEqual({
         bufferType: 'normal',
         mouseMode: 'none',
       });
+    };
+
+    const countSinceProbeReady = async (probe: string, marker: string): Promise<number> => {
+      const buffer = await readTerminalBuffer(page);
+      const readyLine = `PTY-PROBE READY ${probe}`;
+      const idx = buffer.lastIndexOf(readyLine);
+      if (idx < 0) {
+        return 0;
+      }
+      return buffer.slice(idx + readyLine.length).split(marker).length - 1;
     };
 
     const matrix: ReadonlyArray<{
@@ -1984,15 +1995,15 @@ test.describe('Terminal file references', () => {
       const x = grid!.x + grid!.width * 0.5;
       const y = grid!.y + grid!.height * 0.25;
 
-      const beforeSgr = await countInBuffer(page, '^[[<');
-      const beforeX10 = await countInBuffer(page, '^[[M');
+      const beforeSgr = await countSinceProbeReady(cell.probe, '^[[<');
+      const beforeX10 = await countSinceProbeReady(cell.probe, '^[[M');
 
       if (cell.action === 'none') {
         await page.mouse.click(x, y);
         await page.mouse.wheel(0, 120);
         await page.waitForTimeout(200);
-        expect(await countInBuffer(page, '^[[<')).toBe(beforeSgr);
-        expect(await countInBuffer(page, '^[[M')).toBe(beforeX10);
+        expect(await countSinceProbeReady(cell.probe, '^[[<')).toBe(beforeSgr);
+        expect(await countSinceProbeReady(cell.probe, '^[[M')).toBe(beforeX10);
       } else if (cell.action === 'click') {
         await page.mouse.click(x, y);
       } else if (cell.action === 'drag') {
@@ -2006,10 +2017,10 @@ test.describe('Terminal file references', () => {
       }
 
       if (cell.marker === '^[[<') {
-        await expect.poll(async () => countInBuffer(page, '^[[<'), { timeout: 10_000 })
+        await expect.poll(async () => countSinceProbeReady(cell.probe, '^[[<'), { timeout: 10_000 })
           .toBeGreaterThan(beforeSgr);
       } else if (cell.marker === '^[[M') {
-        await expect.poll(async () => countInBuffer(page, '^[[M'), { timeout: 10_000 })
+        await expect.poll(async () => countSinceProbeReady(cell.probe, '^[[M'), { timeout: 10_000 })
           .toBeGreaterThan(beforeX10);
       }
 

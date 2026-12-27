@@ -366,6 +366,7 @@ describe('Terminal Reference UI & multi-capability views (SC-04/05/06/08/10)', (
     expect(onOpenWorkspace).toHaveBeenCalledWith({
       capabilityId: 'files',
       resourceId: 'src/main.rs',
+      resolved: true,
       line: 12,
       column: 4,
     });

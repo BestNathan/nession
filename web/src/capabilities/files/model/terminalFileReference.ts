@@ -93,7 +93,7 @@ function isNotFound(error: unknown): boolean {
 export async function resolveTerminalFileReference(
   fileOps: FileOps,
   sessionId: string,
-  reference: { path: string; line?: number; column?: number },
+  reference: { path: string; line?: number; column?: number; resolved?: boolean },
 ): Promise<TerminalFileResolution> {
   const normalized = normalizeTerminalSourcePath(reference.path);
   if (normalized === '' || normalized === '/' || normalized.endsWith('/')) {
@@ -102,7 +102,7 @@ export async function resolveTerminalFileReference(
 
   let candidate: string;
   try {
-    if (normalized.startsWith('/')) {
+    if (normalized.startsWith('/') || reference.resolved === true) {
       candidate = normalized;
     } else {
       const { path: cwd } = await fileOps.getCwd(sessionId);

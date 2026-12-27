@@ -135,6 +135,8 @@ export interface ReferenceWorkspaceTarget {
   readonly resourceId?: string;
   readonly line?: number;
   readonly column?: number;
+  /** True when `resourceId` is already source-canonical (skip CWD re-join). */
+  readonly resolved?: boolean;
 }
 
 export interface ReferenceHostActions {
