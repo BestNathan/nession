@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2309,
+    "entries": 2314,
     "references": 1485,
     "unresolved": 0
   },
@@ -9197,6 +9197,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/tests/browser/native-coding-agent-workspace.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/tests/browser/pages-documents.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -10697,7 +10702,27 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/capabilities/coding-agent/__tests__/integration/NativeCodingAgentWorkspace.test.tsx",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/capabilities.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/capabilities/coding-agent/__tests__/unit/CodingAgentPlugin.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/projection.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/capabilities/coding-agent/__tests__/unit/streamReducer.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },

@@ -192,11 +192,17 @@ If one of these does not fit your provider, that is a conversation about the
 
 ## Known gaps
 
-- **No composer, send or approval.** v1 is read-only by design; the model and
-  runtime are meant to grow into it, and the requirement is explicit that
-  unproven interaction semantics are not to be unified early.
-- **`AIConversationContent` has only `text` and `unknown`.** Images, files and
-  citations are added when a provider demonstrates the need, not in advance.
+- **Read-only baseline; native control lives in `capabilities/coding-agent/`.**
+  The shared `AIConversation` runtime remains read-only by design for history
+  surfaces. The Session-first Native Coding Agent Workspace (#5711) reuses
+  `ConversationTranscript`, `ConversationList`, `MessageScroller`, and
+  `merging` from this module while keeping fenced mutations, dynamic operation
+  capabilities, permission cards, and receipt reconciliation in
+  `web/src/capabilities/coding-agent/` over the unified P0 protocol contracts
+  (#5710).
+- **`AIConversationContent` covers `text` (with optional `truncated`),
+  read-only `attachment` metadata blocks, and `unknown`.** Unmodelled blocks
+  and truncated text remain visibly surfaced rather than silently dropped.
 
 
 ## Staging browser acceptance matrix

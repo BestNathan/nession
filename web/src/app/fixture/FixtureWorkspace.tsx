@@ -4,6 +4,7 @@ import { WorkspaceShell } from '@/app/workspace/WorkspaceShell';
 import { SurfaceDestinationAction } from '@/product/workspace/patterns/SurfaceDestinationAction';
 import { fixtureCapabilityFacts } from '@/app/fixture/fixtureCapabilityFacts';
 import type { WorkspaceContext } from '@/app/workspace/workspaceContext';
+import type { Agent } from '@/types';
 import {
   FIXTURE_AGENTS,
   FIXTURE_SELECTED_ID,
@@ -20,6 +21,13 @@ import { sandboxApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
 import { imagesApi } from '@/capabilities/images';
 import { fixtureAgyScenario, fixtureAgySurface, useFixtureAgySessionControl } from './fixtureAgy';
+import {
+  FIXTURE_CODING_AGENT_SELECTED_ID,
+  fixtureCodingAgentEnabled,
+  installFixtureCodingAgentSurface,
+  withFixtureCodingAgentAgents,
+  withFixtureCodingAgentSessions,
+} from './fixtureCodingAgent';
 import { fixtureChromeScenario, fixtureChromeSurface, withFixtureChromeAgents } from './fixtureChrome';
 import { fixtureImagesSurface } from './fixtureImages';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
@@ -67,6 +75,20 @@ function isGitSessionScenario(scenario: string | null): boolean {
 
 /** The fixture-only MCP kit view; stable so the shell's binding map does not churn. */
 const MCP_KIT_FIXTURE_BINDINGS = [MCP_KIT_FIXTURE_VIEW] as const;
+
+function useFixtureCodingAgentInstall(codingAgent: boolean, agents: Agent[]): boolean {
+  const [ready, setReady] = useState(!codingAgent);
+  useEffect(() => {
+    if (!codingAgent) {
+      setReady(true);
+      return undefined;
+    }
+    const release = installFixtureCodingAgentSurface(agents);
+    setReady(true);
+    return release;
+  }, [codingAgent, agents]);
+  return ready;
+}
 
 export function FixtureWorkspace() {
   // Route parameters express session observations; without them the fixture is
@@ -121,14 +143,17 @@ export function FixtureWorkspace() {
       delete control.fixtureGitSelectedSession;
     };
   }, [gitSessionScenario]);
-  const sessions = agentProcessScenario ? FIXTURE_AGENT_PROCESS_SESSIONS : FIXTURE_SESSIONS;
+  const codingAgent = fixtureCodingAgentEnabled(search);
+  const sessions = agentProcessScenario
+    ? FIXTURE_AGENT_PROCESS_SESSIONS
+    : withFixtureCodingAgentSessions(FIXTURE_SESSIONS, search);
   const agyOffline = capability === 'agy' && fixtureAgyScenario(search) === 'offline';
   const baseAgents = agentProcessScenario
     ? fixtureAgentProcessesAgents(agentProcessScenario)
     : agyOffline
       ? FIXTURE_AGENTS.map((a) => (a.agent_id === 'devbox-01' ? { ...a, status: 'offline' as const } : a))
       : FIXTURE_AGENTS;
-  const agents = withFixtureChromeAgents(baseAgents, search);
+  const agents = withFixtureCodingAgentAgents(withFixtureChromeAgents(baseAgents, search), search);
   // The controlled metadata routes (#2970, #3319) move between two Sessions on
   // the same Agent through the same in-place selection store; the capability
   // view observes a changed Session without remounting.
@@ -147,7 +172,9 @@ export function FixtureWorkspace() {
         ? gitSessionId
         : metadataControlled
           ? ownershipSessionId
-          : FIXTURE_SELECTED_ID;
+          : codingAgent
+            ? FIXTURE_CODING_AGENT_SELECTED_ID
+            : FIXTURE_SELECTED_ID;
   const selectedSession = noSession
     ? null
     : (sessions.find((s) => s.session_id === selectedId) ?? null);
@@ -162,7 +189,8 @@ export function FixtureWorkspace() {
         attachFailedId: null,
       })
     : null;
-  const surfacesReady = capabilitySurfacesReady && agentProcessReady;
+  const codingAgentReady = useFixtureCodingAgentInstall(codingAgent, agents);
+  const surfacesReady = capabilitySurfacesReady && agentProcessReady && codingAgentReady;
   if (!surfacesReady) {
     // One frame, and only while the asked-for route's stub is being bound.
     return null;
@@ -221,6 +249,9 @@ function openedCapability(search: string): CapabilityId {
   }
   if (requested === 'claude-code') {
     return 'claude-code';
+  }
+  if (requested === 'coding-agent') {
+    return 'coding-agent';
   }
   if (requested === 'env') {
     return 'env';
