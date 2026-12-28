@@ -122,7 +122,8 @@ export async function selfTestFullFailureIntakeProof() {
   assert.equal(protectIntakeProjection(criterion,pass,sha,receipt,{...receipt,kind:'authenticated_replay'}).result,'Pending');
   assert.equal(protectIntakeProjection(criterion,pass,sha,receipt,receipt).result,'Pass');
   const base='/repos/'+repo+'/actions/';
-  const endpoints=new Map([[base+'runs/'+consumer.id+'/attempts/1',consumer],[base+'runs/'+consumer.id+'/attempts/1/jobs?per_page=100',args.consumerJobs],[base+'runs/'+source.id+'/attempts/1',source],[base+'runs/'+source.id+'/attempts/1/jobs?per_page=100',sourceJobs],[base+'runs/'+source.id+'/artifacts?per_page=100',args.artifacts]]);
+  const recentIngestUrl=base+'workflows/e2e-full-failure-ingest.yml/runs?branch=main&status=completed&per_page=12';
+  const endpoints=new Map([[base+'runs/'+consumer.id+'/attempts/1',consumer],[base+'runs/'+consumer.id+'/attempts/1/jobs?per_page=100',args.consumerJobs],[base+'runs/'+source.id+'/attempts/1',source],[base+'runs/'+source.id+'/attempts/1/jobs?per_page=100',sourceJobs],[base+'runs/'+source.id+'/artifacts?per_page=100',args.artifacts],[recentIngestUrl,{workflow_runs:[]}]]);
   const reader={getJson:async p=>{assert.ok(endpoints.has(p),p);return endpoints.get(p)},getText:async p=>{assert.equal(p,base+'jobs/'+job.id+'/logs');return log}};
   const collected=await collectFullFailureIntakeFacts({stage:'post-merge',repository:repo,target_sha:sha},reader,[consumer]);
   assert.deepEqual(collected.errors,[]);
@@ -162,7 +163,7 @@ export async function selfTestFullFailureIntakeProof() {
   ]) assert.throws(()=>attestClassifierReplay({...replayArgs,...bad}),/unverified|exact Full/);
   const replayEndpoints=new Map([[base+'runs/'+executor.id+'/attempts/1',executor],[base+'runs/'+executor.id+'/attempts/1/jobs?per_page=100',replayArgs.jobs],
     [base+'runs/'+source.id+'/attempts/1',source],[base+'runs/'+source.id+'/attempts/1/jobs?per_page=100',sourceJobs],
-    ['/repos/'+repo+'/compare/'+sha+'...'+repair,comparison]]);
+    ['/repos/'+repo+'/compare/'+sha+'...'+repair,comparison],[recentIngestUrl,{workflow_runs:[]}]]);
   const replayFacts=await collectFullFailureIntakeFacts({stage:'post-merge',repository:repo,target_sha:repair},
     {getJson:async p=>{assert.ok(replayEndpoints.has(p),p);return replayEndpoints.get(p)},getText:async p=>{assert.equal(p,base+'jobs/'+replayJob.id+'/logs');return replayLog}},[executor]);
   assert.deepEqual(replayFacts.errors,[]);
