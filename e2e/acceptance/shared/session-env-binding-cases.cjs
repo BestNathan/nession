@@ -428,7 +428,7 @@ function runTargetCheckoutTests(runtime) {
  */
 function runWebTestsWithNames(files, names) {
   const web = path.join(REPO_ROOT, 'web');
-  const result = spawnSync('npm', ['test', '--', ...files, '--reporter=verbose'], {
+  const result = spawnSync('pnpm', ['test', ...files, '--reporter=verbose'], {
     cwd: web,
     encoding: 'utf8',
     timeout: 110_000,
@@ -439,7 +439,7 @@ function runWebTestsWithNames(files, names) {
   const output = String(result.stdout || '') + '\n' + String(result.stderr || '');
   if (result.status !== 0) {
     throw new Error(
-      'npm test ' + files.join(' ') + ' failed (exit ' + result.status + '): ' +
+      'pnpm test ' + files.join(' ') + ' failed (exit ' + result.status + '): ' +
       output.slice(-4000),
     );
   }

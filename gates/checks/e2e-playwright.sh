@@ -13,22 +13,25 @@ GATE_REPAIR='inspect e2e/playwright-report and test-results, fix the failing run
 GATE_OWNER='e2e/ Playwright suite + runtime surfaces'
 GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
+  'gates/lib/web-preview.sh'
   '.github/workflows/e2e-tests.yml'
   'gates/run'
+  'package.json' 'pnpm-lock.yaml' 'pnpm-workspace.yaml' '.pnpmfile.cjs'
   'e2e/**'
   'crates/**'
   'web/**'
   'design/**'
   'skills/**'
 )
-GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'tmux')
+GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'pnpm' 'tmux' 'web-deps')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
   gate_require_command tmux "Install tmux; nession-agent requires it for E2E sessions." || return $?
-  gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?
-  gate_require_path "./e2e/node_modules" "Run `cd e2e && npm install` and install Chromium before this gate." || return $?
-  gate_require_path "./web/dist" "Run `cd web && npm run build` before the E2E gate." || return $?
+  gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
+  gate_require_path "./e2e/node_modules" 'Run `pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile` and install Chromium before this gate.' || return $?
+  source "${GATE_DIR}/../lib/web-preview.sh"
+  gate_prepare_web_preview || return $?
   gate_require_command node "Install Node.js and rerun the E2E gate." || return $?
   gate_require_path "./e2e/run" "Restore the canonical E2E runner." || return $?
   local list_file="${RUNNER_TEMP:-/tmp}/e2e-playwright-list-${GITHUB_RUN_ID:-local}.txt"
@@ -46,7 +49,7 @@ gate_check() {
   rm -f "$full_report" "$assertions"
   : > "$provision_log"
   # Playwright list-only discovery has no full-stack startup; verify it matches file-ID catalog.
-  gate_run_invariant bash -c 'cd e2e && npx playwright test --list > "$1"' _ "$list_file" || return $?
+  gate_run_invariant bash -c 'cd e2e && pnpm exec playwright test --list > "$1"' _ "$list_file" || return $?
   gate_run_invariant node e2e/runner/verify-playwright-list.cjs "$list_file" || return $?
   # #1866 SC-03: this Gate used to provision the real full stack TWICE — a
   # two-ID canary run, then `--all`. Selection is a pure ID -> spec-file
@@ -55,6 +58,7 @@ gate_check() {
   # full run below. The subset runtime path keeps live coverage on every
   # selected PR run, which invokes `./e2e/run test --id …` for real.
   gate_run_invariant node e2e/runner/verify-e2e-selector.cjs login session-lifecycle || return $?
+  gate_prepare_browser_binaries || return $?
   # Exactly one full-stack provision for this Gate invocation. Measured, not
   # assumed: the shared runtime appends one line per real provision.
   gate_run_invariant bash -c 'cd e2e && CI=true E2E_RUNTIME_PROVISION_LOG="$3" PLAYWRIGHT_JSON_OUTPUT_FILE="$1" NESSION_E2E_ASSERTIONS_OUTPUT_FILE="$2" ./run test --all' _ "$full_report" "$assertions" "$provision_log" || return $?

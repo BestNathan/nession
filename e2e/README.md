@@ -69,7 +69,7 @@ and trusted per-ID result publication are separate follow-up requirements (#1701
 
 **Do not run the full E2E suite on a development machine.** It starts real
 Rust processes and tmux servers, with possible orphan cleanup risks.
-Do not run `npx playwright test`, `npm test`, headed tests, local snapshot
+Do not run `pnpm exec playwright test`, `pnpm test`, headed tests, local snapshot
 regeneration or `CI=true` to bypass the rule. Some specs have CI-specific
 skip guards, but not every test does; the policy applies to the entire suite.
 
@@ -77,8 +77,8 @@ Local, non-executing discovery is allowed:
 
 ```bash
 cd e2e
-npm ci
-npx playwright test --list
+pnpm --dir .. --filter nession-e2e --fail-if-no-match install --frozen-lockfile
+pnpm exec playwright test --list
 ```
 
 For interaction work use a controlled dev UI and browser tooling, then submit
@@ -89,7 +89,7 @@ The [E2E Tests workflow](../.github/workflows/e2e.yml) runs on pushes to
 It installs tmux and Chromium, uses Node.js **24**, builds Server, Agent and
 Web, invokes the canonical browser design gate, then uses
 `./gates/run e2e-playwright` to run the canonical E2E CLI and Playwright.
-Manual snapshot regeneration invokes `./e2e/run test --suite fixture-visual
+From the repository root, manual snapshot regeneration invokes `./e2e/run test --suite fixture-visual
 --update-snapshots=all` outside that Gate.
 The job timeout is **20 minutes**; CI retries tests twice, as configured in
 `e2e/playwright.config.ts`. The workflow checks out and passes the exact
@@ -167,7 +167,7 @@ is available:
 
 ```bash
 gh run download <run-id> --name playwright-report
-npx playwright show-report playwright-report
+pnpm exec playwright show-report playwright-report
 ```
 
 Canonical visual snapshots are defined by the focused `fixture-visual*.spec.ts`

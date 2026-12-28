@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2340,
-    "references": 1493,
+    "entries": 2345,
+    "references": 1497,
     "unresolved": 0
   },
   "crates": [
@@ -5428,6 +5428,31 @@
     },
     {
       "file": "e2e/acceptance/cases/2742/SC-05/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-02/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-05/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -20783,6 +20808,42 @@
       "disposition": "read-only-tooling",
       "reference": "assert.equal(execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim(),target);",
       "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-03/verify.cjs",
+      "line": 13,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "execFileSync('git', ['archive', '--format=tar', '--output', path.join(dir, 'source.tar'),",
+      "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-03/verify.cjs",
+      "line": 15,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "execFileSync('tar', ['-xf', 'source.tar'], {cwd: dir});",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-03/verify.cjs",
+      "line": 18,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "const output = execFileSync(process.execPath, ['--test', 'tests/project.test.mjs',",
+      "replacement": "read-only repository/tooling command"
+    },
+    {
+      "file": "e2e/acceptance/cases/2745/SC-03/verify.cjs",
+      "line": 24,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "case-explicit-child",
+      "reference": "execFileSync('pnpm', ['run', command], {cwd: pages, timeout: 120000});",
+      "replacement": "Case child of an explicitly declared lane; verifier env is sanitized by the evaluator"
     },
     {
       "file": "e2e/acceptance/cases/2789/SC-01/verify.cjs",

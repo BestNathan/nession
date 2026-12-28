@@ -71,7 +71,7 @@ async function run() {
   });
   const backendPort = await listen(backend);
   const port = await allocatePort();
-  const preview = spawn('npm', ['run', 'preview', '--', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
+  const preview = spawn('pnpm', ['run', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
     cwd: web, env: { ...process.env, NESSION_DEV_WS_PROXY: 'http://127.0.0.1:' + backendPort },
     detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
   });

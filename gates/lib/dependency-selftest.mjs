@@ -102,7 +102,7 @@ test('Web source, Vite and ESLint retain registered first-party imports across t
     /\.(?:ts|tsx|js|css)$/.test(file));
   for (const id of webProjects) {
     registered(gate(id), importClosure([...seeds, 'web/vite.config.ts']));
-    registered(gate(id), ['web/package.json', 'web/package-lock.json', 'web/tsconfig.json', 'web/tsconfig.node.json']);
+    registered(gate(id), ['web/package.json', 'web/pnpm-lock.yaml', 'web/tsconfig.json', 'web/tsconfig.node.json']);
   }
   const lintInputs = importClosure(['web/eslint.config.js']);
   lintInputs.add('design/generated/lint-metadata.json');

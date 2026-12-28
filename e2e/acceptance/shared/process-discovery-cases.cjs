@@ -42,7 +42,7 @@ function runWebTests(files) {
   let total = 0;
   for (const file of files) {
     const output = stripAnsi(
-      checkedIn(path.join(ROOT, 'web'), 'npm', ['test', '--', file], 600000),
+      checkedIn(path.join(ROOT, 'web'), 'pnpm', ['test', file], 600000),
     );
     const passed = passedTests(output);
     if (!passed) {

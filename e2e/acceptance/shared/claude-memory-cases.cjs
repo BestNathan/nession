@@ -63,7 +63,7 @@ function runRustTests(names) {
 
 function runWebTests(files, names) {
   const web = path.join(REPO_ROOT, 'web');
-  const result = spawnSync('npm', ['test', '--', ...files, '--reporter=verbose'], {
+  const result = spawnSync('pnpm', ['test', ...files, '--reporter=verbose'], {
     cwd: web,
     encoding: 'utf8',
     timeout: TEST_TIMEOUT_MS,
@@ -74,7 +74,7 @@ function runWebTests(files, names) {
   const output = outputOf(result);
   if (result.status !== 0) {
     throw new Error(
-      'npm test ' + files.join(' ') + ' failed (exit ' + result.status + '): ' + output.slice(-4000),
+      'pnpm test ' + files.join(' ') + ' failed (exit ' + result.status + '): ' + output.slice(-4000),
     );
   }
   for (const name of names) {
@@ -112,7 +112,7 @@ function verifyClaudeMemoryCase({ summary, rust = [], web = null }) {
       const ran = runWebTests(web.files, web.names);
       evidence.push({
         type: 'test',
-        value: 'npm test ' + web.files.join(' ') + ': ' + ran.join('; '),
+        value: 'pnpm test ' + web.files.join(' ') + ': ' + ran.join('; '),
       });
     }
 

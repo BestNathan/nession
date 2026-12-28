@@ -67,8 +67,8 @@ function checkedIn(cwd, command, args, timeout, extraEnv = {}) {
 function webBuild(outDir, env = {}) {
   return checkedIn(
     path.join(root, 'web'),
-    'npm',
-    ['exec', '--', 'vite', 'build', '--outDir', outDir, '--emptyOutDir'],
+    'pnpm',
+    ['exec', 'vite', 'build', '--outDir', outDir, '--emptyOutDir'],
     300000,
     env,
   );

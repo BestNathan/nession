@@ -391,8 +391,8 @@ ok(() => {
   assert.match(workflow,
     /- uses: actions\/cache@v4\s+if: steps\.select\.outputs\.needs_browser == 'true'/);
   assert.match(workflow,
-    /- name: Install browser verifier runtime[\s\S]*?cd workspace\/e2e\s+npm ci\s+npx playwright install chromium\s/);
-  assert.doesNotMatch(workflow, /npx playwright install chromium --with-deps/);
+    /- name: Install browser verifier runtime[\s\S]*?cd workspace\/e2e\s+pnpm --dir \.\. --filter nession-e2e --fail-if-no-match install --frozen-lockfile\s+pnpm exec playwright install chromium\s/);
+  assert.doesNotMatch(workflow, /(?:pnpm exec|npx) playwright install chromium --with-deps/);
   assert.match(workflow, /chromium\.launch\(\{ timeout: 30000 \}\)/);
   assert.match(workflow, /node trusted\/scripts\/select-acceptance-cases\.mjs select/);
   const selector = fs.readFileSync(path.join(repoRoot, 'scripts', 'select-acceptance-cases.mjs'), 'utf8');
@@ -540,9 +540,9 @@ ok(() => {
         name + ' must install and run the same absolute cached browser');
       const probes = [...workflow.matchAll(/node -e '([^'\n]*chromium\.launch[^'\n]*)'/g)];
       assert.equal(probes.length, 1, name + ' must have one real Chromium launch probe');
-      assert.match(workflow, /npx playwright install chromium\s/,
+      assert.match(workflow, /pnpm exec playwright install chromium\s/,
         name + ' must provision matching binary even after a cache miss');
-      assert.doesNotMatch(workflow, /npx playwright install chromium --with-deps/,
+      assert.doesNotMatch(workflow, /(?:pnpm exec|npx) playwright install chromium --with-deps/,
         name + ' must not install the --with-deps package set');
       for (const [failure, expected] of [
         ['', 0],

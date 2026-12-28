@@ -80,14 +80,14 @@ const FAST_COMMANDS = [
 const FULL_COMMANDS = [
   {
     id: 'web-design-eslint',
-    command: 'cd web && npx eslint src --report-unused-disable-directives --max-warnings 0',
+    command: 'cd web && pnpm exec eslint src --report-unused-disable-directives --max-warnings 0',
     owner: 'web/eslint.config.js + web/eslint-plugin-nession/',
     expected: 'shipping Web source satisfies visual-vocabulary, cross-experience, product-grammar and architecture rules',
     repair: 'fix the canonical owner or consumer; do not use eslint-disable as a design escape hatch',
   },
   {
     id: 'codemirror-renderer-boundary',
-    command: 'cd web && npx vitest run src/platform/editor/components/__tests__/integration/CodeMirrorDesignBoundary.test.tsx --project integration',
+    command: 'cd web && pnpm exec vitest run src/platform/editor/components/__tests__/integration/CodeMirrorDesignBoundary.test.tsx --project integration',
     owner: 'web/src/platform/editor/model/editorTheme.ts',
     expected: 'Nession editor tokens reach CodeMirror\'s injected renderer styles',
     repair: 'fix the CodeMirror EditorView.theme adapter, then verify the rendered style boundary',
@@ -101,7 +101,7 @@ const FULL_COMMANDS = [
 const BROWSER_COMMANDS = [
   {
     id: 'browser-design',
-    command: () => 'cd e2e && npx playwright test ' + browserDesignSpecPaths().join(' '),
+    command: () => 'cd e2e && pnpm exec playwright test ' + browserDesignSpecPaths().join(' '),
     owner: 'design/contracts/* + e2e/helpers/ui-assert/ + web/src/platform/editor/model/editorTheme.ts',
     expected: 'canonical browser surfaces satisfy resolved UI contracts and CodeMirror renders with workspace editor metrics',
     repair: 'fix the drifting implementation or the canonical contract owner; do not update baselines to hide a structured failure',

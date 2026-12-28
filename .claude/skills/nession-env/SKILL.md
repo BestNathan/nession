@@ -17,7 +17,7 @@ Read pinned versions/config from repository owners instead of copying them here:
 - task runner: `just`
 - tmux: required for agent/session runtime tests
 - Git
-- Node/npm
+- Node 24/pnpm
 - Rust/cargo
 
 Some workflows additionally require Docker, `kubectl`, GitHub CLI, Playwright/browser tooling, or `cargo-llvm-cov`.
@@ -28,7 +28,8 @@ Some workflows additionally require Docker, `kubectl`, GitHub CLI, Playwright/br
 rustc --version
 cargo --version
 node --version
-npm --version
+corepack enable pnpm
+pnpm --version
 git --version
 just --version
 tmux -V
@@ -38,10 +39,10 @@ Then:
 
 ```bash
 cargo check
-cd web && npm install
+cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
 ```
 
-Use `npm ci` in clean CI-style installs where the lockfile is authoritative.
+Use `pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile` in clean CI-style installs where the lockfile is authoritative.
 
 ## Rust
 
@@ -65,8 +66,8 @@ rustup component add llvm-tools-preview
 Install a supported Node version, then from `web/`:
 
 ```bash
-npm install
-npm run dev
+pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+pnpm run dev
 ```
 
 When lint/test tooling reports missing packages, first ensure installation matches the committed lockfile; do not edit lint/test configuration to compensate for an incomplete install.

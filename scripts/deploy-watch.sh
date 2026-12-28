@@ -49,9 +49,9 @@ declare -A CI_PHASES=(
 
 declare -A ERROR_FIXES=(
   ["cargo.*error"]="Check Rust compilation: cargo build"
-  ["npm.*ERR"]="Check Node deps: cd web && npm ci && npm run build"
-  ["eslint"]="Fix lint: cd web && npm run lint"
-  ["vitest"]="Fix tests: cd web && npm test"
+  ["npm.*ERR"]="Check Node deps: cd web && pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile && pnpm run build"
+  ["eslint"]="Fix lint: cd web && pnpm run lint"
+  ["vitest"]="Fix tests: cd web && pnpm test"
   ["clippy"]="Fix clippy: cargo clippy -- -D warnings"
   ["docker.*denied"]="GHCR auth — check PAT scopes: read:packages, write:packages"
   ["docker.*not found"]="Base image missing or tag mismatch"

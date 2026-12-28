@@ -13,8 +13,8 @@ const strip = (text) => String(text).replace(/\x1b\[[0-9;]*m/g, '');
 function webTests(project, file, titlePattern, expected = 1) {
   const output = strip(
     checked(
-      'npm',
-      ['--prefix', 'web', 'test', '--', '--project', project, file,
+      'pnpm',
+      ['--dir', 'web', 'test', '--project', project, file,
         '-t', titlePattern, '--reporter=verbose'],
       600000,
     ),

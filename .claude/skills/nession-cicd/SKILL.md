@@ -181,7 +181,7 @@ Apply the current version policy to the release scope. Major release decisions r
 The bump is a **separate PR after the runtime changes have merged to `main`**:
 
 1. refresh latest `main` and create a dedicated worktree;
-2. bump all four files together: `Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/package-lock.json`;
+2. bump all four files together: `Cargo.toml`, `Cargo.lock`, `web/package.json`, `web/pnpm-lock.yaml`;
 3. open the bump PR directly to `main`;
 4. merge it with `--merge` (no squash/rebase);
 5. observe `release-production.yml` through image publication, GitHub Release, production approval, and GitOps/ArgoCD rollout.

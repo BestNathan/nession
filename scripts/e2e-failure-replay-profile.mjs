@@ -112,9 +112,9 @@ function capture(planFile,out) {
   const target=run('git',['rev-parse','HEAD']);
   if(process.env.GITHUB_REPOSITORY!=='BestNathan/nession'||process.env.GITHUB_REF!=='refs/heads/main'||
      process.env.GITHUB_SHA!==target||process.env.CI!=='true'||process.env.E2E_WORKERS!=='1')fail('not canonical replay context');
-  const contract=run('git',['ls-tree','HEAD','--','e2e','web/src/app/fixture','web/package-lock.json','web/package.json',
+  const contract=run('git',['ls-tree','HEAD','--','e2e','web/src/app/fixture','web/pnpm-lock.yaml','web/package.json','package.json','pnpm-lock.yaml','pnpm-workspace.yaml','.pnpmfile.cjs',
     'Cargo.lock','rust-toolchain.toml','.github/workflows/e2e-failure-replay.yml','scripts/e2e-failure-replay-profile.mjs']);
-  if(!contract.includes('\te2e')||!contract.includes('\tweb/src/app/fixture')||!contract.includes('\tweb/package-lock.json'))fail('missing test/fixture contract');
+  if(!contract.includes('\te2e')||!contract.includes('\tweb/src/app/fixture')||!contract.includes('\tweb/pnpm-lock.yaml'))fail('missing test/fixture contract');
   const env=Object.fromEntries(['ImageOS','ImageVersion','RUNNER_OS','RUNNER_ARCH','CI','E2E_WORKERS','LANG','LC_ALL','TZ','DISPLAY'].map(k=>[k,process.env[k]??null]));
   if(!env.ImageOS||!env.ImageVersion||!env.RUNNER_OS||!env.RUNNER_ARCH)fail('missing runner identity');
   const fonts=[...new Set(run('fc-list',['--format','%{file}\n']).split('\n').filter(Boolean))].sort();

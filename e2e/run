@@ -354,13 +354,13 @@ function tests(args) {
     const pages = at('pages');
     const ui = at('pages', '.build', 'ui');
     const buildEnv = Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'CI'].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-    const install = execute('npm', ['ci', '--ignore-scripts'], pages, buildEnv);
+    const install = execute('pnpm', ['--dir', '..', '--filter', '@nession/pages', '--fail-if-no-match', 'install', '--frozen-lockfile', '--ignore-scripts'], pages, buildEnv);
     if (install !== 0) return install;
-    const build = execute('npm', ['run', 'build:ui'], pages, { ...buildEnv, PAGES_UI_OUT_DIR: ui });
+    const build = execute('pnpm', ['run', 'build:ui'], pages, { ...buildEnv, PAGES_UI_OUT_DIR: ui });
     if (build !== 0) return build;
     browserEnv = { ...process.env, PAGES_E2E_DIST: ui };
   }
-  return execute('npx', ['playwright', 'test', ...selected, ...(suite ? [suite] : []),
+  return execute('pnpm', ['exec', 'playwright', 'test', ...selected, ...(suite ? [suite] : []),
     ...reporters,
     ...(update ? ['--update-snapshots=all'] : [])], at('e2e'), browserEnv);
 }

@@ -1507,10 +1507,10 @@ From one Web dependency installation:
 
 ```sh
 cd web
-npm ci
-npm run build
-npm run build:mcp
-# or npm run build:mcp session-capture
+pnpm --dir .. --filter nession-web --fail-if-no-match install --frozen-lockfile
+pnpm run build
+pnpm run build:mcp
+# or pnpm run build:mcp session-capture
 cd ..
 NESSION_MCP_APPS_DIR="$PWD/web/dist-mcp" cargo build -p nession-mcp
 ```

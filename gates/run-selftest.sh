@@ -133,17 +133,30 @@ mkdir -p "$E2E_FIXTURE/gates/lib" "$E2E_FIXTURE/gates/checks" \
   "$E2E_FIXTURE/e2e/node_modules" "$E2E_FIXTURE/e2e/runner" \
   "$E2E_FIXTURE/web/dist" "$E2E_BIN"
 cp "$GATES_DIR/lib/common.sh" "$E2E_FIXTURE/gates/lib/common.sh"
+cp "$GATES_DIR/lib/web-preview.sh" "$E2E_FIXTURE/gates/lib/web-preview.sh"
+touch "$E2E_FIXTURE/web/dist/index.html"
 cp "$GATES_DIR/checks/e2e-playwright.sh" "$E2E_FIXTURE/gates/checks/e2e-playwright.sh"
 chmod +x "$E2E_FIXTURE/gates/checks/e2e-playwright.sh"
 for cmd in cargo tmux node; do
   printf '#!/usr/bin/env bash\nexit 0\n' > "$E2E_BIN/$cmd"
   chmod +x "$E2E_BIN/$cmd"
 done
-cat > "$E2E_BIN/npx" <<'EOF_E2E_NPX'
+cat > "$E2E_BIN/cargo" <<'EOF_E2E_CARGO'
 #!/usr/bin/env bash
+[[ "$*" == 'build --locked -p nession-server -p nession-agent' ]] || exit 2
+echo 'fixture: prepared browser runtime'
+exit "${E2E_BUILD_FIXTURE_EXIT:-0}"
+EOF_E2E_CARGO
+cat > "$E2E_BIN/pnpm" <<'EOF_E2E_PNPM'
+#!/usr/bin/env bash
+if [[ "$*" == '--dir web run build' ]]; then
+  mkdir -p web/dist
+  touch web/dist/index.html
+  exit 0
+fi
 printf 'fixture Playwright catalog\n'
-EOF_E2E_NPX
-chmod +x "$E2E_BIN/npx"
+EOF_E2E_PNPM
+chmod +x "$E2E_BIN/pnpm"
 cat > "$E2E_FIXTURE/e2e/run" <<'EOF_E2E_RUN'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -163,6 +176,8 @@ e2e_adapter() {
     PATH="$E2E_BIN:$PATH" E2E_PLAYWRIGHT_FIXTURE_EXIT="$1" \
     "$E2E_FIXTURE/gates/checks/e2e-playwright.sh"
 }
+E2E_BUILD_FIXTURE_EXIT=1 capture 1 "$TMP_DIR/e2e-cold-build-fail.out" e2e_adapter 0
+assert_contains "$TMP_DIR/e2e-cold-build-fail.out" 'fixture: prepared browser runtime'
 capture 1 "$TMP_DIR/e2e-playwright-fail.out" e2e_adapter 1
 assert_contains "$TMP_DIR/e2e-playwright-fail.out" '[FAIL] e2e-playwright'
 assert_not_contains "$TMP_DIR/e2e-playwright-fail.out" '✓ e2e-playwright'
@@ -171,6 +186,23 @@ assert_contains "$TMP_DIR/e2e-playwright-error.out" '[ERROR] e2e-playwright'
 assert_not_contains "$TMP_DIR/e2e-playwright-error.out" '✓ e2e-playwright'
 capture 0 "$TMP_DIR/e2e-playwright-pass.out" e2e_adapter 0
 assert_contains "$TMP_DIR/e2e-playwright-pass.out" '✓ e2e-playwright'
+
+# A preview with no dist needs its own dependencies and a successful cold build.
+rm "$E2E_FIXTURE/web/dist/index.html"
+capture 2 "$TMP_DIR/e2e-incomplete-preview.out" e2e_adapter 0
+rmdir "$E2E_FIXTURE/web/dist"
+mkdir -p "$E2E_FIXTURE/web/node_modules"
+capture 0 "$TMP_DIR/e2e-cold-preview.out" e2e_adapter 0
+test -f "$E2E_FIXTURE/web/dist/index.html"
+
+mkdir -p "$E2E_FIXTURE/target/debug"
+for binary in nession-server nession-agent; do
+  cp "$E2E_BIN/node" "$E2E_FIXTURE/target/debug/$binary"
+done
+E2E_BUILD_FIXTURE_EXIT=1 capture 0 "$TMP_DIR/e2e-warm-browser.out" e2e_adapter 0
+rm "$E2E_FIXTURE/target/debug/nession-agent"
+E2E_BUILD_FIXTURE_EXIT=1 capture 1 "$TMP_DIR/e2e-partial-browser.out" e2e_adapter 0
+assert_contains "$TMP_DIR/e2e-partial-browser.out" 'fixture: prepared browser runtime'
 
 # #5704: Rust Gate checks and filtered-test.sh default CARGO_INCREMENTAL=0,
 # honor explicit caller CARGO_INCREMENTAL=1, and preserve CI RUSTC_WRAPPER="".
