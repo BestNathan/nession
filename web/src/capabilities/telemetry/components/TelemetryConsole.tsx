@@ -454,7 +454,7 @@ function DestinationsTab({ tel, doc, onError }: { tel: TelemetryState; doc: Tele
       {tel.probeResult ? (
         <div data-testid="telemetry-probe-result" className={cn('flex items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border bg-muted/40 p-[var(--nession-shell-space-2)]', chromeSansRole('caption'))}>
           <CheckCircle2 aria-hidden className="size-[length:var(--nession-icon-sm)] shrink-0" />
-          <span>{tel.probeResult.sanitized_endpoint}: {tel.probeResult.message} ({tel.probeResult.latency_ms}ms)</span>
+          <span>{tel.probeResult.sanitized_endpoint}{typeof tel.probeResult.status_code === 'number' ? ` · HTTP ${tel.probeResult.status_code}` : ''}: {tel.probeResult.message} ({tel.probeResult.latency_ms}ms)</span>
         </div>
       ) : null}
       <ul data-testid="telemetry-destinations-list" className="flex flex-col gap-[var(--nession-shell-space-2)]">
