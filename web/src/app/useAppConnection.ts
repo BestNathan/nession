@@ -15,6 +15,7 @@ import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
 import { timersApi } from '@/capabilities/timers';
 import { telemetryApi } from '@/capabilities/telemetry';
+import { mcpConfigApi, skillsApi } from '@/capabilities/ai-resources';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { chromeApi } from '@/capabilities/chrome';
 import { projectsApi } from '@/product/project';
@@ -59,6 +60,8 @@ const SERVER_PLUGINS = [
   workspaceApi,
   timersApi,
   telemetryApi,
+  skillsApi,
+  mcpConfigApi,
 ];
 
 class AuthenticationRejectedError extends Error {

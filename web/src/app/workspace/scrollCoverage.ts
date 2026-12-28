@@ -342,6 +342,35 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
       },
     ],
   },
+  {
+    capability: 'ai',
+    routes: [
+      {
+        route: 'skills-list',
+        mode: 'bounded',
+        scrollers: ['ai-skills-list'],
+        scenario: 'fixture-app/ai-skills-list',
+      },
+      {
+        route: 'skills-detail',
+        mode: 'bounded',
+        scrollers: ['ai-skills-detail'],
+        scenario: 'fixture-app/ai-skills-detail',
+      },
+      {
+        route: 'mcp-list',
+        mode: 'bounded',
+        scrollers: ['ai-mcp-list'],
+        scenario: 'fixture-app/ai-mcp-list',
+      },
+      {
+        route: 'mcp-detail',
+        mode: 'bounded',
+        scrollers: ['ai-mcp-detail'],
+        scenario: 'fixture-app/ai-mcp-detail',
+      },
+    ],
+  },
 ];
 
 /**

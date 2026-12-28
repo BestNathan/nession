@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { AppRoute } from '@/capabilities/claude-code/components/claude-app/model';
+import type { AiResourcesAppRoute } from '@/capabilities/ai-resources';
 import type { EnvironmentView } from '@/capabilities/env';
 import type { GitSection, GithubSection } from '@/capabilities/git';
 import type { SandboxSectionId } from '@/capabilities/sandbox';
@@ -135,6 +136,19 @@ describe('App Workspace scroll coverage', () => {
     }
     for (const [section, route] of Object.entries(github)) {
       expect(route, `GitHub section ${section}`).toBeDefined();
+    }
+  });
+
+  it('covers every AI Resources App route', () => {
+    const routes = routeIndex('ai');
+    const exhaustive: Record<AiResourcesAppRoute, WorkspaceScrollRouteCoverage | undefined> = {
+      'skills-list': routes.get('skills-list'),
+      'skills-detail': routes.get('skills-detail'),
+      'mcp-list': routes.get('mcp-list'),
+      'mcp-detail': routes.get('mcp-detail'),
+    };
+    for (const [kind, route] of Object.entries(exhaustive)) {
+      expect(route, `AI Resources route ${kind}`).toBeDefined();
     }
   });
 });

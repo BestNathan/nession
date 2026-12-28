@@ -1580,9 +1580,12 @@ mod tests {
         // managed Session lifecycle and fences auto-reclaim.
         // Up by three for #4851: `agent.telemetry.{apply,snapshot,status}` own
         // dynamic policy reconciliation and backend-free cumulative snapshots.
+        // Up by twenty-two for #3251: twelve `agent.skills.*` units and ten
+        // `agent.mcp-config.*` units serve strictly separate Skills and MCP
+        // configuration management domains over the core control channel.
         assert_eq!(
             manifest.protocols.len(),
-            66,
+            88,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );
