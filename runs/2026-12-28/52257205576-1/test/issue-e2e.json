@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "a08bc88b8b1d29fd82be2aa65698a7095b40569a",
+  "run_id": 52257205576,
+  "run_attempt": 1,
+  "plan_digest": "2f44b218228fd115e98396f5eae8f091f04223c6e9a1cf450750c0b61750e61b",
+  "artifact_digest": "sha256:93d3463c29f7f1be18ab1172caca6436636b097bfe890abdbfb72384e4bd92d9",
+  "results": [
+    {
+      "id": "fixture-visual",
+      "result": "Pass",
+      "discovered": 14,
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 91
+    }
+  ]
+}
