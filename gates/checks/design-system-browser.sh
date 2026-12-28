@@ -49,6 +49,7 @@ gate_check() {
   gate_require_path "./e2e/node_modules" 'Run `pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile` before this gate.' || return $?
   source "${GATE_DIR}/../lib/web-preview.sh"
   gate_prepare_web_preview || return $?
+  gate_prepare_browser_binaries || return $?
   gate_run_invariant node design/scripts/design-gate.mjs --profile browser
 }
 

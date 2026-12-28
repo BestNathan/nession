@@ -9,3 +9,11 @@ gate_prepare_web_preview() {
   fi
   gate_require_path ./web/dist/index.html 'Build the Web preview with pnpm --dir web run build.' || return $?
 }
+
+gate_prepare_browser_binaries() {
+  # The selected E2E workflow prebuilds these. A standalone Quality runner
+  # must finish cold compilation before the runtime starts its readiness clock.
+  if [[ ! -x target/debug/nession-server || ! -x target/debug/nession-agent ]]; then
+    gate_run_invariant cargo build --locked -p nession-server -p nession-agent || return $?
+  fi
+}

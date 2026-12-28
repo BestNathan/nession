@@ -58,11 +58,7 @@ gate_check() {
   # full run below. The subset runtime path keeps live coverage on every
   # selected PR run, which invokes `./e2e/run test --id …` for real.
   gate_run_invariant node e2e/runner/verify-e2e-selector.cjs login session-lifecycle || return $?
-  # The selected E2E workflow prebuilds these. A standalone Quality runner
-  # must finish cold compilation before the runtime starts its readiness clock.
-  if [[ ! -x target/debug/nession-server || ! -x target/debug/nession-agent ]]; then
-    gate_run_invariant cargo build --locked -p nession-server -p nession-agent || return $?
-  fi
+  gate_prepare_browser_binaries || return $?
   # Exactly one full-stack provision for this Gate invocation. Measured, not
   # assumed: the shared runtime appends one line per real provision.
   gate_run_invariant bash -c 'cd e2e && CI=true E2E_RUNTIME_PROVISION_LOG="$3" PLAYWRIGHT_JSON_OUTPUT_FILE="$1" NESSION_E2E_ASSERTIONS_OUTPUT_FILE="$2" ./run test --all' _ "$full_report" "$assertions" "$provision_log" || return $?

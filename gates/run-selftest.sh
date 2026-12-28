@@ -195,6 +195,15 @@ mkdir -p "$E2E_FIXTURE/web/node_modules"
 capture 0 "$TMP_DIR/e2e-cold-preview.out" e2e_adapter 0
 test -f "$E2E_FIXTURE/web/dist/index.html"
 
+mkdir -p "$E2E_FIXTURE/target/debug"
+for binary in nession-server nession-agent; do
+  cp "$E2E_BIN/node" "$E2E_FIXTURE/target/debug/$binary"
+done
+E2E_BUILD_FIXTURE_EXIT=1 capture 0 "$TMP_DIR/e2e-warm-browser.out" e2e_adapter 0
+rm "$E2E_FIXTURE/target/debug/nession-agent"
+E2E_BUILD_FIXTURE_EXIT=1 capture 1 "$TMP_DIR/e2e-partial-browser.out" e2e_adapter 0
+assert_contains "$TMP_DIR/e2e-partial-browser.out" 'fixture: prepared browser runtime'
+
 # #5704: Rust Gate checks and filtered-test.sh default CARGO_INCREMENTAL=0,
 # honor explicit caller CARGO_INCREMENTAL=1, and preserve CI RUSTC_WRAPPER="".
 RUST_INC_FIXTURE="$TMP_DIR/rust-incremental/repo"
