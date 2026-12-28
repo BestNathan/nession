@@ -20,7 +20,7 @@ GATE_INPUTS=(
   'web/**/*.ts'
   'web/**/*.tsx'
   'web/package.json'
-  'web/pnpm-lock.yaml'
+  'web/package-lock.json' 'web/pnpm-lock.yaml'
   'package.json' 'pnpm-lock.yaml' 'pnpm-workspace.yaml' '.pnpmfile.cjs'
   'web/.npmrc'
   '.npmrc'

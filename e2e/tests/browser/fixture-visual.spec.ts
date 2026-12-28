@@ -1,6 +1,6 @@
 // #561 Phase 7–8 / #548 — focused visual regression for canonical fixture routes.
 // Functional assertions run first; screenshots are the drift gate afterward.
-// Baseline update: CI=true pnpm exec playwright test fixture-visual --update-snapshots=all
+// Baseline update: CI=true npx playwright test fixture-visual --update-snapshots=all
 import { expect, test, type Locator } from '@playwright/test';
 import { openCapsuleCapability } from '../../helpers/capsule';
 import {

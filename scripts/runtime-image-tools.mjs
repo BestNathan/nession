@@ -31,7 +31,7 @@ const FINAL_STAGE = 'runtime';
 // Official multiarch OCI index identities audited from Docker Hub (2026-11-19).
 const RUNTIME_BASE = 'debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc';
 const RUST_BUILDER_BASE = 'rust:1.96-bullseye@sha256:7069898d5edfc11b0ba498ecefbcc5438f6390b3ce0be11a9750cf39cab7e02f';
-const NODE_WEB_BASE = 'node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293';
+const NODE_WEB_BASE = 'node:24.16.0-bookworm@sha256:40ad9f3064e67d6860b4bc3fe1880b2953934fd6320ada990e45fe0efa6badd7';
 const NGINX_UI_BASE = 'nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10';
 const NODESOURCE_SETUP = 'deploy/setup-nodesource.sh';
 const NODESOURCE_FINGERPRINT = '6F71F525282841EEDAF851B42F59B5F99B1BE0B4';
@@ -632,7 +632,7 @@ function selfTest(files) {
     ['NodeSource registration drops signed-by', NODESOURCE_SETUP, (text) => replaceOnce(text, 'Signed-By: /usr/share/keyrings/nodesource.gpg', 'Trusted: yes'), 'must scope APT trust to verified key'],
     ['MCP reverts to mutable Debian base', MCP_IMAGE, (text) => replaceOnce(text, 'FROM ' + RUNTIME_BASE + ' AS runtime', 'FROM debian:bookworm-slim AS runtime'), 'must use audited Debian Bookworm multi-platform digest'],
     ['Rust builder reverts to floating tag', 'Dockerfile.agent', (text) => replaceOnce(text, 'FROM ' + RUST_BUILDER_BASE + ' AS planner', 'FROM rust:1.96-bullseye AS planner'), 'planner must use audited Rust multi-platform digest'],
-    ['Web builder reverts to floating tag', 'Dockerfile.server', (text) => replaceOnce(text, 'FROM ' + NODE_WEB_BASE + ' AS web-builder', 'FROM node:20-alpine AS web-builder'), 'web-builder must use audited Node multi-platform digest'],
+    ['Web builder reverts to floating tag', 'Dockerfile.server', (text) => replaceOnce(text, 'FROM ' + NODE_WEB_BASE + ' AS web-builder', 'FROM node:24.16.0-bookworm AS web-builder'), 'web-builder must use audited Node multi-platform digest'],
     ['UI reverts to floating nginx base', UNRELATED_IMAGE, (text) => replaceOnce(text, 'FROM ' + NGINX_UI_BASE, 'FROM nginx:1.27-alpine'), 'must use audited nginx multi-platform digest'],
     ['GHA cross-role cache collision', RELEASE_WORKFLOW, (text) => replaceOnce(text, 'cache-from: type=gha,scope=nession-build-agent-amd64', 'cache-from: type=gha,scope=nession-build-server-amd64'), 'cache scope must be isolated'],
     ['GHA cache mode regression', RELEASE_WORKFLOW, (text) => replaceOnce(text, 'cache-to: type=gha,scope=nession-build-agent-arm64,mode=min', 'cache-to: type=gha,scope=nession-build-agent-arm64,mode=max'), 'cache scope must be isolated'],

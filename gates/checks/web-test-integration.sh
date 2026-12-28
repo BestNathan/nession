@@ -18,7 +18,7 @@ GATE_INPUTS=(
   'web/src/**'
   'web/public/**'
   'web/package.json'
-  'web/pnpm-lock.yaml'
+  'web/package-lock.json' 'web/pnpm-lock.yaml'
   'web/.npmrc'
   'package.json'
   'pnpm-lock.yaml'

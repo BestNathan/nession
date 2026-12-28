@@ -89,7 +89,7 @@ The [E2E Tests workflow](../.github/workflows/e2e.yml) runs on pushes to
 It installs tmux and Chromium, uses Node.js **24**, builds Server, Agent and
 Web, invokes the canonical browser design gate, then uses
 `./gates/run e2e-playwright` to run the canonical E2E CLI and Playwright.
-Manual snapshot regeneration invokes `./e2e/run test --suite fixture-visual
+From the repository root, manual snapshot regeneration invokes `./e2e/run test --suite fixture-visual
 --update-snapshots=all` outside that Gate.
 The job timeout is **20 minutes**; CI retries tests twice, as configured in
 `e2e/playwright.config.ts`. The workflow checks out and passes the exact
