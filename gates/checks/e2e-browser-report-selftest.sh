@@ -18,6 +18,7 @@ GATE_INPUTS=(
   'scripts/e2e-full-failure-ingest.mjs'
   'scripts/e2e-full-failure-manifest.mjs'
   'scripts/e2e-full-v2-controller.mjs'
+  'scripts/e2e-full-v2-live.mjs'
   'scripts/e2e-regression-policy.mjs'
   'scripts/lib/agent/orchestration/e2e-failure-ledger.mjs'
   'scripts/lib/full-regression-v2/failure-intake.mjs'
@@ -42,5 +43,6 @@ gate_check() {
   gate_run_invariant node scripts/lib/agent/orchestration/e2e-failure-ledger.mjs self-test
   gate_run_invariant node scripts/e2e-failure-admission-ingest.mjs self-test
   gate_run_invariant node scripts/e2e-full-v2-controller.mjs self-test
+  gate_run_invariant node scripts/e2e-full-v2-live.mjs self-test
 }
 gate_main "$@"
