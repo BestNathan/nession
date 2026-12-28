@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 22,
-    "entries": 2345,
-    "references": 1497,
+    "entries": 2352,
+    "references": 1498,
     "unresolved": 0
   },
   "crates": [
@@ -79,13 +79,13 @@
       "file": "crates/nession-agent/src/coding_agent_observer.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1190
+      "line": 1308
     },
     {
       "file": "crates/nession-agent/src/coding_agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1030
+      "line": 1058
     },
     {
       "file": "crates/nession-agent/src/config.rs",
@@ -355,7 +355,7 @@
       "file": "crates/nession-agent/src/session/events.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1690
+      "line": 1808
     },
     {
       "file": "crates/nession-agent/src/session/identity.rs",
@@ -580,6 +580,12 @@
       "line": 1
     },
     {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
       "file": "crates/nession-agent/tests/coding_agent_unified_protocol_native.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -745,7 +751,7 @@
       "file": "crates/nession-agy/src/pty.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 404
+      "line": 764
     },
     {
       "file": "crates/nession-agy/src/restart_state.rs",
@@ -1747,13 +1753,13 @@
       "file": "crates/nession-coding-agent/src/model.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 466
+      "line": 504
     },
     {
       "file": "crates/nession-coding-agent/src/pty.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 427
+      "line": 444
     },
     {
       "file": "crates/nession-coding-agent/src/skill_assets.rs",
@@ -2479,7 +2485,7 @@
       "file": "crates/nession-mcp/src/annotations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 96
+      "line": 98
     },
     {
       "file": "crates/nession-mcp/src/canonical.rs",
@@ -9017,6 +9023,36 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/5755/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5755/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5755/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5755/SC-04/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5755/SC-05/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/5755/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/845/SC-01/verify.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -13877,6 +13913,15 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let validate = tokio::process::Command::new(&agy_bin)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/coding_agent_permission_workflow.rs",
+      "line": 277,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let client = StreamJsonClient::spawn(",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

@@ -68,7 +68,12 @@ persistent history run through the shared `nession-coding-agent` Tools with
   stdout/stderr separation, single-writer fencing across live TUI and ACP
   candidates sharing the authorized storage scope, non-auto-approved permission
   prompts (`waiting` / `permission_required`), native `session/cancel`, and
-  safe idle `exit`. Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored
+  safe idle `exit`. Server-initiated `session/request_permission` prompts are
+  registered as canonical pending permission requests queryable via
+  `nession_coding_agent_permissions` and answered explicitly via
+  `nession_coding_agent_permission_respond` using exact advertised choices
+  (empty-option requests report `headless_permission_unavailable` with no fake
+  terminal handoff). Legacy `NESSION_AGY_CONTROL_MODE` is deprecated and ignored
   (it never selects a native TUI launch branch).
 - **Manual `agy` TUI (observation-only)**: manually launched `agy` CLI/TUI
   processes remain observable via `status` (`unknown` / `unbound` unless

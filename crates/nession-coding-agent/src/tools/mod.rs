@@ -67,6 +67,8 @@ mod nession_coding_agent_exit;
 mod nession_coding_agent_get_conversation;
 mod nession_coding_agent_list_conversations;
 mod nession_coding_agent_list_providers;
+mod nession_coding_agent_permission_respond;
+mod nession_coding_agent_permissions;
 mod nession_coding_agent_status;
 mod nession_coding_agent_submit;
 
@@ -102,6 +104,10 @@ impl McpToolProvider for CodingAgentTools {
             Arc::new(nession_coding_agent_get_conversation::Tool(Arc::clone(
                 &self.0,
             ))),
+            Arc::new(nession_coding_agent_permissions::Tool(Arc::clone(&self.0))),
+            Arc::new(nession_coding_agent_permission_respond::Tool(Arc::clone(
+                &self.0,
+            ))),
         ])
     }
 }
@@ -116,6 +122,8 @@ pub fn published_descriptors() -> Vec<McpToolDescriptor> {
         nession_coding_agent_exit::descriptor(),
         nession_coding_agent_list_conversations::descriptor(),
         nession_coding_agent_get_conversation::descriptor(),
+        nession_coding_agent_permissions::descriptor(),
+        nession_coding_agent_permission_respond::descriptor(),
     ]
 }
 

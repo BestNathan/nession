@@ -316,6 +316,18 @@
       "since": "1.0.0"
     },
     {
+      "name": "nession_coding_agent_permissions",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.8.0"
+    },
+    {
+      "name": "nession_coding_agent_permission_respond",
+      "owner": "nession-coding-agent",
+      "status": "active",
+      "since": "1.8.0"
+    },
+    {
       "name": "nession_chrome_list",
       "owner": "nession-chrome",
       "status": "active",

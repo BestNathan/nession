@@ -13,8 +13,8 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
-    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
+    HistorySnapshot, MessageSnapshot, NativePermissionSnapshot, ObservationSource, ProcessPresence,
+    Provider, ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
     RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
     SubmitOutcome,
 };
@@ -69,6 +69,9 @@ struct CodexEventTracker {
     last_turn_ref: Option<String>,
     last_turn_terminal: Option<(String, String)>,
     attention_active: bool,
+    waiting_on_approval: bool,
+    approval_request_id: Option<String>,
+    approval_started_at_ms: Option<i64>,
     last_thread_id: Option<String>,
 }
 
@@ -916,6 +919,17 @@ impl Provider for CodexProvider {
                             }
                         }
                     }
+                    tracker.waiting_on_approval = waiting_on_approval;
+                    if waiting_on_approval {
+                        let req_id = active_turn_ref.clone().unwrap_or_else(|| thread.id.clone());
+                        if tracker.approval_request_id.as_deref() != Some(req_id.as_str()) {
+                            tracker.approval_request_id = Some(req_id);
+                            tracker.approval_started_at_ms = Some(Utc::now().timestamp_millis());
+                        }
+                    } else {
+                        tracker.approval_request_id = None;
+                        tracker.approval_started_at_ms = None;
+                    }
                     if is_attention && !tracker.attention_active {
                         tracker.attention_active = true;
                         let reason_label = if waiting_on_approval {
@@ -1368,5 +1382,64 @@ impl Provider for CodexProvider {
             }
             Err(other) => Err(other),
         }
+    }
+
+    /// Honestly report Codex App Server approval waits as read-only terminal
+    /// fallback because this App Server path does not expose structured remote
+    /// approval choices (#5755). `respond_permission` stays `Unsupported`.
+    async fn pending_permissions(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+        let Some(runtime) = self.current_runtime(session).await else {
+            return Ok(Vec::new());
+        };
+        let (waiting, req_id, created_at_ms, thread_id, turn_ref) = {
+            let tracker = runtime.events.lock().await;
+            (
+                tracker.waiting_on_approval,
+                tracker.approval_request_id.clone(),
+                tracker
+                    .approval_started_at_ms
+                    .unwrap_or_else(|| Utc::now().timestamp_millis()),
+                tracker.last_thread_id.clone(),
+                tracker.last_turn_ref.clone(),
+            )
+        };
+        if !waiting {
+            return Ok(Vec::new());
+        }
+        let tui = runtime.tui.lock().await.clone();
+        let Some(tui) = tui else {
+            return Ok(Vec::new());
+        };
+        let rt_ref = runtime_reference(
+            &runtime.context.session,
+            &runtime.context.instance,
+            &tui.pane,
+            tui.pid,
+            tui.start,
+        );
+        let key_suffix = req_id
+            .or_else(|| thread_id.clone())
+            .unwrap_or_else(|| runtime.context.native_session_id.clone());
+        Ok(vec![NativePermissionSnapshot {
+            native_key: format!("codex:approval:{key_suffix}"),
+            runtime_instance_id: rt_ref.runtime_instance_id,
+            conversation_ref: thread_id.map(|id| runtime.conversation(id)),
+            turn_ref,
+            action_kind: "native_terminal_prompt".to_string(),
+            action_description: "Approval required in Codex Terminal".to_string(),
+            parameters: Vec::new(),
+            choices: Vec::new(),
+            created_at_ms,
+            expires_at_ms: None,
+            read_only_fallback: true,
+            native_detail_summary: Some(
+                "Codex App Server does not expose structured remote approval choices on this path. Return to Terminal to review and decide."
+                    .to_string(),
+            ),
+            has_interactive_terminal: true,
+        }])
     }
 }

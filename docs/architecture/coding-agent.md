@@ -384,3 +384,86 @@ The [#4949 framework design](../superpowers/specs/2026-12-04-coding-agent-runtim
 and [#4950 Codex design](../superpowers/specs/2026-12-04-codex-provider-design.md)
 record the original delivery and acceptance. Claude and AGY retain their
 existing route and transcript contracts.
+
+## Unified Permission Approval Workflow (#5755)
+
+Permission handling reuses the existing Protocol Kernel units
+(`agent.coding-agent.permissions` v1, `agent.coding-agent.permission.respond` v1),
+`PermissionArbiter`, `OperationCapability`, durable `ReceiptStore`, and `#5581`
+`attention.required` / `attention.resolved` events — with zero parallel
+permission registries, zero Server writes to providers, and zero global
+auto-approval.
+
+### Canonical lifecycle, fencing, and readback
+
+- **Provider hooks**: `Provider::pending_permissions(&SessionRef)` emits
+  Agent-internal `NativePermissionSnapshot` records carrying an opaque
+  provider-owned `native_key` (never UI-controlled and never correlated by
+  text/path alone), safe bounded secret-redacted `SafeParameterEntry` previews,
+  exact provider-offered `PermissionChoice`s, and `has_interactive_terminal`.
+  `Provider::respond_permission(&GuardedRuntime, native_key, choice_id)` returns
+  `NativePermissionResponseOutcome::{Confirmed, Unknown, AlreadyResolved, Expired}`.
+- **Stable opaque `permission_ref`**: derived deterministically from
+  `(agent_id, session, session_instance_id, provider_id, runtime_generation, native_key)`.
+  Repeated observations update the same ref; distinct requests remain distinct.
+- **Supersession & honest fallback**: structured pending requests supersede
+  matching `fallback:<session>:<provider>:<rt_gen>` entries. Fallback entries
+  are materialized only when a runtime is waiting on permission with zero
+  structured requests: headless transports (`NativeAcp`, `NativeStreamJson`)
+  report `action_kind = "headless_permission_unavailable"` with no fake
+  `Return to Terminal` action; terminal-backed transports report
+  `action_kind = "native_terminal_prompt"`.
+- **Single-winner CAS & durable receipts**: `permission_respond_v1` checks
+  durable `ReceiptStore` replay BEFORE touching the provider, claims an
+  in-process `in_flight` CAS slot in a short lock (never held across `.await`),
+  durably admits a `PermissionRespond` attempt with `indeterminate: true`
+  crash fallback, executes `provider.respond_permission`, and records the exact
+  outcome (`Confirmed` -> committed, `Unknown` / EOF / partial write ->
+  `Indeterminate` pending reconciliation with `SubmitText` and retries blocked,
+  transient `Unavailable`/`BackendError` -> does not poison request ID).
+- **Attention deduplication**: `CodingAgentObserver::sync_and_emit_permissions`
+  emits one `perm:<permission_ref>` `Approval` blocker per active canonical
+  request (redacted summary, no raw commands/secrets). `SessionEventProducer`
+  supersedes paired generic `permission_required`, `input_required`, and raw
+  `<provider>:perm:*` markers for the same `(instance_id, provider_id)`.
+  Confirmed `permission_respond_v1` resolves only its matching
+  `perm:<permission_ref>` blocker synchronously; unrelated pending permissions
+  remain open.
+- **Adapter status**:
+  - **AGY ACP**: translates `session/request_permission` RPC ID, redacted
+    parameters, and exact `options` into structured choices and replies via
+    `AcpClient::respond_permission_choice` with bounded readback verification.
+    Empty-option requests become `headless_permission_unavailable`.
+  - **Claude `stream-json`**: translates `can_use_tool` into explicit
+    `allow_once` / `deny` choices and replies via `StreamJsonClient::respond_permission`.
+  - **Codex App Server**: reports `waitingOnApproval` honestly as a
+    terminal-backed `read_only_fallback` (`has_interactive_terminal = true`,
+    `respond_permission` returns `Refusal::Unsupported`).
+- **MCP tools**: `nession_coding_agent_permissions` (annotated read-only,
+  non-destructive, closed-world) and `nession_coding_agent_permission_respond`
+  (annotated mutating, non-read-only, open-world) share the same authorized
+  `Endpoint` and `ReceiptStore` as Web/App, with zero raw terminal fallback.
+- **Web/App UX**: `NeedsAttentionSection` groups by Session with separate
+  session/request counts, defensively dedupes paired markers, and routes
+  directly to the matching `NativePermissionCard` (zero `enter`/`resume` calls,
+  single `AppPageHeader` owner on App). `Acknowledge` marks read state only and
+  never resolves the request.
+
+### Coordination boundary with #5754 (AGY Managed PTY Adapter)
+
+- `#5755` intentionally leaves `AgyProvider::enter` on its existing ACP path
+  and does **not** alter AGY default runtime launch or `enter` transport
+  selection (owned by `#5754`).
+- `#5755` exposes the additive, zero-conflict integration seam in
+  `crates/nession-agy/src/pty.rs`:
+  - `AgyScreenClassifier::classify_permission_prompt` (strictly separates
+    `StartupPrompt` from tool permissions, fails closed as `Ambiguous` on
+    conflicting or unrecognized prompts),
+  - `AgyPtyDriver::observe_permission_snapshot` (emits canonical
+    `NativePermissionSnapshot` keyed by `pty:<pane_id>:<prompt_fingerprint>`),
+  - `AgyPtyDriver::respond_permission_under_lease` (re-probes under canonical
+    `ControlLease` / `scoped_input`, writes exact mapped key sequence only on
+    exact fingerprint match, verifies prompt clearance via bounded readback).
+- Once `#5754` lands its managed PTY runtime slot in `AgyProvider`, it wires
+  that slot's `pending_permissions` and `respond_permission` directly to these
+  two methods without changing `#5755`'s service, Attention, MCP, or UI owners.

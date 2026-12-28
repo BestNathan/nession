@@ -15,11 +15,25 @@ interface FixtureHandle {
   emitStreamDelta: (sessionName: string, textDelta: string) => void;
   emitRunningTool: (sessionName: string, callRef: string, name: string, command: string) => void;
   emitTurnSettled: (sessionName: string) => void;
-  emitPermission: (sessionName: string, actionDescription?: string) => void;
+  emitPermission: (
+    sessionName: string,
+    actionDescription?: string,
+    options?: {
+      permissionRef?: string;
+      actionKind?: string;
+      parameters?: { key: string; value_preview: string; value_kind: string; truncated: boolean; redacted: boolean }[];
+      readOnlyFallback?: boolean;
+      nativeDetailSummary?: string;
+      controlTransport?: string;
+      syncAttention?: boolean;
+      emitPairedRuntimeWait?: boolean;
+    },
+  ) => void;
   revokeControl: (sessionName: string, reason?: string) => void;
   setOffline: (offline: boolean) => void;
   expireCursor: (sessionName: string) => void;
   failNextSubmitIndeterminate: (sessionName: string, acceptedOnLookup?: boolean) => void;
+  failNextPermissionIndeterminate: (sessionName: string, resolvedOnLookup?: boolean) => void;
   getCallCounts: () => FixtureCounts;
 }
 
@@ -330,5 +344,142 @@ test.describe('Native Coding Agent Workspace UI (#5711)', () => {
     const counts = await getCounts(page);
     expect(counts.submit).toBe(1);
     expect(counts.enter).toBe(0);
+  });
+});
+
+test.describe('Unified Coding Agent Permission Workflow (#5755)', () => {
+  test('SC-04: Needs attention dedupes paired signals, routes to exact card, acknowledges without resolving, handles lost-ACK reconcile and headless unavailable', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1180, height: 844 });
+    await page.goto('/#/fixture?codingAgent=native&surface=terminal');
+
+    // Emit canonical AGY permission plus a paired generic runtime wait notice.
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.emitPermission(
+        'agy-protocol',
+        'Write migration file',
+        {
+          permissionRef: 'perm-agy-5755-1',
+          actionKind: 'write_file',
+          controlTransport: 'native_acp',
+          syncAttention: true,
+          emitPairedRuntimeWait: true,
+        },
+      );
+    });
+
+    // Deduped to ONE session row and ONE request count in Needs attention.
+    const countBadge = page.getByTestId('needs-attention-count');
+    await expect(countBadge).toBeVisible();
+    await expect(countBadge).toHaveAttribute('data-request-count', '1');
+    const attnRow = page.getByTestId('attention-session-row').first();
+    await expect(attnRow).toBeVisible();
+
+    // Clicking Needs attention routes directly to exact NativePermissionCard with zero enter calls.
+    await attnRow.click();
+    const card = page.locator('[data-permission-ref="perm-agy-5755-1"]');
+    await expect(card).toBeVisible({ timeout: 5000 });
+    await expect(card).toContainText('Write migration file');
+
+    // Disconnect disables approval choices while retaining pending card read-only.
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.setOffline(true);
+    });
+    await expect(card.getByTestId('native-permission-actions')).toHaveCount(0);
+    await expect(card.getByTestId('native-permission-readonly-note')).toContainText('Disconnected');
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.setOffline(false);
+    });
+    await expect(card.getByTestId('native-permission-actions')).toBeVisible({ timeout: 5000 });
+
+    // Lost ACK -> Outcome unknown -> Reconcile converges without a second respond call.
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.failNextPermissionIndeterminate(
+        'agy-protocol',
+        true,
+      );
+    });
+    await card.getByTestId('native-permission-choice-allow_once').click();
+    await expect(card.getByTestId('native-permission-status')).toContainText('Outcome unknown');
+    await expect(card.getByTestId('native-permission-actions')).toHaveCount(0);
+
+    await card.getByTestId('native-permission-reconcile').click();
+    await expect(card.getByTestId('native-permission-status')).toContainText('Resolved: Allow once');
+    await expect(page.getByTestId('attention-session-row')).toHaveCount(0);
+
+    const counts = await getCounts(page);
+    expect(counts.permissionRespond).toBe(1);
+    expect(counts.receipt).toBeGreaterThanOrEqual(1);
+    expect(counts.enter).toBe(0);
+
+    // Headless ACP fallback without structured choices never shows a fake Return to Terminal button.
+    await page.evaluate(() => {
+      (window as FixtureWindow).fixtureCodingAgent?.emitPermission(
+        'agy-protocol',
+        'Unmapped ACP permission request',
+        {
+          permissionRef: 'perm-agy-5755-fb',
+          actionKind: 'headless_permission_unavailable',
+          readOnlyFallback: true,
+          controlTransport: 'native_acp',
+          nativeDetailSummary: 'No interactive terminal attached.',
+        },
+      );
+    });
+    const fbCard = page.locator('[data-permission-ref="perm-agy-5755-fb"]');
+    await expect(fbCard).toBeVisible({ timeout: 5000 });
+    await expect(fbCard.getByTestId('native-permission-return-terminal')).toHaveCount(0);
+    await expect(fbCard.getByTestId('native-permission-readonly-note')).toContainText('No interactive terminal');
+    await assertNoHorizontalOverflow(page);
+  });
+
+  test('SC-05: Web 1180/1024 and App 390/375 wrap long paths, preserve single Back header, and avoid clipping', async ({
+    page,
+  }) => {
+    const longPath =
+      '/Users/developer/workspaces/monorepo/packages/very-long-service-name/src/nested/directory/implementation/permission_handler_with_long_filename.rs';
+
+    for (const width of [1180, 1024]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/#/fixture?codingAgent=native&surface=workspace');
+      await page.evaluate((pathValue) => {
+        (window as FixtureWindow).fixtureCodingAgent?.emitPermission(
+          'claude-refactor',
+          'Update source file',
+          {
+            permissionRef: 'perm-long-web',
+            parameters: [
+              { key: 'path', value_preview: pathValue, value_kind: 'path', truncated: false, redacted: false },
+            ],
+          },
+        );
+      }, longPath);
+      const card = page.locator('[data-permission-ref="perm-long-web"]');
+      await expect(card).toBeVisible({ timeout: 5000 });
+      await expect(card).toContainText('permission_handler_with_long_filename.rs');
+      await assertNoHorizontalOverflow(page);
+    }
+
+    for (const width of [390, 375]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/#/fixture/app?codingAgent=native&surface=workspace');
+      await page.evaluate((pathValue) => {
+        (window as FixtureWindow).fixtureCodingAgent?.emitPermission(
+          'claude-refactor',
+          'Update source file on mobile',
+          {
+            permissionRef: 'perm-long-app',
+            parameters: [
+              { key: 'path', value_preview: pathValue, value_kind: 'path', truncated: false, redacted: false },
+            ],
+          },
+        );
+      }, longPath);
+      const card = page.locator('[data-permission-ref="perm-long-app"]');
+      await expect(card).toBeVisible({ timeout: 5000 });
+      await expect(page.getByTestId('app-page-header')).toHaveCount(1);
+      await assertNoHorizontalOverflow(page);
+    }
   });
 });

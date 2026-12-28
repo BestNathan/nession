@@ -26,8 +26,10 @@ import {
   applyPermissions,
   applySnapshot,
   applyStatus,
+  clearPermissionReceipt,
   createInitialNativeState,
   markDisconnected,
+  markPermissionUnknown,
   markReconnected,
   reconcileReceiptResult,
   requestSnapshotReset,
@@ -277,13 +279,26 @@ async function syncConversationReadOnly(
       helpers.commit((prev) => ({ ...prev, loading: false }));
       return;
     }
-    const listRes = await codingAgentApi.conversationsV3({
-      agent_id: target.agentId,
-      provider_id: providerId,
-      session_ref: target.sessionRef,
-    });
+    const [listRes, permRes] = await Promise.all([
+      codingAgentApi.conversationsV3({
+        agent_id: target.agentId,
+        provider_id: providerId,
+        session_ref: target.sessionRef,
+      }),
+      codingAgentApi.permissionsV1({
+        agent_id: target.agentId,
+        session_ref: target.sessionRef,
+        provider_id: providerId,
+        include_resolved: true,
+      }),
+    ]);
     if (helpers.isCurrent(target.expectedKey)) {
-      helpers.commit((prev) => ({ ...prev, conversations: listRes.items, loading: false, readState: 'ready' }));
+      helpers.commit((prev) =>
+        applyPermissions(
+          { ...prev, conversations: listRes.items, loading: false, readState: 'ready' },
+          permRes.items,
+        ),
+      );
     }
     return;
   }
@@ -478,6 +493,77 @@ async function submitPromptAction(
   }
 }
 
+async function reconcilePermissionAction(
+  target: SessionTarget | null,
+  helpers: SyncHelpers,
+  permissionRef: string,
+): Promise<void> {
+  if (!target || codingAgentApi.connectionState() !== 'connected') {
+    return;
+  }
+  const current = helpers.getState();
+  const pendingReceipt = current.pendingPermissionReceipts[permissionRef];
+  try {
+    if (pendingReceipt) {
+      const lookup = await codingAgentApi.receiptV1({
+        agent_id: target.agentId,
+        session_ref: target.sessionRef,
+        operation_request_id: pendingReceipt.requestId,
+        operation: 'permission_respond',
+      });
+      if (!helpers.isCurrent(target.expectedKey)) {
+        return;
+      }
+      if (
+        lookup.found &&
+        lookup.receipt &&
+        (lookup.receipt.execution_outcome === 'succeeded' ||
+          lookup.receipt.transport_ack === 'rejected' ||
+          lookup.receipt.native_submit === 'rejected')
+      ) {
+        helpers.commit((prev) => clearPermissionReceipt(prev, permissionRef));
+      }
+    }
+    const [statusRes, permRes] = await Promise.all([
+      codingAgentApi.statusV2({
+        agent_id: target.agentId,
+        session_ref: target.sessionRef,
+        provider_id: target.sessionProviderHint,
+      }),
+      codingAgentApi.permissionsV1({
+        agent_id: target.agentId,
+        session_ref: target.sessionRef,
+        provider_id: current.statusEntry?.provider_id ?? target.sessionProviderHint,
+        include_resolved: true,
+      }),
+    ]);
+    if (!helpers.isCurrent(target.expectedKey)) {
+      return;
+    }
+    const entry = pickPrimaryStatusEntry(statusRes.entries, target.sessionProviderHint);
+    helpers.commit((prev) => {
+      const withStatus = entry ? applyStatus(prev, entry) : prev;
+      const next = applyPermissions(withStatus, permRes.items);
+      const refreshed = next.permissions.find((p) => p.permission_ref === permissionRef);
+      const stillUnknown = refreshed?.outcome === 'unknown';
+      return {
+        ...next,
+        notice: stillUnknown
+          ? { kind: 'warning', message: 'Permission outcome is still unconfirmed. It was not automatically resent.' }
+          : { kind: 'info', message: 'Permission state reconciled without resending.' },
+      };
+    });
+  } catch (error) {
+    if (helpers.isCurrent(target.expectedKey)) {
+      helpers.commit((prev) =>
+        isTransportDisconnectError(error)
+          ? markDisconnected(prev)
+          : { ...prev, notice: { kind: 'warning', message: errorMessageOf(error) } },
+      );
+    }
+  }
+}
+
 async function respondPermissionAction(
   target: SessionTarget | null,
   helpers: SyncHelpers,
@@ -505,19 +591,33 @@ async function respondPermissionAction(
     if (!helpers.isCurrent(target.expectedKey)) {
       return;
     }
+    if (res.error?.code === 'indeterminate' || res.receipt.execution_outcome === 'unknown') {
+      helpers.commit((prev) =>
+        markPermissionUnknown(prev, {
+          permissionRef,
+          requestId: envelope.request_id,
+          choiceId,
+          message: res.error?.message ?? 'Permission decision outcome is unconfirmed; reconcile before retrying.',
+        }),
+      );
+      return;
+    }
     helpers.commit((prev) => ({
-      ...prev,
+      ...clearPermissionReceipt(prev, permissionRef),
       inFlightPermissions: prev.inFlightPermissions.filter((id) => id !== permissionRef),
       permissions: res.permission ? prev.permissions.map((item) => (item.permission_ref === permissionRef ? res.permission! : item)) : prev.permissions,
       ...(res.error ? { notice: { kind: 'warning', message: res.error.message } } : res.already_resolved ? { notice: { kind: 'info', message: 'Permission request was already resolved.' } } : {}),
     }));
   } catch (error) {
     if (helpers.isCurrent(target.expectedKey)) {
-      helpers.commit((prev) => ({
-        ...(isTransportDisconnectError(error) ? markDisconnected(prev) : prev),
-        inFlightPermissions: prev.inFlightPermissions.filter((id) => id !== permissionRef),
-        notice: { kind: 'warning', message: errorMessageOf(error) },
-      }));
+      helpers.commit((prev) =>
+        markPermissionUnknown(isTransportDisconnectError(error) ? markDisconnected(prev) : prev, {
+          permissionRef,
+          requestId: envelope.request_id,
+          choiceId,
+          message: errorMessageOf(error),
+        }),
+      );
     }
   }
 }
@@ -535,6 +635,10 @@ function useNativeMutations(
   const respondPermission = useCallback(
     (permissionRef: string, choiceId: string) =>
       respondPermissionAction(target, helpers, permissionRef, choiceId),
+    [target, helpers],
+  );
+  const reconcilePermission = useCallback(
+    (permissionRef: string) => reconcilePermissionAction(target, helpers, permissionRef),
     [target, helpers],
   );
   const cancelTurn = useCallback(async () => {
@@ -608,7 +712,7 @@ function useNativeMutations(
     }
   }, [target, helpers]);
 
-  return { submitPrompt, cancelTurn, respondPermission, enterNew, enterResume, reconcilePendingReceipt };
+  return { submitPrompt, cancelTurn, respondPermission, reconcilePermission, enterNew, enterResume, reconcilePendingReceipt };
 }
 
 function useNativePolling(
@@ -752,12 +856,35 @@ export interface NativeCodingAgentWorkspaceHandle {
   submitPrompt: (text: string) => Promise<void>;
   cancelTurn: () => Promise<void>;
   respondPermission: (permissionRef: string, choiceId: string) => Promise<void>;
+  reconcilePermission: (permissionRef: string) => Promise<void>;
   reconcilePendingReceipt: () => Promise<void>;
   enterNew: () => Promise<void>;
   enterResume: (conversationRef: CodingAgentConversationRef) => Promise<void>;
   openHistoryList: () => Promise<void>;
   pendingPermissions: PermissionRequest[];
   resolvedPermissions: PermissionRequest[];
+}
+
+function useConnectionSyncEffect(
+  agentOffline: boolean,
+  wasOnlineRef: React.MutableRefObject<boolean>,
+  helpers: SyncHelpers,
+  refresh: (forceReset?: boolean) => Promise<void>,
+) {
+  useEffect(() => {
+    const sync = (online: boolean) => {
+      const was = wasOnlineRef.current;
+      wasOnlineRef.current = online;
+      if (!online) {
+        helpers.commit(markDisconnected);
+      } else if (!was) {
+        helpers.commit(markReconnected);
+        void refresh(false);
+      }
+    };
+    sync(!agentOffline && codingAgentApi.connectionState() === 'connected');
+    return codingAgentApi.onConnectionStateChange((connState) => sync(!agentOffline && connState === 'connected'));
+  }, [agentOffline, wasOnlineRef, helpers, refresh]);
 }
 
 export function useNativeCodingAgentWorkspace(ctx: WorkspaceContext): NativeCodingAgentWorkspaceHandle {
@@ -849,20 +976,7 @@ export function useNativeCodingAgentWorkspace(ctx: WorkspaceContext): NativeCodi
     void refresh(false);
   }, [refresh]);
 
-  useEffect(() => {
-    const sync = (online: boolean) => {
-      const was = wasOnlineRef.current;
-      wasOnlineRef.current = online;
-      if (!online) {
-        helpers.commit(markDisconnected);
-      } else if (!was) {
-        helpers.commit(markReconnected);
-        void refresh(false);
-      }
-    };
-    sync(!agentOffline && codingAgentApi.connectionState() === 'connected');
-    return codingAgentApi.onConnectionStateChange((connState) => sync(!agentOffline && connState === 'connected'));
-  }, [agentOffline, helpers, refresh]);
+  useConnectionSyncEffect(agentOffline, wasOnlineRef, helpers, refresh);
 
   useNativePolling(target, supported && !agentOffline, helpers);
   const history = useNativeHistoryControls(target, helpers, setHistoryOpen);
@@ -890,7 +1004,13 @@ export function useNativeCodingAgentWorkspace(ctx: WorkspaceContext): NativeCodi
     reload: () => void refresh(false),
     ...history,
     ...mutations,
-    pendingPermissions: useMemo(() => state.permissions.filter((p) => p.outcome === 'pending'), [state.permissions]),
-    resolvedPermissions: useMemo(() => state.permissions.filter((p) => p.outcome !== 'pending'), [state.permissions]),
+    pendingPermissions: useMemo(
+      () => state.permissions.filter((p) => p.outcome === 'pending' || p.outcome === 'unknown'),
+      [state.permissions],
+    ),
+    resolvedPermissions: useMemo(
+      () => state.permissions.filter((p) => p.outcome !== 'pending' && p.outcome !== 'unknown'),
+      [state.permissions],
+    ),
   };
 }

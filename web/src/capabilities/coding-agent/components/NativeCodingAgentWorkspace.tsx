@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Terminal } from 'lucide-react';
 import { ConversationTranscript } from '@/shared/ai-conversation';
 import { Button } from '@/components/ui/button';
@@ -116,16 +116,30 @@ function PermissionsTray({
   canRespond,
   blockedReason,
   inFlightIds,
+  hasInteractiveTerminal,
+  canCancel,
+  touch,
+  focusedPermissionRef,
   onRespond,
   onReturnToTerminal,
+  onCancel,
+  onReconcile,
+  onRefresh,
 }: {
   pending: readonly PermissionRequest[];
   resolved: readonly PermissionRequest[];
   canRespond: boolean;
   blockedReason: string | null;
   inFlightIds: readonly string[];
+  hasInteractiveTerminal: boolean;
+  canCancel: boolean;
+  touch: boolean;
+  focusedPermissionRef: string | null;
   onRespond: (ref: string, choiceId: string) => void;
   onReturnToTerminal?: () => void;
+  onCancel?: () => void;
+  onReconcile?: (ref: string) => void;
+  onRefresh?: () => void;
 }) {
   if (pending.length === 0 && resolved.length === 0) {
     return null;
@@ -143,8 +157,15 @@ function PermissionsTray({
           canRespond={canRespond}
           blockedReason={blockedReason}
           inFlight={inFlightIds.includes(permission.permission_ref)}
+          hasInteractiveTerminal={hasInteractiveTerminal}
+          canCancel={canCancel}
+          touch={touch}
+          focused={focusedPermissionRef === permission.permission_ref}
           onRespond={onRespond}
           onReturnToTerminal={onReturnToTerminal}
+          onCancel={onCancel}
+          onReconcile={onReconcile}
+          onRefresh={onRefresh}
         />
       ))}
       {resolved.slice(-2).map((permission) => (
@@ -154,10 +175,113 @@ function PermissionsTray({
           canRespond={false}
           blockedReason={null}
           inFlight={false}
+          touch={touch}
           onRespond={() => {}}
         />
       ))}
     </div>
+  );
+}
+
+function usePermissionFocus({
+  focusResourceId,
+  pendingCount,
+  setHistoryOpen,
+  onFocusConsumed,
+  rootRef,
+}: {
+  focusResourceId: string | undefined;
+  pendingCount: number;
+  setHistoryOpen: (open: boolean) => void;
+  onFocusConsumed: (() => void) | undefined;
+  rootRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const [focusedPermissionRef, setFocusedPermissionRef] = useState<string | null>(null);
+  useEffect(() => {
+    if (!focusResourceId) {
+      return;
+    }
+    setHistoryOpen(false);
+    setFocusedPermissionRef(focusResourceId);
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(focusResourceId)
+        : focusResourceId.replace(/"/g, '\\"');
+    const card = rootRef.current?.querySelector<HTMLElement>(`[data-permission-ref="${escaped}"]`);
+    if (card) {
+      card.scrollIntoView?.({ block: 'nearest' });
+      card.focus();
+      onFocusConsumed?.();
+    }
+  }, [focusResourceId, pendingCount, setHistoryOpen, onFocusConsumed, rootRef]);
+  return focusedPermissionRef;
+}
+
+function NativeActiveSurface({
+  ws,
+  isApp,
+  focusedPermissionRef,
+  onReturnToTerminal,
+  composerElement,
+}: {
+  ws: ReturnType<typeof useNativeCodingAgentWorkspace>;
+  isApp: boolean;
+  focusedPermissionRef: string | null;
+  onReturnToTerminal?: () => void;
+  composerElement: React.ReactNode;
+}) {
+  const permissionBlockedReason = permissionActionBlockedReason(
+    ws.state.connectionOnline,
+    ws.state.statusEntry,
+  );
+  const canCancel = isOperationAvailable(ws.state.statusEntry?.capabilities ?? [], 'cancel');
+  const controlTransport = ws.state.statusEntry?.control_transport;
+  const hasInteractiveTerminal =
+    controlTransport !== 'native_acp' && controlTransport !== 'native_stream_json';
+  const activeConvId = ws.state.activeConversationRef?.provider_conversation_id ?? null;
+  const runtimeGeneration = ws.state.statusEntry?.runtime_ref?.runtime_generation ?? null;
+  return (
+    <>
+      <NativeIdentityStrip
+        providerLabel={ws.providerLabel}
+        sessionName={ws.sessionName!}
+        conversationId={activeConvId}
+        runtimeGeneration={runtimeGeneration}
+        statusEntry={ws.state.statusEntry}
+        online={ws.state.connectionOnline}
+        viewMode={ws.state.viewMode}
+        onOpenHistory={() => void ws.openHistoryList()}
+        onReturnToBound={ws.returnToBoundConversation}
+      />
+      {ws.state.notice ? (
+        <NativeNoticeBanner notice={ws.state.notice} onReload={ws.reload} />
+      ) : null}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <ConversationTranscript
+          snapshot={ws.snapshot}
+          providerLabel={ws.providerLabel}
+          onLoadOlder={ws.loadOlder}
+          onReload={ws.reload}
+        />
+      </div>
+      <PermissionsTray
+        pending={ws.pendingPermissions}
+        resolved={ws.resolvedPermissions}
+        canRespond={permissionBlockedReason === null}
+        blockedReason={permissionBlockedReason}
+        inFlightIds={ws.state.inFlightPermissions}
+        hasInteractiveTerminal={hasInteractiveTerminal}
+        canCancel={canCancel}
+        touch={isApp}
+        focusedPermissionRef={focusedPermissionRef}
+        onRespond={(ref, choiceId) => void ws.respondPermission(ref, choiceId)}
+        onReturnToTerminal={onReturnToTerminal}
+        onCancel={() => void ws.cancelTurn()}
+        onReconcile={(ref) => void ws.reconcilePermission(ref)}
+        onRefresh={ws.reload}
+      />
+      {isApp ? <WorkspaceBottomActions>{composerElement}</WorkspaceBottomActions> : composerElement}
+    </>
   );
 }
 
@@ -167,6 +291,16 @@ export function NativeCodingAgentWorkspace({
 }: NativeCodingAgentWorkspaceProps) {
   const ws = useNativeCodingAgentWorkspace(ctx);
   const isApp = ctx.experience === 'app';
+  const rootRef = useRef<HTMLDivElement>(null);
+  const focusResourceId =
+    ctx.focus?.capabilityId === 'coding-agent' ? ctx.focus.resourceId : undefined;
+  const focusedPermissionRef = usePermissionFocus({
+    focusResourceId,
+    pendingCount: ws.pendingPermissions.length,
+    setHistoryOpen: ws.setHistoryOpen,
+    onFocusConsumed: ctx.onFocusConsumed,
+    rootRef,
+  });
 
   useHistoryAppDepth({
     isApp,
@@ -193,14 +327,9 @@ export function NativeCodingAgentWorkspace({
     return <UnsupportedBanner onReturnToTerminal={ctx.onReturnToTerminal} />;
   }
 
-  const permissionBlockedReason = permissionActionBlockedReason(
-    ws.state.connectionOnline,
-    ws.state.statusEntry,
-  );
   const canResume = isOperationAvailable(ws.state.statusEntry?.capabilities ?? [], 'enter_resume');
   const activeConvId = ws.state.activeConversationRef?.provider_conversation_id ?? null;
   const runtimeGeneration = ws.state.statusEntry?.runtime_ref?.runtime_generation ?? null;
-
   const composerElement = (
     <NativeComposer
       online={ws.state.connectionOnline}
@@ -219,6 +348,7 @@ export function NativeCodingAgentWorkspace({
 
   return (
     <div
+      ref={rootRef}
       data-testid="coding-agent-workspace"
       data-session-id={ctx.session.session_id}
       data-provider-id={ws.state.statusEntry?.provider_id ?? ''}
@@ -240,40 +370,13 @@ export function NativeCodingAgentWorkspace({
           onClose={isApp ? undefined : () => ws.setHistoryOpen(false)}
         />
       ) : (
-        <>
-          <NativeIdentityStrip
-            providerLabel={ws.providerLabel}
-            sessionName={ws.sessionName}
-            conversationId={activeConvId}
-            runtimeGeneration={runtimeGeneration}
-            statusEntry={ws.state.statusEntry}
-            online={ws.state.connectionOnline}
-            viewMode={ws.state.viewMode}
-            onOpenHistory={() => void ws.openHistoryList()}
-            onReturnToBound={ws.returnToBoundConversation}
-          />
-          {ws.state.notice ? (
-            <NativeNoticeBanner notice={ws.state.notice} onReload={ws.reload} />
-          ) : null}
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <ConversationTranscript
-              snapshot={ws.snapshot}
-              providerLabel={ws.providerLabel}
-              onLoadOlder={ws.loadOlder}
-              onReload={ws.reload}
-            />
-          </div>
-          <PermissionsTray
-            pending={ws.pendingPermissions}
-            resolved={ws.resolvedPermissions}
-            canRespond={permissionBlockedReason === null}
-            blockedReason={permissionBlockedReason}
-            inFlightIds={ws.state.inFlightPermissions}
-            onRespond={(ref, choiceId) => void ws.respondPermission(ref, choiceId)}
-            onReturnToTerminal={ctx.onReturnToTerminal}
-          />
-          {isApp ? <WorkspaceBottomActions>{composerElement}</WorkspaceBottomActions> : composerElement}
-        </>
+        <NativeActiveSurface
+          ws={ws}
+          isApp={isApp}
+          focusedPermissionRef={focusedPermissionRef}
+          onReturnToTerminal={ctx.onReturnToTerminal}
+          composerElement={composerElement}
+        />
       )}
     </div>
   );

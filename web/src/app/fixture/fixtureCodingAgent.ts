@@ -198,7 +198,10 @@ interface SessionState extends SessionSeed {
   seq: number;
   cursorExpired: boolean;
   failNextSubmitIndeterminate: boolean;
+  failNextPermissionIndeterminate: boolean;
+  permissionResolvedOnLookup: boolean;
   receiptAcceptedOnLookup: boolean;
+  permissionReceipts: Map<string, { permissionRef: string; choiceId: string }>;
   statusEntry: RuntimeStatusEntryV2;
   olderRecords: MessageRecordV3[];
   records: MessageRecordV3[];
@@ -340,7 +343,10 @@ function makeInitialSessionState(seed: SessionSeed): SessionState {
     seq: 1,
     cursorExpired: false,
     failNextSubmitIndeterminate: false,
+    failNextPermissionIndeterminate: false,
+    permissionResolvedOnLookup: true,
     receiptAcceptedOnLookup: true,
+    permissionReceipts: new Map(),
     statusEntry: {
       provider_id: seed.providerId,
       runtime_ref: {
@@ -366,15 +372,27 @@ function makeInitialSessionState(seed: SessionSeed): SessionState {
   };
 }
 
+export interface EmitPermissionOptions {
+  permissionRef?: string;
+  actionKind?: string;
+  parameters?: PermissionRequest['parameters'];
+  readOnlyFallback?: boolean;
+  nativeDetailSummary?: string;
+  controlTransport?: RuntimeStatusEntryV2['control_transport'];
+  syncAttention?: boolean;
+  emitPairedRuntimeWait?: boolean;
+}
+
 export interface FixtureCodingAgentControl {
   emitStreamDelta: (sessionName: string, textDelta: string) => void;
   emitRunningTool: (sessionName: string, callRef: string, name: string, command: string) => void;
   emitTurnSettled: (sessionName: string) => void;
-  emitPermission: (sessionName: string, actionDescription?: string) => void;
+  emitPermission: (sessionName: string, actionDescription?: string, options?: EmitPermissionOptions) => void;
   revokeControl: (sessionName: string, reason?: string) => void;
   setOffline: (offline: boolean) => void;
   expireCursor: (sessionName: string) => void;
   failNextSubmitIndeterminate: (sessionName: string, acceptedOnLookup?: boolean) => void;
+  failNextPermissionIndeterminate: (sessionName: string, resolvedOnLookup?: boolean) => void;
   getCallCounts: () => CallCounts;
 }
 
@@ -405,7 +423,12 @@ function makeReceipt(
   requestId: string,
   operation: string,
   st: SessionState,
-  opts: { executionOutcome?: string; reconciled?: boolean } = {},
+  opts: {
+    nativeSubmit?: string;
+    executionOutcome?: string;
+    reconciled?: boolean;
+    error?: unknown;
+  } = {},
 ) {
   return {
     request_id: requestId,
@@ -415,11 +438,12 @@ function makeReceipt(
     session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
     session_instance_id: st.instanceId,
     transport_ack: 'admitted',
-    native_submit: 'accepted',
+    native_submit: opts.nativeSubmit ?? 'accepted',
     execution_outcome: opts.executionOutcome ?? 'pending',
     replayed: false,
     reconciled: opts.reconciled ?? false,
     recorded_at_ms: Date.now(),
+    ...(opts.error !== undefined ? { error: opts.error } : {}),
   };
 }
 
@@ -491,15 +515,54 @@ function handleSubmit(store: FixtureStore, payload: Record<string, unknown>): un
   return { contract_version: 2, conversation_ref: st.conversationRef, receipt: makeReceipt(env.request_id, 'submit_text', st) };
 }
 
+function syncFixtureAttentionResolved(
+  sessionName: string,
+  providerId: string,
+  permRef: string,
+  instanceId?: string,
+): void {
+  const ctl = window.nessionFixtureSessionAttention;
+  if (!ctl) {
+    return;
+  }
+  const sessionId = `${AGENT_ID}:${sessionName}`;
+  ctl.resolveRequest(sessionId, `${providerId}:perm:${permRef}`, instanceId);
+  ctl.resolveRequest(sessionId, `${providerId}:permission_required`, instanceId);
+}
+
 function handlePermissionRespond(store: FixtureStore, payload: Record<string, unknown>): unknown {
   store.callCounts.permissionRespond += 1;
   const env = payload.envelope as { request_id: string; session_ref: { session: string } };
   const permRef = payload.permission_ref as string;
   const choiceId = payload.choice_id as string;
   const st = store.bySession(env.session_ref.session);
+  if (st.failNextPermissionIndeterminate) {
+    st.failNextPermissionIndeterminate = false;
+    st.permissionReceipts.set(env.request_id, { permissionRef: permRef, choiceId });
+    let unknownPerm: PermissionRequest | null = null;
+    st.permissions = st.permissions.map((perm) => {
+      if (perm.permission_ref !== permRef) {
+        return perm;
+      }
+      unknownPerm = { ...perm, revision: perm.revision + 1, outcome: 'unknown' };
+      return unknownPerm;
+    });
+    return {
+      contract_version: 1,
+      already_resolved: false,
+      permission: unknownPerm,
+      receipt: makeReceipt(env.request_id, 'permission_respond', st, {
+        nativeSubmit: 'unknown',
+        executionOutcome: 'unknown',
+        reconciled: false,
+        error: { code: 'indeterminate', message: 'Permission decision outcome is unknown; reconcile before retrying.', retryable: false, receipt_id: env.request_id },
+      }),
+      error: { code: 'indeterminate', message: 'Permission decision outcome is unknown; reconcile before retrying.', retryable: false, receipt_id: env.request_id },
+    };
+  }
   let updated: PermissionRequest | null = null;
   st.permissions = st.permissions.map((perm) => {
-    if (perm.permission_ref !== permRef || perm.outcome !== 'pending') {
+    if (perm.permission_ref !== permRef || (perm.outcome !== 'pending' && perm.outcome !== 'unknown')) {
       if (perm.permission_ref === permRef) {
         updated = perm;
       }
@@ -516,6 +579,7 @@ function handlePermissionRespond(store: FixtureStore, payload: Record<string, un
       occurred_at_ms: Date.now(),
       payload: { event_kind: 'permission_resolved', permission_ref: permRef, revision: resolved.revision, outcome: 'resolved', resolved_choice_id: choiceId, winner_request_id: env.request_id },
     });
+    syncFixtureAttentionResolved(st.sessionName, st.providerId, permRef, st.instanceId);
   }
   return { contract_version: 1, already_resolved: false, permission: updated, receipt: makeReceipt(env.request_id, 'permission_respond', st, { executionOutcome: 'succeeded' }) };
 }
@@ -580,11 +644,25 @@ function handleCancel(store: FixtureStore, payload: Record<string, unknown>): un
 function handleReceipt(store: FixtureStore, payload: Record<string, unknown>): unknown {
   store.callCounts.receipt += 1;
   const ref = payload.session_ref as { session: string };
+  const reqId = String(payload.operation_request_id);
   const st = store.bySession(ref.session);
+  const permReceipt = st.permissionReceipts.get(reqId);
+  if (permReceipt) {
+    if (!st.permissionResolvedOnLookup) {
+      return { contract_version: 1, found: false };
+    }
+    st.permissions = st.permissions.map((perm) =>
+      perm.permission_ref === permReceipt.permissionRef
+        ? { ...perm, revision: perm.revision + 1, outcome: 'resolved', resolved_choice_id: permReceipt.choiceId, winner_request_id: reqId }
+        : perm,
+    );
+    syncFixtureAttentionResolved(st.sessionName, st.providerId, permReceipt.permissionRef, st.instanceId);
+    return { contract_version: 1, found: true, receipt: makeReceipt(reqId, 'permission_respond', st, { executionOutcome: 'succeeded', reconciled: true }) };
+  }
   if (!st.receiptAcceptedOnLookup) {
     return { contract_version: 1, found: false };
   }
-  return { contract_version: 1, found: true, receipt: makeReceipt(String(payload.operation_request_id), 'submit_text', st, { reconciled: true }) };
+  return { contract_version: 1, found: true, receipt: makeReceipt(reqId, 'submit_text', st, { reconciled: true }) };
 }
 
 function dispatchFixtureRequest(store: FixtureStore, wire: string, payload: Record<string, unknown>): unknown {
@@ -652,29 +730,54 @@ function buildFixtureControl(store: FixtureStore, setOffline: (offline: boolean)
       st.statusEntry = { ...st.statusEntry, state: 'idle' };
       st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'turn_activity', state: 'idle' } });
     },
-    emitPermission(sessionName, actionDescription = 'Execute npm test in workspace') {
+    emitPermission(sessionName, actionDescription = 'Execute npm test in workspace', options = {}) {
       const st = store.bySession(sessionName);
+      const permRef = options.permissionRef ?? `perm-${st.sessionName}-${st.seq + 1}`;
+      const isFallback = Boolean(options.readOnlyFallback);
       const perm: PermissionRequest = {
-        permission_ref: `perm-${st.sessionName}-${st.seq + 1}`,
+        permission_ref: permRef,
         session_ref: { agent_id: AGENT_ID, session: st.sessionName, session_instance_id: st.instanceId },
         session_instance_id: st.instanceId,
         runtime_generation: st.runtimeGeneration,
         conversation_ref: st.conversationRef,
         provider_id: st.providerId,
-        action_kind: 'command',
+        action_kind: options.actionKind ?? (isFallback ? 'headless_permission_unavailable' : 'command'),
         action_description: actionDescription,
-        parameters: [{ key: 'command', value_preview: 'npm test', value_kind: 'command', truncated: false, redacted: false }],
-        choices: [
-          { choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false },
-          { choice_id: 'deny', label: 'Deny', decision_kind: 'deny', is_destructive: false },
-        ],
+        parameters: options.parameters ?? [{ key: 'command', value_preview: 'npm test', value_kind: 'command', truncated: false, redacted: false }],
+        choices: isFallback
+          ? []
+          : [
+              { choice_id: 'allow_once', label: 'Allow once', decision_kind: 'allow_once', is_destructive: false },
+              { choice_id: 'deny', label: 'Deny', decision_kind: 'deny', is_destructive: false },
+            ],
         revision: 1,
         created_at_ms: Date.now(),
         outcome: 'pending',
-        read_only_fallback: false,
+        read_only_fallback: isFallback,
+        ...(options.nativeDetailSummary ? { native_detail_summary: options.nativeDetailSummary } : {}),
       };
+      if (options.controlTransport) {
+        st.statusEntry = { ...st.statusEntry, control_transport: options.controlTransport };
+      }
       st.permissions = [...st.permissions, perm];
       st.events.push({ epoch: st.epoch, seq: ++st.seq, occurred_at_ms: Date.now(), payload: { event_kind: 'permission_requested', permission: perm } });
+      if (options.syncAttention && window.nessionFixtureSessionAttention) {
+        const sessionId = `${AGENT_ID}:${st.sessionName}`;
+        window.nessionFixtureSessionAttention.addUrgentRequest(
+          sessionId,
+          `${st.providerId}:perm:${permRef}`,
+          `${st.providerLabel} permission required`,
+          { reference: permRef, providerId: st.providerId, instanceId: st.instanceId, summary: actionDescription },
+        );
+        if (options.emitPairedRuntimeWait) {
+          window.nessionFixtureSessionAttention.addUrgentRequest(
+            sessionId,
+            `${st.providerId}:permission_required`,
+            `${st.providerId} requires attention (permission_required)`,
+            { providerId: st.providerId, instanceId: st.instanceId, summary: 'Runtime is waiting on permission_required' },
+          );
+        }
+      }
     },
     revokeControl(sessionName, reason = 'Manual CLI session is observe-only. Return to Terminal to interact.') {
       const st = store.bySession(sessionName);
@@ -698,6 +801,11 @@ function buildFixtureControl(store: FixtureStore, setOffline: (offline: boolean)
       const st = store.bySession(sessionName);
       st.failNextSubmitIndeterminate = true;
       st.receiptAcceptedOnLookup = acceptedOnLookup;
+    },
+    failNextPermissionIndeterminate(sessionName, resolvedOnLookup = true) {
+      const st = store.bySession(sessionName);
+      st.failNextPermissionIndeterminate = true;
+      st.permissionResolvedOnLookup = resolvedOnLookup;
     },
     getCallCounts: () => ({ ...store.callCounts }),
   };

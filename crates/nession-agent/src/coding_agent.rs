@@ -676,6 +676,7 @@ impl Endpoint for CodingAgentEndpoint {
         let live_instance = observed_instance(&self.tmux, &target).await?;
         self.service
             .permissions_v1(&request, live_instance.as_deref())
+            .await
     }
 
     async fn enter_v2(
@@ -929,10 +930,37 @@ impl Endpoint for CodingAgentEndpoint {
         let session_name = session.session.clone();
         let outcome = self
             .mutate(session, move |admitted| async move {
-                admitted
+                let resp = admitted
                     .service
                     .permission_respond_v1(&admitted.authority(), &request)
-                    .await
+                    .await?;
+                if let Some(producer) = admitted.event_producer.as_ref() {
+                    if let Some(ref perm) = resp.permission {
+                        if matches!(
+                            perm.outcome,
+                            nession_protocol::contracts::coding_agent::PermissionOutcome::Resolved
+                                | nession_protocol::contracts::coding_agent::PermissionOutcome::Expired
+                        ) {
+                            let status = if perm.outcome
+                                == nession_protocol::contracts::coding_agent::PermissionOutcome::Expired
+                            {
+                                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Cancelled
+                            } else {
+                                nession_protocol::contracts::session::events_v1::SessionAttentionStatus::Resolved
+                            };
+                            producer.resolve_attention_blocker(
+                                &admitted.target.session,
+                                &admitted.instance,
+                                &request.envelope.provider_id,
+                                &format!("perm:{}", perm.permission_ref),
+                                status,
+                                "permission_responded",
+                                chrono::Utc::now().timestamp_millis(),
+                            );
+                        }
+                    }
+                }
+                Ok(resp)
             })
             .await;
         self.notify_session_changed(&session_name);

@@ -238,10 +238,60 @@ export function resolveAgentReachability(
   return status;
 }
 
+/**
+ * Deduplicate paired provider/runtime permission attention markers for one
+ * Session incarnation (#5755).
+ *
+ * When a canonical `perm:` request (or a request whose `reference` starts with
+ * `perm-`) exists for `(instance_id, provider_id)`, suppress paired generic
+ * runtime-wait markers (`:permission_required`, `:input_required`, or legacy
+ * raw `:<provider_id>:perm:`) for that same `(instance_id, provider_id)`.
+ * Distinct canonical permission requests remain independent.
+ */
+export function dedupeSessionAttentionRequests(
+  requests: readonly SessionAttentionRequest[],
+): SessionAttentionRequest[] {
+  const canonicalKeys = new Set<string>();
+  for (const req of requests) {
+    if (req.status !== 'pending' && req.status !== 'acknowledged') {
+      continue;
+    }
+    const providerId = req.source.provider_id ?? '';
+    const ref = req.attention_ref;
+    const isCanonical =
+      ref.includes(':perm:') &&
+      !ref.includes(`:${providerId}:perm:`) &&
+      !ref.endsWith(':permission_required');
+    const isRefCanonical =
+      typeof req.reference === 'string' && req.reference.startsWith('perm-');
+    if (isCanonical || isRefCanonical) {
+      canonicalKeys.add(`${req.instance_id}\0${providerId}`);
+    }
+  }
+  if (canonicalKeys.size === 0) {
+    return [...requests];
+  }
+  return requests.filter((req) => {
+    if (req.status !== 'pending' && req.status !== 'acknowledged') {
+      return true;
+    }
+    const providerId = req.source.provider_id ?? '';
+    if (!canonicalKeys.has(`${req.instance_id}\0${providerId}`)) {
+      return true;
+    }
+    const ref = req.attention_ref;
+    const isGenericWait =
+      ref.endsWith(':permission_required') ||
+      ref.endsWith(':input_required') ||
+      ref.includes(`:${providerId}:perm:`);
+    return !isGenericWait;
+  });
+}
+
 export function sortAttentionRequestsForSession(
   requests: readonly SessionAttentionRequest[],
 ): SessionAttentionRequest[] {
-  return [...requests].sort((left, right) => {
+  return [...dedupeSessionAttentionRequests(requests)].sort((left, right) => {
     const leftUrgent = left.severity === 'urgent' ? 1 : 0;
     const rightUrgent = right.severity === 'urgent' ? 1 : 0;
     if (rightUrgent !== leftUrgent) {

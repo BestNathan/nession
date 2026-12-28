@@ -27,11 +27,12 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
-    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, PtyScreenState, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
-    RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
-    SubmitOutcome,
+    HistorySnapshot, MessageSnapshot, NativePermissionResponseOutcome, NativePermissionSnapshot,
+    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, PtyScreenState, RecoveryHint,
+    Refusal, RuntimeActivity, RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport,
+    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
+use nession_protocol::contracts::coding_agent::{PermissionChoice, PermissionDecisionKind};
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -1433,5 +1434,83 @@ impl Provider for ClaudeProvider {
             }
             Err(other) => Err(other),
         }
+    }
+
+    async fn pending_permissions(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+        let runtime = {
+            let slots = self.slots.lock().await;
+            match slots.get(&session.session) {
+                Some(SessionSlot::Ready(rt)) if rt.runtime_ref.target == *session => Arc::clone(rt),
+                _ => return Ok(Vec::new()),
+            }
+        };
+        if !runtime.client.is_alive().await {
+            return Ok(Vec::new());
+        }
+        let Some(pending) = runtime.client.pending_permission().await else {
+            return Ok(Vec::new());
+        };
+        Ok(vec![NativePermissionSnapshot {
+            native_key: format!("claude:{}", pending.request_id),
+            runtime_instance_id: runtime.runtime_ref.runtime_instance_id.clone(),
+            conversation_ref: Some(runtime.conversation_ref.clone()),
+            turn_ref: None,
+            action_kind: pending.tool_name,
+            action_description: pending.summary,
+            parameters: pending.parameters,
+            choices: vec![
+                PermissionChoice {
+                    choice_id: "allow_once".to_string(),
+                    label: "Allow once".to_string(),
+                    decision_kind: PermissionDecisionKind::AllowOnce,
+                    is_destructive: false,
+                },
+                PermissionChoice {
+                    choice_id: "deny".to_string(),
+                    label: "Deny".to_string(),
+                    decision_kind: PermissionDecisionKind::Deny,
+                    is_destructive: false,
+                },
+            ],
+            created_at_ms: pending.created_at_ms,
+            expires_at_ms: None,
+            read_only_fallback: false,
+            native_detail_summary: None,
+            has_interactive_terminal: false,
+        }])
+    }
+
+    async fn respond_permission(
+        &self,
+        target: &GuardedRuntime,
+        native_key: &str,
+        choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        if target.runtime_ref.provider_id != CLAUDE_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let Some(request_id) = native_key.strip_prefix("claude:") else {
+            return Err(Refusal::InvalidArgument);
+        };
+        let runtime = {
+            let slots = self.slots.lock().await;
+            match slots.get(&target.runtime_ref.target.session) {
+                Some(SessionSlot::Ready(rt)) => Arc::clone(rt),
+                _ => return Err(Refusal::Unsupported),
+            }
+        };
+        if runtime.runtime_ref != target.runtime_ref {
+            return Err(Refusal::Conflict);
+        }
+        if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+            return Err(Refusal::Conflict);
+        }
+        runtime
+            .client
+            .respond_permission(request_id, choice_id)
+            .await
     }
 }

@@ -27,11 +27,12 @@ use chrono::Utc;
 use nession_coding_agent::{
     Binding, CancelOutcome, CancelTarget, ConversationRef, DeliveryGuarantee, Discovery, EnterMode,
     EnterOutcome, EnterTarget, ExitOutcome, Freshness, GuardedRuntime, HistoryScope,
-    HistorySnapshot, MessageSnapshot, ObservationSource, ProcessPresence, Provider,
-    ProviderDescriptor, RecoveryHint, Refusal, RuntimeActivity, RuntimeControlMode,
-    RuntimeControlOperation, RuntimeControlTransport, RuntimeObservation, RuntimeRef, SessionRef,
-    SubmitOutcome,
+    HistorySnapshot, MessageSnapshot, NativePermissionResponseOutcome, NativePermissionSnapshot,
+    ObservationSource, ProcessPresence, Provider, ProviderDescriptor, RecoveryHint, Refusal,
+    RuntimeActivity, RuntimeControlMode, RuntimeControlOperation, RuntimeControlTransport,
+    RuntimeObservation, RuntimeRef, SessionRef, SubmitOutcome,
 };
+use nession_protocol::contracts::coding_agent::{PermissionChoice, PermissionDecisionKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, Mutex, Notify, OwnedSemaphorePermit, Semaphore};
@@ -1660,5 +1661,126 @@ impl Provider for AgyProvider {
             }
             Err(other) => Err(other),
         }
+    }
+
+    async fn pending_permissions(
+        &self,
+        session: &SessionRef,
+    ) -> Result<Vec<NativePermissionSnapshot>, Refusal> {
+        let runtime = {
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt))
+                    if rt.context.session == *session && rt.client.is_alive() =>
+                {
+                    Arc::clone(rt)
+                }
+                _ => return Ok(Vec::new()),
+            }
+        };
+        let live = runtime.client.live_state().await;
+        let Some(pending) = live.pending_permission else {
+            return Ok(Vec::new());
+        };
+        let rpc_id_json =
+            serde_json::to_string(&pending.rpc_id).map_err(|_| Refusal::BackendError)?;
+        let choices: Vec<PermissionChoice> = pending
+            .options
+            .iter()
+            .map(|opt| {
+                let kind_lower = opt.kind.as_deref().unwrap_or("").to_ascii_lowercase();
+                let id_lower = opt.option_id.to_ascii_lowercase();
+                let decision_kind = if kind_lower.contains("allow_always")
+                    || id_lower.contains("allow_always")
+                {
+                    PermissionDecisionKind::AllowAlways
+                } else if kind_lower.contains("allow_session") || id_lower.contains("allow_session")
+                {
+                    PermissionDecisionKind::AllowSession
+                } else if kind_lower.contains("allow") || id_lower.contains("allow") {
+                    PermissionDecisionKind::AllowOnce
+                } else if kind_lower.contains("abort") || id_lower.contains("abort") {
+                    PermissionDecisionKind::Abort
+                } else if kind_lower.contains("reject")
+                    || kind_lower.contains("deny")
+                    || id_lower.contains("reject")
+                    || id_lower.contains("deny")
+                {
+                    PermissionDecisionKind::Deny
+                } else {
+                    PermissionDecisionKind::Other
+                };
+                PermissionChoice {
+                    choice_id: opt.option_id.clone(),
+                    label: opt.name.clone().unwrap_or_else(|| opt.option_id.clone()),
+                    decision_kind,
+                    is_destructive: decision_kind == PermissionDecisionKind::AllowAlways,
+                }
+            })
+            .collect();
+        let has_choices = !choices.is_empty();
+        Ok(vec![NativePermissionSnapshot {
+            native_key: format!("acp:{rpc_id_json}"),
+            runtime_instance_id: runtime.runtime_ref.runtime_instance_id.clone(),
+            conversation_ref: Some(runtime.conversation_ref.clone()),
+            turn_ref: live.native_turn_ref,
+            action_kind: if has_choices {
+                pending.action_kind
+            } else {
+                "headless_permission_unavailable".to_string()
+            },
+            action_description: pending
+                .summary
+                .clone()
+                .unwrap_or_else(|| "AGY ACP permission required".to_string()),
+            parameters: pending.parameters,
+            choices,
+            created_at_ms: pending.created_at_ms,
+            expires_at_ms: None,
+            read_only_fallback: !has_choices,
+            native_detail_summary: if has_choices {
+                None
+            } else {
+                Some(
+                    "ACP permission request offered no structured choices and has no interactive terminal; cancel or recover."
+                        .to_string(),
+                )
+            },
+            has_interactive_terminal: false,
+        }])
+    }
+
+    async fn respond_permission(
+        &self,
+        target: &GuardedRuntime,
+        native_key: &str,
+        choice_id: &str,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        if target.runtime_ref.provider_id != AGY_PROVIDER_ID {
+            return Err(Refusal::InvalidArgument);
+        }
+        let Some(raw_rpc_id) = native_key.strip_prefix("acp:") else {
+            return Err(Refusal::InvalidArgument);
+        };
+        let expected_rpc_id: Value =
+            serde_json::from_str(raw_rpc_id).map_err(|_| Refusal::InvalidArgument)?;
+        let session = &target.runtime_ref.target;
+        let runtime = {
+            let guard = self.slots.lock().await;
+            match guard.get(&session.session) {
+                Some(SessionAcpSlot::Ready(rt)) => Arc::clone(rt),
+                _ => return Err(Refusal::Unsupported),
+            }
+        };
+        if runtime.runtime_ref != target.runtime_ref {
+            return Err(Refusal::Conflict);
+        }
+        if target.expected_conversation_ref.as_ref() != Some(&runtime.conversation_ref) {
+            return Err(Refusal::Conflict);
+        }
+        runtime
+            .client
+            .respond_permission_choice(&expected_rpc_id, choice_id)
+            .await
     }
 }

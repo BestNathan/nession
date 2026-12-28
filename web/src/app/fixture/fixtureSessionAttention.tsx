@@ -32,11 +32,17 @@ const FROZEN_NOW_MS = Date.parse('2026-09-01T12:00:00Z');
 const MIN_MS = 60_000;
 
 export interface FixtureSessionAttentionController {
-  resolveRequest: (sessionId: string, attentionRef: string) => void;
+  resolveRequest: (sessionId: string, attentionRef: string, instanceId?: string) => void;
   addUrgentRequest: (
     sessionId: string,
     attentionRef: string,
     title: string,
+    options?: {
+      reference?: string;
+      providerId?: string;
+      instanceId?: string;
+      summary?: string;
+    },
   ) => void;
   terminateSession: (sessionId: string) => void;
   setStreamStale: (stale: boolean) => void;
@@ -223,14 +229,18 @@ function buildCanonicalFixtureSnapshot(): SessionAttentionSnapshotState {
   });
 }
 
-function buildResolveFrame(
-  storeEpoch: string,
-  offsetStr: string,
-  sessionId: string,
-  attentionRef: string,
-): SessionEventStreamFrame {
+function buildResolveFrame(input: {
+  storeEpoch: string;
+  offsetStr: string;
+  sessionId: string;
+  attentionRef: string;
+  instanceId?: string;
+}): SessionEventStreamFrame {
+  const { storeEpoch, offsetStr, sessionId, attentionRef } = input;
   const instanceId =
-    FIXTURE_INSTANCES[sessionId] ?? '11111111-1111-4111-8111-111111111111';
+    input.instanceId ??
+    FIXTURE_INSTANCES[sessionId] ??
+    '11111111-1111-4111-8111-111111111111';
   return {
     frame: 'event',
     store_epoch: storeEpoch,
@@ -262,11 +272,19 @@ function buildUrgentFrame(input: {
   sessionId: string;
   attentionRef: string;
   title: string;
+  reference?: string;
+  providerId?: string;
+  instanceId?: string;
+  summary?: string;
 }): SessionEventStreamFrame {
   const { storeEpoch, offsetStr, sessionId, attentionRef, title } = input;
   const instanceId =
-    FIXTURE_INSTANCES[sessionId] ?? '22222222-2222-4222-8222-222222222222';
+    input.instanceId ??
+    FIXTURE_INSTANCES[sessionId] ??
+    '22222222-2222-4222-8222-222222222222';
   const agentId = sessionId.split(':')[0] ?? 'devbox-01';
+  const providerId = input.providerId ?? 'codex';
+  const summary = input.summary ?? 'Urgent source-reported approval';
   const request: SessionAttentionRequest = {
     attention_ref: attentionRef,
     agent_id: agentId,
@@ -274,11 +292,12 @@ function buildUrgentFrame(input: {
     instance_id: instanceId,
     project_id:
       sessionId === 'devbox-01:design-system' ? PROJECT_TWO : PROJECT_ONE,
-    source: { kind: 'provider', provider_id: 'codex', provenance: 'native' },
+    source: { kind: 'provider', provider_id: providerId, provenance: 'native' },
     reason: 'approval',
     severity: 'urgent',
     title,
-    summary: 'Urgent source-reported approval',
+    summary,
+    ...(input.reference ? { reference: input.reference } : {}),
     revision: 1,
     created_at_ms: FROZEN_NOW_MS - MIN_MS,
     updated_at_ms: FROZEN_NOW_MS - MIN_MS,
@@ -307,6 +326,7 @@ function buildUrgentFrame(input: {
         severity: 'urgent',
         title,
         summary: request.summary,
+        ...(input.reference ? { reference: input.reference } : {}),
       },
     },
     attention: request,
@@ -356,22 +376,23 @@ function useInstallFixtureAttentionController(
     }
     let nextOffset = 20;
     window.nessionFixtureSessionAttention = {
-      resolveRequest: (sessionId, attentionRef) => {
+      resolveRequest: (sessionId, attentionRef, instanceId) => {
         nextOffset += 1;
         const offsetStr = String(nextOffset);
         setSnapshot((prev) =>
           reduceSessionEventFrame(
             prev,
-            buildResolveFrame(
-              prev.storeEpoch ?? 'fixture-epoch-1',
+            buildResolveFrame({
+              storeEpoch: prev.storeEpoch ?? 'fixture-epoch-1',
               offsetStr,
               sessionId,
               attentionRef,
-            ),
+              instanceId,
+            }),
           ),
         );
       },
-      addUrgentRequest: (sessionId, attentionRef, title) => {
+      addUrgentRequest: (sessionId, attentionRef, title, options) => {
         nextOffset += 1;
         const offsetStr = String(nextOffset);
         setSnapshot((prev) =>
@@ -383,6 +404,7 @@ function useInstallFixtureAttentionController(
               sessionId,
               attentionRef,
               title,
+              ...options,
             }),
           ),
         );
@@ -418,8 +440,10 @@ export function FixtureSessionAttentionProvider({
   search: string;
   children: ReactNode;
 }) {
-  const scenario = new URLSearchParams(search).get('sessionAttention');
+  const params = new URLSearchParams(search);
+  const scenario = params.get('sessionAttention');
   const activeScenario = scenario === 'canonical';
+  const controllerEnabled = activeScenario || params.get('codingAgent') === 'native';
 
   const [snapshot, setSnapshot] = useState<SessionAttentionSnapshotState>(() =>
     activeScenario
@@ -441,7 +465,7 @@ export function FixtureSessionAttentionProvider({
   }, [activeScenario]);
 
   useInstallFixtureAttentionController(
-    activeScenario,
+    controllerEnabled,
     setSnapshot,
     setStreamStale,
   );

@@ -741,4 +741,57 @@ describe('NativeCodingAgentWorkspace integration', () => {
       backend.uninstall();
     }
   });
+
+  it('focuses targeted permission card and hides Return to Terminal for headless unavailable fallback (#5755)', async () => {
+    const backend = makeFakeBackend();
+    backend.setPermission({
+      permission_ref: 'perm-headless-5755',
+      session_ref: { agent_id: 'agent-1', session: 'claude-refactor', session_instance_id: 'inst-1' },
+      session_instance_id: 'inst-1',
+      runtime_generation: 1,
+      conversation_ref: CONV_REF,
+      provider_id: 'agy',
+      action_kind: 'headless_permission_unavailable',
+      action_description: 'Permission approval unavailable for headless runtime',
+      parameters: [
+        {
+          key: 'path',
+          value_preview: '/Users/dev/very/long/path/to/a/file/that/must/wrap/cleanly.rs',
+          value_kind: 'path',
+          truncated: false,
+          redacted: false,
+        },
+      ],
+      choices: [],
+      revision: 1,
+      created_at_ms: 1000,
+      outcome: 'pending',
+      read_only_fallback: true,
+      native_detail_summary: 'No interactive terminal attached.',
+    });
+    const onFocusConsumed = vi.fn();
+    try {
+      render(
+        <NativeCodingAgentWorkspace
+          ctx={{
+            ...makeCtx('web'),
+            focus: { capabilityId: 'coding-agent', resourceId: 'perm-headless-5755' },
+            onFocusConsumed,
+            onReturnToTerminal: vi.fn(),
+          }}
+        />,
+      );
+      const card = await screen.findByTestId('native-permission-card');
+      expect(card).toHaveAttribute('data-permission-ref', 'perm-headless-5755');
+      expect(screen.queryByTestId('native-permission-return-terminal')).not.toBeInTheDocument();
+      expect(screen.getByTestId('native-permission-readonly-note')).toHaveTextContent(
+        'No interactive terminal',
+      );
+      await waitFor(() => {
+        expect(onFocusConsumed).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      backend.uninstall();
+    }
+  });
 });

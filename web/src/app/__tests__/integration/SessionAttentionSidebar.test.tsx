@@ -192,4 +192,56 @@ describe('Sidebar & AppSessionsSurface attention queue and non-modal multi-selec
       expect.objectContaining({ session_id: 'devbox-01:fix-terminal-reconnect' }),
     );
   });
+
+  it('calls onSelectAttention with primary request metadata when provided (#5755)', async () => {
+    const user = userEvent.setup();
+    const sessions = canonicalSessions();
+    const onSelect = vi.fn();
+    const onSelectAttention = vi.fn();
+
+    render(
+      <FixtureSessionAttentionProvider search="?sessionAttention=canonical">
+        <AppSessionsSurface
+          agents={FIXTURE_AGENTS}
+          filteredSessions={sessions}
+          sessions={sessions}
+          serverScope="test-app"
+          totalSessionCount={sessions.length}
+          staleAgents={[]}
+          selectedId={FIXTURE_SELECTED_ID}
+          clientSessionId={FIXTURE_CLIENT_SESSION_ID}
+          loadingSessions={false}
+          searchQuery=""
+          setSearchQuery={vi.fn()}
+          statusFilter="all"
+          setStatusFilter={vi.fn()}
+          sortField="activity"
+          sortDirection="desc"
+          toggleSort={vi.fn()}
+          isSearchActive={false}
+          connectionStatus="connected"
+          domain={null}
+          onCreate={vi.fn()}
+          onRefresh={vi.fn()}
+          onSelect={onSelect}
+          onSelectAttention={onSelectAttention}
+          onConfigure={vi.fn()}
+          onKill={vi.fn()}
+          projectShell={{ ...emptyProjectShell(), projects: TEST_PROJECTS }}
+        />
+      </FixtureSessionAttentionProvider>,
+    );
+
+    const badge = screen.getByTestId('needs-attention-count');
+    expect(badge).toHaveAttribute('data-session-count', '3');
+    expect(badge).toHaveAttribute('data-request-count');
+
+    await user.click(screen.getAllByTestId('attention-session-row')[0]);
+    expect(onSelectAttention).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.objectContaining({ session_id: 'devbox-01:fix-terminal-reconnect' }),
+      }),
+    );
+    expect(onSelect).not.toHaveBeenCalled();
+  });
 });

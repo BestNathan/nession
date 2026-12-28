@@ -14,16 +14,23 @@ use std::time::Duration;
 use async_trait::async_trait;
 use nession_coding_agent::{
     CancelOutcome, DeliveryGuarantee, EnterOutcome, ExitOutcome, GuardedRuntime,
-    InteractivePtyDriver, MessageBlock, MessageKind, PtyKeyProfile, PtyReadbackBaseline,
-    PtyReadbackConfirmation, PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState,
-    PtyTransport, RecoveryHint, Refusal, RuntimeControlTransport, SubmitOutcome,
+    InteractivePtyDriver, MessageBlock, MessageKind, NativePermissionResponseOutcome,
+    NativePermissionSnapshot, PtyKeyProfile, PtyReadbackBaseline, PtyReadbackConfirmation,
+    PtyReadbackVerifier, PtyScreenClassifier, PtyScreenState, PtyTransport, RecoveryHint, Refusal,
+    RuntimeControlTransport, SubmitOutcome,
 };
-use nession_protocol::contracts::session::v1::SessionInputKey;
+use nession_protocol::contracts::coding_agent::{
+    PermissionChoice, PermissionDecisionKind, SafeParameterEntry,
+};
+use nession_protocol::contracts::session::v1::{
+    SessionInputAction, SessionInputDelivery, SessionInputKey,
+};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::binding::{read_hook_events_from_file, AgyHookEventKind};
 use crate::history;
-use crate::security::is_full_conversation_id;
+use crate::security::{is_full_conversation_id, redact_secrets};
 
 /// Safe inline launch specification for a Nession-managed interactive `agy` TUI.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,6 +141,204 @@ impl PtyScreenClassifier for AgyScreenClassifier {
         }
 
         PtyScreenState::NotRecognized
+    }
+}
+
+/// Typed, unambiguous permission choice bound to an exact PTY key sequence
+/// (#5755, #5754 integration surface).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecognizedPtyChoice {
+    pub choice: PermissionChoice,
+    pub key_sequence: String,
+}
+
+/// Recognized structured permission prompt observed on an owned AGY PTY pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecognizedPtyPermissionPrompt {
+    pub prompt_fingerprint: String,
+    pub action_kind: String,
+    pub action_description: String,
+    pub parameters: Vec<SafeParameterEntry>,
+    pub choices: Vec<RecognizedPtyChoice>,
+}
+
+/// Strict classification distinguishing startup prompts, recognized tool
+/// permissions, ambiguous prompts (zero remote writes), and non-prompt screens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PtyPermissionClassification {
+    None,
+    StartupPrompt { reason: String, detail: String },
+    Recognized(RecognizedPtyPermissionPrompt),
+    Ambiguous { summary: String },
+}
+
+fn sha256_hex_16(material: &str) -> String {
+    let digest = Sha256::digest(material.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in digest.iter().take(8) {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+impl AgyScreenClassifier {
+    /// Classify a captured AGY PTY pane for permission workflow fencing (#5755).
+    ///
+    /// - Startup auth / trust prompts stay strictly distinct from tool
+    ///   permission prompts (`StartupPrompt`).
+    /// - Tool permissions are `Recognized` ONLY when explicit, unambiguous
+    ///   key-mapped choices are visible.
+    /// - Any partial/unrecognized permission text classifies as `Ambiguous`
+    ///   so callers expose terminal handoff only and write ZERO bytes.
+    pub fn classify_permission_prompt(
+        &self,
+        captured_pane: &[u8],
+        pane_id: &str,
+        runtime_instance_id: &str,
+        turn_ref: Option<&str>,
+    ) -> PtyPermissionClassification {
+        let raw = String::from_utf8_lossy(captured_pane);
+        let plain = strip_ansi(&raw);
+        let lines: Vec<&str> = plain
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect();
+        if lines.is_empty() {
+            return PtyPermissionClassification::None;
+        }
+        let joined = lines.join("\n");
+        let lower = joined.to_ascii_lowercase();
+
+        // 1. Startup auth/trust are strictly separate from tool permissions.
+        if lower.contains("currently not signed in") || lower.contains("select login method:") {
+            return PtyPermissionClassification::StartupPrompt {
+                reason: "startup_authentication".to_string(),
+                detail: "Account authentication required in Terminal.".to_string(),
+            };
+        }
+        if (lower.contains("do you trust") || lower.contains("trust this workspace"))
+            && (lower.contains("workspace")
+                || lower.contains("directory")
+                || lower.contains("trust"))
+        {
+            return PtyPermissionClassification::StartupPrompt {
+                reason: "startup_trust".to_string(),
+                detail: "Workspace trust must be confirmed explicitly in Terminal.".to_string(),
+            };
+        }
+
+        // 2. Recognized numbered prompts:
+        //    - `[1] allow once  [2] deny`
+        //    - `[1] allow once  [2] allow session  [3] deny`
+        //    Fail closed as Ambiguous if conflicting deny markers both appear.
+        let has_numbered_allow = lower.contains("[1] allow once");
+        let has_two_opt_deny = lower.contains("[2] deny");
+        let has_three_opt_session = lower.contains("[2] allow session");
+        let has_three_opt_deny = lower.contains("[3] deny");
+        let has_conflict = has_two_opt_deny && has_three_opt_deny;
+        if has_numbered_allow
+            && !has_conflict
+            && (has_two_opt_deny || (has_three_opt_session && has_three_opt_deny))
+        {
+            let prompt_lines: Vec<String> = lines
+                .iter()
+                .rev()
+                .take(8)
+                .rev()
+                .map(|s| redact_secrets(s).chars().take(180).collect())
+                .collect();
+            let fp_material = format!(
+                "{pane_id}\0{runtime_instance_id}\0{}\0{}",
+                turn_ref.unwrap_or(""),
+                prompt_lines.join("\n")
+            );
+            let prompt_fingerprint = sha256_hex_16(&fp_material);
+            let description = prompt_lines
+                .iter()
+                .find(|l| {
+                    let ll = l.to_ascii_lowercase();
+                    !ll.contains("[1] allow once")
+                        && !ll.contains("[2] deny")
+                        && !ll.contains("[3] deny")
+                })
+                .cloned()
+                .unwrap_or_else(|| "AGY permission prompt in managed Terminal".to_string());
+            let choices = if has_three_opt_session && has_three_opt_deny {
+                vec![
+                    RecognizedPtyChoice {
+                        choice: PermissionChoice {
+                            choice_id: "allow_once".to_string(),
+                            label: "Allow once".to_string(),
+                            decision_kind: PermissionDecisionKind::AllowOnce,
+                            is_destructive: false,
+                        },
+                        key_sequence: "1".to_string(),
+                    },
+                    RecognizedPtyChoice {
+                        choice: PermissionChoice {
+                            choice_id: "allow_session".to_string(),
+                            label: "Allow for session".to_string(),
+                            decision_kind: PermissionDecisionKind::AllowSession,
+                            is_destructive: false,
+                        },
+                        key_sequence: "2".to_string(),
+                    },
+                    RecognizedPtyChoice {
+                        choice: PermissionChoice {
+                            choice_id: "deny".to_string(),
+                            label: "Deny".to_string(),
+                            decision_kind: PermissionDecisionKind::Deny,
+                            is_destructive: false,
+                        },
+                        key_sequence: "3".to_string(),
+                    },
+                ]
+            } else {
+                vec![
+                    RecognizedPtyChoice {
+                        choice: PermissionChoice {
+                            choice_id: "allow_once".to_string(),
+                            label: "Allow once".to_string(),
+                            decision_kind: PermissionDecisionKind::AllowOnce,
+                            is_destructive: false,
+                        },
+                        key_sequence: "1".to_string(),
+                    },
+                    RecognizedPtyChoice {
+                        choice: PermissionChoice {
+                            choice_id: "deny".to_string(),
+                            label: "Deny".to_string(),
+                            decision_kind: PermissionDecisionKind::Deny,
+                            is_destructive: false,
+                        },
+                        key_sequence: "2".to_string(),
+                    },
+                ]
+            };
+            return PtyPermissionClassification::Recognized(RecognizedPtyPermissionPrompt {
+                prompt_fingerprint,
+                action_kind: "pty_tool_permission".to_string(),
+                action_description: description,
+                parameters: Vec::new(),
+                choices,
+            });
+        }
+
+        // 3. Any other permission-like screen fails closed as Ambiguous.
+        if (lower.contains("allow once") && lower.contains("deny"))
+            || lower.contains("(y/n)")
+            || (lower.contains("approve") && lower.contains("deny"))
+            || lower.contains("permission required")
+        {
+            return PtyPermissionClassification::Ambiguous {
+                summary: "Unrecognized AGY permission prompt; respond directly in Terminal."
+                    .to_string(),
+            };
+        }
+
+        PtyPermissionClassification::None
     }
 }
 
@@ -399,6 +604,161 @@ impl AgyPtyDriver {
             .switch_conversation(target, &command, take_control)
             .await
     }
+
+    /// Observe any tool permission prompt on an owned managed AGY PTY pane
+    /// as a canonical [`NativePermissionSnapshot`] (#5755, #5754 surface).
+    ///
+    /// Startup auth/trust prompts return `Ok(None)` so they remain distinct
+    /// from tool permission requests.
+    pub async fn observe_permission_snapshot(
+        &self,
+        target: &GuardedRuntime,
+        pane_id: &str,
+        turn_ref: Option<&str>,
+    ) -> Result<Option<NativePermissionSnapshot>, Refusal> {
+        let screen = self.inner.capture_screen(target).await?;
+        let classifier = AgyScreenClassifier;
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        match classifier.classify_permission_prompt(
+            &screen,
+            pane_id,
+            &target.runtime_ref.runtime_instance_id,
+            turn_ref,
+        ) {
+            PtyPermissionClassification::None
+            | PtyPermissionClassification::StartupPrompt { .. } => Ok(None),
+            PtyPermissionClassification::Recognized(prompt) => Ok(Some(NativePermissionSnapshot {
+                native_key: format!("pty:{pane_id}:{}", prompt.prompt_fingerprint),
+                runtime_instance_id: target.runtime_ref.runtime_instance_id.clone(),
+                conversation_ref: target.expected_conversation_ref.clone(),
+                turn_ref: turn_ref.map(str::to_string),
+                action_kind: prompt.action_kind,
+                action_description: prompt.action_description,
+                parameters: prompt.parameters,
+                choices: prompt.choices.into_iter().map(|c| c.choice).collect(),
+                created_at_ms: now_ms,
+                expires_at_ms: None,
+                read_only_fallback: false,
+                native_detail_summary: None,
+                has_interactive_terminal: true,
+            })),
+            PtyPermissionClassification::Ambiguous { summary } => {
+                let fp = sha256_hex_16(&format!(
+                    "{pane_id}\0{}\0{}\0ambiguous",
+                    target.runtime_ref.runtime_instance_id,
+                    turn_ref.unwrap_or("")
+                ));
+                Ok(Some(NativePermissionSnapshot {
+                    native_key: format!("pty:{pane_id}:{fp}"),
+                    runtime_instance_id: target.runtime_ref.runtime_instance_id.clone(),
+                    conversation_ref: target.expected_conversation_ref.clone(),
+                    turn_ref: turn_ref.map(str::to_string),
+                    action_kind: "native_terminal_prompt".to_string(),
+                    action_description: "Permission required in AGY Terminal".to_string(),
+                    parameters: Vec::new(),
+                    choices: Vec::new(),
+                    created_at_ms: now_ms,
+                    expires_at_ms: None,
+                    read_only_fallback: true,
+                    native_detail_summary: Some(summary),
+                    has_interactive_terminal: true,
+                }))
+            }
+        }
+    }
+
+    /// Re-probe and submit an exact recognized PTY permission choice under the
+    /// canonical `ControlLease` transport (`scoped_input`) (#5755, #5754).
+    ///
+    /// Writes ZERO bytes when the lease is held, the prompt already vanished,
+    /// the fingerprint changed, the prompt is ambiguous/startup, or `choice_id`
+    /// is not one of the exact recognized options.
+    pub async fn respond_permission_under_lease(
+        &self,
+        target: &GuardedRuntime,
+        pane_id: &str,
+        expected_prompt_fingerprint: &str,
+        choice_id: &str,
+        turn_ref: Option<&str>,
+    ) -> Result<NativePermissionResponseOutcome, Refusal> {
+        let classifier = AgyScreenClassifier;
+        let screen = self.inner.capture_screen(target).await?;
+        let prompt = match classifier.classify_permission_prompt(
+            &screen,
+            pane_id,
+            &target.runtime_ref.runtime_instance_id,
+            turn_ref,
+        ) {
+            PtyPermissionClassification::None => {
+                return Ok(NativePermissionResponseOutcome::AlreadyResolved);
+            }
+            PtyPermissionClassification::StartupPrompt { .. }
+            | PtyPermissionClassification::Ambiguous { .. } => {
+                return Err(Refusal::Unsupported);
+            }
+            PtyPermissionClassification::Recognized(p) => p,
+        };
+        if prompt.prompt_fingerprint != expected_prompt_fingerprint {
+            return Err(Refusal::Conflict);
+        }
+        let Some(selected) = prompt
+            .choices
+            .iter()
+            .find(|c| c.choice.choice_id == choice_id)
+        else {
+            return Err(Refusal::InvalidArgument);
+        };
+
+        let actions = vec![
+            SessionInputAction::Text {
+                text: selected.key_sequence.clone(),
+            },
+            SessionInputAction::Key {
+                key: SessionInputKey::Enter,
+            },
+        ];
+        match self.inner.write_actions(target, actions, false).await {
+            SessionInputDelivery::Applied => {
+                // Bounded readback confirming the exact prompt disappeared.
+                for _ in 0..4 {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let Ok(after) = self.inner.capture_screen(target).await else {
+                        return Ok(NativePermissionResponseOutcome::Unknown {
+                            detail: "PTY readback failed after sending permission choice"
+                                .to_string(),
+                        });
+                    };
+                    match classifier.classify_permission_prompt(
+                        &after,
+                        pane_id,
+                        &target.runtime_ref.runtime_instance_id,
+                        turn_ref,
+                    ) {
+                        PtyPermissionClassification::Recognized(next)
+                            if next.prompt_fingerprint == expected_prompt_fingerprint =>
+                        {
+                            continue;
+                        }
+                        _ => {
+                            return Ok(NativePermissionResponseOutcome::Confirmed {
+                                resolved_choice_id: choice_id.to_string(),
+                            });
+                        }
+                    }
+                }
+                Ok(NativePermissionResponseOutcome::Unknown {
+                    detail: "PTY permission prompt still visible after sending choice; reconcile before retrying".to_string(),
+                })
+            }
+            SessionInputDelivery::Refused => Err(Refusal::Conflict),
+            SessionInputDelivery::Partial | SessionInputDelivery::Unknown => {
+                Ok(NativePermissionResponseOutcome::Unknown {
+                    detail: "PTY write outcome indeterminate; reconcile before retrying"
+                        .to_string(),
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -555,5 +915,169 @@ mod tests {
                 native_turn_ref: Some("step:1".into()),
             }
         );
+    }
+
+    #[test]
+    fn classify_permission_prompt_separates_startup_recognized_and_ambiguous() {
+        let c = AgyScreenClassifier;
+        assert!(matches!(
+            c.classify_permission_prompt(
+                b"Do you trust this workspace directory?",
+                "%1",
+                "rt-1",
+                Some("turn-1"),
+            ),
+            PtyPermissionClassification::StartupPrompt { ref reason, .. } if reason == "startup_trust"
+        ));
+        assert!(matches!(
+            c.classify_permission_prompt(
+                b"Welcome. You are currently not signed in.\nSelect login method:",
+                "%1",
+                "rt-1",
+                Some("turn-1"),
+            ),
+            PtyPermissionClassification::StartupPrompt { ref reason, .. } if reason == "startup_authentication"
+        ));
+        match c.classify_permission_prompt(
+            b"Run tool cargo test\n[1] allow once  [2] deny",
+            "%1",
+            "rt-1",
+            Some("turn-1"),
+        ) {
+            PtyPermissionClassification::Recognized(p) => {
+                assert_eq!(p.choices.len(), 2);
+                assert_eq!(p.choices[0].choice.choice_id, "allow_once");
+                assert_eq!(p.choices[0].key_sequence, "1");
+                assert_eq!(p.choices[1].choice.choice_id, "deny");
+                assert_eq!(p.choices[1].key_sequence, "2");
+            }
+            other => panic!("expected Recognized, got {other:?}"),
+        }
+        assert!(matches!(
+            c.classify_permission_prompt(
+                b"Run tool\n[1] allow once  [2] deny  [3] deny",
+                "%1",
+                "rt-1",
+                Some("turn-1"),
+            ),
+            PtyPermissionClassification::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            c.classify_permission_prompt(
+                b"Approve this action? (y/n)",
+                "%1",
+                "rt-1",
+                Some("turn-1"),
+            ),
+            PtyPermissionClassification::Ambiguous { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn agy_pty_driver_permission_guard_enforces_fingerprint_lease_and_readback() {
+        struct PermTransport {
+            screen: Mutex<Vec<u8>>,
+            next_delivery: Mutex<SessionInputDelivery>,
+            writes: Mutex<Vec<Vec<SessionInputAction>>>,
+            clear_on_write: bool,
+        }
+        #[async_trait]
+        impl PtyTransport for PermTransport {
+            async fn capture_screen(&self, _: &GuardedRuntime, _: u32) -> Result<Vec<u8>, Refusal> {
+                Ok(self.screen.lock().unwrap().clone())
+            }
+            async fn write_actions(
+                &self,
+                _: &GuardedRuntime,
+                actions: Vec<SessionInputAction>,
+                _: bool,
+            ) -> SessionInputDelivery {
+                self.writes.lock().unwrap().push(actions);
+                let del = *self.next_delivery.lock().unwrap();
+                if del == SessionInputDelivery::Applied && self.clear_on_write {
+                    *self.screen.lock().unwrap() = b"> \n".to_vec();
+                }
+                del
+            }
+            async fn shell_retained_after_exit(&self, _: &GuardedRuntime) -> bool {
+                true
+            }
+        }
+
+        let target = GuardedRuntime {
+            runtime_ref: RuntimeRef {
+                target: SessionRef {
+                    agent_id: "agent-1".into(),
+                    session: "work".into(),
+                },
+                session_instance_id: "inst-1".into(),
+                runtime_instance_id: "rt-1".into(),
+                provider_id: "agy".into(),
+            },
+            expected_conversation_ref: None,
+        };
+        let prompt_bytes = b"Run cargo test\n[1] allow once  [2] deny".to_vec();
+        let transport = Arc::new(PermTransport {
+            screen: Mutex::new(prompt_bytes.clone()),
+            next_delivery: Mutex::new(SessionInputDelivery::Refused),
+            writes: Mutex::new(Vec::new()),
+            clear_on_write: true,
+        });
+        let driver =
+            AgyPtyDriver::new(transport.clone(), None, RuntimeControlTransport::ManagedPty)
+                .unwrap();
+
+        let snap = driver
+            .observe_permission_snapshot(&target, "%1", Some("turn-1"))
+            .await
+            .unwrap()
+            .expect("recognized snapshot");
+        assert!(!snap.read_only_fallback);
+        assert!(snap.has_interactive_terminal);
+        let fp = snap.native_key.strip_prefix("pty:%1:").unwrap().to_string();
+
+        // Wrong fingerprint -> Conflict, zero writes.
+        assert_eq!(
+            driver
+                .respond_permission_under_lease(
+                    &target,
+                    "%1",
+                    "wrong-fp",
+                    "allow_once",
+                    Some("turn-1")
+                )
+                .await,
+            Err(Refusal::Conflict)
+        );
+        assert!(transport.writes.lock().unwrap().is_empty());
+
+        // Held lease -> Conflict (Refused).
+        assert_eq!(
+            driver
+                .respond_permission_under_lease(&target, "%1", &fp, "allow_once", Some("turn-1"))
+                .await,
+            Err(Refusal::Conflict)
+        );
+
+        // Lease free + Applied + prompt cleared -> Confirmed.
+        *transport.next_delivery.lock().unwrap() = SessionInputDelivery::Applied;
+        assert_eq!(
+            driver
+                .respond_permission_under_lease(&target, "%1", &fp, "allow_once", Some("turn-1"))
+                .await,
+            Ok(NativePermissionResponseOutcome::Confirmed {
+                resolved_choice_id: "allow_once".into()
+            })
+        );
+
+        // Already resolved externally in terminal -> AlreadyResolved, zero extra writes.
+        let writes_before = transport.writes.lock().unwrap().len();
+        assert_eq!(
+            driver
+                .respond_permission_under_lease(&target, "%1", &fp, "allow_once", Some("turn-1"))
+                .await,
+            Ok(NativePermissionResponseOutcome::AlreadyResolved)
+        );
+        assert_eq!(transport.writes.lock().unwrap().len(), writes_before);
     }
 }

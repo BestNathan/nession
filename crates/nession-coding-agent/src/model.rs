@@ -448,6 +448,44 @@ pub enum ExitOutcome {
     Indeterminate,
 }
 
+/// Agent-internal snapshot of one live provider-owned pending permission
+/// request (#5755).
+///
+/// The opaque `native_key` (e.g. ACP RPC ID, Claude `request_id`, Codex turn
+/// ref, or PTY pane/prompt fingerprint) stays inside the Agent and is never
+/// accepted as a UI-controlled input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePermissionSnapshot {
+    pub native_key: String,
+    pub runtime_instance_id: String,
+    pub conversation_ref: Option<ConversationRef>,
+    pub turn_ref: Option<String>,
+    pub action_kind: String,
+    pub action_description: String,
+    pub parameters: Vec<nession_protocol::contracts::coding_agent::SafeParameterEntry>,
+    pub choices: Vec<nession_protocol::contracts::coding_agent::PermissionChoice>,
+    pub created_at_ms: i64,
+    pub expires_at_ms: Option<i64>,
+    pub read_only_fallback: bool,
+    pub native_detail_summary: Option<String>,
+    pub has_interactive_terminal: bool,
+}
+
+/// Outcome of delivering an explicit operator decision to a provider's live
+/// permission request (#5755).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NativePermissionResponseOutcome {
+    /// Provider accepted and readback confirmed the decision was applied.
+    Confirmed { resolved_choice_id: String },
+    /// Write may have crossed the boundary or readback could not confirm;
+    /// callers must reconcile and never auto-repeat.
+    Unknown { detail: String },
+    /// Request was already resolved externally (for example in the terminal).
+    AlreadyResolved,
+    /// Request expired or was invalidated by cancel/runtime replacement.
+    Expired,
+}
+
 impl Refusal {
     pub fn code(self) -> &'static str {
         match self {
