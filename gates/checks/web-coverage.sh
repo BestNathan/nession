@@ -37,7 +37,7 @@ GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 
 gate_check() {
   gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
-  gate_require_path "./web/node_modules" "Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate." || return $?
+  gate_require_path "./web/node_modules" 'Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate.' || return $?
   source "${GATE_DIR}/../../scripts/repository-health-gate.sh"
   gate_run_invariant repository_health_run "$GATE_ID" ./scripts/filtered-web-test.sh --coverage
 }

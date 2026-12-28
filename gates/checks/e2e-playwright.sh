@@ -13,6 +13,7 @@ GATE_REPAIR='inspect e2e/playwright-report and test-results, fix the failing run
 GATE_OWNER='e2e/ Playwright suite + runtime surfaces'
 GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
+  'gates/lib/web-preview.sh'
   '.github/workflows/e2e-tests.yml'
   'gates/run'
   'package.json' 'pnpm-lock.yaml' 'pnpm-workspace.yaml' '.pnpmfile.cjs'
@@ -22,14 +23,15 @@ GATE_INPUTS=(
   'design/**'
   'skills/**'
 )
-GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'pnpm' 'tmux')
+GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'pnpm' 'tmux' 'web-deps')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
   gate_require_command tmux "Install tmux; nession-agent requires it for E2E sessions." || return $?
   gate_require_command pnpm "Install Node/pnpm tooling and rerun the gate." || return $?
-  gate_require_path "./e2e/node_modules" "Run `pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile` and install Chromium before this gate." || return $?
-  gate_require_path "./web/dist" "Run `cd web && pnpm run build` before the E2E gate." || return $?
+  gate_require_path "./e2e/node_modules" 'Run `pnpm --filter ./e2e --fail-if-no-match install --frozen-lockfile` and install Chromium before this gate.' || return $?
+  source "${GATE_DIR}/../lib/web-preview.sh"
+  gate_prepare_web_preview || return $?
   gate_require_command node "Install Node.js and rerun the E2E gate." || return $?
   gate_require_path "./e2e/run" "Restore the canonical E2E runner." || return $?
   local list_file="${RUNNER_TEMP:-/tmp}/e2e-playwright-list-${GITHUB_RUN_ID:-local}.txt"

@@ -25,7 +25,7 @@ GATE_REQUIRES=('node' 'npm' 'pnpm' 'web-deps')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?
-  gate_require_path "./web/node_modules" "Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate." || return $?
+  gate_require_path "./web/node_modules" 'Run `pnpm --filter ./web --fail-if-no-match install --frozen-lockfile` before this gate.' || return $?
   gate_run_invariant node design/scripts/design-gate.mjs --profile full
 }
 
