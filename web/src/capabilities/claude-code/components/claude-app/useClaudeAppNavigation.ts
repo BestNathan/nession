@@ -164,23 +164,10 @@ export function useClaudeAppNavigation({
 
   const openCandidate = useCallback((id: string) => push({ kind: 'conversation', id }), [push]);
   const openTranscript = useCallback((id: string) => push({ kind: 'transcript', id }), [push]);
+  const openConfigFocus = useCallback((scope: 'global' | 'project', path: string) => {
+    setBrowseOpen(false);
+    setNavigation({ stack: [{ kind: 'configuration' }, { kind: 'config-file', scope, path }], forward: [] });
+  }, []);
 
-  return {
-    top,
-    stack,
-    browseOpen,
-    setBrowseOpen,
-    push,
-    pop,
-    retireTop,
-    forward,
-    openCandidate,
-    openTranscript,
-    openResource,
-    jumpToAncestor,
-    mcpEditor,
-    setMcpEditor,
-    mcpRemoving,
-    setMcpRemoving,
-  };
+  return { top, stack, browseOpen, setBrowseOpen, push, pop, retireTop, forward, openCandidate, openTranscript, openConfigFocus, openResource, jumpToAncestor, mcpEditor, setMcpEditor, mcpRemoving, setMcpRemoving };
 }

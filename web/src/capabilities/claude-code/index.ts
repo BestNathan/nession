@@ -19,3 +19,14 @@ export {
   isClaudeCodeCommand,
   resolveClaudeCodeState,
 } from './contribution';
+export { claudeCodeReferenceContribution } from './referenceContribution';
+export {
+  formatClaudeConfigFocus,
+  matchClaudeConfigPath,
+  parseClaudeConfigFocus,
+  summarizeClaudeConfigContent,
+  type ClaudeConfigFocusScope,
+  type ClaudeConfigFocusTarget,
+  type ClaudeConfigSection,
+  type ClaudeConfigSectionSummary,
+} from './model/configFocus';

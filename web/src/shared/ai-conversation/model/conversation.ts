@@ -17,6 +17,7 @@ import type { AIReasoningItem, AIStatusItem, AIToolItem } from './activity'
 // it: a consumer imports the model from one path, and the internal split by
 // *meaning* stays an implementation detail of this directory.
 export type {
+  AIAttachmentContent,
   AIConversationContent,
   AIMessageItem,
   AIMessageRole,

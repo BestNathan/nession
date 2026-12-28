@@ -91,6 +91,14 @@ Terminal is the primary live interaction surface for the current Session impleme
 
 It should dominate the working surface while it is the user's current work, but "Terminal-first" is a downstream product/interaction decision rather than the top-level Vision. Nession can add richer contextual interaction around the terminal without turning the terminal into a container for permanent chrome.
 
+References appearing in Terminal output (paths, URLs, OSC 8 hyperlinks, and
+capability-recognized identifiers) are **aggregate Session-scoped discoveries**,
+not objects presumed to exist. Common syntax recognition and autonomous
+capability recognition converge into the same `SessionReferenceStore` (bounded,
+frontend-derived, isolated per Session instance/agent/source/sandbox/repo) and
+disclose through Nession's Hover Picker (Web) and Capsule References Peek
+(Web/App) without hijacking terminal clicks or PTY mouse reporting (#4877).
+
 ### Agent
 
 An Agent is infrastructure context: a node-side connection, capability, and execution endpoint.

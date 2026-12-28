@@ -93,24 +93,129 @@ export async function readFullFailureIntake(repo,sha,id,attempt,reader) {
   return attestFullFailureIntake({repo,sha,consumer,consumerJobs,log,source,sourceJobs,artifacts});
 }
 // Generic workflow-based collection, never routing by Issue or SC.
+const RECONCILE = '.github/workflows/e2e-full-reconcile.yml';
+const V2_SHADOW_PREFIX = 'FULL_V2_SHADOW_PARITY_V1 ';
+const V2_CANARY_PREFIX = 'FULL_V2_CANARY_RECEIPT_V1 ';
+const V2_REPLAY_PREFIX = 'FULL_V2_REPLAY_RECEIPT_V1 ';
+
+function extractSingleJsonLine(log, prefix, label) {
+  const lines = String(log ?? '').split(/\r?\n/)
+    .map(s => s.replace(/^\d{4}-\d\d-\d\dT\S+Z\s+/, '').trim())
+    .filter(s => s.startsWith(prefix));
+  check(lines.length === 1, 'missing or ambiguous ' + label);
+  return JSON.parse(lines[0].slice(prefix.length));
+}
+
+export function attestFullV2ShadowParity({ repo, sha, consumer, consumerJobs, log }) {
+  check(repo === REPO && SHA.test(sha ?? ''), 'invalid repository or target');
+  check(sameRepo(consumer, repo) && pathOf(consumer) === RECONCILE &&
+    consumer.event === 'workflow_dispatch' && consumer.head_branch === 'main' &&
+    consumer.head_sha === sha && consumer.status === 'completed' &&
+    consumer.conclusion === 'success' && positive(consumer.id) &&
+    positive(consumer.run_attempt), 'wrong shadow parity consumer identity');
+  check(complete(consumerJobs, 'jobs'), 'incomplete shadow parity jobs');
+  const job = consumerJobs.jobs.find(j => j.name === 'shadow' && j.run_id === consumer.id && j.run_attempt === consumer.run_attempt);
+  check(positive(job?.id) && job.head_sha === sha && job.status === 'completed' &&
+    job.conclusion === 'success' && step(job, 'Run read-only shadow parity check', 'success'),
+  'shadow parity step did not succeed');
+  const receipt = extractSingleJsonLine(log, V2_SHADOW_PREFIX, 'shadow parity receipt');
+  check(receipt.kind === 'full_v2_shadow_parity_receipt' && receipt.target_sha === sha, 'shadow parity receipt mismatch');
+  return { consumer_job_id: job.id, receipt };
+}
+
+export function attestFullV2Canary({ repo, sha, consumer, consumerJobs, log }) {
+  check(repo === REPO && SHA.test(sha ?? ''), 'invalid repository or target');
+  check(sameRepo(consumer, repo) && pathOf(consumer) === INTAKE &&
+    consumer.event === 'workflow_run' && consumer.head_branch === 'main' &&
+    consumer.head_sha === sha && consumer.status === 'completed' &&
+    consumer.conclusion === 'success' && positive(consumer.id) &&
+    positive(consumer.run_attempt), 'wrong v2-canary consumer identity');
+  check(complete(consumerJobs, 'jobs'), 'incomplete v2-canary jobs');
+  const job = consumerJobs.jobs.find(j => j.name === 'v2-canary' && j.run_id === consumer.id && j.run_attempt === consumer.run_attempt);
+  check(positive(job?.id) && job.head_sha === sha && job.status === 'completed' &&
+    job.conclusion === 'success' && step(job, 'Execute trusted V2 canary controller', 'success'),
+  'v2-canary step did not succeed');
+  const receipt = extractSingleJsonLine(log, V2_CANARY_PREFIX, 'v2-canary receipt');
+  check(receipt.kind === 'full_v2_canary_receipt' && receipt.target_sha === sha, 'v2-canary receipt mismatch');
+  return { consumer_job_id: job.id, receipt };
+}
+
+export function attestFullV2Replay({ repo, sha, consumer, consumerJobs, log }) {
+  check(repo === REPO && SHA.test(sha ?? ''), 'invalid repository or target');
+  check(sameRepo(consumer, repo) && pathOf(consumer) === INTAKE &&
+    consumer.event === 'workflow_run' && consumer.head_branch === 'main' &&
+    consumer.head_sha === sha && consumer.status === 'completed' &&
+    consumer.conclusion === 'success' && positive(consumer.id) &&
+    positive(consumer.run_attempt), 'wrong v2-replay consumer identity');
+  check(complete(consumerJobs, 'jobs'), 'incomplete v2-replay jobs');
+  const job = consumerJobs.jobs.find(j => j.name === 'v2-replay' && j.run_id === consumer.id && j.run_attempt === consumer.run_attempt);
+  check(positive(job?.id) && job.head_sha === sha && job.status === 'completed' &&
+    job.conclusion === 'success' && step(job, 'Execute trusted historical replay', 'success'),
+  'v2-replay step did not succeed');
+  const receipt = extractSingleJsonLine(log, V2_REPLAY_PREFIX, 'v2-replay receipt');
+  check(receipt.kind === 'full_v2_replay_receipt' && receipt.target_sha === sha, 'v2-replay receipt mismatch');
+  return { consumer_job_id: job.id, receipt };
+}
+
+async function readIntakeOrV2Receipt(repo, sha, run, reader) {
+  const base = '/repos/' + repo + '/actions/runs/';
+  const exact = (i, n) => base + i + '/attempts/' + n;
+  const consumer = await reader.getJson(exact(run.id, run.run_attempt));
+  const consumerJobs = await reader.getJson(exact(run.id, run.run_attempt) + '/jobs?per_page=100');
+  const v2CanaryJob = consumerJobs?.jobs?.find(j => j.name === 'v2-canary' && j.status === 'completed' && j.conclusion === 'success');
+  if (v2CanaryJob) {
+    const log = await reader.getText('/repos/' + repo + '/actions/jobs/' + v2CanaryJob.id + '/logs', 1048576);
+    const out = attestFullV2Canary({ repo, sha, consumer, consumerJobs, log });
+    return { observation_type: 'full_v2_controller_canary', ...out };
+  }
+  const v2ReplayJob = consumerJobs?.jobs?.find(j => j.name === 'v2-replay' && j.status === 'completed' && j.conclusion === 'success');
+  if (v2ReplayJob) {
+    const log = await reader.getText('/repos/' + repo + '/actions/jobs/' + v2ReplayJob.id + '/logs', 1048576);
+    const out = attestFullV2Replay({ repo, sha, consumer, consumerJobs, log });
+    return { observation_type: 'full_v2_historical_replay', ...out };
+  }
+  const receipt = await readFullFailureIntake(repo, sha, run.id, run.run_attempt, reader);
+  return { observation_type: 'full_failure_intake_execution', consumer_job_id: receipt.consumer_job_id, receipt };
+}
+
 export async function collectFullFailureIntakeFacts(query,reader,runs) {
   const evidence = [], errors = [];
   if (query.stage !== 'post-merge') return {evidence,errors};
-  for (const run of runs.filter(r => [INTAKE,REPLAY].includes(pathOf(r)) && r.status === 'completed' &&
-    ['success','failure'].includes(r.conclusion)).slice(0,8)) {
+  for (const run of runs.filter(r => [INTAKE,REPLAY,RECONCILE].includes(pathOf(r)) && r.status === 'completed' &&
+    ['success','failure'].includes(r.conclusion)).slice(0,12)) {
     try {
-      const replay = pathOf(run) === REPLAY;
-      const read = replay ? readClassifierReplay : readFullFailureIntake;
-      const receipt = await read(query.repository,query.target_sha,run.id,run.run_attempt,reader);
+      const p = pathOf(run);
+      let observationType, consumerJobId, receipt;
+      if (p === REPLAY) {
+        receipt = await readClassifierReplay(query.repository,query.target_sha,run.id,run.run_attempt,reader);
+        observationType = 'full_failure_classifier_replay';
+        consumerJobId = receipt.consumer_job_id;
+      } else if (p === RECONCILE) {
+        const base = '/repos/' + query.repository + '/actions/runs/';
+        const consumer = await reader.getJson(base + run.id + '/attempts/' + run.run_attempt);
+        const consumerJobs = await reader.getJson(base + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100');
+        const shadowJob = consumerJobs?.jobs?.find(j => j.name === 'shadow' && j.conclusion === 'success');
+        if (!shadowJob) continue;
+        const log = await reader.getText('/repos/' + query.repository + '/actions/jobs/' + shadowJob.id + '/logs', 1048576);
+        const out = attestFullV2ShadowParity({ repo: query.repository, sha: query.target_sha, consumer, consumerJobs, log });
+        observationType = 'full_v2_shadow_parity';
+        consumerJobId = out.consumer_job_id;
+        receipt = out.receipt;
+      } else {
+        const out = await readIntakeOrV2Receipt(query.repository, query.target_sha, run, reader);
+        observationType = out.observation_type;
+        consumerJobId = out.consumer_job_id;
+        receipt = out.receipt;
+      }
       evidence.push(buildEvidence({
         kind:'source.observation',
-        subject:{repository:query.repository,sha:query.target_sha,kind:'workflow_job',id:String(receipt.consumer_job_id)},
+        subject:{repository:query.repository,sha:query.target_sha,kind:'workflow_job',id:String(consumerJobId)},
         producer:'ci-actions',
         source:{kind:'github.api',locator:{repository:query.repository,
           endpoint:'/repos/' + query.repository + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt}},
         relation:{kind:'exact_target',target_sha:query.target_sha},
         observed_at:(reader.now?.() ?? new Date()).toISOString(),authoritative:true,query,
-        payload:{observation_type:replay ? 'full_failure_classifier_replay' : 'full_failure_intake_execution',status:'verified',receipt},
+        payload:{observation_type:observationType,status:'verified',receipt},
       }));
     } catch (e) { errors.push('Full failure intake ' + run.id + '/' + run.run_attempt + ': ' + e.message); }
   }

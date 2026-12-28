@@ -324,6 +324,24 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
       },
     ],
   },
+  {
+    capability: 'coding-agent',
+    routes: [
+      {
+        route: 'conversation',
+        mode: 'bounded',
+        scrollers: ['conversation-transcript-scroll'],
+        fixed: ['coding-agent-composer', 'coding-agent-permissions-tray'],
+        scenario: 'fixture-app/coding-agent-conversation',
+      },
+      {
+        route: 'history',
+        mode: 'bounded',
+        scrollers: ['coding-agent-history-scroll'],
+        scenario: 'fixture-app/coding-agent-history',
+      },
+    ],
+  },
 ];
 
 /**

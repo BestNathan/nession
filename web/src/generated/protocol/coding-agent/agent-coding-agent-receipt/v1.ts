@@ -77,13 +77,23 @@ export type TransportAckStatus = "admitted" | "rejected";
 export type NativeSubmitStatus = "not_applicable" | "not_sent" | "accepted" | "rejected" | "unknown";
 export type ExecutionOutcome = "pending" | "succeeded" | "failed" | "cancelled" | "unknown";
 export type CommandReceipt = { request_id: string, idempotency_key: string, payload_fingerprint: string, operation: CodingAgentOperation, session_ref: CodingAgentSessionRef, session_instance_id: string, runtime_generation?: number | null, conversation_ref?: CodingAgentConversationRef | null, transport_ack: TransportAckStatus, native_submit: NativeSubmitStatus, execution_outcome: ExecutionOutcome, replayed: boolean, reconciled: boolean, recorded_at_ms: number, error?: CodingAgentError | null, };
-export type ReceiptLookupRequestV1 = { contract_version: number, agent_id: string, session_ref: CodingAgentSessionRef, request_id: string, operation?: CodingAgentOperation | null, payload_fingerprint?: string | null, };
+export type ReceiptLookupRequestV1 = { contract_version: number, agent_id: string, session_ref: CodingAgentSessionRef, 
+/**
+ * Caller-supplied idempotency ID (distinct from the Server relay's
+ * top-level envelope `request_id` correlation field).
+ */
+operation_request_id: string, operation?: CodingAgentOperation | null, payload_fingerprint?: string | null, };
 export type ReceiptLookupResponseV1 = { contract_version: number, found: boolean, receipt?: CommandReceipt | null, fingerprint_matched?: boolean | null, error?: CodingAgentError | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ReceiptLookupRequest = { contract_version: number, agent_id: string, session_ref: CodingAgentSessionRef, request_id: string, operation?: CodingAgentOperation | null, payload_fingerprint?: string | null, };
+export type ReceiptLookupRequest = { contract_version: number, agent_id: string, session_ref: CodingAgentSessionRef, 
+/**
+ * Caller-supplied idempotency ID (distinct from the Server relay's
+ * top-level envelope `request_id` correlation field).
+ */
+operation_request_id: string, operation?: CodingAgentOperation | null, payload_fingerprint?: string | null, };
 
 /** The payload the provider answers with. */
 export type ReceiptLookupResponse = { contract_version: number, found: boolean, receipt?: CommandReceipt | null, fingerprint_matched?: boolean | null, error?: CodingAgentError | null, };

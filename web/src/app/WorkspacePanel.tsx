@@ -153,23 +153,9 @@ export function WorkspacePanel({
       focusedProject,
       activeCapabilityId: tool,
       sessionProject,
+      onReturnToTerminal: selectedSession !== null ? () => onSurfaceChange('terminal') : undefined,
     }),
-    [
-      selectedSession,
-      selectedAgent,
-      agents,
-      domain,
-      fileOps,
-      experience,
-      onToolChange,
-      facts,
-      focus,
-      onFocusConsumed,
-      openWorktreeSession,
-      focusedProject,
-      tool,
-      sessionProject,
-    ],
+    [selectedSession, selectedAgent, agents, domain, fileOps, experience, onToolChange, onSurfaceChange, facts, focus, onFocusConsumed, openWorktreeSession, focusedProject, tool, sessionProject],
   );
 
   // The header names the capability the user opened. Names live in the

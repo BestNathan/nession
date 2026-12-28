@@ -919,7 +919,7 @@ async function authenticateStoredStagingMcpCase(item, {repository, token, reques
 }
 
 function stagingMcpClosureLocator(evidence, environment = "staging") {
-  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment (staging(?:-01)?); /.exec(evidence);
+  const source = /^run ([1-9]\d*); ref ([a-f0-9]{40}); source case-runner; deployment (staging(?:-0[12])?); /.exec(evidence);
   const records = [...String(evidence ?? '').matchAll(/; record: (runs\/\d{4}-\d{2}-\d{2}\/[1-9]\d*-[1-9]\d*\/[1-9]\d*\/SC-\d{2,}\.json)(?=;)/g)];
   if (!source || source[3] !== environment || records.length !== 1) return null;
   return {run: Number(source[1]), target: source[2], path: records[0][1]};
@@ -1003,9 +1003,10 @@ async function authenticateStoredIssueSession(item, options, alreadyRead = false
   assert.deepEqual(item.provenance?.verified_source, verified);
 }
 
-export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options) {
+export async function verifyIssueSessionCaseForClosure(issue, criterion, row, options, environment = 'staging-01') {
   assert.equal(row?.result, 'Pass');
-  const locator = stagingMcpClosureLocator(row.evidence, 'staging-01');
+  assert.ok(['staging-01', 'staging-02'].includes(environment));
+  const locator = stagingMcpClosureLocator(row.evidence, environment);
   assert.ok(locator);
   const item = await readStoredStagingMcpCase(locator.path, options);
   assert.equal(recordPath(item), locator.path);
@@ -1013,6 +1014,7 @@ export async function verifyIssueSessionCaseForClosure(issue, criterion, row, op
   assert.equal(item.criterion, criterion);
   assert.equal(item.run_id, locator.run);
   assert.equal(item.target_sha, locator.target);
+  assert.equal(item.deployment.environment_id, environment);
   await authenticateStoredIssueSession(item, options, true);
   return item.target_sha;
 }

@@ -41,6 +41,12 @@ const rules = Object.freeze({
     {path: /^e2e-failures\/[a-f0-9]{64}\/states\/[0-9]{8}\.json$/, kind:'immutable'},
     {path: /^e2e-failures\/[a-f0-9]{64}\/head\.json$/, kind:'cas-pointer'},
     {path: /^e2e-failure-observations\/[1-9][0-9]*-[1-9][0-9]*-[a-f0-9]{64}\.json$/, kind:'immutable'},
+    {path: /^full-regression\/v2\/requests\/[a-f0-9]{64}\/states\/[0-9]{8}\.json$/, kind:'immutable'},
+    {path: /^full-regression\/v2\/requests\/[a-f0-9]{64}\/head\.json$/, kind:'cas-pointer'},
+    {path: /^full-regression\/v2\/executions\/[a-f0-9]{64}\/states\/[0-9]{8}\.json$/, kind:'immutable'},
+    {path: /^full-regression\/v2\/executions\/[a-f0-9]{64}\/head\.json$/, kind:'cas-pointer'},
+    {path: /^full-regression\/v2\/controller\/states\/[0-9]{8}\.json$/, kind:'immutable'},
+    {path: /^full-regression\/v2\/controller\/head\.json$/, kind:'cas-pointer'},
   ],
 });
 export const RUN_STORE_INTEGRITY_SCHEMA_VERSION=1;

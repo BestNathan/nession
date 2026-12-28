@@ -18,6 +18,7 @@
  */
 
 export type {
+  AIAttachmentContent,
   AIConversationActivity,
   AIConversationContent,
   AIConversationItem,

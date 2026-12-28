@@ -40,8 +40,9 @@ export function useFilesWebFocusHandoff({
   const path = focus?.capabilityId === 'files' ? focus.resourceId : undefined;
   const line = focus?.line;
   const column = focus?.column;
+  const resolved = focus?.resolved === true;
   const handoffKey = path
-    ? `${sessionId ?? ''}:${path}:${line ?? ''}:${column ?? ''}`
+    ? `${sessionId ?? ''}:${path}:${line ?? ''}:${column ?? ''}:${resolved ? 'r' : 'c'}`
     : null;
 
   useEffect(() => {
@@ -64,6 +65,7 @@ export function useFilesWebFocusHandoff({
           path,
           line,
           column,
+          ...(resolved ? { resolved: true } : {}),
         });
         if (cancelled) {
           return;
@@ -93,7 +95,7 @@ export function useFilesWebFocusHandoff({
     return () => {
       cancelled = true;
     };
-  }, [handoffKey, path, line, column, fileOps, sessionId, onFocusConsumed, onOpenFile]);
+  }, [handoffKey, path, line, column, resolved, fileOps, sessionId, onFocusConsumed, onOpenFile]);
 
   return handoffError;
 }

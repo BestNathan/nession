@@ -732,6 +732,8 @@ function selfTest() {
       }
       const derived = sanitizedEnv(run.root, run.tmuxSocket);
       assert.equal(derived.HOME, path.join(run.root, 'home'));
+      assert.equal(derived.NSESSION_TEST_RUNTIME_DIR, verified.root);
+      assert.equal(derived.NSESSION_TEST_RUNTIME_MANIFEST, verified.manifestFile);
       assert.equal(derived.CARGO_HOME, path.join('/synthetic/original-home', '.cargo'));
       assert.equal(derived.RUSTUP_HOME, path.join('/synthetic/original-home', '.rustup'));
       assert.equal(derived.SCCACHE_DIR, process.platform === 'darwin'

@@ -50,19 +50,29 @@ pub mod providers;
 pub mod status;
 pub mod submit;
 
+use nession_protocol::contracts::coding_agent::{
+    WIRE_CANCEL, WIRE_CHANGES, WIRE_CONVERSATIONS, WIRE_ENTER, WIRE_EVENTS_SUBSCRIBE, WIRE_EXIT,
+    WIRE_MESSAGES, WIRE_PERMISSIONS, WIRE_PERMISSION_RESPOND, WIRE_PROVIDERS, WIRE_RECEIPT,
+    WIRE_STATUS, WIRE_SUBMIT,
+};
 use nession_protocol::{ContractDescriptor, ContractVersion, IdentityError, ProtocolDescriptor};
 
 pub const OWNER: &str = "nession-coding-agent";
 
 const WIRES: &[&str] = &[
-    providers::v1::WIRE,
-    status::v1::WIRE,
-    enter::v1::WIRE,
-    submit::v1::WIRE,
-    cancel::v1::WIRE,
-    exit::v1::WIRE,
-    conversations::v1::WIRE,
-    messages::v1::WIRE,
+    WIRE_PROVIDERS,
+    WIRE_STATUS,
+    WIRE_ENTER,
+    WIRE_SUBMIT,
+    WIRE_CANCEL,
+    WIRE_EXIT,
+    WIRE_CONVERSATIONS,
+    WIRE_MESSAGES,
+    WIRE_CHANGES,
+    WIRE_PERMISSIONS,
+    WIRE_PERMISSION_RESPOND,
+    WIRE_RECEIPT,
+    WIRE_EVENTS_SUBSCRIBE,
 ];
 
 pub fn serves(wire: &str) -> bool {
@@ -70,16 +80,25 @@ pub fn serves(wire: &str) -> bool {
 }
 
 pub fn descriptors() -> Result<Vec<ProtocolDescriptor>, IdentityError> {
+    let versions_for = |wire: &str| -> &'static [u32] {
+        match wire {
+            WIRE_PROVIDERS | WIRE_CONVERSATIONS | WIRE_MESSAGES => &[1, 2, 3],
+            WIRE_STATUS | WIRE_ENTER | WIRE_SUBMIT | WIRE_CANCEL | WIRE_EXIT => &[1, 2],
+            WIRE_CHANGES
+            | WIRE_PERMISSIONS
+            | WIRE_PERMISSION_RESPOND
+            | WIRE_RECEIPT
+            | WIRE_EVENTS_SUBSCRIBE => &[1],
+            _ => &[],
+        }
+    };
     WIRES
         .iter()
         .map(|&wire| {
-            let mut contracts = vec![ContractDescriptor::new(ContractVersion::V1, &[wire])];
-            if matches!(
-                wire,
-                providers::v1::WIRE | conversations::v1::WIRE | messages::v1::WIRE
-            ) {
-                contracts.push(ContractDescriptor::new(ContractVersion::new(2)?, &[wire]));
-            }
+            let contracts = versions_for(wire)
+                .iter()
+                .map(|&v| Ok(ContractDescriptor::new(ContractVersion::new(v)?, &[wire])))
+                .collect::<Result<Vec<_>, IdentityError>>()?;
             ProtocolDescriptor::new(wire, OWNER, contracts)
         })
         .collect()
