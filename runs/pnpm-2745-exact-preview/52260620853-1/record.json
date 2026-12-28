@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "pnpm-2745-exact-preview",
+  "source_sha": "9be48c74c36e4e3ed814be0ee1ea05f521e919c4",
+  "source_digest": "dd79e56a07a60ddc4a6bbb3291cdff42463e93942ae208111aa423e996d6127f",
+  "entry": "verify.mjs",
+  "workflow": {
+    "id": 52260620853,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/52260620853",
+    "event": "push",
+    "branch": "task/pnpm-2745-exact-preview",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-28T08:53:35.054Z",
+    "finished_at": "2026-12-28T08:54:43.211Z",
+    "result": {
+      "target": "54973258d9103f1e1563bedd10147829036dd388",
+      "results": [
+        {
+          "file": "Dockerfile.server",
+          "target": "web-builder",
+          "image": "sha256:50c4ce0786ce05160e66d1fd65d48588aabf9da57b76a5f938440aa9337a2544",
+          "version": "v24.16.0",
+          "elapsed_ms": 65510
+        },
+        {
+          "file": "Dockerfile.agent",
+          "target": "web-builder",
+          "image": "sha256:50c4ce0786ce05160e66d1fd65d48588aabf9da57b76a5f938440aa9337a2544",
+          "version": "v24.16.0",
+          "elapsed_ms": 237
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/9be48c74c36e4e3ed814be0ee1ea05f521e919c4/pnpm-2745-exact-preview.json"
+}
