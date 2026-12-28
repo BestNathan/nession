@@ -2053,3 +2053,17 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Record #4580 (PRs #5736/#5738/#5741/#5743/#5745/#5747): Full Regression V2 unified controller, exact-SHA qualification, non-blocking convergence, failure-intake/fix-verification loop, and verified main canary/replay receipts (52202266691, 52202510289/1, 52217006138, 52217376212, 52217677459); orphan scheduler cutover deferred pending shadow-parity soak
 - Source: https://github.com/BestNathan/nession/issues/4580
+
+## 2026-12-28T05:31:00Z | create | Unified OpenTelemetry telemetry capability
+- Path: topics/engineering/unified-opentelemetry-telemetry-capability.md
+- Topic: engineering
+- Categories: architecture, telemetry, observability, protocol, server, agent, storage, security, web
+- Reason: Record #4851 (PR #5740, main 4e36dec1e9e0593dc0002bf52a76496bede543a7): multi-class routing, reusable policies/destinations, 10 versioned Server/Agent telemetry Protocol Units, zero-restart hot-swap with isolated snapshot reader, protected OTLP HTTP ingest with dedicated WAL SQLite ledger/outbox, version-pinned provider adapters/business math, and contextual Web/App TelemetryConsole
+- Source: https://github.com/BestNathan/nession/issues/4851
+
+## 2026-12-28T05:31:00Z | update | Shared Rust telemetry SDK foundation
+- Path: topics/engineering/shared-rust-telemetry-sdk-foundation.md
+- Topic: engineering
+- Categories: architecture, telemetry, observability, runtime, sdk
+- Reason: Cross-link delivered Unified OpenTelemetry telemetry capability (#4851, PR #5740, 4e36dec1e9e0593dc0002bf52a76496bede543a7) and update migration boundary
+- Source: https://github.com/BestNathan/nession/issues/4851

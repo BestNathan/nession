@@ -481,7 +481,25 @@
           "runtime",
           "sdk"
         ],
-        "updated_at": "2026-12-15T11:00:00Z"
+        "updated_at": "2026-12-28T05:31:00Z"
+      },
+      {
+        "title": "Unified OpenTelemetry telemetry capability",
+        "description": "Multi-class telemetry routing, reusable policies, versioned Server/Agent hot-swap control plane, protected OTLP ingest with dedicated SQLite storage, provider usage adapters, and contextual Web/App UI",
+        "path": "topics/engineering/unified-opentelemetry-telemetry-capability.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "telemetry",
+          "observability",
+          "protocol",
+          "server",
+          "agent",
+          "storage",
+          "security",
+          "web"
+        ],
+        "updated_at": "2026-12-28T05:31:00Z"
       },
       {
         "title": "WebSocket execution budgets and backpressure",
@@ -879,6 +897,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md"
     ],
@@ -926,6 +945,7 @@
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
@@ -1090,6 +1110,7 @@
     "observability": [
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md"
     ],
     "orchestration": [
@@ -1165,6 +1186,7 @@
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/terminal/native-cli-terminal-runtime-and-protocol-convergence.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",
@@ -1249,6 +1271,7 @@
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/workflows/aws-eventbridge-scheduler-orphan-branch-and-dispatch-contract.md",
       "topics/workflows/nession-gate-execution-architecture-integrity.md",
@@ -1263,6 +1286,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md"
     ],
     "session": [
@@ -1290,13 +1314,15 @@
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
-      "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
+      "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md"
     ],
     "streaming": [
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
     ],
     "telemetry": [
       "topics/engineering/shared-rust-telemetry-sdk-foundation.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
@@ -1331,6 +1357,7 @@
       "topics/engineering/session-events-orthogonal-status-axes-and-attention-queue-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+      "topics/engineering/unified-opentelemetry-telemetry-capability.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/chrome-workspace-application-and-shared-remote-page-control.md",

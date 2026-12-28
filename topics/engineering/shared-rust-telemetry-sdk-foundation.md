@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "telemetry", "observability", "runtime", "sdk"]
 status: verified
 created_at: 2026-12-11T08:38:20Z
-updated_at: 2026-12-15T11:00:00Z
+updated_at: 2026-12-28T05:31:00Z
 sources: ["https://github.com/BestNathan/nession/issues/5291", "https://github.com/BestNathan/nession/issues/4505", "https://github.com/BestNathan/nession/blob/f880a4075e0b1174fa821bb696ef3d1f3a86f4ff/docs/architecture/telemetry-sdk.md", "https://github.com/BestNathan/nession/blob/36bf67ef0d12546377d43ecfbddea266a71f4e2b/docs/architecture/telemetry-sdk.md", "https://github.com/BestNathan/nession/blob/36bf67ef0d12546377d43ecfbddea266a71f4e2b/crates/nession-telemetry/src/bootstrap.rs"]
 ---
 
@@ -69,14 +69,19 @@ Tokio runtime.
   metrics/traces/logs, Git/GitHub typed lifecycle guards (`#4459`), MCP OAuth
   bounded telemetry/redaction, and real Prometheus v3.2.1 executable Grafana
   dashboards.
-- #4851 remains deferred: external infrastructure (`nitops`), UI,
-  hot-reload/remote config, durable spooling and Browser RUM.
+- #4851 delivered the dynamic control plane, protected OTLP ingest, dedicated
+  SQLite ledger/spool, provider usage adapters, and contextual Web/App UI in PR
+  #5740 (`4e36dec1e9e0593dc0002bf52a76496bede543a7`); see
+  [Unified OpenTelemetry telemetry capability](unified-opentelemetry-telemetry-capability.md).
+  External infrastructure (`nitops`), `/v1/traces` ingest, and Browser RUM
+  remain deferred.
 - No second SDK, alternate metric registry, or duplicate global provider is
   installed; legacy `crates/nession-runtime/src/metrics.rs` definitions stay
   bridged without double-emission.
 
 ## Related knowledge
 
+- [Unified OpenTelemetry telemetry capability](unified-opentelemetry-telemetry-capability.md)
 - [WebSocket runtime observability and reliability](websocket-runtime-observability-and-reliability.md)
 - [Nession WebSocket runtime architecture and message dispatch](nession-websocket-runtime-architecture-and-message-dispatch.md)
 - [WebSocket execution budgets and backpressure](websocket-execution-budgets-and-backpressure.md)
