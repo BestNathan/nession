@@ -1862,6 +1862,16 @@ mod server_image_pull_submit_v1;
 mod server_image_tag_remove_v1;
 mod server_image_tag_set_v1;
 mod server_info_v1;
+mod server_mcp_config_adapters_v1;
+mod server_mcp_config_create_v1;
+mod server_mcp_config_get_v1;
+mod server_mcp_config_list_v1;
+mod server_mcp_config_remove_v1;
+mod server_mcp_config_share_apply_v1;
+mod server_mcp_config_share_preview_v1;
+mod server_mcp_config_share_remove_v1;
+mod server_mcp_config_share_resync_v1;
+mod server_mcp_config_update_v1;
 mod server_mcp_endpoint_v1;
 mod server_mcp_skill_get_v1;
 mod server_mcp_tool_call_v1;
@@ -1909,6 +1919,18 @@ mod server_session_sandbox_images;
 mod server_session_sandbox_preflight_v1;
 mod server_session_sandbox_return_to_native_v1;
 mod server_session_sandbox_workspace;
+mod server_skills_adapters_v1;
+mod server_skills_file_read_v1;
+mod server_skills_files_list_v1;
+mod server_skills_get_v1;
+mod server_skills_install_v1;
+mod server_skills_list_v1;
+mod server_skills_remove_v1;
+mod server_skills_share_apply_v1;
+mod server_skills_share_preview_v1;
+mod server_skills_share_remove_v1;
+mod server_skills_share_resync_v1;
+mod server_skills_update_v1;
 mod server_telemetry_config_get_v1;
 mod server_telemetry_config_update_v1;
 mod server_telemetry_history_v1;
@@ -1943,6 +1965,56 @@ mod timer;
 // not handlers: routes.rs names exactly one leaf handler per Unit.
 
 impl ConnectionHandler {
+    /// Authorize client + verify exact Session incarnation + resolve online
+    /// owning Agent for AI Resource Management routes (`#3251`).
+    /// Does not expose any Agent picker or cross-Agent fallback.
+    pub(super) async fn authorize_ai_session_incarnation(
+        &mut self,
+        session_id: &str,
+        expected_instance_id: &str,
+        agent_wire: &str,
+    ) -> Result<String, (&'static str, String)> {
+        if !self.authenticated_client {
+            return Err(("unauthorized", "Not authenticated".to_string()));
+        }
+        let Some(session) = self.session_registry.get(session_id).await else {
+            return Err(("not_found", format!("Session '{session_id}' not found")));
+        };
+        let expected = expected_instance_id.trim();
+        if expected.is_empty() || session.instance_id.as_deref() != Some(expected) {
+            return Err((
+                "incarnation_mismatch",
+                format!(
+                    "Session incarnation mismatch for '{session_id}': expected '{expected}', current '{}'",
+                    session.instance_id.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+        match self.agent_registry.get(&session.agent_id).await {
+            Some(agent) if agent.status == AgentStatus::Online => {
+                let advertised = agent
+                    .protocol_manifest
+                    .as_ref()
+                    .is_some_and(|manifest| manifest.carries(agent_wire));
+                if !advertised {
+                    return Err((
+                        "unsupported",
+                        format!(
+                            "Agent '{}' does not advertise protocol unit '{agent_wire}'",
+                            session.agent_id
+                        ),
+                    ));
+                }
+                Ok(session.agent_id)
+            }
+            Some(_) => Err((
+                "offline",
+                format!("Agent '{}' is offline", session.agent_id),
+            )),
+            None => Err(("offline", format!("Agent '{}' not found", session.agent_id))),
+        }
+    }
+
     /// Authorize the client and split `agent:name`, then require a registered
     /// online Agent. The Agent remains the metadata owner.
     /// The authenticated Session target for a Sandbox capability unit

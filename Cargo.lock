@@ -2453,10 +2453,12 @@ dependencies = [
  "tokio-rustls 0.25.0",
  "tokio-tungstenite 0.21.0",
  "toml",
+ "toml_edit 0.22.27",
  "tower",
  "tracing",
  "tracing-subscriber",
  "unicode-width",
+ "url",
  "uuid",
 ]
 

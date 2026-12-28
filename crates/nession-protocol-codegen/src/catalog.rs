@@ -5886,6 +5886,8 @@ wires: &["agent.file.cwd"],
     ];
     result.extend(chrome_units(cfg));
     result.extend(timer_units(cfg));
+    result.extend(skills_units(cfg));
+    result.extend(mcp_config_units(cfg));
     result
 }
 
@@ -6620,4 +6622,306 @@ fn timer_units(cfg: &ts_rs::Config) -> Vec<Unit> {
             )),
         },
     ]
+}
+
+/// Non-project, user-level Skills Management units (#3251).
+/// Strictly separate from `mcp_config_units`.
+fn skills_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::skills::v1 as s;
+    let common_decls = || {
+        vec![
+            decl_of::<s::SkillAdapterId>(cfg),
+            decl_of::<s::SkillAdapterStatus>(cfg),
+            decl_of::<s::SkillShareMode>(cfg),
+            decl_of::<s::SkillRequestedShareMode>(cfg),
+            decl_of::<s::SkillOwnership>(cfg),
+            decl_of::<s::SkillErrorKind>(cfg),
+            decl_of::<s::SkillError>(cfg),
+            decl_of::<s::SkillAdapterInfo>(cfg),
+            decl_of::<s::SkillAdapterPartialError>(cfg),
+            decl_of::<s::SkillProvenance>(cfg),
+            decl_of::<s::SkillBindingSummary>(cfg),
+            decl_of::<s::SkillInstanceSummary>(cfg),
+            decl_of::<s::SkillGroup>(cfg),
+            decl_of::<s::SkillAffectedLocation>(cfg),
+            decl_of::<s::SkillDetail>(cfg),
+            decl_of::<s::SkillFileEntry>(cfg),
+            decl_of::<s::SkillInstallSource>(cfg),
+            decl_of::<s::SkillSharePreview>(cfg),
+        ]
+    };
+    let mut out = Vec::new();
+    macro_rules! pair {
+        ($server_wire:expr, $agent_wire:expr, $req:ty, $resp:ty, $req_name:expr, $resp_name:expr) => {
+            out.push(Unit {
+                owner: "core",
+                id: $server_wire,
+                version: 1,
+                wires: &[$server_wire],
+                decls: {
+                    let mut d = common_decls();
+                    d.push(decl_of::<$req>(cfg));
+                    d.push(decl_of::<$resp>(cfg));
+                    d
+                },
+                request: Some(($req_name, <$req>::inline, schema_of::<$req>)),
+                response: Some(($resp_name, <$resp>::inline, schema_of::<$resp>)),
+            });
+            out.push(Unit {
+                owner: "core",
+                id: $agent_wire,
+                version: 1,
+                wires: &[$agent_wire],
+                decls: {
+                    let mut d = common_decls();
+                    d.push(decl_of::<$req>(cfg));
+                    d.push(decl_of::<$resp>(cfg));
+                    d
+                },
+                request: Some(($req_name, <$req>::inline, schema_of::<$req>)),
+                response: Some(($resp_name, <$resp>::inline, schema_of::<$resp>)),
+            });
+        };
+    }
+    pair!(
+        s::WIRE_SERVER_SKILLS_ADAPTERS,
+        s::WIRE_AGENT_SKILLS_ADAPTERS,
+        s::SkillsContextRequest,
+        s::SkillsAdaptersResponse,
+        "SkillsAdaptersCall",
+        "SkillsAdaptersReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_LIST,
+        s::WIRE_AGENT_SKILLS_LIST,
+        s::SkillsContextRequest,
+        s::SkillsListResponse,
+        "SkillsListCall",
+        "SkillsListReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_GET,
+        s::WIRE_AGENT_SKILLS_GET,
+        s::SkillsGetRequest,
+        s::SkillsGetResponse,
+        "SkillsGetCall",
+        "SkillsGetReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_INSTALL,
+        s::WIRE_AGENT_SKILLS_INSTALL,
+        s::SkillsInstallRequest,
+        s::SkillsMutationResponse,
+        "SkillsInstallCall",
+        "SkillsInstallReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_UPDATE,
+        s::WIRE_AGENT_SKILLS_UPDATE,
+        s::SkillsUpdateRequest,
+        s::SkillsMutationResponse,
+        "SkillsUpdateCall",
+        "SkillsUpdateReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_REMOVE,
+        s::WIRE_AGENT_SKILLS_REMOVE,
+        s::SkillsRemoveRequest,
+        s::SkillsRemoveResponse,
+        "SkillsRemoveCall",
+        "SkillsRemoveReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_FILES_LIST,
+        s::WIRE_AGENT_SKILLS_FILES_LIST,
+        s::SkillsFilesListRequest,
+        s::SkillsFilesListResponse,
+        "SkillsFilesListCall",
+        "SkillsFilesListReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_FILE_READ,
+        s::WIRE_AGENT_SKILLS_FILE_READ,
+        s::SkillsFileReadRequest,
+        s::SkillsFileReadResponse,
+        "SkillsFileReadCall",
+        "SkillsFileReadReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_SHARE_PREVIEW,
+        s::WIRE_AGENT_SKILLS_SHARE_PREVIEW,
+        s::SkillsSharePreviewRequest,
+        s::SkillsSharePreviewResponse,
+        "SkillsSharePreviewCall",
+        "SkillsSharePreviewReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_SHARE_APPLY,
+        s::WIRE_AGENT_SKILLS_SHARE_APPLY,
+        s::SkillsShareApplyRequest,
+        s::SkillsMutationResponse,
+        "SkillsShareApplyCall",
+        "SkillsShareApplyReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_SHARE_REMOVE,
+        s::WIRE_AGENT_SKILLS_SHARE_REMOVE,
+        s::SkillsShareRemoveRequest,
+        s::SkillsRemoveResponse,
+        "SkillsShareRemoveCall",
+        "SkillsShareRemoveReply"
+    );
+    pair!(
+        s::WIRE_SERVER_SKILLS_SHARE_RESYNC,
+        s::WIRE_AGENT_SKILLS_SHARE_RESYNC,
+        s::SkillsShareResyncRequest,
+        s::SkillsMutationResponse,
+        "SkillsShareResyncCall",
+        "SkillsShareResyncReply"
+    );
+    out
+}
+
+/// Non-project, user-level MCP configuration management units (#3251).
+/// Strictly separate from `skills_units`.
+fn mcp_config_units(cfg: &ts_rs::Config) -> Vec<Unit> {
+    use nession_protocol::contracts::mcp_config::v1 as m;
+    let common_decls = || {
+        vec![
+            decl_of::<m::McpAdapterId>(cfg),
+            decl_of::<m::McpAdapterStatus>(cfg),
+            decl_of::<m::McpConfigFormat>(cfg),
+            decl_of::<m::McpTransportKind>(cfg),
+            decl_of::<m::McpConfigOwnership>(cfg),
+            decl_of::<m::McpConfigErrorKind>(cfg),
+            decl_of::<m::McpConfigError>(cfg),
+            decl_of::<m::McpAdapterInfo>(cfg),
+            decl_of::<m::McpAdapterPartialError>(cfg),
+            decl_of::<m::McpCredentialEntry>(cfg),
+            decl_of::<m::McpSecretAction>(cfg),
+            decl_of::<m::McpSecretMutation>(cfg),
+            decl_of::<m::McpDefinitionView>(cfg),
+            decl_of::<m::McpDefinitionInput>(cfg),
+            decl_of::<m::McpBindingSummary>(cfg),
+            decl_of::<m::McpInstanceSummary>(cfg),
+            decl_of::<m::McpGroup>(cfg),
+            decl_of::<m::McpConfigDetail>(cfg),
+            decl_of::<m::McpSharePreview>(cfg),
+            decl_of::<m::McpExplicitCredential>(cfg),
+        ]
+    };
+    let mut out = Vec::new();
+    macro_rules! pair {
+        ($server_wire:expr, $agent_wire:expr, $req:ty, $resp:ty, $req_name:expr, $resp_name:expr) => {
+            out.push(Unit {
+                owner: "core",
+                id: $server_wire,
+                version: 1,
+                wires: &[$server_wire],
+                decls: {
+                    let mut d = common_decls();
+                    d.push(decl_of::<$req>(cfg));
+                    d.push(decl_of::<$resp>(cfg));
+                    d
+                },
+                request: Some(($req_name, <$req>::inline, schema_of::<$req>)),
+                response: Some(($resp_name, <$resp>::inline, schema_of::<$resp>)),
+            });
+            out.push(Unit {
+                owner: "core",
+                id: $agent_wire,
+                version: 1,
+                wires: &[$agent_wire],
+                decls: {
+                    let mut d = common_decls();
+                    d.push(decl_of::<$req>(cfg));
+                    d.push(decl_of::<$resp>(cfg));
+                    d
+                },
+                request: Some(($req_name, <$req>::inline, schema_of::<$req>)),
+                response: Some(($resp_name, <$resp>::inline, schema_of::<$resp>)),
+            });
+        };
+    }
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_ADAPTERS,
+        m::WIRE_AGENT_MCP_CONFIG_ADAPTERS,
+        m::McpConfigContextRequest,
+        m::McpConfigAdaptersResponse,
+        "McpConfigAdaptersCall",
+        "McpConfigAdaptersReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_LIST,
+        m::WIRE_AGENT_MCP_CONFIG_LIST,
+        m::McpConfigContextRequest,
+        m::McpConfigListResponse,
+        "McpConfigListCall",
+        "McpConfigListReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_GET,
+        m::WIRE_AGENT_MCP_CONFIG_GET,
+        m::McpConfigGetRequest,
+        m::McpConfigGetResponse,
+        "McpConfigGetCall",
+        "McpConfigGetReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_CREATE,
+        m::WIRE_AGENT_MCP_CONFIG_CREATE,
+        m::McpConfigCreateRequest,
+        m::McpConfigMutationResponse,
+        "McpConfigCreateCall",
+        "McpConfigCreateReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_UPDATE,
+        m::WIRE_AGENT_MCP_CONFIG_UPDATE,
+        m::McpConfigUpdateRequest,
+        m::McpConfigMutationResponse,
+        "McpConfigUpdateCall",
+        "McpConfigUpdateReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_REMOVE,
+        m::WIRE_AGENT_MCP_CONFIG_REMOVE,
+        m::McpConfigRemoveRequest,
+        m::McpConfigRemoveResponse,
+        "McpConfigRemoveCall",
+        "McpConfigRemoveReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_SHARE_PREVIEW,
+        m::WIRE_AGENT_MCP_CONFIG_SHARE_PREVIEW,
+        m::McpConfigSharePreviewRequest,
+        m::McpConfigSharePreviewResponse,
+        "McpConfigSharePreviewCall",
+        "McpConfigSharePreviewReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_SHARE_APPLY,
+        m::WIRE_AGENT_MCP_CONFIG_SHARE_APPLY,
+        m::McpConfigShareApplyRequest,
+        m::McpConfigMutationResponse,
+        "McpConfigShareApplyCall",
+        "McpConfigShareApplyReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_SHARE_REMOVE,
+        m::WIRE_AGENT_MCP_CONFIG_SHARE_REMOVE,
+        m::McpConfigShareRemoveRequest,
+        m::McpConfigRemoveResponse,
+        "McpConfigShareRemoveCall",
+        "McpConfigShareRemoveReply"
+    );
+    pair!(
+        m::WIRE_SERVER_MCP_CONFIG_SHARE_RESYNC,
+        m::WIRE_AGENT_MCP_CONFIG_SHARE_RESYNC,
+        m::McpConfigShareResyncRequest,
+        m::McpConfigMutationResponse,
+        "McpConfigShareResyncCall",
+        "McpConfigShareResyncReply"
+    );
+    out
 }
