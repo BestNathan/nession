@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "run_id": 52215901588,
+  "run_attempt": 1,
+  "target_sha": "00c7d65d5b61918953f100dc1c2d1077522e8457",
+  "issue": 974,
+  "criterion": "SC-04",
+  "contract_sha256": "6413c405f9dc74a6587cdf09b5a16948bb49865467af3c75bcc6c37543e20dea",
+  "case_tree_sha": "968f491a33a486a77f39a4fcd919041e57b47a5d",
+  "kind": "acceptance_case_result",
+  "criterion_text": "在 staging 核对实际 Agent 版本，在专用测试资源上验证无效 mutation 不触发写入且同 Session 写入保序。PR 本地测试无法证明部署版本。 在 #974 独占的 staging-02 上，用同一实例验证 Git 写入阻塞期间来自另一连接和 P2P transport 的同键写入无法超车，释放后两项按序生效，并回读清理结果。",
+  "case_revision": "00c7d65d5b61918953f100dc1c2d1077522e8457",
+  "execution_id": "7e435472b042dd1adaac2f86f2f9f2a06bc49c8a58dfc82f70c59b002e7b93df",
+  "stage": "post-merge",
+  "runtime_profile": "remote-issue-staging",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T03:19:54.318Z",
+  "finished_at": "2026-12-28T03:21:18.321Z",
+  "duration_ms": 84003,
+  "deployment": {
+    "environment_id": "staging-02",
+    "deployed_source_sha": "00c7d65d5b61918953f100dc1c2d1077522e8457",
+    "attestation_execution_id": "8fe77d4ea7a58edf5e978ba5e4f1fa26dca04daef727fa05fa105216dc5d5504",
+    "gitops_revision": "124e8e92d049fa8bbfad7296faaac00690909338",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:98d6af71b7d2ac89841cf72d7f9bc42c08c5310729d213d281cf71cf2de5203c",
+      "server": "sha256:43c472e51b157192a4878321b9152ac75c7e16b70ab884c508c46d02d78c3120",
+      "ui": "sha256:c62872484f410b8c5319c795a6ebe3d711fbdbe02194e94741aa2dc1f4e39a44"
+    }
+  },
+  "issue_session_evidence": {
+    "deployment_record": "runs/2026-12-27/52096311517-1/deployment/staging-02.json",
+    "allocation_id": "5ebcacba-08a1-4c89-90f1-0287f9f039b3",
+    "workloads": [
+      {
+        "role": "agent",
+        "uid": "a9f6f54c-026a-489c-90fd-b6e1d59f105e",
+        "generation": 12,
+        "digest": "sha256:98d6af71b7d2ac89841cf72d7f9bc42c08c5310729d213d281cf71cf2de5203c",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "server",
+        "uid": "0cddb2a9-ab47-4684-ac19-8b4a70abe613",
+        "generation": 11,
+        "digest": "sha256:43c472e51b157192a4878321b9152ac75c7e16b70ab884c508c46d02d78c3120",
+        "started": true,
+        "ready": true,
+        "available": true
+      },
+      {
+        "role": "ui",
+        "uid": "f6f90498-6b0c-4258-8e9f-2a287cae727b",
+        "generation": 8,
+        "digest": "sha256:c62872484f410b8c5319c795a6ebe3d711fbdbe02194e94741aa2dc1f4e39a44",
+        "started": true,
+        "ready": true,
+        "available": true
+      }
+    ],
+    "project_id": "project-0542400d-45cb-4ad9-b194-c02ea4c79cfc",
+    "instance_id": "bd2969db-ec9b-48c8-9f6e-9d8af163cccd",
+    "project_readback": true,
+    "cleanup_readback": true,
+    "git_order": {
+      "operation": "git-session-mutation-order",
+      "session_instance": "bd2969db-ec9b-48c8-9f6e-9d8af163cccd",
+      "refused": [
+        "missing",
+        "null",
+        "number",
+        "empty",
+        "blank"
+      ],
+      "index_before": [],
+      "index_after_refusals": [],
+      "index_after_release": [
+        "probe.txt"
+      ],
+      "events": [
+        "central.git.stage.blocked",
+        "peer.metadata.update.sent",
+        "peer.query.answered",
+        "index.empty",
+        "barrier.released",
+        "peer.metadata.update.visible",
+        "central.git.stage.confirmed"
+      ],
+      "revision_before": 0,
+      "revision_after": 1
+    }
+  },
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "assertion.json",
+      "result": "Pass",
+      "summary": "Git rejection, central write and peer FIFO verified",
+      "evidence": [
+        {
+          "type": "digest",
+          "value": "098bd10a0e9b8894d7d1be0702ec9d72013ec5f62669673325bf708e5e17e0cb"
+        }
+      ]
+    }
+  ],
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52215901588,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "f894d53cee326d597186774df8e8c46b8f26f03b",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "source_kind": "remote-issue-staging",
+      "observation_digest": "098bd10a0e9b8894d7d1be0702ec9d72013ec5f62669673325bf708e5e17e0cb",
+      "assertion_artifact": {
+        "id": 18017333403,
+        "digest": "sha256:d1fbda9252eb48b6e3def9bec1db34f4ba2a77a86ba3509ba0da65d54caadd08",
+        "name": "acceptance-case-results-issue-session-52215901588-1"
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52215901588",
+    "record_path": "runs/2026-12-28/52215901588-1/974/SC-04.json",
+    "source_result_sha256": "3f4799cb6299ff93db76312e17634c0e67d7f3ab94fad9baa5f94db93406092f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52215901588-1",
+    "sha256": "3f4799cb6299ff93db76312e17634c0e67d7f3ab94fad9baa5f94db93406092f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52215901588",
+    "durability": "time-limited; object archival not configured"
+  }
+}
