@@ -1,32 +1,62 @@
 name: E2E / Full Reconcile
+run-name: "Full Reconcile mode=${{ inputs.mode }};target=${{ inputs.target_sha || github.sha }};source=${{ inputs.source_run_id || 'none' }}/${{ inputs.source_attempt || '1' }};fix=${{ inputs.fix_sha || 'none' }}"
 
-# Full Regression V2 read-only shadow router (#4580).
+# Full Regression V2 read-only shadow/request router (#4580).
 # Zero native schedule triggers on main (#5378): periodic triggers belong on the
 # separate `scheduler` orphan branch after shadow-mode parity is confirmed.
-# This workflow holds read-only permissions only and never dispatches a second
-# Full executor, writes a Run Store, or deploys production.
+# This workflow holds strictly read-only permissions (no secrets, no Store
+# write token, no direct Full dispatch). `mode=canary` and `mode=replay` emit
+# an authenticated owner/main locator only; the existing trusted-main
+# `E2E / Full Failure Intake` workflow independently re-reads this Run over
+# REST before using its existing scoped Store token.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode (shadow-only until SC-07 activation)'
-        required: false
+        description: 'shadow (read-only parity check), canary (SC-07 locator) or replay (SC-08 locator)'
+        required: true
         default: shadow
         type: choice
         options:
           - shadow
+          - canary
+          - replay
+      target_sha:
+        description: 'Optional exact 40-char main SHA (defaults to dispatch SHA)'
+        required: false
+        default: ''
+        type: string
+      source_run_id:
+        description: 'Historical red Main Full run ID (required for replay)'
+        required: false
+        default: ''
+        type: string
+      source_attempt:
+        description: 'Historical red Main Full attempt (defaults to 1)'
+        required: false
+        default: '1'
+        type: string
+      fix_sha:
+        description: 'Exact 40-char merged fix SHA on main (required for replay)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: e2e-full-reconcile-shadow
+  group: e2e-full-reconcile-${{ inputs.mode }}
   cancel-in-progress: false
 
 jobs:
   shadow:
-    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
+    if: >-
+      inputs.mode == 'shadow' &&
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'BestNathan'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -38,24 +68,84 @@ jobs:
         with:
           node-version: '24'
       - name: Verify Full Regression V2 controller invariants
-        run: node scripts/e2e-full-v2-controller.mjs self-test
-      - name: Generate read-only shadow plan and operational projection
+        run: |
+          node scripts/e2e-full-v2-controller.mjs self-test
+          node scripts/e2e-full-v2-live.mjs self-test
+      - name: Fetch read-only agent-store snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
           set -euo pipefail
-          node scripts/e2e-full-v2-controller.mjs shadow-plan > "$RUNNER_TEMP/full-v2-shadow-projection.json"
+          git fetch --depth=1 origin agent-store
+          mkdir -p "$RUNNER_TEMP/agent-store-ro"
+          git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/agent-store-ro"
+      - name: Run read-only shadow parity check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid target_sha" >&2; exit 1; }
+          node scripts/e2e-full-v2-live.mjs shadow-parity \
+            --target-sha "$TARGET_SHA" \
+            --agent-store "$RUNNER_TEMP/agent-store-ro" \
+            --out "$RUNNER_TEMP/full-v2-shadow-parity.json"
           {
-            echo "## Full Regression V2 Shadow Projection"
+            echo "## Full Regression V2 Shadow Parity"
             echo
             echo "- Mode: \`shadow\` (read-only; no dispatch, no Store write, no production publish)"
-            echo "- Source SHA: \`${GITHUB_SHA}\`"
+            echo "- Target SHA: \`${TARGET_SHA}\`"
             echo
             echo '```json'
-            jq '.projection.summary' "$RUNNER_TEMP/full-v2-shadow-projection.json"
+            jq '{parity, deltas, legacy_main, v2_main, agent_store_ledger}' "$RUNNER_TEMP/full-v2-shadow-parity.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload shadow projection artifact
+      - name: Upload shadow parity artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: full-regression-v2-shadow-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/full-v2-shadow-projection.json
+          path: ${{ runner.temp }}/full-v2-shadow-parity.json
+          if-no-files-found: warn
           retention-days: 14
+
+  request:
+    if: >-
+      (inputs.mode == 'canary' || inputs.mode == 'replay') &&
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      github.actor == 'BestNathan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate bounded V2 reconcile request
+        env:
+          MODE: ${{ inputs.mode }}
+          TARGET_SHA: ${{ inputs.target_sha || github.sha }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt || '1' }}
+          FIX_SHA: ${{ inputs.fix_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::target_sha must be 40-char lowercase hex" >&2; exit 1; }
+          [[ "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::source_attempt must be a positive integer" >&2; exit 1; }
+          if [[ "$MODE" == "replay" ]]; then
+            [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::replay requires source_run_id" >&2; exit 1; }
+            [[ "$FIX_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::replay requires 40-char fix_sha" >&2; exit 1; }
+          else
+            [[ -z "$SOURCE_RUN_ID" && -z "$FIX_SHA" ]] || { echo "::error::canary does not accept source_run_id or fix_sha" >&2; exit 1; }
+          fi
+          {
+            echo "### Full Regression V2 reconcile request"
+            echo
+            echo "- Mode: \`${MODE}\`"
+            echo "- Target SHA: \`${TARGET_SHA}\`"
+            echo "- Source: \`${SOURCE_RUN_ID:-none}/${SOURCE_ATTEMPT}\`"
+            echo "- Fix SHA: \`${FIX_SHA:-none}\`"
+            echo
+            echo "This run holds no write credentials. The trusted-main E2E / Full Failure Intake workflow re-reads this Run over REST before acting."
+          } >> "$GITHUB_STEP_SUMMARY"
