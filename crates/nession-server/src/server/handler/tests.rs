@@ -2037,6 +2037,7 @@ mod server_agent_register_v1;
 mod server_agent_session_activity_v1;
 mod server_agent_session_update_v1;
 mod server_agent_terminal_resize_v1;
+mod server_ai_resources_v1;
 mod server_auth_v1;
 mod server_commands_add_v1;
 mod server_commands_list_v1;
