@@ -36,6 +36,21 @@
         "updated_at": "2026-12-25T10:17:00Z"
       },
       {
+        "title": "AI Resource Management Skills and MCP domain ownership",
+        "description": "One contextual Workspace AI capability with two strictly separate domains (Skills Management and MCP Management), exact Session incarnation and OS-user HOME isolation, verified native Global/Claude/Codex/AGY adapters, and zero runtime execution or probing",
+        "path": "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "agent",
+          "protocol",
+          "security",
+          "server",
+          "web"
+        ],
+        "updated_at": "2026-12-28T17:34:47Z"
+      },
+      {
         "title": "Browser reachability probe and packaged front-door contract",
         "description": "The reserved credential-free /probe: Rust-owned 204/marker/no-store/CORS, exact-match forwarding through every packaged Nginx front door, and the boundary between an HTTP observation and WebSocket authority",
         "path": "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
@@ -63,7 +78,7 @@
           "web",
           "protocol"
         ],
-        "updated_at": "2026-11-15T16:51:08Z"
+        "updated_at": "2026-12-28T17:34:47Z"
       },
       {
         "title": "Claude conversation identity resolution",
@@ -895,6 +910,7 @@
     ],
     "agent": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
@@ -930,6 +946,7 @@
     ],
     "architecture": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
@@ -1191,6 +1208,7 @@
     ],
     "protocol": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
@@ -1277,6 +1295,7 @@
     ],
     "security": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
@@ -1299,6 +1318,7 @@
     ],
     "server": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
@@ -1366,6 +1386,7 @@
     ],
     "web": [
       "topics/engineering/agent-lifecycle-management-and-registry-removal.md",
+      "topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",

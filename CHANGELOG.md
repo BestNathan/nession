@@ -2081,3 +2081,17 @@
 - Categories: architecture, build-cache, gates, rust, worktree
 - Reason: Link the related frontend store guidance so readers can compare the isolation boundaries.
 - Source: https://github.com/BestNathan/nession/issues/2745
+
+## 2026-12-28T17:34:47Z | create | AI Resource Management Skills and MCP domain ownership
+- Path: topics/engineering/ai-resource-management-skills-and-mcp-domain-ownership.md
+- Topic: engineering
+- Categories: architecture, agent, protocol, security, server, web
+- Reason: Record #3251 (PR #5756, main cc56bce54bc925aa0485188b44465e0e1fe08642): independent Skills and MCP Management domains, exact Session incarnation and OS-user HOME isolation, verified native Global/Claude/Codex/AGY adapters, and zero runtime execution or probing
+- Source: https://github.com/BestNathan/nession/issues/3251
+
+## 2026-12-28T17:34:47Z | update | Claude Code MCP configuration and Nession onboarding
+- Path: topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md
+- Topic: engineering
+- Categories: architecture, integration, security, agent, web, protocol
+- Reason: Cross-link #3251 (PR #5756, main cc56bce54bc925aa0485188b44465e0e1fe08642) and note that user-level Claude MCP mutation now lives in AI Resource Management
+- Source: https://github.com/BestNathan/nession/issues/3251

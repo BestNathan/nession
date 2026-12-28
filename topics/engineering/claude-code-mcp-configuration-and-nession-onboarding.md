@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "integration", "security", "agent", "web", "protocol"]
 status: verified
 created_at: 2026-11-15T16:51:08Z
-updated_at: 2026-11-15T16:51:08Z
-sources: ["https://github.com/BestNathan/nession/issues/3600", "https://github.com/BestNathan/nession/pull/3667", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/crates/nession-claude-code/src/mcp/config.rs", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/crates/nession-claude-code/src/mcp/connect.rs"]
+updated_at: 2026-12-28T17:34:47Z
+sources: ["https://github.com/BestNathan/nession/issues/3600", "https://github.com/BestNathan/nession/pull/3667", "https://github.com/BestNathan/nession/issues/3251", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/crates/nession-claude-code/src/mcp/config.rs", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/crates/nession-claude-code/src/mcp/connect.rs", "https://github.com/BestNathan/nession/blob/cc56bce54bc925aa0485188b44465e0e1fe08642/docs/architecture/ai-resources.md"]
 ---
 
 # Claude Code MCP configuration and Nession onboarding
@@ -80,6 +80,10 @@ fail-closed preflight with rejected/unreachable credentials.
 
 ## Related knowledge
 
+- [AI Resource Management Skills and MCP domain ownership](ai-resource-management-skills-and-mcp-domain-ownership.md)
+  owns user-level Claude MCP configuration mutation (`<config>/.claude.json`
+  top-level `mcpServers`) and cross-adapter sharing alongside separate Skills
+  Management (#3251, PR #5756).
 - [Nession MCP access layer semantic tool ownership and protocol versions](nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md)
   owns the endpoint's Tools, hosting modes, protocol eras and inbound auth. The
   Claude view reads and writes Claude's configuration; it does not change that
@@ -100,6 +104,9 @@ fail-closed preflight with rejected/unreachable credentials.
   `HOME`, `CLAUDE_CONFIG_DIR` and `PATH` plus the entry's env; it is an explicit
   local-process action, not a claim about the environment inside a running
   Claude session.
-- Revisit when #3251 lands user-level mutation, when Claude changes its
-  configuration file/CLI contract, or when a scoped endpoint credential can
-  replace the shared `NESSON_MCP_TOKEN` reference.
+- User-level Claude MCP mutation (`<config>/.claude.json` top-level
+  `mcpServers`) has landed in #3251 (PR #5756,
+  `cc56bce54bc925aa0485188b44465e0e1fe08642`); project/local Claude MCP
+  discovery, precedence, and Nession onboarding remain owned here. Revisit when
+  Claude changes its configuration file/CLI contract, or when a scoped endpoint
+  credential can replace the shared `NESSON_MCP_TOKEN` reference.
