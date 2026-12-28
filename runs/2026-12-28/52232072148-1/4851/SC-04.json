@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "19b7e1349fbd3f11085015b7108ae9a239a795539a51b0153b515d84762c3e1a",
+  "run_id": 52232072148,
+  "run_attempt": 1,
+  "issue": 4851,
+  "criterion": "SC-04",
+  "criterion_text": "With no external backend, live Server/Agent snapshots report real test-generated gauge/counter/histogram and timestamps; repeated snapshot requests do not reset counters or consume exporter state; offline/stale/unsupported explicitly distinguished; configured OTLP output resumes from compatible reader state.",
+  "stage": "post-merge",
+  "target_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+  "contract_sha256": "9c958b986c19b8ff694a6695099f3d0f5badec5bd7a33f965e61147abc9a5d47",
+  "case_revision": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+  "case_tree_sha": "60de9b7002faa5b577718261f1b48699938aa3ba",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T05:36:45.465Z",
+  "finished_at": "2026-12-28T05:36:51.894Z",
+  "duration_ms": 6429,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Backend-free live cumulative snapshots preserved counters across repeated reads and resumed OTLP export cleanly",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "{\"initial_quality\":\"no_data\",\"offline_stale_unsupported_distinguished\":true,\"repeated_snapshot_non_resetting\":true,\"resumed_otlp_cumulative_count\":7,\"schema_version\":1,\"snapshot_available_with_zero_gauge\":true,\"source_sha\":\"4e36dec1e9e0593dc0002bf52a76496bede543a7\"}"
+        }
+      ],
+      "duration_ms": 555,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52232072148,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52232072148",
+    "record_path": "runs/2026-12-28/52232072148-1/4851/SC-04.json",
+    "source_result_sha256": "481b067230c81084633a0a2cc0b9d71477f3ae273d3811d8a4b2a055cb4d0485"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52232072148-1",
+    "sha256": "481b067230c81084633a0a2cc0b9d71477f3ae273d3811d8a4b2a055cb4d0485",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52232072148",
+    "durability": "time-limited; object archival not configured"
+  }
+}

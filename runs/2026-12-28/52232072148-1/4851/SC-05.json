@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "64a54f95e5992b52edf684d7445ebbbe73757e4f20f05cfd0a3707817fa7f9cb",
+  "run_id": 52232072148,
+  "run_attempt": 1,
+  "issue": 4851,
+  "criterion": "SC-05",
+  "criterion_text": "Protected standard OTLP ingest validates sender, schema and size; real temporary SQLite test demonstrates commit-before-ACK, duplicate/restart/lost ACK/backfill correctness, per-sink independent retry and no duplicate canonical aggregate; store-only, forward-only, both and off modes verified including forward outage and existing history retention.",
+  "stage": "post-merge",
+  "target_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+  "contract_sha256": "9c958b986c19b8ff694a6695099f3d0f5badec5bd7a33f965e61147abc9a5d47",
+  "case_revision": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+  "case_tree_sha": "06084e4534b1833a1ebac9e0143ed8b540c5f58e",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-28T05:36:51.894Z",
+  "finished_at": "2026-12-28T05:36:58.083Z",
+  "duration_ms": 6189,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Protected OTLP ingest verified commit-before-ACK, dedup/quarantine, independent forward retry, restart recovery, and all 4 ingest modes",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "{\"conflict_quarantined\":true,\"duplicate_idempotent\":true,\"forward_acked\":1,\"forward_nacked_isolated\":1,\"history_retained_across_off_and_restart\":true,\"modes_verified\":[\"store_only\",\"forward_only\",\"store_and_forward\",\"off\"],\"schema_version\":1,\"single_canonical_usage_totals\":[140,50,2],\"source_sha\":\"4e36dec1e9e0593dc0002bf52a76496bede543a7\"}"
+        }
+      ],
+      "duration_ms": 314,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 52232072148,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4e36dec1e9e0593dc0002bf52a76496bede543a7",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/52232072148",
+    "record_path": "runs/2026-12-28/52232072148-1/4851/SC-05.json",
+    "source_result_sha256": "a7109fa544d456219878e2efb1ecec1c30ef65b052350137f9cef8d5edc50daa"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-52232072148-1",
+    "sha256": "a7109fa544d456219878e2efb1ecec1c30ef65b052350137f9cef8d5edc50daa",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/52232072148",
+    "durability": "time-limited; object archival not configured"
+  }
+}
