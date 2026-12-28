@@ -39,6 +39,12 @@ import {
 } from '@/product/terminal/terminalReferences';
 import { PROJECT_CAPABILITY_ID, PROJECT_CAPABILITY_TITLE, resolveProjectCapabilityState } from '@/capabilities/project';
 import { CHROME_CAPABILITY_ID, CHROME_TITLE, resolveChromeState } from '@/capabilities/chrome';
+import {
+  CODING_AGENT_CAPABILITY_ID,
+  CODING_AGENT_SHORT_TITLE,
+  CODING_AGENT_TITLE,
+  resolveCodingAgentState,
+} from '@/capabilities/coding-agent';
 import { SANDBOX_CAPABILITY_ID, SANDBOX_TITLE } from '@/capabilities/sandbox';
 import { TIMERS_CAPABILITY_ID, TIMERS_TITLE } from '@/capabilities/timers';
 import type { WorkspaceContext } from './workspaceContext';
@@ -269,6 +275,30 @@ function terminalReferencesProvider(workspaceContext: WorkspaceContext): Capabil
 }
 
 /**
+ * Native Coding Agent Workspace capability (#5711).
+ *
+ * Emerges only when the owning Agent advertises the unified P0 protocol
+ * (`agent.coding-agent.status` v2), keeping unsupported hosts quiet. Remains
+ * visible while already open so unsupported/offline states render truthfully.
+ */
+function codingAgentProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
+  return {
+    id: CODING_AGENT_CAPABILITY_ID,
+    title: CODING_AGENT_TITLE,
+    shortTitle: CODING_AGENT_SHORT_TITLE,
+    resolve: (context) => ({
+      scope: resolveScope(context, workspaceContext),
+      state: resolveCodingAgentState(
+        workspaceContext.agent,
+        workspaceContext.session,
+        context.facts,
+        workspaceContext.activeCapabilityId,
+      ),
+    }),
+  };
+}
+
+/**
  * Shipping capability registry: every capability the app can show, registered
  * once, none of them through a compatibility path.
  */
@@ -282,6 +312,7 @@ export function createWorkspaceCapabilityRegistry(
   }
   registry.register(agyProvider(workspaceContext));
   registry.register(claudeCodeProvider(workspaceContext));
+  registry.register(codingAgentProvider(workspaceContext));
   registry.register(gitProvider(workspaceContext));
   registry.register(terminalKeysProvider(workspaceContext));
   registry.register(projectProvider(workspaceContext));

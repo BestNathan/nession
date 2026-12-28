@@ -65,6 +65,8 @@ export interface WorkspaceContext {
   activeCapabilityId?: CapabilityId;
   /** Project-owned content/actions for the focused Session (#3082). */
   sessionProject?: SessionProjectContext;
+  /** Explicit navigation back to the active Session's Terminal surface (#5711). */
+  onReturnToTerminal?: () => void;
 }
 
 

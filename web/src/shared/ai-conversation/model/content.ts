@@ -19,6 +19,21 @@
 export interface AITextContent {
   type: 'text'
   text: string
+  /** True when the provider/projection truncated the text body (#5711). */
+  truncated?: boolean
+}
+
+/**
+ * A read-only attachment metadata block (file/image/artifact) without fetching
+ * or rendering arbitrary untrusted bytes (#5711).
+ */
+export interface AIAttachmentContent {
+  type: 'attachment'
+  attachmentKind: 'image' | 'file' | 'unknown'
+  displayName: string
+  mimeType?: string | null
+  byteSize?: number | null
+  truncated?: boolean
 }
 
 /**
@@ -33,7 +48,10 @@ export interface AIUnknownContent {
   sourceType?: string
 }
 
-export type AIConversationContent = AITextContent | AIUnknownContent
+export type AIConversationContent =
+  | AITextContent
+  | AIAttachmentContent
+  | AIUnknownContent
 
 /**
  * Who wrote a message.

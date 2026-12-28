@@ -18,6 +18,13 @@ import {
 import { useMediaQuery } from '@/shared/hooks/useMediaQuery';
 import type { Agent, Session } from '@/types';
 import { fixtureAgents } from './fixtureAgents';
+import {
+  FIXTURE_CODING_AGENT_SELECTED_ID,
+  fixtureCodingAgentEnabled,
+  installFixtureCodingAgentSurface,
+  withFixtureCodingAgentAgents,
+  withFixtureCodingAgentSessions,
+} from './fixtureCodingAgent';
 import { fixtureConnection } from './fixtureConnection';
 import { fixtureGitSurface } from './fixtureGit';
 import { fixtureGithubSurface } from './fixtureGithub';
@@ -74,8 +81,15 @@ function useFixtureOperation(search: string) {
 
 /** The fixture's route-derived data and experience decision. */
 function useFixtureShellData(search: string) {
-  const agents = useMemo(() => fixtureAgents(search), [search]);
-  const sessions = useFixtureSessions(search);
+  const agents = useMemo(
+    () => withFixtureCodingAgentAgents(fixtureAgents(search), search),
+    [search],
+  );
+  const baseSessions = useFixtureSessions(search);
+  const sessions = useMemo(
+    () => withFixtureCodingAgentSessions(baseSessions, search),
+    [baseSessions, search],
+  );
   const [operationsReady, setOperationsReady] = useState(false);
   useEffect(() => setOperationsReady(true), []);
   const staleAgents = useMemo(() => fixtureStaleAgents(search), [search]);
@@ -123,15 +137,21 @@ function useFixtureFilteredSessions(
 }
 
 /** The fixture route's interactive view state. */
-function useFixtureShellUi() {
-  const [selectedId, setSelectedId] = useState(FIXTURE_SELECTED_ID);
+function useFixtureShellUi(search: string) {
+  const codingAgent = fixtureCodingAgentEnabled(search);
+  const requestedSurface = new URLSearchParams(search).get('surface');
+  const [selectedId, setSelectedId] = useState(
+    codingAgent ? FIXTURE_CODING_AGENT_SELECTED_ID : FIXTURE_SELECTED_ID,
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sortField, setSortField] = useState<SortField>('name');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [listOpen, setListOpen] = useState(true);
-  const [surface, setSurface] = useState<Surface>('terminal');
-  const [tool, setTool] = useState<CapabilityId>('files');
+  const [surface, setSurface] = useState<Surface>(
+    requestedSurface === 'workspace' ? 'workspace' : 'terminal',
+  );
+  const [tool, setTool] = useState<CapabilityId>(codingAgent ? 'coding-agent' : 'files');
   return {
     selectedId, setSelectedId,
     searchQuery, setSearchQuery,
@@ -200,7 +220,20 @@ export function FixtureShell() {
   } = useFixtureShellData(search);
   const agents = agentLifecycle?.agents ?? baseAgents;
   const staleAgents = agentLifecycle?.staleAgents ?? baseStaleAgents;
-  const ui = useFixtureShellUi();
+  const codingAgent = fixtureCodingAgentEnabled(search);
+  const [codingAgentReady, setCodingAgentReady] = useState(!codingAgent);
+  useEffect(() => {
+    if (!codingAgent) {
+      setCodingAgentReady(true);
+      return;
+    }
+    const release = installFixtureCodingAgentSurface(agents);
+    setCodingAgentReady(true);
+    return () => {
+      release();
+    };
+  }, [codingAgent, agents]);
+  const ui = useFixtureShellUi(search);
   const { selectedId, setSelectedId, searchQuery, statusFilter, sortField, sortDirection, listOpen, setListOpen } = ui;
   const [createOpen, setCreateOpen] = useState(operationState.operation === 'create-session');
   const filteredSessions = useFixtureFilteredSessions(sessions, agents, { statusFilter, searchQuery, sortField, sortDirection });
@@ -208,6 +241,9 @@ export function FixtureShell() {
   const selectedAgent = agents.find((agent) => agent.agent_id === selectedSession?.agent_id);
   const sessionDetails = useSessionDetails({ agents, staleAgentIds: staleAgents, clientSessionId: FIXTURE_CLIENT_SESSION_ID });
   const domain = fixtureDomain(selectedSession, selectedAgent);
+  if (!codingAgentReady) {
+    return null;
+  }
 
   return (
     <FixtureSessionAttentionProvider search={search}>

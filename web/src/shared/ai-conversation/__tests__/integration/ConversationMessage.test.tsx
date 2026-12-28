@@ -112,6 +112,38 @@ describe('ConversationMessage', () => {
     rerender(<AssistantMessage item={assistant('done')} label="Claude" />)
     expect(screen.getByTestId('conversation-assistant-body').dataset.streaming).toBeUndefined()
   })
+
+  it('renders attachment metadata blocks and truncated text notices without dropping content', () => {
+    const item = assistant('preview')
+    item.content = [
+      { type: 'text', text: 'Partial output', truncated: true },
+      {
+        type: 'attachment',
+        attachmentKind: 'image',
+        displayName: 'diagram.png',
+        mimeType: 'image/png',
+        byteSize: 2048,
+      },
+      {
+        type: 'attachment',
+        attachmentKind: 'file',
+        displayName: 'patch.diff',
+        truncated: true,
+      },
+    ]
+
+    render(<AssistantMessage item={item} label="Codex" />)
+
+    expect(screen.getByText('Partial output')).toBeDefined()
+    expect(screen.getByTestId('conversation-block-truncated').textContent).toBe('Content truncated')
+    const attachments = screen.getAllByTestId('conversation-attachment')
+    expect(attachments).toHaveLength(2)
+    expect(attachments[0].textContent).toContain('diagram.png')
+    expect(attachments[0].textContent).toContain('image/png')
+    expect(attachments[0].textContent).toContain('2.0 KB')
+    expect(attachments[1].textContent).toContain('patch.diff')
+    expect(attachments[1].textContent).toContain('Truncated')
+  })
 })
 
 describe('isStreaming', () => {
